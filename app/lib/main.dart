@@ -28,6 +28,9 @@ import 'ui/document_review_dialog.dart';
 import 'ui/merge_page.dart';
 import 'merge/merge_repository.dart';
 import 'l10n/strings.dart';
+import 'models/preferences_store.dart';
+import 'models/model_registry.dart';
+import 'ui/models_page.dart';
 
 part 'ui/home_views.dart';
 part 'ui/remote_views.dart';
@@ -158,6 +161,9 @@ class _HomeState extends State<Home> {
   RepositorySnapshot? repository;
   late DocumentStore activeStore = widget.store;
   late final workspaces = WorkspaceManager(widget.store);
+  late final models = ModelRegistry(
+    PreferencesStore(File('${workspaces.managed.path}/preferences.json')),
+  );
   late final draftStore = DraftStore(
     File('${workspaces.managed.path}/document-drafts.json'),
   );
@@ -174,6 +180,12 @@ class _HomeState extends State<Home> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) {
         run(() async {
+          try {
+            await models.load();
+            applyPreferences();
+          } on AppError catch (e) {
+            if (mounted) showMessage(s.error(e.code));
+          }
           activeStore = await workspaces.load();
           await refresh();
         });
@@ -182,6 +194,7 @@ class _HomeState extends State<Home> {
     draftBackup.addListener(() {
       if (mounted) setState(() {});
     });
+    models.addListener(applyPreferences);
     lifecycle = AppLifecycleListener(
       onExitRequested: () async {
         try {
@@ -197,6 +210,8 @@ class _HomeState extends State<Home> {
 
   @override
   void dispose() {
+    models.removeListener(applyPreferences);
+    models.dispose();
     chatController.dispose();
     lifecycle.dispose();
     draftBackup.dispose();
@@ -210,6 +225,32 @@ class _HomeState extends State<Home> {
       session.dispose();
     }
     super.dispose();
+  }
+
+  void applyPreferences() {
+    if (!mounted) return;
+    setState(() {
+      languageChoice = models.value.language;
+      cards = models.value.cards;
+    });
+    widget.onLocale(languageChoice == 'system' ? null : Locale(languageChoice));
+  }
+
+  Future<void> changeDisplay({String? language, bool? useCards}) async {
+    // The visible choice changes immediately; a failed write restores truth.
+    setState(() {
+      languageChoice = language ?? languageChoice;
+      cards = useCards ?? cards;
+    });
+    widget.onLocale(languageChoice == 'system' ? null : Locale(languageChoice));
+    try {
+      await models.setDisplay(language: language, cards: useCards);
+    } on AppError catch (e) {
+      if (mounted) {
+        applyPreferences();
+        showMessage(s.error(e.code));
+      }
+    }
   }
 
   Future<void> run(Future<void> Function() action) async {

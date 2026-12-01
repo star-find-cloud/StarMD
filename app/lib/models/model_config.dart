@@ -1,0 +1,149 @@
+import 'dart:math';
+
+import '../core/errors/app_error.dart';
+import '../credentials/credential_vault.dart';
+
+enum ModelProvider {
+  openai('openai', 'ChatGPT'),
+  gemini('gemini', 'Gemini'),
+  deepseek('deepseek', 'DeepSeek'),
+  qwen('qwen', 'Qwen'),
+  glm('glm', 'GLM'),
+  kimi('kimi', 'Kimi'),
+  hunyuan('hunyuan', 'Hunyuan'),
+  custom('custom', '');
+
+  const ModelProvider(this.wire, this.label);
+  final String wire, label;
+}
+
+enum ModelProtocol {
+  responses('responses', 'Responses'),
+  chatCompletions('chat_completions', 'Chat Completions');
+
+  const ModelProtocol(this.wire, this.label);
+  final String wire, label;
+}
+
+/// In-memory verification applies only to this configuration and authorization.
+enum ModelConnection { needsAuthorization, needsVerification, ready, failed }
+
+/// Public configuration only. A credential reference never contains the key.
+class ModelConfig {
+  ModelConfig({
+    required this.id,
+    required this.provider,
+    required String name,
+    required String model,
+    required String endpoint,
+    required this.protocol,
+    this.credentialReference,
+  }) : name = name.trim(),
+       model = model.trim(),
+       endpoint = normalizeEndpoint(endpoint) {
+    if (!RegExp(r'^model-[a-f0-9]{32}$').hasMatch(id) ||
+        this.name.isEmpty ||
+        this.name.length > 120 ||
+        this.model.isEmpty ||
+        this.model.length > 256 ||
+        RegExp(r'[\x00-\x1f\x7f]').hasMatch(this.name + this.model) ||
+        (credentialReference != null &&
+            credentialReference != scope.reference)) {
+      throw const AppError(AppErrorCode.invalidInput);
+    }
+  }
+  final String id, name, model, endpoint;
+  final ModelProvider provider;
+  final ModelProtocol protocol;
+  final String? credentialReference;
+  CredentialScope get scope =>
+      CredentialScope(CredentialPurpose.model, endpoint, id);
+  String get fingerprint => '$id|$endpoint|${protocol.wire}|$model';
+  static String newId() {
+    final random = Random.secure();
+    return 'model-${List.generate(16, (_) => random.nextInt(256).toRadixString(16).padLeft(2, '0')).join()}';
+  }
+
+  static String normalizeEndpoint(String input) {
+    final uri = Uri.tryParse(input.trim());
+    if (uri == null ||
+        uri.scheme != 'https' ||
+        uri.host.isEmpty ||
+        uri.userInfo.isNotEmpty ||
+        uri.hasQuery ||
+        uri.hasFragment ||
+        input.length > 1024 ||
+        RegExp(r'[\s\x00-\x1f\x7f]').hasMatch(input.trim())) {
+      throw const AppError(AppErrorCode.invalidModelEndpoint);
+    }
+    final path = uri.path.replaceFirst(RegExp(r'/+$'), '');
+    return uri
+        .replace(host: uri.host.toLowerCase(), path: path.isEmpty ? '/' : path)
+        .toString();
+  }
+
+  ModelConfig withCredential(bool remembered) => ModelConfig(
+    id: id,
+    provider: provider,
+    name: name,
+    model: model,
+    endpoint: endpoint,
+    protocol: protocol,
+    credentialReference: remembered ? scope.reference : null,
+  );
+  Map<String, Object?> toJson() => {
+    'id': id,
+    'provider': provider.wire,
+    'name': name,
+    'model': model,
+    'endpoint': endpoint,
+    'protocol': protocol.wire,
+    'credential': credentialReference,
+  };
+  factory ModelConfig.fromJson(Map<String, dynamic> data) => ModelConfig(
+    id: data['id'] as String,
+    provider: ModelProvider.values.singleWhere(
+      (p) => p.wire == data['provider'],
+    ),
+    name: data['name'] as String,
+    model: data['model'] as String,
+    endpoint: data['endpoint'] as String,
+    protocol: ModelProtocol.values.singleWhere(
+      (p) => p.wire == data['protocol'],
+    ),
+    credentialReference: data['credential'] as String?,
+  );
+}
+
+/// Reviewed against official documentation on 2026-12-02; not a network test.
+ModelConfig modelPreset(ModelProvider provider) {
+  final (model, endpoint) = switch (provider) {
+    ModelProvider.openai => ('gpt-6-luna', 'https://api.openai.com/v1'),
+    ModelProvider.gemini => (
+      'gemini-4-hydrogen',
+      'https://generativelanguage.googleapis.com/v1beta/openai',
+    ),
+    ModelProvider.deepseek => ('deepseek-flash', 'https://api.deepseek.com/'),
+    ModelProvider.qwen => (
+      'qwen4-max',
+      'https://dashscope.aliyuncs.com/compatible-mode/v1',
+    ),
+    ModelProvider.glm => ('glm-5.3', 'https://open.bigmodel.cn/api/paas/v4'),
+    ModelProvider.kimi => ('kimi-k3.1-pro', 'https://api.moonshot.cn/v1'),
+    ModelProvider.hunyuan => (
+      'hy4-flash',
+      'https://tokenhub.tencentmaas.com/v1',
+    ),
+    ModelProvider.custom => throw const AppError(AppErrorCode.invalidInput),
+  };
+  return ModelConfig(
+    id: ModelConfig.newId(),
+    provider: provider,
+    name: provider.label,
+    model: model,
+    endpoint: endpoint,
+    protocol: provider == ModelProvider.openai
+        ? ModelProtocol.responses
+        : ModelProtocol.chatCompletions,
+  );
+}

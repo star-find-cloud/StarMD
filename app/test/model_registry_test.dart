@@ -1,0 +1,252 @@
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:starmd/core/errors/app_error.dart';
+import 'package:starmd/credentials/credential_vault.dart';
+import 'package:starmd/models/model_config.dart';
+import 'package:starmd/models/model_registry.dart';
+import 'package:starmd/models/preferences_store.dart';
+
+import 'credential_vault_test.dart' show MemoryCredentialStore;
+
+class _UnavailableSecrets extends MemoryCredentialStore {
+  @override
+  Future<void> write(String reference, Uint8List bytes) async {
+    throw const AppError(AppErrorCode.credentialStorageUnavailable);
+  }
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  late Directory root;
+  late File file;
+  late MemoryCredentialStore secrets;
+  late ModelRegistry registry;
+  Matcher failure(AppErrorCode code) =>
+      isA<AppError>().having((e) => e.code, 'code', code);
+  setUp(() async {
+    root = await Directory.systemTemp.createTemp('starmd_models_');
+    file = File('${root.path}/private/preferences.json');
+    secrets = MemoryCredentialStore();
+    registry = ModelRegistry(
+      PreferencesStore(file),
+      vault: CredentialVault(secrets),
+    );
+    await registry.load();
+  });
+  tearDown(() async {
+    registry.dispose();
+    await root.delete(recursive: true);
+  });
+
+  test(
+    'seven presets are idempotent and default/language/layout survive reload',
+    () async {
+      expect(await file.exists(), false);
+      for (final provider in ModelProvider.values.where(
+        (p) => p != ModelProvider.custom,
+      )) {
+        final id = await registry.addPreset(provider);
+        expect(await registry.addPreset(provider), id);
+      }
+      expect(registry.value.models.length, 7);
+      await registry.setDefault(registry.value.models.last.id);
+      await registry.setDisplay(language: 'zh', cards: false);
+      final restored = ModelRegistry(PreferencesStore(file));
+      addTearDown(restored.dispose);
+      await restored.load();
+      expect(restored.selected!.provider, ModelProvider.hunyuan);
+      expect(restored.value.language, 'zh');
+      expect(restored.value.cards, false);
+      expect(
+        restored.value.models.every(
+          (m) => restored.connection(m) == ModelConnection.needsAuthorization,
+        ),
+        true,
+      );
+      await registry.remove(registry.selected!.id);
+      expect(registry.selected!.provider, ModelProvider.openai);
+    },
+  );
+
+  test('authorization, verification, invalidation and stored references are distinct', () async {
+    await registry.addPreset(ModelProvider.deepseek);
+    var config = registry.selected!;
+    await registry.authorize(config, 'synthetic-session-key', remember: false);
+    expect(registry.connection(config), ModelConnection.needsVerification);
+    expect(secrets.values, isEmpty);
+    registry.recordResult(config, 'wrong-key', success: true);
+    expect(registry.connection(config), ModelConnection.needsVerification);
+    registry.recordResult(config, 'synthetic-session-key', success: true);
+    expect(registry.connection(config), ModelConnection.ready);
+    await registry.authorize(config, 'synthetic-saved-key', remember: true);
+    expect(registry.connection(config), ModelConnection.needsVerification);
+    expect(await file.readAsString(), isNot(contains('synthetic-')));
+    final restored = ModelRegistry(
+      PreferencesStore(file),
+      vault: CredentialVault(secrets),
+    );
+    addTearDown(restored.dispose);
+    await restored.load();
+    config = restored.selected!;
+    expect(config.credentialReference, config.scope.reference);
+    expect(restored.connection(config), ModelConnection.needsAuthorization);
+    await restored.loadCredential(config);
+    expect(restored.keyFor(config), 'synthetic-saved-key');
+    expect(restored.connection(config), ModelConnection.needsVerification);
+    final changed = ModelConfig(
+      id: config.id,
+      provider: config.provider,
+      name: config.name,
+      model: config.model,
+      endpoint: '${config.endpoint}other',
+      protocol: config.protocol,
+    );
+    await restored.put(changed);
+    expect(restored.keyFor(changed), isNull);
+    expect(secrets.values, isEmpty);
+    expect(restored.selected!.credentialReference, isNull);
+    await expectLater(
+      restored.authorize(config, 'old-key', remember: false),
+      throwsA(failure(AppErrorCode.credentialScopeChanged)),
+    );
+    restored.recordResult(config, 'synthetic-saved-key', success: true);
+    expect(restored.connection(changed), ModelConnection.needsAuthorization);
+  });
+
+  test(
+    'model edits reset verification but preserve exact endpoint authorization',
+    () async {
+      await registry.addPreset(ModelProvider.gemini);
+      final config = registry.selected!;
+      await registry.authorize(config, 'synthetic', remember: true);
+      registry.recordResult(config, 'synthetic', success: true);
+      final edit = ModelConfig(
+        id: config.id,
+        provider: config.provider,
+        name: 'Edited',
+        model: 'another-model',
+        endpoint: config.endpoint,
+        protocol: config.protocol,
+      );
+      await registry.put(edit);
+      expect(registry.keyFor(edit), 'synthetic');
+      expect(registry.connection(edit), ModelConnection.needsVerification);
+      expect(registry.selected!.credentialReference, edit.scope.reference);
+      await registry.forgetCredential(edit);
+      expect(registry.keyFor(edit), isNull);
+      expect(secrets.values, isEmpty);
+      await expectLater(
+        registry.loadCredential(edit),
+        throwsA(failure(AppErrorCode.credentialMissing)),
+      );
+    },
+  );
+
+  test(
+    'unknown schema, enum and invalid default preserve original bytes',
+    () async {
+      await registry.addPreset(ModelProvider.openai);
+      final good =
+          jsonDecode(await file.readAsString()) as Map<String, dynamic>;
+      for (final mutation in <void Function(Map<String, dynamic>)>[
+        (m) => m['version'] = 99,
+        (m) => (m['models'] as List).first['protocol'] = 'future_protocol',
+        (m) => m['default'] = 'missing',
+      ]) {
+        final data = jsonDecode(jsonEncode(good)) as Map<String, dynamic>;
+        mutation(data);
+        final raw = jsonEncode(data);
+        await file.writeAsString(raw);
+        await expectLater(
+          PreferencesStore(file).load(),
+          throwsA(failure(AppErrorCode.preferencesIncompatible)),
+        );
+        await expectLater(
+          registry.setDisplay(cards: false),
+          throwsA(failure(AppErrorCode.preferencesIncompatible)),
+        );
+        expect(await file.readAsString(), raw);
+      }
+    },
+  );
+
+  test('competing writer and failed replacement do not change in-memory preferences', () async {
+    final other = PreferencesStore(file);
+    await other.load();
+    await registry.setDisplay(language: 'zh');
+    await expectLater(
+      other.save(Preferences(language: 'en')),
+      throwsA(failure(AppErrorCode.preferencesChanged)),
+    );
+    await file.delete();
+    await Directory(file.path).create();
+    await expectLater(
+      registry.setDisplay(cards: false),
+      throwsA(isA<AppError>()),
+    );
+    expect(registry.value.cards, true);
+    expect(registry.value.language, 'zh');
+  });
+
+  test('endpoint validation excludes secrets and non-HTTPS addresses', () {
+    for (final endpoint in [
+      'http://example.invalid/v1',
+      'https://a:b@example.invalid/v1',
+      'https://example.invalid/v1?key=secret',
+      'https://example.invalid/#fragment',
+    ]) {
+      expect(
+        () => ModelConfig.normalizeEndpoint(endpoint),
+        throwsA(failure(AppErrorCode.invalidModelEndpoint)),
+      );
+    }
+    expect(
+      ModelConfig.normalizeEndpoint('https://EXAMPLE.invalid/'),
+      'https://example.invalid/',
+    );
+    expect(
+      ModelConfig.normalizeEndpoint('https://example.invalid/v1/'),
+      'https://example.invalid/v1',
+    );
+  });
+
+  test('failed secure storage can retry session only without claiming verification', () async {
+    final r = ModelRegistry(
+      PreferencesStore(file),
+      vault: CredentialVault(_UnavailableSecrets()),
+    );
+    addTearDown(r.dispose);
+    await r.load();
+    await r.addPreset(ModelProvider.deepseek);
+    final config = r.selected!;
+    final before = await file.readAsString();
+    await expectLater(
+      r.authorize(config, 'synthetic', remember: true),
+      throwsA(failure(AppErrorCode.credentialStorageUnavailable)),
+    );
+    expect(r.keyFor(config), isNull);
+    expect(await file.readAsString(), before);
+    await r.authorize(config, 'synthetic', remember: false);
+    expect(r.connection(config), ModelConnection.needsVerification);
+    expect(await file.readAsString(), before);
+  });
+
+  test('corrupt saved model credential never activates a session', () async {
+    await registry.addPreset(ModelProvider.deepseek);
+    final config = registry.selected!;
+    secrets.values[config.scope.reference] = Uint8List.fromList(
+      utf8.encode('{invalid'),
+    );
+    await expectLater(
+      registry.loadCredential(config),
+      throwsA(failure(AppErrorCode.credentialInvalid)),
+    );
+    expect(registry.keyFor(config), isNull);
+    expect(registry.connection(config), ModelConnection.needsAuthorization);
+    await registry.forgetCredential(config);
+    expect(secrets.values, isEmpty);
+  });
+}

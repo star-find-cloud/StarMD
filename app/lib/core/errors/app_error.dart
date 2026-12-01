@@ -16,6 +16,18 @@ enum AppErrorCode {
   repositoryBusy,
   nothingStaged,
   invalidInput,
+
+  /// Model base URL is not a credential-free HTTPS endpoint.
+  invalidModelEndpoint,
+
+  /// Unknown or damaged private preference schema; preserve it.
+  preferencesIncompatible,
+
+  /// Another settings writer changed the loaded baseline.
+  preferencesChanged,
+
+  /// Private settings cannot be read or atomically replaced.
+  preferencesStorageFailed,
   invalidRemoteUrl,
   insecureCredentials,
 

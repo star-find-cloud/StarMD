@@ -1,0 +1,492 @@
+import 'package:flutter/material.dart';
+
+import '../core/errors/app_error.dart';
+import '../l10n/strings.dart';
+import '../models/model_config.dart';
+import '../models/model_registry.dart';
+import 'prototype_widgets.dart';
+
+class ModelsPage extends StatefulWidget {
+  const ModelsPage({super.key, required this.registry});
+  final ModelRegistry registry;
+  @override
+  State<ModelsPage> createState() => _ModelsPageState();
+}
+
+class _ModelsPageState extends State<ModelsPage> {
+  bool busy = false;
+  Strings get s =>
+      Strings(Localizations.localeOf(context).languageCode == 'zh');
+  Future<void> run(Future<void> Function() action) async {
+    if (busy) return;
+    setState(() => busy = true);
+    try {
+      await action();
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              s.error(
+                e is AppError ? e.code : AppErrorCode.preferencesStorageFailed,
+              ),
+            ),
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  Future<void> edit([ModelConfig? config]) async {
+    await showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => _ModelForm(config: config, save: widget.registry.put),
+    );
+  }
+
+  Future<void> presets() async {
+    final provider = await showDialog<ModelProvider>(
+      context: context,
+      barrierDismissible: false,
+      builder: (context) => AlertDialog(
+        backgroundColor: Colors.white,
+        surfaceTintColor: Colors.transparent,
+        title: Text(s.get('connect')),
+        content: SizedBox(
+          width: 360,
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(s.get('modelPresetNote')),
+                for (final p in ModelProvider.values.where(
+                  (p) => p != ModelProvider.custom,
+                ))
+                  ListTile(
+                    title: Text(p.label),
+                    subtitle: Text(s.get('provider_${p.wire}')),
+                    onTap: () => Navigator.pop(context, p),
+                  ),
+              ],
+            ),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: Text(s.get('cancel')),
+          ),
+        ],
+      ),
+    );
+    if (provider != null) await widget.registry.addPreset(provider);
+  }
+
+  Future<void> remove(ModelConfig config) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        backgroundColor: Colors.white,
+        surfaceTintColor: Colors.transparent,
+        content: Text(
+          s.get('modelDeletePrompt').replaceAll('{name}', config.name),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: Text(s.get('cancel')),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: Text(s.get('delete')),
+          ),
+        ],
+      ),
+    );
+    if (confirmed == true) await widget.registry.remove(config.id);
+  }
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: widget.registry,
+    builder: (_, _) => ListView(
+      padding: const EdgeInsets.all(16),
+      children: [
+        if (busy) const LinearProgressIndicator(),
+        Wrap(
+          alignment: WrapAlignment.end,
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            TextButton(
+              onPressed: busy ? null : () => run(edit),
+              child: Text(s.get('manualAdd')),
+            ),
+            FilledButton.icon(
+              onPressed: busy ? null : () => run(presets),
+              icon: const Icon(Icons.add),
+              label: Text(s.get('connect')),
+            ),
+          ],
+        ),
+        if (widget.registry.value.models.isEmpty)
+          Padding(
+            padding: const EdgeInsets.all(32),
+            child: Text(s.get('modelsEmpty'), textAlign: TextAlign.center),
+          ),
+        for (final config in widget.registry.value.models)
+          Padding(
+            key: ValueKey(config.id),
+            padding: const EdgeInsets.symmetric(vertical: 8),
+            child: PrototypePanel(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    config.name,
+                    style: const TextStyle(
+                      fontSize: 18,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  Text(config.model),
+                  SelectableText(
+                    config.endpoint,
+                    style: const TextStyle(fontSize: 12, color: muted),
+                  ),
+                  Text(
+                    s.get('model_${widget.registry.connection(config).name}'),
+                  ),
+                  if (config.credentialReference != null)
+                    Text(
+                      s.get('modelSavedCredential'),
+                      style: const TextStyle(fontSize: 12),
+                    ),
+                  Wrap(
+                    spacing: 4,
+                    runSpacing: 4,
+                    children: [
+                      TextButton(
+                        onPressed:
+                            busy ||
+                                widget.registry.value.defaultModel == config.id
+                            ? null
+                            : () => run(
+                                () => widget.registry.setDefault(config.id),
+                              ),
+                        child: Text(
+                          s.get(
+                            widget.registry.value.defaultModel == config.id
+                                ? 'modelDefault'
+                                : 'modelSetDefault',
+                          ),
+                        ),
+                      ),
+                      TextButton(
+                        onPressed: busy ? null : () => run(() => edit(config)),
+                        child: Text(s.get('modelEdit')),
+                      ),
+                      TextButton(
+                        onPressed: busy
+                            ? null
+                            : () => showDialog<void>(
+                                context: context,
+                                barrierDismissible: false,
+                                builder: (_) => ModelAuthorizationDialog(
+                                  registry: widget.registry,
+                                  config: config,
+                                ),
+                              ),
+                        child: Text(s.get('modelAuthorize')),
+                      ),
+                      TextButton(
+                        onPressed: busy
+                            ? null
+                            : () => run(() => remove(config)),
+                        child: Text(s.get('delete')),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ),
+      ],
+    ),
+  );
+}
+
+class _ModelForm extends StatefulWidget {
+  const _ModelForm({this.config, required this.save});
+  final ModelConfig? config;
+  final Future<void> Function(ModelConfig) save;
+  @override
+  State<_ModelForm> createState() => _ModelFormState();
+}
+
+class _ModelFormState extends State<_ModelForm> {
+  late final name = TextEditingController(text: widget.config?.name);
+  late final model = TextEditingController(text: widget.config?.model);
+  late final endpoint = TextEditingController(text: widget.config?.endpoint);
+  late ModelProtocol protocol =
+      widget.config?.protocol ?? ModelProtocol.chatCompletions;
+  AppErrorCode? error;
+  bool saving = false;
+  late final id = widget.config?.id ?? ModelConfig.newId();
+  @override
+  void dispose() {
+    name.dispose();
+    model.dispose();
+    endpoint.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final s = Strings(Localizations.localeOf(context).languageCode == 'zh');
+    return PopScope(
+      canPop: !saving,
+      child: AlertDialog(
+        backgroundColor: Colors.white,
+        surfaceTintColor: Colors.transparent,
+        title: Text(s.get(widget.config == null ? 'manualAdd' : 'modelEdit')),
+        content: SizedBox(
+          width: 480,
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                for (final (key, controller) in [
+                  ('modelName', name),
+                  ('modelId', model),
+                  ('modelEndpoint', endpoint),
+                ])
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 8),
+                    child: TextField(
+                      key: ValueKey(key),
+                      controller: controller,
+                      enabled: !saving,
+                      autocorrect: false,
+                      decoration: InputDecoration(labelText: s.get(key)),
+                      maxLength: key == 'modelName'
+                          ? 120
+                          : (key == 'modelId' ? 256 : 1024),
+                    ),
+                  ),
+                DropdownButtonFormField<ModelProtocol>(
+                  initialValue: protocol,
+                  isExpanded: true,
+                  decoration: InputDecoration(
+                    labelText: s.get('modelProtocol'),
+                  ),
+                  items: [
+                    for (final value in ModelProtocol.values)
+                      DropdownMenuItem(
+                        value: value,
+                        child: Text(
+                          value.label,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                  ],
+                  onChanged: saving
+                      ? null
+                      : (value) => setState(() => protocol = value!),
+                ),
+                Text(s.get('modelEndpointNote')),
+                if (saving) const LinearProgressIndicator(),
+                if (error != null)
+                  Text(
+                    s.error(error!),
+                    style: TextStyle(
+                      color: Theme.of(context).colorScheme.error,
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: saving ? null : () => Navigator.pop(context),
+            child: Text(s.get('cancel')),
+          ),
+          FilledButton(
+            onPressed: saving
+                ? null
+                : () async {
+                    setState(() {
+                      saving = true;
+                      error = null;
+                    });
+                    try {
+                      await widget.save(
+                        ModelConfig(
+                          id: id,
+                          provider:
+                              widget.config?.provider ?? ModelProvider.custom,
+                          name: name.text,
+                          model: model.text,
+                          endpoint: endpoint.text,
+                          protocol: protocol,
+                        ),
+                      );
+                      if (context.mounted) Navigator.pop(context);
+                    } catch (e) {
+                      if (mounted) {
+                        setState(
+                          () => error = e is AppError
+                              ? e.code
+                              : AppErrorCode.preferencesStorageFailed,
+                        );
+                      }
+                    } finally {
+                      if (mounted) setState(() => saving = false);
+                    }
+                  },
+            child: Text(s.get('save')),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class ModelAuthorizationDialog extends StatefulWidget {
+  const ModelAuthorizationDialog({
+    super.key,
+    required this.registry,
+    required this.config,
+  });
+  final ModelRegistry registry;
+  final ModelConfig config;
+  @override
+  State<ModelAuthorizationDialog> createState() =>
+      _ModelAuthorizationDialogState();
+}
+
+class _ModelAuthorizationDialogState extends State<ModelAuthorizationDialog> {
+  final keyInput = TextEditingController();
+  bool remember = false, busy = false;
+  AppErrorCode? error;
+  @override
+  void dispose() {
+    keyInput.dispose();
+    super.dispose();
+  }
+
+  Future<void> run(Future<void> Function() action) async {
+    setState(() {
+      busy = true;
+      error = null;
+    });
+    try {
+      await action();
+      if (mounted) Navigator.pop(context);
+    } catch (e) {
+      if (mounted) {
+        setState(
+          () => error = e is AppError
+              ? e.code
+              : AppErrorCode.credentialStorageUnavailable,
+        );
+      }
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final s = Strings(Localizations.localeOf(context).languageCode == 'zh');
+    return PopScope(
+      canPop: !busy,
+      child: AlertDialog(
+        backgroundColor: Colors.white,
+        surfaceTintColor: Colors.transparent,
+        title: Text(s.get('modelAuthorize')),
+        content: SizedBox(
+          width: 480,
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(widget.config.name),
+                SelectableText(widget.config.endpoint),
+                Text(s.get('modelPersonalKey')),
+                TextField(
+                  key: const ValueKey('modelApiKey'),
+                  controller: keyInput,
+                  enabled: !busy,
+                  obscureText: true,
+                  autocorrect: false,
+                  enableSuggestions: false,
+                  decoration: InputDecoration(labelText: s.get('modelApiKey')),
+                ),
+                CheckboxListTile(
+                  contentPadding: EdgeInsets.zero,
+                  value: remember,
+                  title: Text(s.get('rememberCredential')),
+                  onChanged: busy ? null : (v) => setState(() => remember = v!),
+                ),
+                if (error != null)
+                  Text(
+                    s.error(error!),
+                    style: TextStyle(
+                      color: Theme.of(context).colorScheme.error,
+                    ),
+                  ),
+                if (busy) const LinearProgressIndicator(),
+                Wrap(
+                  children: [
+                    TextButton(
+                      onPressed: busy
+                          ? null
+                          : () => run(
+                              () =>
+                                  widget.registry.loadCredential(widget.config),
+                            ),
+                      child: Text(s.get('loadCredential')),
+                    ),
+                    TextButton(
+                      onPressed: busy
+                          ? null
+                          : () => run(
+                              () => widget.registry.forgetCredential(
+                                widget.config,
+                              ),
+                            ),
+                      child: Text(s.get('deleteCredential')),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: busy ? null : () => Navigator.pop(context),
+            child: Text(s.get('cancel')),
+          ),
+          FilledButton(
+            onPressed: busy
+                ? null
+                : () => run(
+                    () => widget.registry.authorize(
+                      widget.config,
+                      keyInput.text.trim(),
+                      remember: remember,
+                    ),
+                  ),
+            child: Text(s.get('confirm')),
+          ),
+        ],
+      ),
+    );
+  }
+}

@@ -1,0 +1,139 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:path/path.dart' as p;
+
+import '../core/errors/app_error.dart';
+import '../files/document_store.dart';
+import 'model_config.dart';
+
+class Preferences {
+  Preferences({
+    this.language = 'system',
+    this.cards = true,
+    List<ModelConfig> models = const [],
+    this.defaultModel,
+  }) : models = List.unmodifiable(models) {
+    if (!['system', 'en', 'zh'].contains(language) ||
+        models.map((m) => m.id).toSet().length != models.length ||
+        (defaultModel != null && !models.any((m) => m.id == defaultModel))) {
+      throw const AppError(AppErrorCode.preferencesIncompatible);
+    }
+  }
+  final String language;
+  final bool cards;
+  final List<ModelConfig> models;
+  final String? defaultModel;
+  Map<String, Object?> toJson() => {
+    'version': 1,
+    'language': language,
+    'cards': cards,
+    'models': models.map((m) => m.toJson()).toList(),
+    'default': defaultModel,
+  };
+  factory Preferences.fromJson(Map<String, dynamic> data) {
+    if (data['version'] != 1) {
+      throw const AppError(AppErrorCode.preferencesIncompatible);
+    }
+    return Preferences(
+      language: data['language'] as String,
+      cards: data['cards'] as bool,
+      models: (data['models'] as List)
+          .map((m) => ModelConfig.fromJson(m as Map<String, dynamic>))
+          .toList(),
+      defaultModel: data['default'] as String?,
+    );
+  }
+}
+
+/// Application-owned, outside the worktree. Atomic replacement with a private
+/// advisory lock and a byte baseline rejects competing application writers.
+class PreferencesStore {
+  PreferencesStore(this.file);
+  final File file;
+  final _queue = WorkspaceQueue();
+  String? _baseline;
+  bool _loaded = false;
+  Future<void> _checkPath() async {
+    var parent = file.parent.absolute;
+    while (!await parent.exists()) {
+      if (await FileSystemEntity.type(parent.path, followLinks: false) !=
+          FileSystemEntityType.notFound) {
+        throw const AppError(AppErrorCode.preferencesStorageFailed);
+      }
+      parent = parent.parent;
+    }
+    if (!p.equals(
+          p.normalize(await parent.resolveSymbolicLinks()),
+          p.normalize(parent.path),
+        ) ||
+        await FileSystemEntity.type(file.path, followLinks: false) ==
+            FileSystemEntityType.link) {
+      throw const AppError(AppErrorCode.preferencesStorageFailed);
+    }
+  }
+
+  Preferences _decode(String? raw) {
+    if (raw == null) return Preferences();
+    try {
+      return Preferences.fromJson(jsonDecode(raw) as Map<String, dynamic>);
+    } catch (_) {
+      throw const AppError(AppErrorCode.preferencesIncompatible);
+    }
+  }
+
+  Future<String?> _read() async =>
+      await file.exists() ? file.readAsString() : null;
+  Future<Preferences> load() => _queue.run(() async {
+    try {
+      await _checkPath();
+      final raw = await _read();
+      final value = _decode(raw);
+      _baseline = raw;
+      _loaded = true;
+      return value;
+    } on FileSystemException {
+      throw const AppError(AppErrorCode.preferencesStorageFailed);
+    }
+  });
+  Future<void> save(Preferences value) => _queue.run(() async {
+    Directory? temporary;
+    RandomAccessFile? lock;
+    try {
+      await _checkPath();
+      await file.parent.create(recursive: true);
+      final lockFile = File('${file.path}.lock');
+      if (await FileSystemEntity.type(lockFile.path, followLinks: false) ==
+          FileSystemEntityType.link) {
+        throw const AppError(AppErrorCode.preferencesStorageFailed);
+      }
+      lock = await lockFile.open(mode: FileMode.append);
+      await lock.lock(FileLock.exclusive);
+      final raw = await _read();
+      _decode(raw); // Unknown records are never replaced, including after load.
+      if (!_loaded || raw != _baseline) {
+        throw const AppError(AppErrorCode.preferencesChanged);
+      }
+      temporary = await file.parent.createTemp('.preferences-');
+      final output = File(p.join(temporary.path, 'settings'));
+      final next = jsonEncode(value.toJson());
+      await output.writeAsString(next, flush: true);
+      await _checkPath();
+      await output.rename(file.path);
+      _baseline = next;
+    } on FileSystemException {
+      throw const AppError(AppErrorCode.preferencesStorageFailed);
+    } finally {
+      await lock?.close();
+      if (temporary != null) {
+        try {
+          final output = File(p.join(temporary.path, 'settings'));
+          if (await output.exists()) await output.delete();
+          await temporary.delete();
+        } on FileSystemException {
+          /* The authoritative settings file is intact. */
+        }
+      }
+    }
+  });
+}

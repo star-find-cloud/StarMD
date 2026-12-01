@@ -272,7 +272,7 @@ extension _HomeViews on _HomeState {
                     ? null
                     : const [Icons.grid_view_outlined, Icons.list],
                 selected: cards ? 0 : 1,
-                onSelect: (index) => rebuild(() => cards = index == 0),
+                onSelect: (index) => changeDisplay(useCards: index == 0),
               ),
               SizedBox(
                 width: 44,
@@ -724,8 +724,7 @@ extension _HomeViews on _HomeState {
                 ),
             ],
             onChanged: (value) {
-              rebuild(() => languageChoice = value!);
-              widget.onLocale(value == 'system' ? null : Locale(value!));
+              if (value != null) changeDisplay(language: value);
             },
           ),
         ),
@@ -738,34 +737,7 @@ extension _HomeViews on _HomeState {
       ],
     ),
   );
-  Widget modelsPage() => page(
-    Column(
-      children: [
-        Row(
-          mainAxisAlignment: MainAxisAlignment.end,
-          children: [
-            TextButton(onPressed: unavailable, child: Text(s.get('manualAdd'))),
-            FilledButton.icon(
-              onPressed: unavailable,
-              icon: const Icon(Icons.add, size: 18),
-              label: Text(s.get('connect')),
-            ),
-          ],
-        ),
-        Padding(
-          padding: const EdgeInsets.symmetric(vertical: 40),
-          child: Text(
-            s.get('modelsEmpty'),
-            style: const TextStyle(color: muted),
-          ),
-        ),
-        Text(
-          s.get('unavailable'),
-          style: const TextStyle(fontSize: 13, color: muted),
-        ),
-      ],
-    ),
-  );
+  Widget modelsPage() => page(ModelsPage(registry: models));
 
   Widget aiPage() => page(
     LayoutBuilder(
