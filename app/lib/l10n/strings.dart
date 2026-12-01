@@ -13,6 +13,17 @@ class Strings {
   String fileDeletePrompt(String path) =>
       get('deleteFilePrompt').replaceAll('{path}', path);
   static const _en = {
+    'rememberCredential': 'Remember on this device',
+    'loadCredential': 'Use saved credential',
+    'deleteCredential': 'Delete local credential',
+    'credentialDeleted': 'Local credential deleted. This does not revoke it at the remote service.',
+    'credentialLoaded': 'Saved credential loaded for this address and account. It still needs server verification.',
+    'credentialRememberHint': 'Saved in Windows Credential Manager for this purpose, address and account. Deleting locally does not revoke the remote key.',
+    'error_credentialScopeChanged': 'The address or account changed. Enter credentials for the new destination.',
+    'error_credentialStorageUnavailable': 'System credential storage is unavailable. Retry, or uncheck Remember to use credentials only for this operation.',
+    'error_credentialInvalid': 'The saved credential is damaged or incompatible. Delete the local credential and enter it again.',
+    'error_credentialMissing': 'No saved credential exists for this address and account. Enter it again.',
+    'error_credentialTooLarge': 'This credential exceeds the system storage limit. Uncheck Remember to use it only for this operation.',
     'sourcePage': 'Source page {page} of {count}',
     'previousSourcePage': 'Previous source page',
     'nextSourcePage': 'Next source page',
@@ -180,6 +191,17 @@ class Strings {
     'error_invalidInput': 'Enter your name, email and a commit message.',
   };
   static const _zh = {
+    'rememberCredential': '记住此设备',
+    'loadCredential': '使用已保存凭据',
+    'deleteCredential': '删除本机凭据',
+    'credentialDeleted': '已删除本机凭据；这不会撤销远端服务的密钥。',
+    'credentialLoaded': '已加载此地址及账户的凭据，仍须通过服务器验证。',
+    'credentialRememberHint': '按用途、地址及账户保存在 Windows 凭据管理器中。删除本机凭据不等于撤销远端密钥。',
+    'error_credentialScopeChanged': '地址或账户已改变，请为新的目标重新输入凭据。',
+    'error_credentialStorageUnavailable': '系统凭据存储不可用。请重试，或取消“记住此设备”后仅本次使用。',
+    'error_credentialInvalid': '已保存凭据损坏或版本不兼容，请删除本机凭据后重新输入。',
+    'error_credentialMissing': '此地址及账户没有已保存凭据，请重新输入。',
+    'error_credentialTooLarge': '此凭据超过系统存储容量，请取消“记住此设备”后仅本次使用。',
     'sourcePage': '原文第 {page} 页，共 {count} 页',
     'previousSourcePage': '原文上一页',
     'nextSourcePage': '原文下一页',

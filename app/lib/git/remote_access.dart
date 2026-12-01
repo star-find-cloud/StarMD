@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:git2dart/git2dart.dart';
 
 import '../core/errors/app_error.dart';
+import '../credentials/credential_vault.dart';
 
 enum RemoteProtocol { http, https, ssh }
 
@@ -50,6 +51,7 @@ class RemoteAccess {
     this.privateKey = '',
     this.passphrase = '',
     this.hostFingerprint = '',
+    this.scope,
   });
   final String username;
   final String password;
@@ -57,7 +59,13 @@ class RemoteAccess {
   final String privateKey;
   final String passphrase;
   final String hostFingerprint;
+  final CredentialScope? scope;
   void validate(RemoteAddress address) {
+    scope?.authorize(
+      CredentialPurpose.git,
+      address.url,
+      username.isEmpty ? address.sshUser ?? '' : username,
+    );
     if (address.protocol == RemoteProtocol.http &&
         (username.isNotEmpty || password.isNotEmpty)) {
       throw const AppError(AppErrorCode.insecureCredentials);
@@ -70,6 +78,15 @@ class RemoteAccess {
       throw const AppError(AppErrorCode.invalidInput);
     }
   }
+
+  /// Only pass this payload to CredentialVault, never ordinary configuration.
+  Map<String, String> get protectedValues => {
+    'password': password,
+    'publicKey': publicKey,
+    'privateKey': privateKey,
+    'passphrase': passphrase,
+    'hostFingerprint': hostFingerprint,
+  };
 }
 
 /// Lives entirely within one worker; default TLS validation stays mandatory.

@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../core/errors/app_error.dart';
+import '../credentials/credential_vault.dart';
 import '../git/remote_access.dart';
 import '../l10n/strings.dart';
 import '../files/platform_files.dart';
@@ -15,8 +16,9 @@ class RemoteRequest {
 }
 
 class RemoteAccessDialog extends StatefulWidget {
-  const RemoteAccessDialog({super.key, this.url});
+  const RemoteAccessDialog({super.key, this.url, this.credentials});
   final String? url;
+  final CredentialVault? credentials;
   @override
   State<RemoteAccessDialog> createState() => _RemoteAccessDialogState();
 }
@@ -31,6 +33,60 @@ class _RemoteAccessDialogState extends State<RemoteAccessDialog> {
   String privateKey = '';
   AppErrorCode? error;
   bool picking = false;
+  bool submitted = false;
+  bool remember = false;
+  String? status;
+  late final vault = widget.credentials ?? const CredentialVault();
+
+  CredentialScope scope(RemoteAddress address) => CredentialScope(
+    CredentialPurpose.git,
+    address.url,
+    user.text.trim().isEmpty ? address.sshUser ?? '' : user.text.trim(),
+  );
+
+  void clearInput() {
+    password.clear();
+    passphrase.clear();
+    fingerprint.clear();
+    publicKey = '';
+    privateKey = '';
+    remember = false;
+    status = null;
+  }
+
+  Future<void> savedCredential({bool delete = false}) async {
+    setState(() {
+      picking = true;
+      error = null;
+      status = null;
+    });
+    try {
+      final key = scope(RemoteAddress.parse(url.text));
+      if (delete) {
+        await vault.forget(key);
+        if (!mounted) return;
+        clearInput();
+        status = 'credentialDeleted';
+      } else {
+        final values = await vault.read(key);
+        if (!mounted) return;
+        if (values == null)
+          throw const AppError(AppErrorCode.credentialMissing);
+        password.text = values['password'] ?? '';
+        passphrase.text = values['passphrase'] ?? '';
+        fingerprint.text = values['hostFingerprint'] ?? '';
+        publicKey = values['publicKey'] ?? '';
+        privateKey = values['privateKey'] ?? '';
+        remember = true;
+        status = 'credentialLoaded';
+      }
+    } on AppError catch (e) {
+      if (mounted) error = e.code;
+    } finally {
+      if (mounted) setState(() => picking = false);
+    }
+  }
+
   Strings get s =>
       Strings(Localizations.localeOf(context).languageCode == 'zh');
   RemoteProtocol get protocol {
@@ -79,7 +135,12 @@ class _RemoteAccessDialogState extends State<RemoteAccessDialog> {
     }
   }
 
-  void submit() {
+  Future<void> submit() async {
+    if (picking || submitted) return;
+    setState(() {
+      picking = true;
+      error = null;
+    });
     try {
       final address = RemoteAddress.parse(url.text);
       final access = RemoteAccess(
@@ -89,11 +150,19 @@ class _RemoteAccessDialogState extends State<RemoteAccessDialog> {
         privateKey: privateKey,
         passphrase: passphrase.text,
         hostFingerprint: fingerprint.text.trim(),
+        scope: address.protocol == RemoteProtocol.http ? null : scope(address),
       );
       access.validate(address);
+      if (remember && access.scope != null) {
+        await vault.remember(access.scope!, access.protectedValues);
+      }
+      if (!mounted) return;
+      submitted = true;
       Navigator.pop(context, RemoteRequest(address.url, access));
     } on AppError catch (e) {
-      setState(() => error = e.code);
+      if (mounted) setState(() => error = e.code);
+    } finally {
+      if (mounted && !submitted) setState(() => picking = false);
     }
   }
 
@@ -105,6 +174,7 @@ class _RemoteAccessDialogState extends State<RemoteAccessDialog> {
     padding: const EdgeInsets.only(bottom: 12),
     child: TextField(
       controller: controller,
+      enabled: !picking,
       obscureText: secret,
       autocorrect: false,
       enableSuggestions: false,
@@ -113,7 +183,12 @@ class _RemoteAccessDialogState extends State<RemoteAccessDialog> {
         labelText: s.get(label),
         border: const OutlineInputBorder(),
       ),
-      onChanged: controller == url ? (_) => setState(() => error = null) : null,
+      onChanged: controller == url || controller == user
+          ? (_) => setState(() {
+              clearInput();
+              error = null;
+            })
+          : null,
     ),
   );
   @override
@@ -172,10 +247,38 @@ class _RemoteAccessDialogState extends State<RemoteAccessDialog> {
                 style: const TextStyle(fontSize: 13),
               ),
             ],
+            if (protocol != RemoteProtocol.http) ...[
+              CheckboxListTile(
+                key: const ValueKey('remember-credential'),
+                contentPadding: EdgeInsets.zero,
+                value: remember,
+                onChanged: picking
+                    ? null
+                    : (value) => setState(() => remember = value!),
+                title: Text(s.get('rememberCredential')),
+              ),
+              Wrap(
+                children: [
+                  TextButton(
+                    onPressed: picking ? null : savedCredential,
+                    child: Text(s.get('loadCredential')),
+                  ),
+                  TextButton(
+                    onPressed: picking
+                        ? null
+                        : () => savedCredential(delete: true),
+                    child: Text(s.get('deleteCredential')),
+                  ),
+                ],
+              ),
+              if (status != null) Text(s.get(status!)),
+            ],
             Text(
               s.get(
                 protocol == RemoteProtocol.http
                     ? 'httpAnonymous'
+                    : remember
+                    ? 'credentialRememberHint'
                     : 'credentialsThisTime',
               ),
               style: const TextStyle(fontSize: 13),

@@ -50,6 +50,7 @@ bool FlutterWindow::OnCreate() {
     }
   });
   files_channel_ = CreateFilesChannel(flutter_controller_->engine()->messenger(), GetHandle());
+  credential_channel_ = CreateCredentialChannel(flutter_controller_->engine()->messenger());
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
 
   flutter_controller_->engine()->SetNextFrameCallback([&]() {
@@ -67,6 +68,7 @@ bool FlutterWindow::OnCreate() {
 void FlutterWindow::OnDestroy() {
   appearance_channel_ = nullptr;
   files_channel_ = nullptr;
+  credential_channel_ = nullptr;
   if (flutter_controller_) {
     flutter_controller_ = nullptr;
   }

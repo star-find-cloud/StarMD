@@ -18,6 +18,21 @@ enum AppErrorCode {
   invalidInput,
   invalidRemoteUrl,
   insecureCredentials,
+
+  /// The confirmed destination/account no longer matches the secret's scope.
+  credentialScopeChanged,
+
+  /// System protected storage is unavailable; session-only input can continue.
+  credentialStorageUnavailable,
+
+  /// Stored envelope is corrupt or incompatible; preserve until explicit delete.
+  credentialInvalid,
+
+  /// No saved credential exists for this exact purpose, account and endpoint.
+  credentialMissing,
+
+  /// The protected OS record is too small for this payload.
+  credentialTooLarge,
   remoteFailed,
   serverVerificationFailed,
   unsavedDocuments,
