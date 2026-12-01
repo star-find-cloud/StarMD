@@ -5,6 +5,7 @@ import 'package:flutter/widgets.dart';
 
 import '../core/errors/app_error.dart';
 import '../models/model_config.dart';
+import 'ai_scope.dart';
 
 enum ChatTurnState { pending, complete, failed, cancelled }
 
@@ -37,7 +38,10 @@ class ChatRequest {
     required this.prompt,
     required List<String> paths,
     List<ChatMessage> history = const [],
+    Map<String, AiSelection> selections = const {},
+    this.includeGit = false,
   }) : paths = List.unmodifiable(paths),
+       selections = Map.unmodifiable(selections),
        history = List.unmodifiable(history);
   final String workspace, prompt;
   final ModelConfig model;
@@ -45,11 +49,15 @@ class ChatRequest {
   /// Only explicitly attached paths, never an implicit workspace scan.
   final List<String> paths;
   final List<ChatMessage> history;
+  final Map<String, AiSelection> selections;
+  final bool includeGit;
 }
 
 class ChatReply {
   const ChatReply(this.text);
   final String text;
+  List<AiEditProposal> get proposals => const [];
+  AppErrorCode? get proposalError => null;
 }
 
 abstract interface class ChatResponder {
@@ -96,6 +104,21 @@ class ChatSession extends ChangeNotifier {
   final draft = TextEditingController();
   List<String> _index = [];
   final _references = <String>[];
+  final _selections = <String, AiSelection>{};
+  bool _includeGit = false;
+  bool get includeGit => _includeGit;
+  void setIncludeGit(bool value) {
+    _includeGit = value;
+    _notify();
+  }
+
+  AiSelection? selectionFor(String path) => _selections[path];
+  void attachSelection(String path, AiSelection selection) {
+    attach(path);
+    _selections[path] = selection;
+    _notify();
+  }
+
   final _turns = <ChatTurn>[];
   ChatCancellation? _active;
   ChatTurn? _pending;
@@ -119,14 +142,18 @@ class ChatSession extends ChangeNotifier {
     if (!_index.contains(path)) {
       throw const AppError(AppErrorCode.chatReferenceInvalid);
     }
+    final hadSelection = _selections.remove(path) != null;
     if (!_references.contains(path)) {
       _references.add(path);
+      _notify();
+    } else if (hadSelection) {
       _notify();
     }
   }
 
   void detach(String path) {
     _references.remove(path);
+    _selections.remove(path);
     _notify();
   }
 
@@ -136,6 +163,8 @@ class ChatSession extends ChangeNotifier {
     if (index != -1) {
       _references[index] = next;
     }
+    final selected = _selections.remove(oldPath);
+    if (selected != null) _selections[next] = selected;
     // Historical requests keep the exact path that was sent at that time.
     _notify();
   }
@@ -154,6 +183,8 @@ class ChatSession extends ChangeNotifier {
       model: model,
       prompt: prompt,
       paths: _references,
+      selections: _selections,
+      includeGit: _includeGit,
       // Do not carry content to another model or resurrect detached references.
       history: [
         for (final turn
@@ -161,8 +192,17 @@ class ChatSession extends ChangeNotifier {
                 .where(
                   (t) =>
                       t.state == ChatTurnState.complete &&
+                      (!t.request.includeGit || _includeGit) &&
                       t.request.model.fingerprint == model.fingerprint &&
-                      t.request.paths.every(_references.contains),
+                      t.request.paths.every(
+                        (p) =>
+                            _references.contains(p) &&
+                            (t.request.selections[p] == null
+                                ? _selections[p] == null
+                                : t.request.selections[p]!.same(
+                                    _selections[p],
+                                  )),
+                      ),
                 )
                 .take(8)
                 .toList()

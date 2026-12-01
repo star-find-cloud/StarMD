@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:starmd/ai/chat_session.dart';
+import 'package:starmd/ai/ai_scope.dart';
 import 'package:starmd/core/errors/app_error.dart';
 import 'package:starmd/models/model_config.dart';
 
@@ -27,6 +28,39 @@ class ControlledChatResponder implements ChatResponder {
 }
 
 void main() {
+  test('narrowing a reference or revoking Git scope removes older context from history', () async {
+    final chat = ChatSession('workspace');
+    addTearDown(chat.dispose);
+    final service = ControlledChatResponder();
+    final model = modelPreset(ModelProvider.deepseek);
+    chat.updateIndex(['a.md']);
+    chat.attach('a.md');
+    Future<ChatRequest> send() async {
+      chat.draft.text = 'request';
+      final pending = chat.send(model, service);
+      final request = service.requests.last;
+      service.responses.last.complete(const ChatReply('derived content'));
+      await pending;
+      return request;
+    }
+
+    await send();
+    chat.attachSelection('a.md', const AiSelection(0, 4, 0, 'safe outside'));
+    expect((await send()).history, isEmpty);
+    expect((await send()).history, hasLength(2));
+    chat.attachSelection('a.md', const AiSelection(0, 2, 0, 'safe outside'));
+    expect((await send()).history, isEmpty);
+    chat.attach('a.md');
+    chat.setIncludeGit(true);
+    final withGit = await send();
+    expect(withGit.includeGit, true);
+    chat.setIncludeGit(false);
+    final withoutGit = await send();
+    expect(withoutGit.includeGit, false);
+    // Only the first whole-file, non-Git exchange remains eligible.
+    expect(withoutGit.history, hasLength(2));
+    expect(withoutGit.selections, isEmpty);
+  });
   test('fuzzy mentions match filename and full path; composing and email are excluded', () {
     MentionQuery? query(String text) => MentionQuery.from(
       TextEditingValue(

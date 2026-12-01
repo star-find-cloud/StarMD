@@ -33,11 +33,16 @@ import 'models/model_registry.dart';
 import 'ui/models_page.dart';
 import 'ai/chat_session.dart';
 import 'ui/chat_page.dart';
+import 'ai/ai_request_service.dart';
+import 'ai/ai_scope.dart';
+import 'ai/model_http_transport.dart';
+import 'ui/ai_review_dialogs.dart';
 
 part 'ui/home_views.dart';
 part 'ui/remote_views.dart';
 part 'ui/file_actions.dart';
 part 'ui/recovery_views.dart';
+part 'ui/ai_actions.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -50,10 +55,12 @@ class StarMdApp extends StatefulWidget {
   const StarMdApp({
     super.key,
     required this.store,
-    this.chatResponder = const UnconfiguredChatResponder(),
+    this.chatResponder,
+    this.modelTransport,
   });
   final DocumentStore store;
-  final ChatResponder chatResponder;
+  final ChatResponder? chatResponder;
+  final ModelHttpTransport? modelTransport;
   @override
   State<StarMdApp> createState() => _StarMdAppState();
 }
@@ -132,6 +139,7 @@ class _StarMdAppState extends State<StarMdApp> {
     home: Home(
       store: widget.store,
       chatResponder: widget.chatResponder,
+      modelTransport: widget.modelTransport,
       onLocale: (value) => setState(() => locale = value),
     ),
   );
@@ -142,11 +150,13 @@ class Home extends StatefulWidget {
     super.key,
     required this.store,
     required this.onLocale,
-    this.chatResponder = const UnconfiguredChatResponder(),
+    this.chatResponder,
+    this.modelTransport,
   });
   final DocumentStore store;
   final ValueChanged<Locale?> onLocale;
-  final ChatResponder chatResponder;
+  final ChatResponder? chatResponder;
+  final ModelHttpTransport? modelTransport;
   @override
   State<Home> createState() => _HomeState();
 }
@@ -158,6 +168,7 @@ class _HomeState extends State<Home> {
   bool searchVisible = false;
   final conversations = <String, ChatSession>{};
   late ChatSession activeChat;
+  late final AiRequestService aiService;
   bool cards = true;
   bool busy = false;
   RemoteCancellation? remoteCancellation;
@@ -193,6 +204,13 @@ class _HomeState extends State<Home> {
     super.initState();
     activeChat = ChatSession(widget.store.root.absolute.path);
     conversations[activeChat.workspace] = activeChat;
+    aiService = AiRequestService(
+      models: models,
+      currentStore: () => activeStore,
+      document: aiDocument,
+      confirm: reviewAiSend,
+      transport: widget.modelTransport,
+    );
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) {
         run(() async {

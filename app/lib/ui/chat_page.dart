@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../ai/chat_session.dart';
+import '../ai/ai_scope.dart';
 import '../core/errors/app_error.dart';
 import '../l10n/strings.dart';
 import '../models/model_registry.dart';
@@ -15,12 +16,16 @@ class ChatPage extends StatefulWidget {
     required this.configure,
     this.enabled = true,
     this.responder = const UnconfiguredChatResponder(),
+    this.reviewPatch,
+    this.openGit,
   });
   final ChatSession session;
   final ModelRegistry models;
   final VoidCallback configure;
   final ChatResponder responder;
   final bool enabled;
+  final Future<void> Function(AiEditProposal)? reviewPatch;
+  final VoidCallback? openGit;
   @override
   State<ChatPage> createState() => _ChatPageState();
 }
@@ -337,7 +342,12 @@ class _ChatPageState extends State<ChatPage> {
                                                         '{path}',
                                                         path,
                                                       )
-                                                : path,
+                                                : widget.session.selectionFor(
+                                                        path,
+                                                      ) ==
+                                                      null
+                                                ? path
+                                                : '$path · ${s.get('aiSelection')}',
                                           ),
                                           deleteButtonTooltipMessage: s
                                               .get('chatRemoveReference')
@@ -414,6 +424,19 @@ class _ChatPageState extends State<ChatPage> {
                                   style: const TextStyle(
                                     fontSize: 12,
                                     color: muted,
+                                  ),
+                                ),
+                                Material(
+                                  color: Colors.transparent,
+                                  child: CheckboxListTile(
+                                    contentPadding: EdgeInsets.zero,
+                                    value: widget.session.includeGit,
+                                    title: Text(
+                                      s.get('aiIncludeGit'),
+                                      style: const TextStyle(fontSize: 12),
+                                    ),
+                                    onChanged: (value) =>
+                                        widget.session.setIncludeGit(value!),
                                   ),
                                 ),
                                 Wrap(
@@ -507,6 +530,30 @@ class _ChatPageState extends State<ChatPage> {
           if (turn.state == ChatTurnState.cancelled)
             Text(s.get('chatCancelled')),
           if (turn.state == ChatTurnState.failed) Text(s.error(turn.error!)),
+          if (turn.reply?.proposalError != null)
+            Text(s.error(turn.reply!.proposalError!)),
+          for (final proposal in turn.reply?.proposals ?? <AiEditProposal>[])
+            TextButton(
+              onPressed:
+                  !widget.enabled ||
+                      proposal.applied ||
+                      widget.reviewPatch == null
+                  ? null
+                  : () => run(() => widget.reviewPatch!(proposal)),
+              child: Text(
+                s
+                    .get(
+                      proposal.applied ? 'aiProposalApplied' : 'aiReviewPatch',
+                    )
+                    .replaceAll('{path}', proposal.snapshot.path),
+              ),
+            ),
+          if (turn.reply?.proposals.isNotEmpty == true &&
+              widget.openGit != null)
+            TextButton(
+              onPressed: widget.openGit,
+              child: Text(s.get('aiOpenGit')),
+            ),
           if ([
             ChatTurnState.failed,
             ChatTurnState.cancelled,

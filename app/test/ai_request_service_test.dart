@@ -1,0 +1,334 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flark_flutter/flark_flutter_legacy.dart' as live;
+import 'package:flutter_test/flutter_test.dart';
+import 'package:starmd/ai/ai_git_context.dart';
+import 'package:starmd/ai/ai_request_service.dart';
+import 'package:starmd/ai/ai_scope.dart';
+import 'package:starmd/ai/chat_session.dart';
+import 'package:starmd/ai/model_http_transport.dart';
+import 'package:starmd/core/errors/app_error.dart';
+import 'package:starmd/editor/live_document_controller.dart';
+import 'package:starmd/editor/source_text_controller.dart';
+import 'package:starmd/git/repository_service.dart';
+import 'package:starmd/models/model_config.dart';
+import 'package:starmd/models/model_registry.dart';
+import 'package:starmd/models/preferences_store.dart';
+
+import 'support/isolated_workspace.dart';
+
+class _ModelTransport extends ModelHttpTransport {
+  int calls = 0;
+  List<Map<String, String>> sent = [];
+  String response = 'synthetic answer';
+  @override
+  Future<String> send({
+    required ModelConfig model,
+    required String key,
+    required List<Map<String, String>> messages,
+    required ChatCancellation cancellation,
+    required void Function(String) onDelta,
+  }) async {
+    calls++;
+    sent = messages;
+    cancellation.check();
+    return response;
+  }
+}
+
+void aiRequestTests({bool native = false}) {
+  void check(String name, Future<void> Function() body) {
+    if (native) {
+      testWidgets(name, (tester) async {
+        await tester.runAsync(body);
+      });
+    } else {
+      test(name, body);
+    }
+  }
+
+  late IsolatedWorkspace fixture;
+  late ModelRegistry models;
+  late _ModelTransport transport;
+  late Map<String, LiveDocumentController> controllers;
+  late Future<bool> Function(AiRequestReview, ChatCancellation) confirm;
+  late AiRequestService service;
+  const original = '# 标题\r\nallow 😀 token\nsecret outside range  \r尾';
+  Matcher failure(AppErrorCode code) =>
+      isA<AppError>().having((e) => e.code, 'code', code);
+  String proposal(String path, String before, String after) =>
+      '```starmd-edit\n${jsonEncode({
+        'version': 1,
+        'edits': [
+          {'path': path, 'old_text': before, 'new_text': after},
+        ],
+      })}\n```';
+  ChatRequest request({
+    Map<String, AiSelection> selections = const {},
+    bool git = false,
+    List<String> paths = const ['a.md'],
+  }) => ChatRequest(
+    workspace: fixture.store.root.absolute.path,
+    model: models.selected!,
+    prompt: 'synthetic request',
+    paths: paths,
+    selections: selections,
+    includeGit: git,
+  );
+  Future<ChatReply> send(ChatRequest request) =>
+      service.respond(request, ChatCancellation(), (_) {});
+  setUp(() async {
+    fixture = await IsolatedWorkspace.create();
+    controllers = {};
+    await fixture.store.import('a.md', [
+      239,
+      187,
+      191,
+      ...utf8.encode(original),
+    ]);
+    await fixture.store.import(
+      'private.md',
+      utf8.encode('UNAUTHORIZED_PRIVATE_SENTINEL'),
+    );
+    models = ModelRegistry(
+      PreferencesStore(File('${fixture.container.path}/settings.json')),
+    );
+    await models.load();
+    await models.addPreset(ModelProvider.deepseek);
+    await models.authorize(models.selected!, 'synthetic-only', remember: false);
+    transport = _ModelTransport();
+    confirm = (_, _) async => true;
+    service = AiRequestService(
+      models: models,
+      currentStore: () => fixture.store,
+      document: (path) async {
+        if (!controllers.containsKey(path)) {
+          controllers[path] = await LiveDocumentController.create(
+            SourceTextController(await fixture.store.open(path)),
+          );
+        }
+        return controllers[path]!;
+      },
+      confirm: (r, c) => confirm(r, c),
+      transport: transport,
+    );
+  });
+  tearDown(() async {
+    for (final controller in controllers.values) {
+      final source = controller.source;
+      controller.dispose();
+      source.dispose();
+      source.session.dispose();
+    }
+    models.dispose();
+    await fixture.dispose();
+  });
+
+  check('only an explicitly selected excerpt leaves the application', () async {
+    final start = original.indexOf('allow'), end = original.indexOf('\nsecret');
+    final selection = AiSelection(start, end, 0, original);
+    confirm = (review, _) async {
+      expect(review.documents.single.content, 'allow 😀 token');
+      expect(review.documents.single.selectedRange, true);
+      return true;
+    };
+    final reply = await send(request(selections: {'a.md': selection}));
+    expect(reply.text, 'synthetic answer');
+    final sent = jsonEncode(transport.sent);
+    expect(sent, contains('allow 😀 token'));
+    expect(sent, isNot(contains('secret outside range')));
+    expect(sent, isNot(contains('UNAUTHORIZED_PRIVATE_SENTINEL')));
+    expect(sent, isNot(contains('private.md')));
+    expect(models.connection(models.selected!), ModelConnection.ready);
+    expect(controllers.keys, ['a.md']);
+    expect(await (await fixture.store.resolve('a.md')).readAsBytes(), [
+      239,
+      187,
+      191,
+      ...utf8.encode(original),
+    ]);
+  });
+
+  check(
+    'cancel and pre-send document/auth changes make zero transport calls',
+    () async {
+      confirm = (_, _) async => false;
+      await expectLater(
+        send(request()),
+        throwsA(failure(AppErrorCode.operationCancelled)),
+      );
+      expect(transport.calls, 0);
+      confirm = (_, _) async {
+        controllers['a.md']!.source.text += 'new edit';
+        return true;
+      };
+      await expectLater(
+        send(request()),
+        throwsA(failure(AppErrorCode.aiContextChanged)),
+      );
+      expect(transport.calls, 0);
+      confirm = (_, _) async {
+        await models.authorize(
+          models.selected!,
+          'changed-key',
+          remember: false,
+        );
+        return true;
+      };
+      await expectLater(
+        send(request()),
+        throwsA(failure(AppErrorCode.credentialScopeChanged)),
+      );
+      expect(transport.calls, 0);
+      confirm = (_, _) async {
+        await (await fixture.store.resolve('a.md')).writeAsString('external');
+        return true;
+      };
+      await expectLater(
+        send(request()),
+        throwsA(failure(AppErrorCode.aiContextChanged)),
+      );
+      expect(transport.calls, 0);
+      expect(controllers['a.md']!.source.session.text, contains('new edit'));
+    },
+  );
+
+  check(
+    'proposal applies through the same editor as one exact undoable draft edit',
+    () async {
+      transport.response = proposal('a.md', '😀 token', '😃 changed');
+      final reply = await send(request());
+      final edit = reply.proposals.single;
+      final controller = controllers['a.md']!,
+          session = controllers['a.md']!.source.session;
+      final expected = original.replaceFirst('😀 token', '😃 changed');
+      expect(session.text, original);
+      await service.apply(edit, request().workspace);
+      expect(session.text, expected);
+      expect(session.dirty, true);
+      expect(edit.applied, true);
+      expect(await (await fixture.store.resolve('a.md')).readAsBytes(), [
+        239,
+        187,
+        191,
+        ...utf8.encode(original),
+      ]);
+      expect(controller.input.command(const live.Undo()), true);
+      expect(session.text, original);
+      expect(controller.input.command(const live.Redo()), true);
+      expect(session.text, expected);
+      await fixture.store.save(session);
+      expect(await (await fixture.store.resolve('a.md')).readAsBytes(), [
+        239,
+        187,
+        191,
+        ...utf8.encode(expected),
+      ]);
+      await expectLater(
+        service.apply(edit, request().workspace),
+        throwsA(failure(AppErrorCode.aiContextChanged)),
+      );
+    },
+  );
+
+  check('stale proposals cannot overwrite a new edit, disk change or another workspace', () async {
+    transport.response = proposal('a.md', 'token', 'changed');
+    var reply = await send(request());
+    controllers['a.md']!.source.text += 'new';
+    await expectLater(
+      service.apply(reply.proposals.single, request().workspace),
+      throwsA(failure(AppErrorCode.aiContextChanged)),
+    );
+    reply = await send(request());
+    await expectLater(
+      service.apply(reply.proposals.single, 'other-workspace'),
+      throwsA(failure(AppErrorCode.aiContextChanged)),
+    );
+    await (await fixture.store.resolve('a.md')).writeAsString('external disk');
+    await expectLater(
+      service.apply(reply.proposals.single, request().workspace),
+      throwsA(failure(AppErrorCode.aiContextChanged)),
+    );
+    expect(
+      await (await fixture.store.resolve('a.md')).readAsString(),
+      'external disk',
+    );
+    expect(controllers['a.md']!.source.session.text, contains('new'));
+  });
+
+  check('unauthorized paths, selection escapes, ambiguous edits and malformed blocks are rejected', () async {
+    final start = original.indexOf('allow'), end = original.indexOf('\nsecret');
+    for (final text in [
+      proposal('private.md', 'UNAUTHORIZED_PRIVATE_SENTINEL', 'bad'),
+      proposal('../outside.md', 'token', 'bad'),
+      proposal('a.md', 'secret outside range', 'bad'),
+      proposal('a.md', '', 'bad'),
+      proposal('a.md', '\ud83d', 'bad'),
+      '${proposal('a.md', 'token', 'valid')}\n```starmd-edit\ntruncated',
+      '```starmd-edit\nnot JSON\n```',
+    ]) {
+      transport.response = text;
+      final reply = await send(
+        request(selections: {'a.md': AiSelection(start, end, 0, original)}),
+      );
+      expect(reply.proposals, isEmpty);
+      expect(reply.proposalError, AppErrorCode.aiProposalInvalid);
+      expect(controllers['a.md']!.source.session.text, original);
+    }
+    await expectLater(
+      send(request(paths: ['../outside.md'])),
+      throwsA(failure(AppErrorCode.invalidPath)),
+    );
+    controllers['a.md']!.source.text = 'duplicate duplicate';
+    transport.response = proposal('a.md', 'duplicate', 'changed');
+    final reply = await send(request());
+    expect(reply.proposals, isEmpty);
+    expect(reply.proposalError, AppErrorCode.aiProposalInvalid);
+  });
+
+  check('read-only Git projection excludes unselected paths and requires reconfirmation on change', () async {
+    final git = RepositoryService(fixture.store);
+    await git.execute(RepositoryCommand.init);
+    await git.execute(RepositoryCommand.stage, path: 'a.md');
+    await git.execute(RepositoryCommand.stage, path: 'private.md');
+    await git.execute(
+      RepositoryCommand.commit,
+      name: 'Synthetic',
+      email: 'test@example.invalid',
+      message: 'baseline',
+    );
+    await (await fixture.store.resolve('a.md')).writeAsBytes([
+      239,
+      187,
+      191,
+      ...utf8.encode(original.replaceFirst('token', 'edited')),
+    ]);
+    await (await fixture.store.resolve('private.md'))
+        .writeAsString('PRIVATE_GIT_DIFF_SENTINEL');
+    final context = await readAiGitContext(fixture.store, ['a.md']);
+    final encoded = jsonEncode(context);
+    expect(encoded, contains('edited'));
+    expect(encoded, isNot(contains('private.md')));
+    expect(encoded, isNot(contains('PRIVATE_GIT_DIFF_SENTINEL')));
+    await send(request(git: true));
+    expect(jsonEncode(transport.sent), contains('edited'));
+    expect(
+      jsonEncode(transport.sent),
+      isNot(contains('PRIVATE_GIT_DIFF_SENTINEL')),
+    );
+    final calls = transport.calls;
+    confirm = (_, _) async {
+      await git.execute(RepositoryCommand.stage, path: 'a.md');
+      return true;
+    };
+    await expectLater(
+      send(request(git: true)),
+      throwsA(failure(AppErrorCode.aiContextChanged)),
+    );
+    expect(transport.calls, calls);
+    expect((await git.execute(RepositoryCommand.status)).staged, ['a.md']);
+  });
+}
+
+void main() => aiRequestTests();

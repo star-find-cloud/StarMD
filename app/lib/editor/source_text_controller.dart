@@ -63,6 +63,13 @@ class SourceTextController extends TextEditingController {
   int rawOffsetForLogical(int offset) => _rawOffset(session.text, offset);
   String? _plannedRaw;
 
+  /// Engine history identifies states by visible source. Reject a reviewed edit
+  /// that would alias two different raw byte layouts to the same undo state.
+  bool canPreserveRawHistory(String raw) {
+    final previous = _history[logicalLines(raw)];
+    return previous == null || previous == raw;
+  }
+
   /// Supply exact separators for a multi-line edit whose changed cells are
   /// disjoint in source. Only the synchronous, matching engine edit uses it.
   T withRawText<T>(String raw, T Function() edit) {

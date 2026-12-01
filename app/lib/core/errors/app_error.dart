@@ -37,6 +37,26 @@ enum AppErrorCode {
 
   /// Safe model error without raw provider messages or request content.
   modelRequestFailed,
+
+  /// Provider refused the supplied model credential.
+  modelAuthenticationFailed,
+
+  /// Do not forward document content or credentials to a redirect target.
+  modelRedirectRejected,
+  modelRateLimited,
+  modelTimeout,
+
+  /// The complete request exceeds the explicit local transfer limit.
+  modelContextTooLarge,
+
+  /// Truncated, malformed or unsupported provider response; never apply it.
+  modelResponseInvalid,
+
+  /// A selected document, selection, repository or authorization changed.
+  aiContextChanged,
+
+  /// Model proposal targets an unauthorized path/range or ambiguous source.
+  aiProposalInvalid,
   invalidRemoteUrl,
   insecureCredentials,
 

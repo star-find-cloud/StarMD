@@ -4,6 +4,7 @@ import 'package:flark_flutter/code.dart';
 
 import 'source_text_controller.dart';
 import 'fence_input_controller.dart';
+import '../core/errors/app_error.dart';
 
 /// Owns parser, projection and input for one document. Disk writes still use
 /// DocumentSession; the live engine never owns persisted document bytes.
@@ -91,5 +92,59 @@ class LiveDocumentController {
     input.removeListener(_fromLive);
     input.dispose();
     lease.dispose();
+  }
+
+  /// Apply reviewed exact raw text as one engine edit, preserving raw separators
+  /// and existing undo history. Caller has already validated path/disk identity.
+  void applyReviewedText(String nextRaw, {required int expectedRevision}) {
+    if (source.session.revision != expectedRevision || input.composing) {
+      throw const AppError(AppErrorCode.aiContextChanged);
+    }
+    final before = source.text;
+    final after = logicalLines(nextRaw);
+    if (!source.canPreserveRawHistory(nextRaw)) {
+      throw const AppError(AppErrorCode.aiProposalInvalid);
+    }
+    var start = 0;
+    while (start < before.length &&
+        start < after.length &&
+        before.codeUnitAt(start) == after.codeUnitAt(start)) {
+      start++;
+    }
+    var suffix = 0;
+    while (suffix < before.length - start &&
+        suffix < after.length - start &&
+        before.codeUnitAt(before.length - suffix - 1) ==
+            after.codeUnitAt(after.length - suffix - 1)) {
+      suffix++;
+    }
+    bool insidePair(String text, int offset) =>
+        offset > 0 &&
+        offset < text.length &&
+        text.codeUnitAt(offset - 1) >= 0xd800 &&
+        text.codeUnitAt(offset - 1) <= 0xdbff &&
+        text.codeUnitAt(offset) >= 0xdc00 &&
+        text.codeUnitAt(offset) <= 0xdfff;
+    if (insidePair(before, start) || insidePair(after, start)) start--;
+    while (suffix > 0 &&
+        (insidePair(before, before.length - suffix) ||
+            insidePair(after, after.length - suffix))) {
+      suffix--;
+    }
+    if (before == after) throw const AppError(AppErrorCode.aiProposalInvalid);
+    final applied = source.withRawText(
+      nextRaw,
+      () => input.command(
+        live.ReplaceRange(
+          start,
+          before.length - suffix,
+          after.substring(start, after.length - suffix),
+        ),
+        expectedRevision: engine.revision,
+      ),
+    );
+    if (!applied || source.session.text != nextRaw) {
+      throw const AppError(AppErrorCode.editorInsertFailed);
+    }
   }
 }

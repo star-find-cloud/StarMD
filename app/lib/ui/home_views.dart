@@ -745,7 +745,13 @@ extension _HomeViews on _HomeState {
       session: activeChat,
       models: models,
       enabled: !busy,
-      responder: widget.chatResponder,
+      responder: widget.chatResponder ?? aiService,
+      reviewPatch: (proposal) => reviewAiPatch(proposal, activeChat.workspace),
+      openGit: () => rebuild(() {
+        selected = null;
+        detail = null;
+        tab = 1;
+      }),
       configure: () => rebuild(() => detail = 'models'),
     ),
     width: 680,
@@ -801,6 +807,12 @@ extension _HomeViews on _HomeState {
                   : () => run(() => compareDocument(session)),
               child: Text(s.get('compareDisk')),
             ),
+            if (controllers[session.path]?.selection.isValid == true &&
+                controllers[session.path]?.selection.isCollapsed == false)
+              TextButton(
+                onPressed: busy ? null : () => referenceSelection(session),
+                child: Text(s.get('aiReferenceSelection')),
+              ),
             if (session.dirty)
               TextButton(
                 onPressed: busy

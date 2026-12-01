@@ -151,7 +151,10 @@ void chatUiTests() {
       composing: TextRange(start: 1, end: 6),
     );
     await tester.pump();
-    expect(find.byType(ListTile), findsNothing);
+    expect(
+      find.byWidgetPredicate((w) => w is ListTile && w.key is GlobalKey),
+      findsNothing,
+    );
     expect(session.draft.value.composing, const TextRange(start: 1, end: 6));
     session.draft.value = before;
     await tester.pump();
