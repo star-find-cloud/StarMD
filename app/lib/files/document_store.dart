@@ -84,6 +84,12 @@ class DocumentStore {
   Future<File> resolve(String relative, {bool markdownOnly = true}) async =>
       File(await _resolve(relative, markdownOnly: markdownOnly));
 
+  /// Git may stage a tracked deletion after its parent directory is removed.
+  /// This validates a path only; it never creates missing directories.
+  Future<void> validateRepositoryPath(String relative) async {
+    await _resolve(relative, allowMissingParents: true);
+  }
+
   Future<Directory> resolveDirectory(String relative) async {
     if (relative.isEmpty) {
       await _validateRoot();
@@ -104,6 +110,7 @@ class DocumentStore {
     String relative, {
     bool markdownOnly = false,
     bool directory = false,
+    bool allowMissingParents = false,
   }) async {
     final parts = relative.split('/');
     if (p.isAbsolute(relative) ||
@@ -136,7 +143,10 @@ class DocumentStore {
       current = p.join(current, parts[i]);
       final type = await FileSystemEntity.type(current, followLinks: false);
       if (type == FileSystemEntityType.link ||
-          (i < parts.length - 1 && type != FileSystemEntityType.directory) ||
+          (i < parts.length - 1 &&
+              type != FileSystemEntityType.directory &&
+              !(allowMissingParents &&
+                  type == FileSystemEntityType.notFound)) ||
           (i == parts.length - 1 &&
               type !=
                   (directory

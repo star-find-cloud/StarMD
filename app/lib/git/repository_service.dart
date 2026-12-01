@@ -28,6 +28,12 @@ class RepositorySnapshot {
 class RepositoryService {
   RepositoryService(this.store);
   final DocumentStore store;
+  static bool validCommit(String name, String email, String message) =>
+      name.trim().isNotEmpty &&
+      !RegExp(r'[<>\r\n\x00]').hasMatch(name) &&
+      RegExp(r'^[^\s@<>]+@[^\s@<>]+$').hasMatch(email.trim()) &&
+      message.trim().isNotEmpty &&
+      !message.contains('\u0000');
   Future<RepositorySnapshot> execute(
     RepositoryCommand command, {
     String? path,
@@ -35,7 +41,13 @@ class RepositoryService {
     String? email,
     String? message,
   }) => store.queue.run(() async {
-    if (path != null) await store.resolve(path, markdownOnly: false);
+    await store.resolveDirectory('');
+    if ((command == RepositoryCommand.stage ||
+            command == RepositoryCommand.unstage) &&
+        path == null) {
+      throw const AppError(AppErrorCode.invalidPath);
+    }
+    if (path != null) await store.validateRepositoryPath(path);
     await PlatformSpecific.initialize();
     final root = store.root.path;
     try {
@@ -66,7 +78,16 @@ RepositorySnapshot _execute(
   String? email,
   String? message,
 ) {
-  final repo = command == RepositoryCommand.init
+  final metadataType = FileSystemEntity.typeSync(
+    '$root/.git',
+    followLinks: false,
+  );
+  if (metadataType == FileSystemEntityType.link) {
+    throw const AppError(AppErrorCode.invalidPath);
+  }
+  final repo =
+      command == RepositoryCommand.init &&
+          metadataType == FileSystemEntityType.notFound
       ? Repository.init(path: root, initialHead: 'main')
       : Repository.open(root);
   try {
@@ -77,7 +98,6 @@ RepositorySnapshot _execute(
         throw const AppError(AppErrorCode.pullRecoveryRequired);
       }
       if (command != RepositoryCommand.status &&
-          command != RepositoryCommand.init &&
           (repo.state != GitRepositoryState.none || index.hasConflicts)) {
         throw const AppError(AppErrorCode.repositoryBusy);
       }
@@ -106,77 +126,59 @@ RepositorySnapshot _execute(
       }
       if (command == RepositoryCommand.commit) {
         if (name == null ||
-            name.trim().isEmpty ||
             email == null ||
-            !email.contains('@') ||
             message == null ||
-            message.trim().isEmpty) {
+            !RepositoryService.validCommit(name, email, message)) {
           throw const AppError(AppErrorCode.invalidInput);
         }
         final parent = repo.isBranchUnborn ? null : repo.headCommit;
-        final previousTree = parent?.tree;
-        final diff = Diff.treeToIndex(
-          repo: repo,
-          tree: previousTree,
-          index: index,
-        );
         try {
-          if (diff.length == 0) {
-            throw const AppError(AppErrorCode.nothingStaged);
+          final previousTree = parent?.tree;
+          try {
+            final diff = Diff.treeToIndex(
+              repo: repo,
+              tree: previousTree,
+              index: index,
+            );
+            try {
+              if (diff.length == 0) {
+                throw const AppError(AppErrorCode.nothingStaged);
+              }
+            } finally {
+              diff.free();
+            }
+          } finally {
+            previousTree?.free();
+          }
+          final signature = Signature.create(
+            name: name.trim(),
+            email: email.trim(),
+          );
+          try {
+            final treeId = index.writeTree();
+            try {
+              final tree = Tree.lookup(repo: repo, oid: treeId);
+              try {
+                Commit.create(
+                  repo: repo,
+                  updateRef: 'HEAD',
+                  author: signature,
+                  committer: signature,
+                  message: message,
+                  tree: tree,
+                  parents: [?parent],
+                ).free();
+              } finally {
+                tree.free();
+              }
+            } finally {
+              treeId.free();
+            }
+          } finally {
+            signature.free();
           }
         } finally {
-          diff.free();
-          previousTree?.free();
-        }
-        final signature = Signature.create(
-          name: name.trim(),
-          email: email.trim(),
-        );
-        final treeId = index.writeTree();
-        final tree = Tree.lookup(repo: repo, oid: treeId);
-        try {
-          Commit.create(
-            repo: repo,
-            updateRef: 'HEAD',
-            author: signature,
-            committer: signature,
-            message: message,
-            tree: tree,
-            parents: [?parent],
-          ).free();
-        } finally {
-          tree.free();
-          treeId.free();
-          signature.free();
           parent?.free();
-        }
-      }
-      final statuses = repo.status;
-      final staged = <String>[];
-      final unstaged = <String>[];
-      for (final entry in statuses.entries) {
-        if (entry.value.any(
-          (s) => {
-            GitStatus.indexNew,
-            GitStatus.indexModified,
-            GitStatus.indexDeleted,
-            GitStatus.indexRenamed,
-            GitStatus.indexTypeChange,
-          }.contains(s),
-        )) {
-          staged.add(entry.key);
-        }
-        if (entry.value.any(
-          (s) => {
-            GitStatus.wtNew,
-            GitStatus.wtModified,
-            GitStatus.wtDeleted,
-            GitStatus.wtRenamed,
-            GitStatus.wtTypeChange,
-            GitStatus.conflicted,
-          }.contains(s),
-        )) {
-          unstaged.add(entry.key);
         }
       }
       final head = repo.isBranchUnborn ? null : repo.headCommit;
@@ -193,6 +195,10 @@ RepositorySnapshot _execute(
       );
       final history = <String>[];
       try {
+        // Read both sides independently. The wrapper's status map collapses
+        // renamed paths and can omit the new worktree path.
+        final staged = _changedPaths(cached);
+        final unstaged = _changedPaths(working);
         var current = head;
         // Bounded first-parent history; no unbounded native traversal on mobile.
         for (var i = 0; current != null && i < 50; i++) {
@@ -239,4 +245,19 @@ RepositorySnapshot _execute(
   } finally {
     repo.free();
   }
+}
+
+List<String> _changedPaths(Diff diff) {
+  final paths = <String>{};
+  for (final delta in diff.deltas) {
+    if (delta.status == GitDelta.unmodified ||
+        delta.status == GitDelta.ignored) {
+      continue;
+    }
+    if (delta.status == GitDelta.deleted || delta.status == GitDelta.renamed) {
+      paths.add(delta.oldFile.path);
+    }
+    if (delta.status != GitDelta.deleted) paths.add(delta.newFile.path);
+  }
+  return paths.toList()..sort();
 }

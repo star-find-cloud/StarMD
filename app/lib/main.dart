@@ -315,7 +315,11 @@ class _HomeState extends State<Home> {
         ),
       ) ??
       false;
-  Future<List<String>?> form(List<String> keys, {List<String>? initial}) async {
+  Future<List<String>?> form(
+    List<String> keys, {
+    List<String>? initial,
+    String? Function(List<String>)? validate,
+  }) async {
     return showDialog<List<String>>(
       context: context,
       builder: (context) => FieldsDialog(
@@ -323,20 +327,37 @@ class _HomeState extends State<Home> {
         initial: initial,
         cancel: s.get('cancel'),
         confirm: s.get('confirm'),
+        validate: validate,
       ),
     );
   }
 
   Future<void> command(RepositoryCommand command, {String? path}) async {
     if (command == RepositoryCommand.init &&
-        !await confirm(s.get('initPrompt'))) {
+        !await confirm(
+          s.get('initTargetPrompt').replaceAll('{path}', activeStore.root.path),
+        )) {
       return;
     }
     if (!mounted) return;
+    if (command == RepositoryCommand.commit) {
+      final latest = await git.execute(RepositoryCommand.status);
+      if (!mounted) return;
+      setState(() => repository = latest);
+      if (latest.staged.isEmpty) {
+        throw const AppError(AppErrorCode.nothingStaged);
+      }
+    }
     final values = command == RepositoryCommand.commit
-        ? await form(['name', 'email', 'message'])
+        ? await form(
+            ['name', 'email', 'message'],
+            validate: (v) => RepositoryService.validCommit(v[0], v[1], v[2])
+                ? null
+                : s.error(AppErrorCode.invalidInput),
+          )
         : null;
     if (command == RepositoryCommand.commit && values == null) return;
+    if (!mounted) return;
     final snapshot = await git.execute(
       command,
       path: path,

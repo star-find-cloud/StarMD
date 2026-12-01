@@ -8,17 +8,21 @@ class FieldsDialog extends StatefulWidget {
     required this.cancel,
     required this.confirm,
     this.initial,
+    this.validate,
   });
   final List<String> labels;
   final List<String>? initial;
   final String cancel;
   final String confirm;
+  final String? Function(List<String>)? validate;
 
   @override
   State<FieldsDialog> createState() => _FieldsDialogState();
 }
 
 class _FieldsDialogState extends State<FieldsDialog> {
+  String? error;
+  bool submitted = false;
   late final fields = [
     for (var i = 0; i < widget.labels.length; i++)
       TextEditingController(text: widget.initial?[i]),
@@ -43,6 +47,11 @@ class _FieldsDialogState extends State<FieldsDialog> {
               controller: fields[i],
               decoration: InputDecoration(labelText: widget.labels[i]),
             ),
+          if (error != null)
+            Text(
+              error!,
+              style: TextStyle(color: Theme.of(context).colorScheme.error),
+            ),
         ],
       ),
     ),
@@ -52,8 +61,17 @@ class _FieldsDialogState extends State<FieldsDialog> {
         child: Text(widget.cancel),
       ),
       FilledButton(
-        onPressed: () =>
-            Navigator.pop(context, fields.map((c) => c.text).toList()),
+        onPressed: () {
+          if (submitted) return;
+          final values = fields.map((c) => c.text).toList();
+          final invalid = widget.validate?.call(values);
+          if (invalid != null) {
+            setState(() => error = invalid);
+            return;
+          }
+          submitted = true;
+          Navigator.pop(context, values);
+        },
         child: Text(widget.confirm),
       ),
     ],

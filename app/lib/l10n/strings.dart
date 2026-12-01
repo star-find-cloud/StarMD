@@ -9,6 +9,10 @@ class Strings {
   String fileDeletePrompt(String path) =>
       get('deleteFilePrompt').replaceAll('{path}', path);
   static const _en = {
+    'initTargetPrompt': 'Initialize Git in this folder?\n{path}',
+    'noStagedChanges': 'No staged changes.',
+    'noWorktreeChanges': 'No unstaged changes.',
+    'noHistory': 'No commits yet.',
     'error_draftIncompatible': 'Draft backup has an unsupported format. It has been preserved; new backups are blocked.',
     'error_draftStorageFailed': 'Draft backup failed. Keep the app open and retry, or explicitly save your document.',
     'draftStale': 'The disk version changed or is missing. This draft keeps its old baseline and cannot overwrite the new version. You can save a new copy.',
@@ -169,6 +173,10 @@ class Strings {
     'error_invalidInput': 'Enter your name, email and a commit message.',
   };
   static const _zh = {
+    'initTargetPrompt': '在此目录初始化 Git 仓库？\n{path}',
+    'noStagedChanges': '没有已暂存的更改。',
+    'noWorktreeChanges': '没有未暂存的更改。',
+    'noHistory': '尚无提交记录。',
     'error_draftIncompatible': '草稿备份格式不受支持。原记录已保留，暂停写入新备份。',
     'error_draftStorageFailed': '草稿备份失败。请保持应用打开并重试，或明确保存文档。',
     'draftStale': '磁盘版本已改变或文件已删除。草稿保留旧基线，不能覆盖新版本；可另存为新文件。',

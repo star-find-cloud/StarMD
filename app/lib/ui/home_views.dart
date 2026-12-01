@@ -510,7 +510,7 @@ extension _HomeViews on _HomeState {
             padding: const EdgeInsets.only(bottom: 10),
             child: InkWell(
               borderRadius: BorderRadius.circular(14),
-              onTap: busy
+              onTap: busy || (repository == null && item.$1 != 'init')
                   ? null
                   : () {
                       switch (item.$1) {
@@ -589,6 +589,7 @@ extension _HomeViews on _HomeState {
             onTap: () => rebuild(() => detail = 'history'),
           ),
         ],
+        if (repository == null) Text(s.get('noRepo')),
       ],
     ),
   );
@@ -596,15 +597,35 @@ extension _HomeViews on _HomeState {
   Widget changesPage() => page(
     ListView(
       children: [
+        workspaceHeading(),
+        Align(
+          alignment: Alignment.centerRight,
+          child: TextButton.icon(
+            onPressed: busy ? null : () => run(refresh),
+            icon: const Icon(Icons.refresh),
+            label: Text(s.get('refresh')),
+          ),
+        ),
+        if (repository == null) Text(s.get('noRepo')),
         for (final staged in [false, true]) ...[
           Text(
             s.get(staged ? 'staged' : 'unstaged'),
             style: const TextStyle(fontSize: 19, fontWeight: FontWeight.w700),
           ),
+          if (((staged ? repository?.staged : repository?.unstaged) ??
+                  <String>[])
+              .isEmpty)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 12),
+              child: Text(
+                s.get(staged ? 'noStagedChanges' : 'noWorktreeChanges'),
+              ),
+            ),
           for (final path
               in (staged ? repository?.staged : repository?.unstaged) ??
                   <String>[])
             ListTile(
+              key: ValueKey('${staged ? 'staged' : 'unstaged'}:$path'),
               contentPadding: EdgeInsets.zero,
               title: Text(path),
               trailing: TextButton(
@@ -633,6 +654,16 @@ extension _HomeViews on _HomeState {
   Widget historyPage() => page(
     ListView(
       children: [
+        workspaceHeading(),
+        Align(
+          alignment: Alignment.centerRight,
+          child: TextButton.icon(
+            onPressed: busy ? null : () => run(refresh),
+            icon: const Icon(Icons.refresh),
+            label: Text(s.get('refresh')),
+          ),
+        ),
+        if (repository?.history.isEmpty ?? true) Text(s.get('noHistory')),
         for (final entry in repository?.history ?? <String>[])
           row(Icons.commit, entry),
       ],
