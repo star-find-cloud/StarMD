@@ -47,6 +47,19 @@ class SourceTextController extends TextEditingController {
   String _previous;
   final _history = <String, String>{};
   int _historyUnits = 0;
+  Set<String>? _retainedHistory;
+
+  /// Match byte-preserving snapshots to the live engine's bounded undo/redo
+  /// history, plus its current composition. Never evict a reachable revision.
+  void retainHistory(Iterable<String> sources) {
+    final retained = _retainedHistory = sources.toSet();
+    _history.removeWhere((view, raw) {
+      if (retained.contains(view)) return false;
+      _historyUnits -= view.length + raw.length;
+      return true;
+    });
+  }
+
   int rawOffsetForLogical(int offset) => _rawOffset(session.text, offset);
   String? _plannedRaw;
 
@@ -65,6 +78,7 @@ class SourceTextController extends TextEditingController {
     if (_history.containsKey(view)) return;
     _history[view] = raw;
     _historyUnits += view.length + raw.length;
+    if (_retainedHistory != null) return;
     // Bound optional byte-preserving undo snapshots, including for long files.
     while (_history.length > 32 || _historyUnits > 2 * 1024 * 1024) {
       final key = _history.keys.first;

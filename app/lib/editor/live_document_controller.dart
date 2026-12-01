@@ -1,7 +1,6 @@
 import 'package:flark/session.dart';
 import 'package:flark_flutter/flark_flutter_legacy.dart' as live;
 import 'package:flark_flutter/code.dart';
-import 'package:flutter/services.dart';
 
 import 'source_text_controller.dart';
 import 'fence_input_controller.dart';
@@ -15,7 +14,7 @@ class LiveDocumentController {
     this.engine,
     FenceDraftParser parser,
   ) : input = FenceInputController(engine, parser) {
-    engine.addListener(_fromLive);
+    input.addListener(_fromLive);
     source.addListener(_fromSource);
   }
   final SourceTextController source;
@@ -23,6 +22,7 @@ class LiveDocumentController {
   final live.FlarkEditor engine;
   final FenceInputController input;
   bool _updating = false;
+  String? _compositionSource;
   static Future<LiveDocumentController> create(
     SourceTextController source,
   ) async {
@@ -55,13 +55,21 @@ class LiveDocumentController {
     if (_updating) return;
     _updating = true;
     try {
-      source.value = TextEditingValue(
-        text: engine.source,
-        selection: TextSelection(
-          baseOffset: engine.selection.base,
-          extentOffset: engine.selection.extent,
-        ),
-      );
+      if (input.composing) {
+        _compositionSource ??= source.text;
+      }
+      final history = engine.history.checkpoint();
+      source.retainHistory([
+        source.text,
+        engine.source,
+        ?_compositionSource,
+        for (final entry in history.undo) entry.source,
+        for (final entry in history.redo) entry.source,
+      ]);
+      // Publish the completed input transaction, including UTF-16 composing
+      // coordinates. Engine notifications can occur mid-composition update.
+      source.value = input.value;
+      if (!input.composing) _compositionSource = null;
     } finally {
       _updating = false;
     }
@@ -80,7 +88,7 @@ class LiveDocumentController {
 
   void dispose() {
     source.removeListener(_fromSource);
-    engine.removeListener(_fromLive);
+    input.removeListener(_fromLive);
     input.dispose();
     lease.dispose();
   }

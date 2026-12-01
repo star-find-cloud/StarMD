@@ -6,9 +6,16 @@ class Strings {
   final bool zh;
   String get(String key) => (zh ? _zh : _en)[key] ?? _en[key]!;
   String error(AppErrorCode code) => get('error_${code.name}');
+  String sourcePage(int page, int count) =>
+      get('sourcePage')
+          .replaceAll('{page}', '$page')
+          .replaceAll('{count}', '$count');
   String fileDeletePrompt(String path) =>
       get('deleteFilePrompt').replaceAll('{path}', path);
   static const _en = {
+    'sourcePage': 'Source page {page} of {count}',
+    'previousSourcePage': 'Previous source page',
+    'nextSourcePage': 'Next source page',
     'initTargetPrompt': 'Initialize Git in this folder?\n{path}',
     'noStagedChanges': 'No staged changes.',
     'noWorktreeChanges': 'No unstaged changes.',
@@ -117,7 +124,7 @@ class Strings {
     "send": "Send",
     "read": "Read",
     "live": "Edit",
-    "liveUnavailable": "Live editing is unavailable for this document. Use Source to continue editing.",
+    "liveUnavailable": "Rendered editing is unavailable for this document. Its complete Markdown remains editable here.",
     'md': 'MD',
     'git': 'Git',
     'ai': 'AI',
@@ -173,6 +180,9 @@ class Strings {
     'error_invalidInput': 'Enter your name, email and a commit message.',
   };
   static const _zh = {
+    'sourcePage': '原文第 {page} 页，共 {count} 页',
+    'previousSourcePage': '原文上一页',
+    'nextSourcePage': '原文下一页',
     'initTargetPrompt': '在此目录初始化 Git 仓库？\n{path}',
     'noStagedChanges': '没有已暂存的更改。',
     'noWorktreeChanges': '没有未暂存的更改。',
@@ -271,7 +281,7 @@ class Strings {
     "send": "发送",
     "read": "阅读",
     "live": "即时编辑",
-    "liveUnavailable": "此文档暂不能即时编辑，请切换到源码继续编辑。",
+    "liveUnavailable": "此文档暂不支持渲染编辑，仍可在此编辑完整 Markdown 原文。",
     'md': 'MD',
     'git': 'Git',
     'ai': 'AI',

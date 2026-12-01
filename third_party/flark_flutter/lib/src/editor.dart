@@ -47,6 +47,9 @@ class FlarkEditorWidget extends StatefulWidget {
     this.onContextMenuRequested,
     this.onTableCellContextMenuRequested,
     this.showSourceModeNotice = true,
+    this.sourcePageLabel,
+    this.previousSourcePageLabel = 'Previous source page',
+    this.nextSourcePageLabel = 'Next source page',
   });
   static const defaultStyle = TextStyle(
     fontSize: 17,
@@ -78,6 +81,10 @@ class FlarkEditorWidget extends StatefulWidget {
 
   /// Hosts with a single editing surface can hide the source projection label.
   final bool showSourceModeNotice;
+
+  /// Host-localized pagination. Page numbers are one-based.
+  final String Function(int page, int count)? sourcePageLabel;
+  final String previousSourcePageLabel, nextSourcePageLabel;
   final ValueChanged<FlarkPaintObservation>? onPaint;
 
   /// Global bounds after layout, or null when the caret is offscreen.
@@ -1660,7 +1667,7 @@ class _FlarkEditorWidgetState extends State<FlarkEditorWidget> {
           Row(
             children: [
               IconButton(
-                tooltip: 'Previous source page',
+                tooltip: widget.previousSourcePageLabel,
                 onPressed: window.previous == null
                     ? null
                     : () {
@@ -1669,12 +1676,18 @@ class _FlarkEditorWidgetState extends State<FlarkEditorWidget> {
                       },
                 icon: const Icon(Icons.chevron_left),
               ),
-              Text(
-                'Source page ${window.index + 1} of ${window.count}',
-                style: const TextStyle(fontSize: 12),
+              Expanded(
+                child: Text(
+                  widget.sourcePageLabel?.call(
+                        window.index + 1,
+                        window.count,
+                      ) ??
+                      'Source page ${window.index + 1} of ${window.count}',
+                  style: const TextStyle(fontSize: 12),
+                ),
               ),
               IconButton(
-                tooltip: 'Next source page',
+                tooltip: widget.nextSourcePageLabel,
                 onPressed: window.next == null
                     ? null
                     : () {

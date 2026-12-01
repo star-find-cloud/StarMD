@@ -328,55 +328,77 @@ class _LiveDocumentEditorState extends State<LiveDocumentEditor> {
   }
 
   @override
-  Widget build(BuildContext context) => OverlayPortal(
-    controller: _languagePopup,
-    overlayChildBuilder: _buildLanguages,
-    child: CallbackShortcuts(
-      bindings: {
-        if (_languagePopup.isShowing)
-          const SingleActivator(LogicalKeyboardKey.escape): _dismissLanguages,
-      },
-      child: live.FlarkEditorWidget(
-        onCaretBoundsChanged: _updateLanguages,
-        controller: widget.controller.input,
-        focusNode: focus,
-        onContextMenuRequested: menu,
-        onTableCellContextMenuRequested: menu,
-        showSourceModeNotice: false,
-        showToolbar: false,
-        showImagePreviews: false,
-        style: const TextStyle(
-          fontSize: 16,
-          height: 1.65,
-          color: Color(0xff171717),
-        ),
-        theme: live.FlarkThemeData(
-          inlineCodeDecoration: BoxDecoration(
-            color: const Color(0xfff5f5f5),
-            border: Border.all(color: Colors.black),
-            borderRadius: BorderRadius.circular(4),
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: widget.controller.input,
+    builder: (context, child) => Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (widget.controller.engine.sourceMode)
+          Padding(
+            padding: const EdgeInsets.all(12),
+            child: Text(
+              s.get('liveUnavailable'),
+              key: const ValueKey('editor-fallback-notice'),
+            ),
           ),
-          styles: {
-            // Override Flark's bundled code font with the host's body font.
-            live.FlarkTextRole.codeBlock: TextStyle(
-              fontFamily:
-                  Theme.of(context).textTheme.bodyLarge?.fontFamily ?? '',
+        Expanded(child: child!),
+      ],
+    ),
+    child: OverlayPortal(
+      controller: _languagePopup,
+      overlayChildBuilder: _buildLanguages,
+      child: CallbackShortcuts(
+        bindings: {
+          if (_languagePopup.isShowing)
+            const SingleActivator(LogicalKeyboardKey.escape): _dismissLanguages,
+        },
+        child: live.FlarkEditorWidget(
+          onCaretBoundsChanged: _updateLanguages,
+          controller: widget.controller.input,
+          focusNode: focus,
+          onContextMenuRequested: menu,
+          onTableCellContextMenuRequested: menu,
+          showSourceModeNotice: false,
+          sourcePageLabel: s.sourcePage,
+          previousSourcePageLabel: s.get('previousSourcePage'),
+          nextSourcePageLabel: s.get('nextSourcePage'),
+          showToolbar: false,
+          showImagePreviews: false,
+          style: const TextStyle(
+            fontSize: 16,
+            height: 1.65,
+            color: Color(0xff171717),
+          ),
+          theme: live.FlarkThemeData(
+            inlineCodeDecoration: BoxDecoration(
+              color: const Color(0xfff5f5f5),
+              border: Border.all(color: Colors.black),
+              borderRadius: BorderRadius.circular(4),
             ),
-            live.FlarkTextRole.inlineCode: TextStyle(
-              fontFamily:
-                  Theme.of(context).textTheme.bodyLarge?.fontFamily ?? '',
-            ),
-          },
-          colors: {
-            live.FlarkColorRole.canvas: Colors.white,
-            live.FlarkColorRole.codeBackground: const Color(0xfff5f5f5),
-            live.FlarkColorRole.caret: Colors.black,
-            live.FlarkColorRole.tableBorder: const Color(0xffdddddd),
-            live.FlarkColorRole.tableHeaderBackground: const Color(0xfff5f5f5),
-            live.FlarkColorRole.quoteBackground: const Color(0xfff8f8f8),
-            live.FlarkColorRole.quoteRail: const Color(0xffdddddd),
-            live.FlarkColorRole.selection: const Color(0x33171717),
-          },
+            styles: {
+              // Override Flark's bundled code font with the host's body font.
+              live.FlarkTextRole.codeBlock: TextStyle(
+                fontFamily:
+                    Theme.of(context).textTheme.bodyLarge?.fontFamily ?? '',
+              ),
+              live.FlarkTextRole.inlineCode: TextStyle(
+                fontFamily:
+                    Theme.of(context).textTheme.bodyLarge?.fontFamily ?? '',
+              ),
+            },
+            colors: {
+              live.FlarkColorRole.canvas: Colors.white,
+              live.FlarkColorRole.codeBackground: const Color(0xfff5f5f5),
+              live.FlarkColorRole.caret: Colors.black,
+              live.FlarkColorRole.tableBorder: const Color(0xffdddddd),
+              live.FlarkColorRole.tableHeaderBackground: const Color(
+                0xfff5f5f5,
+              ),
+              live.FlarkColorRole.quoteBackground: const Color(0xfff8f8f8),
+              live.FlarkColorRole.quoteRail: const Color(0xffdddddd),
+              live.FlarkColorRole.selection: const Color(0x33171717),
+            },
+          ),
         ),
       ),
     ),

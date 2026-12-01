@@ -8,6 +8,32 @@ import 'package:starmd/editor/source_text_controller.dart';
 import 'package:starmd/files/document_store.dart';
 
 void main() {
+  test('mixed separators survive more than 32 reachable undo steps', () async {
+    const raw = 'A\r\nB\rC\nD';
+    final session = DocumentSession(
+      'a.md',
+      raw,
+      Uint8List.fromList(utf8.encode(raw)),
+      false,
+    );
+    final source = SourceTextController(session);
+    final doc = await LiveDocumentController.create(source);
+    addTearDown(() {
+      doc.dispose();
+      source.dispose();
+      session.dispose();
+    });
+    doc.input.command(const live.SetSelection(0, 6));
+    doc.input.command(const live.InsertText('替换'));
+    for (var n = 0; n < 45; n++) {
+      doc.engine.history.breakCoalescing();
+      doc.input.command(live.InsertText('$n'));
+    }
+    for (var n = 0; n < 46; n++) {
+      doc.input.command(const live.Undo());
+    }
+    expect(session.text, raw);
+  });
   test('Go Return indents automatically; table presentation leaves original spacing intact', () async {
     const raw =
         '```go\r\nfunc main() {\r\n}\r\n```\r\n\r\n| A| Longer header |\r\n|---|---:|\r\n| x |一段内容|';
