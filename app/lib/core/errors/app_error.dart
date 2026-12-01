@@ -34,6 +34,23 @@ enum AppErrorCode {
   /// The protected OS record is too small for this payload.
   credentialTooLarge,
   remoteFailed,
+
+  /// Server refused authentication; re-enter the scoped credential.
+  remoteAuthenticationFailed,
+
+  /// HTTP moved to another target; review the configured endpoint explicitly.
+  remoteRedirectRejected,
+
+  /// Cancellation reached a safe boundary; do not force-stop native writes.
+  operationCancelled,
+  pushNonFastForward,
+
+  /// Branch, endpoint or HEAD changed after the confirmation snapshot.
+  pushPlanChanged,
+  pushRejected,
+
+  /// Push may have applied; inspect remote state before retrying.
+  pushVerificationFailed,
   serverVerificationFailed,
   unsavedDocuments,
   worktreeNotClean,

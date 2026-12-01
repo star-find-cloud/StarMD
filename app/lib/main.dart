@@ -21,6 +21,7 @@ import 'editor/live_document_editor.dart';
 import 'files/workspace_manager.dart';
 import 'git/repository_service.dart';
 import 'git/remote_repository_service.dart';
+import 'git/remote_cancellation.dart';
 import 'ui/remote_access_dialog.dart';
 import 'ui/fields_dialog.dart';
 import 'ui/document_review_dialog.dart';
@@ -140,6 +141,8 @@ class _HomeState extends State<Home> {
   String? chatDocument;
   bool cards = true;
   bool busy = false;
+  RemoteCancellation? remoteCancellation;
+  bool cancellingRemote = false;
   String search = '';
   String? selected;
   final sessions = <String, DocumentSession>{};

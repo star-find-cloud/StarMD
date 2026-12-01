@@ -72,6 +72,9 @@ class RemoteAccess {
     }
     if (address.protocol == RemoteProtocol.ssh &&
         ((username.isEmpty && address.sshUser == null) ||
+            (username.isNotEmpty &&
+                address.sshUser != null &&
+                username != address.sshUser) ||
             publicKey.isEmpty ||
             privateKey.isEmpty ||
             !RegExp(r'^SHA256:[A-Za-z0-9+/]{43}$').hasMatch(hostFingerprint))) {
@@ -91,16 +94,38 @@ class RemoteAccess {
 
 /// Lives entirely within one worker; default TLS validation stays mandatory.
 class RemoteCallbacks {
-  RemoteCallbacks(this.address, this.access);
+  RemoteCallbacks(
+    this.address,
+    this.access, {
+    this.shouldCancel,
+    this.pushUpdateReference,
+  });
   final RemoteAddress address;
   final RemoteAccess access;
+  final bool Function()? shouldCancel;
+  final void Function(String, String)? pushUpdateReference;
   bool verificationRejected = false;
+  bool destinationRejected = false;
   bool acceptsHostKey(String host, List<int>? sha256) =>
       host.toLowerCase() == address.host.toLowerCase() &&
       sha256 != null &&
       'SHA256:${base64.encode(sha256).replaceAll('=', '')}' ==
           access.hostFingerprint;
   Callbacks get callbacks => Callbacks(
+    allowRedirects: false,
+    shouldCancel: shouldCancel,
+    pushUpdateReference: pushUpdateReference,
+    credentialDestination: (url) {
+      try {
+        final expected = CredentialScope.canonicalEndpoint(address.url);
+        final accepted = CredentialScope.canonicalEndpoint(url) == expected;
+        if (!accepted) destinationRejected = true;
+        return accepted;
+      } catch (_) {
+        destinationRejected = true;
+        return false;
+      }
+    },
     credentials: address.protocol == RemoteProtocol.ssh
         ? KeypairFromMemory(
             username: access.username.isEmpty

@@ -1,6 +1,84 @@
 part of '../main.dart';
 
 extension _RemoteViews on _HomeState {
+  Future<T> withRemoteCancellation<T>(
+    Future<T> Function(RemoteCancellation) action,
+  ) async {
+    final token = await RemoteCancellation.create();
+    if (!mounted) {
+      await token.dispose();
+      throw const AppError(AppErrorCode.operationCancelled);
+    }
+    rebuild(() {
+      remoteCancellation = token;
+      cancellingRemote = false;
+    });
+    try {
+      return await action(token);
+    } finally {
+      if (mounted) {
+        rebuild(() {
+          remoteCancellation = null;
+          cancellingRemote = false;
+        });
+      }
+      await token.dispose();
+    }
+  }
+
+  Future<void> cancelRemote() async {
+    final token = remoteCancellation;
+    if (token == null || cancellingRemote) return;
+    rebuild(() => cancellingRemote = true);
+    try {
+      await token.request();
+    } catch (_) {
+      if (mounted) {
+        rebuild(() => cancellingRemote = false);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(s.error(AppErrorCode.storageFailed))),
+        );
+      }
+    }
+  }
+
+  Future<void> pushGit() async {
+    final remote = RemoteRepositoryService(activeStore);
+    final plan = await remote.preparePush();
+    if (!mounted ||
+        !await confirm(
+          s
+              .get('pushConfirm')
+              .replaceAll('{remote}', plan.remote)
+              .replaceAll('{url}', plan.url)
+              .replaceAll('{source}', plan.sourceRef)
+              .replaceAll('{target}', plan.targetRef)
+              .replaceAll('{commit}', plan.commit),
+        )) {
+      return;
+    }
+    if (!mounted) return;
+    final request = await showDialog<RemoteRequest>(
+      context: context,
+      builder: (_) => RemoteAccessDialog(url: plan.url, pushing: true),
+    );
+    if (request == null || !mounted) return;
+    final result = await remote.push(plan, request.access);
+    if (!mounted) return;
+    await refresh();
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            s.get(
+              result == PushOutcome.pushed ? 'pushCompleted' : 'pushUpToDate',
+            ),
+          ),
+        ),
+      );
+    }
+  }
+
   Future<void> requireSavedDocuments() async {
     await draftBackup.flush();
     if (sessions.values.any((session) => session.dirty)) {
@@ -45,9 +123,12 @@ extension _RemoteViews on _HomeState {
       builder: (_) => const RemoteAccessDialog(),
     );
     if (request == null || !mounted) return;
-    final imported = await workspaces.importRepository(
-      request.url,
-      request.access,
+    final imported = await withRemoteCancellation(
+      (token) => workspaces.importRepository(
+        request.url,
+        request.access,
+        cancellation: token,
+      ),
     );
     if (!mounted) return;
     releaseSessions();
@@ -65,7 +146,9 @@ extension _RemoteViews on _HomeState {
       builder: (_) => RemoteAccessDialog(url: url),
     );
     if (request == null || !mounted) return;
-    final outcome = await remote.pull(request.access);
+    final outcome = await withRemoteCancellation(
+      (token) => remote.pull(request.access, cancellation: token),
+    );
     if (!mounted) return;
     releaseSessions();
     await refresh();

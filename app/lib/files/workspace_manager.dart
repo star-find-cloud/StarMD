@@ -5,6 +5,7 @@ import 'package:path/path.dart' as p;
 
 import '../core/errors/app_error.dart';
 import '../git/remote_access.dart';
+import '../git/remote_cancellation.dart';
 import '../git/remote_repository_service.dart';
 import 'document_store.dart';
 
@@ -193,14 +194,27 @@ class WorkspaceManager {
   });
   Future<DocumentStore> importRepository(
     String url,
-    RemoteAccess access,
-  ) async {
+    RemoteAccess access, {
+    RemoteCancellation? cancellation,
+  }) async {
     RemoteAddress.parse(url);
     await managed.create(recursive: true);
     final target = await managed.createTemp('repo-');
     final imported = DocumentStore(target, local.queue);
-    // A failed/partial clone stays private and is never selected or listed as ready.
-    await RemoteRepositoryService(imported).clone(url, access);
+    // Failed/cancelled clones are removed only from this newly owned directory.
+    try {
+      await RemoteRepositoryService(imported)
+          .clone(url, access, cancellation: cancellation);
+      checkRemoteCancellation(cancellation?.path);
+    } catch (_) {
+      // Only this freshly-created, private clone is owned by this operation.
+      if (p.isWithin(managed.absolute.path, target.absolute.path) &&
+          p.basename(target.path).startsWith('repo-') &&
+          p.equals(await target.resolveSymbolicLinks(), target.absolute.path)) {
+        await target.delete(recursive: true);
+      }
+      rethrow;
+    }
     final id = p.basename(target.path);
     final parsed = url.replaceAll(RegExp(r'[/]+$'), '');
     final label = parsed

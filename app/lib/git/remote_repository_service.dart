@@ -8,55 +8,181 @@ import 'package:git2dart_binaries/git2dart_binaries.dart' show LibGit2Error;
 import '../core/errors/app_error.dart';
 import '../files/document_store.dart';
 import 'remote_access.dart';
+import 'remote_cancellation.dart';
+import 'http_transport.dart';
+
+part 'remote_push.dart';
 
 enum PullOutcome { upToDate, localAhead, fastForwarded }
 
 class RemoteRepositoryService {
-  const RemoteRepositoryService(this.store);
+  const RemoteRepositoryService(this.store, {this.httpClientFactory});
   final DocumentStore store;
+  final HttpClient Function()? httpClientFactory;
+
+  Future<T> _http<T>(
+    RemoteAddress address,
+    RemoteAccess access,
+    Future<T> Function(String? url) operation, {
+    String? cancelPath,
+  }) async {
+    final bridge = await GitHttpTransport.open(
+      address,
+      access,
+      clientFactory: httpClientFactory,
+      cancelPath: cancelPath,
+    );
+    try {
+      try {
+        return await operation(bridge?.localUrl);
+      } catch (error) {
+        if (error is AppError &&
+            error.code == AppErrorCode.pushVerificationFailed) {
+          rethrow;
+        }
+        if (bridge?.failure != null) throw bridge!.failure!;
+        rethrow;
+      }
+    } finally {
+      await bridge?.close();
+    }
+  }
 
   /// Target must be an empty application-managed directory, never a user's tree.
-  Future<void> clone(String url, RemoteAccess access) =>
-      store.queue.run(() async {
-        final address = RemoteAddress.parse(url);
-        access.validate(address);
-        if (await store.root.list().isEmpty == false) {
-          throw const AppError(AppErrorCode.invalidPath);
-        }
-        await PlatformSpecific.initialize();
-        await _cloneBackground(store.root.path, address, access);
-      });
+  Future<void> clone(
+    String url,
+    RemoteAccess access, {
+    RemoteCancellation? cancellation,
+  }) => store.queue.run(() async {
+    await store.resolveDirectory('');
+    checkRemoteCancellation(cancellation?.path);
+    final address = RemoteAddress.parse(url);
+    access.validate(address);
+    if (await store.root.list().isEmpty == false) {
+      throw const AppError(AppErrorCode.invalidPath);
+    }
+    await PlatformSpecific.initialize();
+    await _http(
+      address,
+      access,
+      (transportUrl) => _cloneBackground(
+        store.root.path,
+        address,
+        access,
+        cancellation?.path,
+        transportUrl,
+      ),
+      cancelPath: cancellation?.path,
+    );
+  });
   Future<String> upstreamUrl() => store.queue.run(() async {
+    await store.resolveDirectory('');
     await PlatformSpecific.initialize();
     return _urlBackground(store.root.path);
   });
 
   /// Caller must hold all document buffers stable and resolve unsaved drafts.
-  Future<PullOutcome> pull(RemoteAccess access) => store.queue.run(() async {
+  Future<PullOutcome> pull(
+    RemoteAccess access, {
+    RemoteCancellation? cancellation,
+  }) => store.queue.run(() async {
+    await store.resolveDirectory('');
+    checkRemoteCancellation(cancellation?.path);
     await PlatformSpecific.initialize();
-    return _pullBackground(store.root.path, access);
+    final address = RemoteAddress.parse(await _urlBackground(store.root.path));
+    return _http(
+      address,
+      access,
+      (transportUrl) => _pullBackground(
+        store.root.path,
+        access,
+        cancellation?.path,
+        address.url,
+        transportUrl,
+      ),
+      cancelPath: cancellation?.path,
+    );
   });
+
+  Future<PushPlan> preparePush() => store.queue.run(() async {
+    await store.resolveDirectory('');
+    await PlatformSpecific.initialize();
+    return _preparePushBackground(store.root.path);
+  });
+  Future<PushOutcome> push(PushPlan plan, RemoteAccess access) =>
+      store.queue.run(() async {
+        await store.resolveDirectory('');
+        await PlatformSpecific.initialize();
+        return _http(
+          RemoteAddress.parse(plan.url),
+          access,
+          (transportUrl) =>
+              _pushBackground(store.root.path, plan, access, transportUrl),
+        );
+      });
+}
+
+Repository _openRemoteRepository(String root) {
+  if (FileSystemEntity.typeSync('$root/.git', followLinks: false) ==
+      FileSystemEntityType.link) {
+    throw const AppError(AppErrorCode.invalidPath);
+  }
+  return Repository.open(root);
+}
+
+AppError _remoteError(
+  Object error,
+  RemoteCallbacks transport, [
+  String? cancelPath,
+]) {
+  final native = error is RemoteOperationError ? error : null;
+  return AppError(
+    remoteCancelled(cancelPath)
+        ? AppErrorCode.operationCancelled
+        : transport.destinationRejected
+        ? AppErrorCode.credentialScopeChanged
+        : transport.verificationRejected
+        ? AppErrorCode.serverVerificationFailed
+        : native?.code == -16
+        ? AppErrorCode.remoteAuthenticationFailed
+        : native?.code == -11
+        ? AppErrorCode.pushNonFastForward
+        : AppErrorCode.remoteFailed,
+    nativeErrorClass:
+        native?.category ??
+        (error is LibGit2Error ? error.errorClass.value : null),
+  );
 }
 
 Future<void> _cloneBackground(
   String root,
   RemoteAddress address,
   RemoteAccess access,
+  String? cancelPath,
+  String? transportUrl,
 ) => Isolate.run(() {
-  final transport = RemoteCallbacks(address, access);
+  final transport = RemoteCallbacks(
+    transportUrl == null ? address : RemoteAddress.parse(transportUrl),
+    transportUrl == null ? access : const RemoteAccess(),
+    shouldCancel: () => remoteCancelled(cancelPath),
+  );
   try {
-    Repository.clone(
-      url: address.url,
+    checkRemoteCancellation(cancelPath);
+    final repo = Repository.clone(
+      url: transportUrl ?? address.url,
       localPath: root,
       callbacks: transport.callbacks,
-    ).free();
-  } catch (error) {
-    throw AppError(
-      transport.verificationRejected
-          ? AppErrorCode.serverVerificationFailed
-          : AppErrorCode.remoteFailed,
-      nativeErrorClass: error is LibGit2Error ? error.errorClass.value : null,
     );
+    try {
+      if (transportUrl != null) {
+        Remote.setUrl(repo: repo, remote: 'origin', url: address.url);
+      }
+    } finally {
+      repo.free();
+    }
+    checkRemoteCancellation(cancelPath);
+  } catch (error) {
+    throw _remoteError(error, transport, cancelPath);
   }
 });
 
@@ -87,7 +213,7 @@ String _upstreamUrl(Repository repo) {
 }
 
 Future<String> _urlBackground(String root) => Isolate.run(() {
-  final repo = Repository.open(root);
+  final repo = _openRemoteRepository(root);
   try {
     return _upstreamUrl(repo);
   } finally {
@@ -98,8 +224,12 @@ Future<String> _urlBackground(String root) => Isolate.run(() {
 Future<PullOutcome> _pullBackground(
   String root,
   RemoteAccess access,
+  String? cancelPath,
+  String expectedUrl,
+  String? transportUrl,
 ) => Isolate.run(() {
-  final repo = Repository.open(root);
+  checkRemoteCancellation(cancelPath);
+  final repo = _openRemoteRepository(root);
   try {
     final journal = File('$root/.git/starmd-pull.json');
     if (journal.existsSync()) {
@@ -113,27 +243,29 @@ Future<PullOutcome> _pullBackground(
       throw const AppError(AppErrorCode.worktreeNotClean);
     }
     final address = RemoteAddress.parse(_upstreamUrl(repo));
+    if (address.url != expectedUrl) {
+      throw const AppError(AppErrorCode.credentialScopeChanged);
+    }
     access.validate(address);
     final head = repo.head;
     final oldId = head.target;
     final branch = Branch.lookup(repo: repo, name: head.shorthand);
     try {
       final remote = Remote.lookup(repo: repo, name: branch.upstreamRemote);
-      final transport = RemoteCallbacks(address, access);
+      if (transportUrl != null) remote.url = transportUrl;
+      final transport = RemoteCallbacks(
+        transportUrl == null ? address : RemoteAddress.parse(transportUrl),
+        transportUrl == null ? access : const RemoteAccess(),
+        shouldCancel: () => remoteCancelled(cancelPath),
+      );
       try {
         remote.fetch(callbacks: transport.callbacks);
       } catch (error) {
-        throw AppError(
-          transport.verificationRejected
-              ? AppErrorCode.serverVerificationFailed
-              : AppErrorCode.remoteFailed,
-          nativeErrorClass: error is LibGit2Error
-              ? error.errorClass.value
-              : null,
-        );
+        throw _remoteError(error, transport, cancelPath);
       } finally {
         remote.free();
       }
+      checkRemoteCancellation(cancelPath);
       final upstream = branch.upstream;
       final newId = upstream.target;
       try {

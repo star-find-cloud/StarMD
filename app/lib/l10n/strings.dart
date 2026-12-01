@@ -13,6 +13,20 @@ class Strings {
   String fileDeletePrompt(String path) =>
       get('deleteFilePrompt').replaceAll('{path}', path);
   static const _en = {
+    'error_remoteRedirectRejected': 'The server redirected this request. Confirm and enter the final repository address before retrying.',
+    'pushConfirm': 'Push this committed snapshot?\nRemote: {remote}\n{url}\n{source} → {target}\nCommit: {commit}\nUnsaved and uncommitted changes are not sent.',
+    'pushCompleted': 'Push completed and remote commit verified.',
+    'pushUpToDate': 'The remote already has this commit.',
+    'cancelRemote': 'Cancel transfer',
+    'cancellingRemote':
+        'Cancellation requested; waiting for a safe stopping point…',
+    'error_operationCancelled': 'Cancelled at a safe stopping point. Your current workspace was preserved.',
+    'error_remoteAuthenticationFailed': 'Authentication failed. Re-enter credentials for this address and retry.',
+    'error_pushNonFastForward': 'The remote has other commits. Pull and resolve differences before pushing again.',
+    'error_pushPlanChanged':
+        'The branch, commit or remote changed. Review the push target again.',
+    'error_pushRejected': 'The remote rejected this push. Check branch permissions and server rules.',
+    'error_pushVerificationFailed': 'The push may have completed, but its result could not be verified. Check the remote before retrying.',
     'rememberCredential': 'Remember on this device',
     'loadCredential': 'Use saved credential',
     'deleteCredential': 'Delete local credential',
@@ -191,6 +205,18 @@ class Strings {
     'error_invalidInput': 'Enter your name, email and a commit message.',
   };
   static const _zh = {
+    'error_remoteRedirectRejected': '服务器要求跳转到其他地址。请确认最终仓库地址并重新填写后再试。',
+    'pushConfirm': '推送此已提交快照？\n远端：{remote}\n{url}\n{source} → {target}\n提交：{commit}\n未保存和未提交的修改不会发送。',
+    'pushCompleted': '推送完成，远端提交已核实。',
+    'pushUpToDate': '远端已包含此提交，无需推送。',
+    'cancelRemote': '取消传输',
+    'cancellingRemote': '已请求取消，正在等待安全停止点…',
+    'error_operationCancelled': '已在安全停止点取消，当前工作区已保留。',
+    'error_remoteAuthenticationFailed': '认证失败，请为此地址重新输入凭据后重试。',
+    'error_pushNonFastForward': '远端存在其他提交，请先拉取并处理分歧，再重新推送。',
+    'error_pushPlanChanged': '分支、提交或远端已改变，请重新确认推送目标。',
+    'error_pushRejected': '远端拒绝了推送，请检查分支权限和服务器规则。',
+    'error_pushVerificationFailed': '推送可能已完成，但未能核实结果。请先检查远端，再决定是否重试。',
     'rememberCredential': '记住此设备',
     'loadCredential': '使用已保存凭据',
     'deleteCredential': '删除本机凭据',

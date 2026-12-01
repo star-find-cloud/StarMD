@@ -1,4 +1,4 @@
-"""Loopback-only SSH upload-pack fixture; never uses a user's SSH configuration."""
+"""Loopback-only SSH Git fixture; never uses a user's SSH configuration."""
 import base64, hashlib, json, os, shlex, socket, subprocess, sys, threading
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'build/test-tools'))
@@ -9,6 +9,9 @@ host = paramiko.RSAKey.generate(2048)
 client = paramiko.RSAKey.generate(2048)
 client.write_private_key_file(str(root / 'client.pem'))
 (root / 'client.pub').write_text(f'{client.get_name()} {client.get_base64()}\n')
+wrong_client = paramiko.RSAKey.generate(2048)
+wrong_client.write_private_key_file(str(root / 'wrong.pem'))
+(root / 'wrong.pub').write_text(f'{wrong_client.get_name()} {wrong_client.get_base64()}\n')
 
 class Server(paramiko.ServerInterface):
     def check_auth_publickey(self, username, key):
@@ -19,9 +22,9 @@ class Server(paramiko.ServerInterface):
     def check_channel_exec_request(self, channel, command):
         try: parts = shlex.split(command.decode())
         except Exception: return False
-        if parts not in (['git-upload-pack', '/repository.git'], ['git-upload-pack', 'repository.git']): return False
+        if len(parts) != 2 or parts[0] not in ('git-upload-pack', 'git-receive-pack') or parts[1] not in ('/repository.git', 'repository.git'): return False
         def serve():
-            process = subprocess.Popen(['git', 'upload-pack', str(repository)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+            process = subprocess.Popen(['git', parts[0].removeprefix('git-'), str(repository)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
             def receive():
                 try:
                     while True:

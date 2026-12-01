@@ -1,14 +1,37 @@
 import 'dart:convert';
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:path/path.dart' as p;
 import 'package:starmd/core/errors/app_error.dart';
 import 'package:starmd/files/document_store.dart';
 import 'package:starmd/files/workspace_manager.dart';
 import 'package:starmd/git/remote_access.dart';
 import 'package:starmd/git/remote_repository_service.dart';
+import 'package:starmd/git/remote_cancellation.dart';
 
-void main() {
+import 'support/http_git_server.dart';
+
+void main() => remoteTests();
+
+void remoteTests({bool native = false}) {
+  void check(String name, FutureOr<void> Function() body, {bool skip = false}) {
+    if (native) {
+      testWidgets(name, (tester) async {
+        await tester.runAsync(() async {
+          await body();
+        });
+      }, skip: skip);
+    } else {
+      test(name, body, skip: skip);
+    }
+  }
+
+  final evidence = Platform.environment['STARMDS_EVIDENCE'];
+  final appRoot = evidence == null
+      ? Directory.current.path
+      : p.normalize(p.join(evidence, '..', '..', '..'));
   late Directory temporary;
   late Directory seed;
   late Directory origin;
@@ -60,6 +83,7 @@ void main() {
     await git(seed.path, ['add', '.']);
     await git(seed.path, ['commit', '-m', 'initial']);
     await git(seed.path, ['clone', '--bare', seed.path, origin.path]);
+    await git(origin.path, ['config', 'http.receivepack', 'true']);
     final exec = (await Process.run('git', [
       '--exec-path',
     ])).stdout.toString().trim();
@@ -77,77 +101,104 @@ void main() {
 
   Matcher failure(AppErrorCode code) =>
       isA<AppError>().having((e) => e.code, 'code', code);
-  Future<HttpServer> http() async {
-    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
-    server.listen((request) async {
-      final body = await request.fold<List<int>>([], (a, b) => a..addAll(b));
-      final process = await Process.start(
-        backend,
-        [],
-        environment: {
-          'GIT_PROJECT_ROOT': temporary.path,
-          'GIT_HTTP_EXPORT_ALL': '1',
-          'REQUEST_METHOD': request.method,
-          'PATH_INFO': request.uri.path,
-          'QUERY_STRING': request.uri.query,
-          'CONTENT_TYPE': request.headers.contentType?.mimeType ?? '',
-          'CONTENT_LENGTH': '${body.length}',
-          'REMOTE_ADDR': '127.0.0.1',
-        },
-      );
-      process.stdin.add(body);
-      await process.stdin.close();
-      final err = process.stderr.drain<void>();
-      final bytes = await process.stdout.fold<List<int>>(
-        [],
-        (a, b) => a..addAll(b),
-      );
-      await process.exitCode;
-      await err;
-      var split = -1;
-      var delimiter = 4;
-      for (var i = 0; i < bytes.length - 3; i++) {
-        if (bytes[i] == 13 &&
-            bytes[i + 1] == 10 &&
-            bytes[i + 2] == 13 &&
-            bytes[i + 3] == 10) {
-          split = i;
-          break;
-        }
-      }
-      if (split < 0) {
-        delimiter = 2;
-        for (var i = 0; i < bytes.length - 1; i++) {
-          if (bytes[i] == 10 && bytes[i + 1] == 10) {
-            split = i;
-            break;
-          }
-        }
-      }
-      if (split < 0) {
-        request.response.statusCode = 500;
-        await request.response.close();
-        return;
-      }
-      for (final line
-          in latin1.decode(bytes.sublist(0, split)).split(RegExp(r'\r?\n'))) {
-        final colon = line.indexOf(':');
-        if (colon < 0) continue;
-        final key = line.substring(0, colon);
-        final value = line.substring(colon + 1).trim();
-        if (key.toLowerCase() == 'status') {
-          request.response.statusCode = int.parse(value.split(' ').first);
-        } else {
-          request.response.headers.set(key, value);
-        }
-      }
-      request.response.add(bytes.sublist(split + delimiter));
-      await request.response.close();
-    });
-    return server;
-  }
+  Future<HttpServer> http({
+    SecurityContext? tls,
+    bool authenticated = false,
+    String? redirectTo,
+    void Function(String?)? observe,
+    Future<void>? waitUntil,
+  }) => startGitHttpServer(
+    root: temporary,
+    backend: backend,
+    tls: tls,
+    authenticated: authenticated,
+    redirectTo: redirectTo,
+    observe: observe,
+    waitUntil: waitUntil,
+  );
 
-  test('remote validation rejects secret URLs and plaintext credentials', () {
+  check('TLS trust, authentication retry and redirected credentials stay within the confirmed endpoint', () async {
+    final generated = await Process.run('python', [
+      p.join(appRoot, 'test/support/tls_certificate.py'),
+      temporary.path,
+    ]);
+    expect(generated.exitCode, 0, reason: 'Synthetic TLS generation');
+    final tls = SecurityContext()
+      ..useCertificateChain('${temporary.path}/server.pem')
+      ..usePrivateKey('${temporary.path}/server-key.pem');
+    final server = await http(tls: tls, authenticated: true);
+    addTearDown(() => server.close(force: true));
+    final url = 'https://127.0.0.1:${server.port}/origin.git';
+    final root = await Directory('${temporary.path}/untrusted').create();
+    await expectLater(
+      RemoteRepositoryService(DocumentStore(root, WorkspaceQueue())).clone(
+        url,
+        const RemoteAccess(username: 'synthetic', password: 'correct'),
+      ),
+      throwsA(failure(AppErrorCode.serverVerificationFailed)),
+    );
+    // Only this injected test client trusts the synthetic CA; production never
+    // disables certificate validation and no Windows trust store is modified.
+    final trusted = SecurityContext(withTrustedRoots: false)
+      ..setTrustedCertificates('${temporary.path}/ca.pem');
+    HttpClient client() => HttpClient(context: trusted);
+    final correct = await Directory('${temporary.path}/correct-password')
+        .create();
+    final remote = RemoteRepositoryService(
+      DocumentStore(correct, WorkspaceQueue()),
+      httpClientFactory: client,
+    );
+    await remote.clone(
+      url,
+      const RemoteAccess(username: 'synthetic', password: 'correct'),
+    );
+    expect(await remote.upstreamUrl(), url);
+    expect(await File('${correct.path}/a.md').readAsString(), 'initial\n');
+    await expectLater(
+      remote.pull(const RemoteAccess(username: 'synthetic', password: 'wrong')),
+      throwsA(failure(AppErrorCode.remoteAuthenticationFailed)),
+    );
+    expect(
+      await remote.pull(
+        const RemoteAccess(username: 'synthetic', password: 'correct'),
+      ),
+      PullOutcome.upToDate,
+    );
+    var reached = 0;
+    var secretReached = false;
+    final destination = await http(
+      tls: tls,
+      observe: (authorization) {
+        reached++;
+        secretReached |= authorization != null;
+      },
+    );
+    addTearDown(() => destination.close(force: true));
+    for (final host in ['127.0.0.1', 'localhost']) {
+      final redirect = await http(
+        tls: tls,
+        authenticated: true,
+        redirectTo: 'https://$host:${destination.port}/origin.git',
+      );
+      addTearDown(() => redirect.close(force: true));
+      final redirectRoot = await Directory('${temporary.path}/redirect-$host')
+          .create();
+      await expectLater(
+        RemoteRepositoryService(
+          DocumentStore(redirectRoot, WorkspaceQueue()),
+          httpClientFactory: client,
+        ).clone(
+          'https://127.0.0.1:${redirect.port}/origin.git',
+          const RemoteAccess(username: 'synthetic', password: 'correct'),
+        ),
+        throwsA(failure(AppErrorCode.remoteRedirectRejected)),
+      );
+    }
+    expect(secretReached, false);
+    expect(reached, 0);
+  });
+
+  check('remote validation rejects secret URLs and plaintext credentials', () {
     for (final url in [
       'file:///tmp/a',
       'https://user:secret@host/a.git',
@@ -176,7 +227,7 @@ void main() {
       throwsA(failure(AppErrorCode.insecureCredentials)),
     );
   });
-  test(
+  check(
     'HTTP clone, managed workspace restore, safe pull and branch relationships',
     () async {
       final server = await http();
@@ -255,7 +306,7 @@ void main() {
       expect((await WorkspaceManager(store).load()).root.path, store.root.path);
     },
   );
-  test(
+  check(
     'failed import and unknown metadata preserve the current local files',
     () async {
       final server = await http();
@@ -284,11 +335,11 @@ void main() {
       expect(await File('${root.path}/keep.md').readAsString(), 'keep');
     },
   );
-  test(
+  check(
     'SSH clone/pull accepts pinned host and rejects a changed fingerprint',
     () async {
       final process = await Process.start('python', [
-        'test/support/ssh_server.py',
+        p.join(appRoot, 'test/support/ssh_server.py'),
         temporary.path,
         origin.path,
       ]);
@@ -317,6 +368,25 @@ void main() {
       await advance('via SSH\n');
       expect(await remote.pull(access), PullOutcome.fastForwarded);
       expect(await File('${root.path}/a.md').readAsString(), 'via SSH\n');
+      await File('${root.path}/a.md').writeAsString('SSH push\n');
+      await git(root.path, ['add', 'a.md']);
+      await git(root.path, ['commit', '-m', 'SSH push']);
+      expect(
+        await remote.push(await remote.preparePush(), access),
+        PushOutcome.pushed,
+      );
+      expect(await git(origin.path, ['show', 'main:a.md']), 'SSH push\n');
+      final wrongKey = RemoteAccess(
+        username: 'git',
+        publicKey: await File('${temporary.path}/wrong.pub').readAsString(),
+        privateKey: await File('${temporary.path}/wrong.pem').readAsString(),
+        hostFingerprint: access.hostFingerprint,
+      );
+      await expectLater(
+        remote.pull(wrongKey),
+        throwsA(failure(AppErrorCode.remoteAuthenticationFailed)),
+      );
+      expect(await remote.pull(access), PullOutcome.upToDate);
       final bad = RemoteAccess(
         username: 'git',
         publicKey: access.publicKey,
@@ -331,9 +401,10 @@ void main() {
       expect(await git(root.path, ['status', '--porcelain=v1']), isEmpty);
       await git(root.path, ['fsck', '--full']);
     },
-    skip: !File('build/test-tools/paramiko/__init__.py').existsSync(),
+    skip: !File(p.join(appRoot, 'build/test-tools/paramiko/__init__.py'))
+        .existsSync(),
   );
-  test('interrupted fast-forward retains journal and safely resumes after ref lock clears', () async {
+  check('interrupted fast-forward retains journal and safely resumes after ref lock clears', () async {
     final server = await http();
     addTearDown(() => server.close(force: true));
     final root = await Directory('${temporary.path}/recovery').create();
@@ -359,5 +430,187 @@ void main() {
     expect(await git(root.path, ['status', '--porcelain=v1']), isEmpty);
     expect(await File('${root.path}/.git/starmd-pull.json').exists(), false);
     await git(root.path, ['fsck', '--full']);
+  });
+
+  check('two clients push, pull, reject divergence and preserve changed confirmation', () async {
+    final server = await http();
+    addTearDown(() => server.close(force: true));
+    final url = 'http://127.0.0.1:${server.port}/origin.git';
+    final first = await Directory('${temporary.path}/first').create();
+    final second = await Directory('${temporary.path}/second').create();
+    final a = RemoteRepositoryService(DocumentStore(first, WorkspaceQueue()));
+    final b = RemoteRepositoryService(DocumentStore(second, WorkspaceQueue()));
+    await a.clone(url, const RemoteAccess());
+    await b.clone(url, const RemoteAccess());
+    expect(
+      await a.push(await a.preparePush(), const RemoteAccess()),
+      PushOutcome.upToDate,
+    );
+    final stale = await a.preparePush();
+    Future<void> commit(Directory root, String text) async {
+      await File('${root.path}/a.md').writeAsString(text);
+      await git(root.path, ['add', 'a.md']);
+      await git(root.path, ['commit', '-m', 'synthetic']);
+    }
+
+    await commit(first, 'A\n');
+    await expectLater(
+      a.push(stale, const RemoteAccess()),
+      throwsA(failure(AppErrorCode.pushPlanChanged)),
+    );
+    final plan = await a.preparePush();
+    expect(plan.targetRef, 'refs/heads/main');
+    final hook = File('${origin.path}/hooks/pre-receive');
+    await hook.writeAsString('#!/bin/sh\nexit 1\n');
+    await expectLater(
+      a.push(plan, const RemoteAccess()),
+      throwsA(failure(AppErrorCode.pushRejected)),
+    );
+    expect(
+      (await git(origin.path, ['rev-parse', 'main'])).trim(),
+      stale.commit,
+    );
+    await hook.delete();
+    expect(await a.push(plan, const RemoteAccess()), PushOutcome.pushed);
+    expect((await git(origin.path, ['rev-parse', 'main'])).trim(), plan.commit);
+    expect(await b.pull(const RemoteAccess()), PullOutcome.fastForwarded);
+    await commit(second, 'B\n');
+    await b.push(await b.preparePush(), const RemoteAccess());
+    await commit(first, 'local C\n');
+    final before = await git(first.path, ['rev-parse', 'HEAD']);
+    await expectLater(
+      a.push(await a.preparePush(), const RemoteAccess()),
+      throwsA(failure(AppErrorCode.pushNonFastForward)),
+    );
+    expect(await git(first.path, ['rev-parse', 'HEAD']), before);
+    expect(await File('${first.path}/a.md').readAsString(), 'local C\n');
+    expect(await git(origin.path, ['show', 'main:a.md']), 'B\n');
+    await expectLater(
+      a.pull(const RemoteAccess()),
+      throwsA(failure(AppErrorCode.branchesDiverged)),
+    );
+    expect(await git(first.path, ['rev-parse', 'HEAD']), before);
+    await git(origin.path, ['fsck', '--full']);
+  });
+
+  check('separate push URL is confirmed and a changed destination cannot reuse approval', () async {
+    final server = await http();
+    addTearDown(() => server.close(force: true));
+    final publish = Directory('${temporary.path}/publish.git');
+    await git(seed.path, ['clone', '--bare', seed.path, publish.path]);
+    await git(publish.path, ['config', 'http.receivepack', 'true']);
+    final root = await Directory('${temporary.path}/split-client').create();
+    final remote = RemoteRepositoryService(
+      DocumentStore(root, WorkspaceQueue()),
+    );
+    final fetchUrl = 'http://127.0.0.1:${server.port}/origin.git';
+    final publishUrl = 'http://127.0.0.1:${server.port}/publish.git';
+    await remote.clone(fetchUrl, const RemoteAccess());
+    await File('${root.path}/a.md').writeAsString('publish only\n');
+    await git(root.path, ['add', '.']);
+    await git(root.path, ['commit', '-m', 'publish']);
+    final old = await remote.preparePush();
+    await git(root.path, ['remote', 'set-url', '--push', 'origin', publishUrl]);
+    await expectLater(
+      remote.push(old, const RemoteAccess()),
+      throwsA(failure(AppErrorCode.pushPlanChanged)),
+    );
+    final plan = await remote.preparePush();
+    expect(plan.url, publishUrl);
+    expect(await remote.push(plan, const RemoteAccess()), PushOutcome.pushed);
+    expect(await git(origin.path, ['show', 'main:a.md']), 'initial\n');
+    expect(await git(publish.path, ['show', 'main:a.md']), 'publish only\n');
+    expect(await remote.upstreamUrl(), fetchUrl);
+  });
+
+  check('redirects are refused and cancelled imports leave the local workspace intact', () async {
+    var reached = 0;
+    final destination = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    destination.listen((request) async {
+      reached++;
+      await request.response.close();
+    });
+    final redirect = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    redirect.listen((request) async {
+      request.response.statusCode = HttpStatus.temporaryRedirect;
+      request.response.headers.set(
+        'location',
+        'http://127.0.0.1:${destination.port}/other.git',
+      );
+      await request.response.close();
+    });
+    addTearDown(() async {
+      await redirect.close(force: true);
+      await destination.close(force: true);
+    });
+    final root = await Directory('${temporary.path}/local').create();
+    await File('${root.path}/keep.md').writeAsString('keep');
+    final manager = WorkspaceManager(DocumentStore(root, WorkspaceQueue()));
+    await manager.load();
+    await expectLater(
+      manager.importRepository(
+        'http://127.0.0.1:${redirect.port}/origin.git',
+        const RemoteAccess(),
+      ),
+      throwsA(failure(AppErrorCode.remoteRedirectRejected)),
+    );
+    expect(reached, 0);
+    final cancel = await RemoteCancellation.create();
+    addTearDown(cancel.dispose);
+    await cancel.request();
+    await expectLater(
+      manager.importRepository(
+        'http://127.0.0.1:${redirect.port}/origin.git',
+        const RemoteAccess(),
+        cancellation: cancel,
+      ),
+      throwsA(failure(AppErrorCode.operationCancelled)),
+    );
+    expect(manager.activeId, 'local');
+    expect(manager.entries, hasLength(1));
+    expect(await File('${root.path}/keep.md').readAsString(), 'keep');
+    expect(
+      await manager.managed.list().where((f) => f is Directory).toList(),
+      isEmpty,
+    );
+  });
+
+  check('in-flight cancellation waits for a safe transfer boundary and retry succeeds', () async {
+    final arrived = Completer<void>();
+    final release = Completer<void>();
+    final server = await http(
+      observe: (_) {
+        if (!arrived.isCompleted) arrived.complete();
+      },
+      waitUntil: release.future,
+    );
+    addTearDown(() => server.close(force: true));
+    final root = await Directory('${temporary.path}/cancel-local').create();
+    final manager = WorkspaceManager(DocumentStore(root, WorkspaceQueue()));
+    await manager.load();
+    final token = await RemoteCancellation.create();
+    addTearDown(token.dispose);
+    final url = 'http://127.0.0.1:${server.port}/origin.git';
+    final operation = manager.importRepository(
+      url,
+      const RemoteAccess(),
+      cancellation: token,
+    );
+    final cancelled = expectLater(
+      operation,
+      throwsA(failure(AppErrorCode.operationCancelled)),
+    );
+    await arrived.future.timeout(const Duration(seconds: 10));
+    await token.request();
+    release.complete();
+    await cancelled;
+    expect(manager.activeId, 'local');
+    expect(manager.entries, hasLength(1));
+    final imported = await manager.importRepository(url, const RemoteAccess());
+    expect(
+      await File('${imported.root.path}/a.md').readAsString(),
+      'initial\n',
+    );
+    expect(await RemoteRepositoryService(imported).upstreamUrl(), url);
   });
 }

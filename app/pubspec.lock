@@ -164,10 +164,9 @@ packages:
   git2dart:
     dependency: "direct main"
     description:
-      name: git2dart
-      sha256: bc4cec5b9c00048e52f269b14a0f89b4fb1a486aa538217a032cb9729ba26fa7
-      url: "https://pub.dev"
-    source: hosted
+      path: "../third_party/git2dart"
+      relative: true
+    source: path
     version: "0.5.6"
   git2dart_binaries:
     dependency: "direct main"

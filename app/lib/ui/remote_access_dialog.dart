@@ -16,9 +16,15 @@ class RemoteRequest {
 }
 
 class RemoteAccessDialog extends StatefulWidget {
-  const RemoteAccessDialog({super.key, this.url, this.credentials});
+  const RemoteAccessDialog({
+    super.key,
+    this.url,
+    this.credentials,
+    this.pushing = false,
+  });
   final String? url;
   final CredentialVault? credentials;
+  final bool pushing;
   @override
   State<RemoteAccessDialog> createState() => _RemoteAccessDialogState();
 }
@@ -70,8 +76,9 @@ class _RemoteAccessDialogState extends State<RemoteAccessDialog> {
       } else {
         final values = await vault.read(key);
         if (!mounted) return;
-        if (values == null)
+        if (values == null) {
           throw const AppError(AppErrorCode.credentialMissing);
+        }
         password.text = values['password'] ?? '';
         passphrase.text = values['passphrase'] ?? '';
         fingerprint.text = values['hostFingerprint'] ?? '';
@@ -195,7 +202,15 @@ class _RemoteAccessDialogState extends State<RemoteAccessDialog> {
   Widget build(BuildContext context) => AlertDialog(
     backgroundColor: Colors.white,
     surfaceTintColor: Colors.transparent,
-    title: Text(s.get(widget.url == null ? 'gitImport' : 'pull')),
+    title: Text(
+      s.get(
+        widget.url == null
+            ? 'gitImport'
+            : widget.pushing
+            ? 'push'
+            : 'pull',
+      ),
+    ),
     content: SizedBox(
       width: 360,
       child: SingleChildScrollView(
@@ -302,7 +317,15 @@ class _RemoteAccessDialogState extends State<RemoteAccessDialog> {
       ),
       FilledButton(
         onPressed: picking ? null : submit,
-        child: Text(s.get(widget.url == null ? 'clone' : 'pull')),
+        child: Text(
+          s.get(
+            widget.url == null
+                ? 'clone'
+                : widget.pushing
+                ? 'push'
+                : 'pull',
+          ),
+        ),
       ),
     ],
   );

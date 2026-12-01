@@ -129,6 +129,13 @@ extension _HomeViews on _HomeState {
         body: Column(
           children: [
             if (busy) const LinearProgressIndicator(minHeight: 2),
+            if (remoteCancellation != null)
+              TextButton(
+                onPressed: cancellingRemote ? null : cancelRemote,
+                child: Text(
+                  s.get(cancellingRemote ? 'cancellingRemote' : 'cancelRemote'),
+                ),
+              ),
             Expanded(
               child: session != null
                   ? editor(session)
@@ -522,6 +529,8 @@ extension _HomeViews on _HomeState {
                           }
                         case 'pull':
                           run(pullGit);
+                        case 'push':
+                          run(pushGit);
                         case 'add':
                           rebuild(() => detail = 'changes');
                         case 'commit':
