@@ -7,18 +7,19 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
 import 'package:starmd/editor/live_document_editor.dart';
-import 'package:starmd/files/document_store.dart';
 import 'package:starmd/git/repository_service.dart';
 import 'package:starmd/main.dart';
+
+import '../test/support/isolated_workspace.dart';
 
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
   testWidgets('Windows secondary click edits the targeted table header cell', (
     tester,
   ) async {
-    final root = await Directory.systemTemp.createTemp('starmd-table-menu-');
-    addTearDown(() => root.delete(recursive: true));
-    final store = DocumentStore(root, WorkspaceQueue());
+    final workspace = await IsolatedWorkspace.create();
+    addTearDown(workspace.dispose);
+    final store = workspace.store;
     const original = '| A | B |\r\n| --- | --- |\r\n| x | y |';
     await store.import('table.md', utf8.encode(original));
     await tester.pumpWidget(StarMdApp(store: store));
@@ -84,10 +85,11 @@ void main() {
   ) async {
     final workspace = (await filesChannel.invokeMethod<String>('root'))!;
     expect(workspace, endsWith(r'\StarMD\workspace'));
-    await Directory(workspace).create(recursive: true);
-    final root = await Directory.systemTemp.createTemp('starmd-windows-');
-    addTearDown(() => root.delete(recursive: true));
-    final store = DocumentStore(root, WorkspaceQueue());
+    // Reading the native root is allowed; tests must never create or write it.
+    final isolated = await IsolatedWorkspace.create();
+    addTearDown(isolated.dispose);
+    final store = isolated.store;
+    final root = store.root;
     const original = '# Windows\r\n中文\r\n';
     final path = await store.import('测试.md', [
       239,
