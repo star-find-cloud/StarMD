@@ -247,6 +247,7 @@ extension _HomeViews on _HomeState {
     Column(
       children: [
         workspaceHeading(),
+        recoveryNotice(),
         LayoutBuilder(
           builder: (context, constraints) {
             final title = Text(
@@ -933,33 +934,32 @@ extension _HomeViews on _HomeState {
               s.get(session.dirty ? 'dirty' : 'saved'),
               style: const TextStyle(fontSize: 13, color: muted),
             ),
+            if (session.dirty)
+              Text(
+                draftBackup.failure == null
+                    ? s.get(
+                        draftBackup.pending
+                            ? 'draftBackingUp'
+                            : 'draftBackedUp',
+                      )
+                    : s.error(draftBackup.failure!),
+                style: const TextStyle(fontSize: 13, color: muted),
+              ),
             TextButton(
               onPressed: busy
                   ? null
-                  : () => run(() async {
-                      if (!await confirm(s.get('reloadPrompt'))) return;
-                      final replacement = await activeStore.open(session.path);
-                      sessions[session.path] = replacement;
-                      liveControllers.remove(session.path)?.dispose();
-                      controllers.remove(session.path)!.dispose();
-                      controllers[session.path] = sourceController(replacement);
-                      try {
-                        liveControllers[session
-                            .path] = await LiveDocumentController.create(
-                          controllers[session.path]! as SourceTextController,
-                        );
-                      } catch (_) {}
-                      session.dispose();
-                    }),
-              child: Text(s.get('reload')),
+                  : () => run(() => compareDocument(session)),
+              child: Text(s.get('compareDisk')),
             ),
+            if (session.dirty)
+              TextButton(
+                onPressed: busy
+                    ? null
+                    : () => run(() => saveDraftCopy(session)),
+                child: Text(s.get('saveDraftCopy')),
+              ),
             FilledButton(
-              onPressed: busy
-                  ? null
-                  : () => run(() async {
-                      await activeStore.save(session);
-                      await refresh();
-                    }),
+              onPressed: busy ? null : () => run(() => saveDocument(session)),
               child: Text(s.get('save')),
             ),
           ],

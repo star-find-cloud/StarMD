@@ -23,6 +23,9 @@ class DocumentSession extends ChangeNotifier {
   String _text;
   String get text => _text;
   Uint8List _bytes;
+
+  /// Copy of the exact disk baseline; caller owns this recovery snapshot.
+  Uint8List get baselineBytes => Uint8List.fromList(_bytes);
   final bool hasBom;
   int revision = 0;
   int savedRevision = 0;
@@ -55,12 +58,24 @@ class WorkspaceListing {
 }
 
 class DocumentStore {
-  DocumentStore(this.root, this.queue, {this.replace = _replace});
+  DocumentStore(
+    this.root,
+    this.queue, {
+    this.replace = _replace,
+    this.cleanup = _cleanup,
+  });
   final Directory root;
   final WorkspaceQueue queue;
 
   /// Platform replacement boundary, injectable for interruption/failure tests.
   final Future<void> Function(File temporary, File target) replace;
+  final Future<void> Function(Directory temporary) cleanup;
+  static Future<void> _cleanup(Directory directory) async {
+    final file = File(p.join(directory.path, 'content'));
+    if (await file.exists()) await file.delete();
+    if (await directory.exists()) await directory.delete();
+  }
+
   static Future<void> _replace(File temporary, File target) async {
     await temporary.rename(target.path);
   }
@@ -200,16 +215,17 @@ class DocumentStore {
     }
   }
 
-  Future<void> save(DocumentSession session) => queue.run(() async {
+  Future<SaveOutcome> save(DocumentSession session) => queue.run(() async {
     final text = session.text;
     final revision = session.revision;
     File? temporary;
+    var cleanupFailed = false;
     try {
       final file = await resolve(session.path);
       if (!listEquals(await file.readAsBytes(), session._bytes)) {
         throw const AppError(AppErrorCode.fileChangedExternally);
       }
-      if (!session.dirty) return;
+      if (!session.dirty) return const SaveOutcome();
       final bytes = Uint8List.fromList([
         if (session.hasBom) ...[239, 187, 191],
         ...utf8.encode(text),
@@ -231,10 +247,16 @@ class DocumentStore {
       throw const AppError(AppErrorCode.storageFailed);
     } finally {
       if (temporary != null) {
-        if (await temporary.exists()) await temporary.delete();
-        if (await temporary.parent.exists()) await temporary.parent.delete();
+        try {
+          await cleanup(temporary.parent);
+        } on FileSystemException {
+          // Keep the original failure, or report cleanup separately after a
+          // successful replacement. The saved revision remains authoritative.
+          cleanupFailed = true;
+        }
       }
     }
+    return SaveOutcome(cleanupFailed: cleanupFailed);
   });
 
   Future<List<String>> list() async => (await scan()).files;
@@ -303,4 +325,9 @@ class DocumentStore {
       throw const AppError(AppErrorCode.storageFailed);
     }
   });
+}
+
+class SaveOutcome {
+  const SaveOutcome({this.cleanupFailed = false});
+  final bool cleanupFailed;
 }

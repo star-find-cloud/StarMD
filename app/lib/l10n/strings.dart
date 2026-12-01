@@ -9,6 +9,24 @@ class Strings {
   String fileDeletePrompt(String path) =>
       get('deleteFilePrompt').replaceAll('{path}', path);
   static const _en = {
+    'error_draftIncompatible': 'Draft backup has an unsupported format. It has been preserved; new backups are blocked.',
+    'error_draftStorageFailed': 'Draft backup failed. Keep the app open and retry, or explicitly save your document.',
+    'draftStale': 'The disk version changed or is missing. This draft keeps its old baseline and cannot overwrite the new version. You can save a new copy.',
+    'draftVersion': 'Your draft',
+    'diskVersion': 'Disk version',
+    'diskMissing': 'The file no longer exists on disk.',
+    'useDisk': 'Discard draft and use disk',
+    'keepDraft': 'Keep draft',
+    'restoreDraft': 'Restore draft',
+    'compareDisk': 'Compare with disk',
+    'recoverableDrafts': 'Drafts available to recover',
+    'draftBackingUp': 'Backing up draft…',
+    'draftBackedUp': 'Draft backed up',
+    'saveDraftCopy': 'Save a new copy',
+    'draftCopySaved':
+        'Saved a new copy: {path}. The original draft is retained.',
+    'saveCleanupWarning':
+        'Document saved. A temporary save folder could not be removed.',
     'fileActions': 'File actions',
     'rename': 'Rename',
     'deleteFile': 'Delete file',
@@ -151,6 +169,22 @@ class Strings {
     'error_invalidInput': 'Enter your name, email and a commit message.',
   };
   static const _zh = {
+    'error_draftIncompatible': '草稿备份格式不受支持。原记录已保留，暂停写入新备份。',
+    'error_draftStorageFailed': '草稿备份失败。请保持应用打开并重试，或明确保存文档。',
+    'draftStale': '磁盘版本已改变或文件已删除。草稿保留旧基线，不能覆盖新版本；可另存为新文件。',
+    'draftVersion': '你的草稿',
+    'diskVersion': '磁盘版本',
+    'diskMissing': '磁盘文件已不存在。',
+    'useDisk': '放弃草稿并采用磁盘版本',
+    'keepDraft': '保留草稿',
+    'restoreDraft': '恢复草稿',
+    'compareDisk': '对照磁盘版本',
+    'recoverableDrafts': '有可恢复的草稿',
+    'draftBackingUp': '正在备份草稿…',
+    'draftBackedUp': '草稿已备份',
+    'saveDraftCopy': '另存为新文件',
+    'draftCopySaved': '已另存为：{path}。原草稿仍保留。',
+    'saveCleanupWarning': '文档已保存，但临时保存目录未能清理。',
     'fileActions': '文件操作',
     'rename': '重命名',
     'deleteFile': '删除文件',

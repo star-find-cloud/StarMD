@@ -68,7 +68,7 @@ class WorkspaceManager {
           ..addAll(loaded);
         // Keep the current valid workspace on failed restoration. The recent
         // entries remain available so the user can explicitly select another.
-        await store(selected).resolveDirectory('');
+        await _validateSelection(store(selected));
         activeId = selected;
       } on AppError {
         rethrow;
@@ -77,8 +77,18 @@ class WorkspaceManager {
       }
     }
     final selected = store(activeId);
-    await selected.resolveDirectory('');
+    await _validateSelection(selected);
     return selected;
+  }
+
+  Future<void> _validateSelection(DocumentStore selected) async {
+    final root = selected.root.absolute.path;
+    if (p.isWithin(root, managed.absolute.path) ||
+        p.equals(root, managed.absolute.path) ||
+        p.split(root).any((s) => s.toLowerCase() == '.git')) {
+      throw const AppError(AppErrorCode.invalidPath);
+    }
+    await selected.resolveDirectory('');
   }
 
   DocumentStore store(String id) {
@@ -136,7 +146,7 @@ class WorkspaceManager {
 
   Future<DocumentStore> select(String id) => local.queue.run(() async {
     final selected = store(id);
-    await selected.resolveDirectory('');
+    await _validateSelection(selected);
     await _write(id, _entries);
     activeId = id;
     return selected;
@@ -154,6 +164,7 @@ class WorkspaceManager {
     if (!p.equals(canonical, directory.path) ||
         p.split(canonical).any((s) => s.toLowerCase() == '.git') ||
         p.isWithin(managed.path, canonical) ||
+        p.isWithin(canonical, managed.absolute.path) ||
         p.equals(managed.path, canonical)) {
       throw const AppError(AppErrorCode.invalidPath);
     }

@@ -1,8 +1,12 @@
 part of '../main.dart';
 
 extension _RemoteViews on _HomeState {
-  void requireSavedDocuments() {
+  Future<void> requireSavedDocuments() async {
+    await draftBackup.flush();
     if (sessions.values.any((session) => session.dirty)) {
+      throw const AppError(AppErrorCode.unsavedDocuments);
+    }
+    if ((await draftStore.list(activeStore)).isNotEmpty) {
       throw const AppError(AppErrorCode.unsavedDocuments);
     }
   }
@@ -17,6 +21,7 @@ extension _RemoteViews on _HomeState {
     }
     controllers.clear();
     for (final session in sessions.values) {
+      draftBackup.unbind(session);
       session.dispose();
     }
     sessions.clear();
@@ -28,11 +33,13 @@ extension _RemoteViews on _HomeState {
     selected = null;
     chatDocument = null;
     repository = null;
+    recoverable = [];
     navigationRevision++;
   }
 
   Future<void> importGit() async {
-    requireSavedDocuments();
+    await requireSavedDocuments();
+    if (!mounted) return;
     final request = await showDialog<RemoteRequest>(
       context: context,
       builder: (_) => const RemoteAccessDialog(),
@@ -49,7 +56,7 @@ extension _RemoteViews on _HomeState {
   }
 
   Future<void> pullGit() async {
-    requireSavedDocuments();
+    await requireSavedDocuments();
     final remote = RemoteRepositoryService(activeStore);
     final url = await remote.upstreamUrl();
     if (!mounted) return;
@@ -78,7 +85,8 @@ extension _RemoteViews on _HomeState {
   }
 
   Future<void> chooseWorkspace() async {
-    requireSavedDocuments();
+    await requireSavedDocuments();
+    if (!mounted) return;
     final id = await showDialog<String>(
       context: context,
       builder: (context) => SimpleDialog(

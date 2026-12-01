@@ -6,6 +6,12 @@ enum AppErrorCode {
   unsupportedEncoding,
   fileChangedExternally,
   storageFailed,
+
+  /// A recovery record has an unknown version or malformed content.
+  draftIncompatible,
+
+  /// Worktree data is untouched but private draft backup could not be written.
+  draftStorageFailed,
   gitFailed,
   repositoryBusy,
   nothingStaged,

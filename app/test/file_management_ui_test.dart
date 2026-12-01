@@ -46,7 +46,10 @@ void main() {
       final controller = tester
           .widget<LiveDocumentEditor>(find.byType(LiveDocumentEditor))
           .controller;
-      controller.source.text = '# Unsaved\n';
+      await tester.runAsync(() async {
+        controller.source.text = '# Unsaved\n';
+        await Future<void>.delayed(const Duration(milliseconds: 450));
+      });
       await tester.pump();
       await click(find.byKey(const ValueKey('file-menu:a.md')));
       await click(find.text('Delete file'));
@@ -75,7 +78,10 @@ void main() {
             .controller,
         same(controller),
       );
-      controller.source.text = '# Updated\n';
+      await tester.runAsync(() async {
+        controller.source.text = '# Updated\n';
+        await Future<void>.delayed(const Duration(milliseconds: 450));
+      });
       await tester.pump();
       await click(find.text('Save'));
       await settleIo();

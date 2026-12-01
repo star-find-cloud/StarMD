@@ -40,6 +40,7 @@ extension _FileActions on _HomeState {
         if (!await confirm(s.get('saveBeforeFileAction'))) return;
         await activeStore.save(session);
       }
+      await draftBackup.flush();
       if (!mounted) return;
       if (action == 'rename') {
         final values = await form(['filename'], initial: [path]);
@@ -66,6 +67,7 @@ extension _FileActions on _HomeState {
         if (!await confirm(s.fileDeletePrompt(path)) || !mounted) return;
         await activeStore.delete(session);
         if (!mounted) return;
+        draftBackup.unbind(session);
         liveControllers.remove(path)?.dispose();
         controllers.remove(path)?.dispose();
         sessions.remove(path)?.dispose();

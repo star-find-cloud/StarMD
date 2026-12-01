@@ -1,4 +1,6 @@
 import 'dart:io';
+import 'dart:convert';
+import 'dart:ui' show AppExitResponse;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -8,6 +10,7 @@ import 'ui/prototype_widgets.dart';
 
 import 'core/errors/app_error.dart';
 import 'files/document_store.dart';
+import 'files/document_drafts.dart';
 import 'files/platform_files.dart';
 export 'files/platform_files.dart' show filesChannel;
 import 'editor/source_text_controller.dart';
@@ -20,11 +23,13 @@ import 'git/repository_service.dart';
 import 'git/remote_repository_service.dart';
 import 'ui/remote_access_dialog.dart';
 import 'ui/fields_dialog.dart';
+import 'ui/document_review_dialog.dart';
 import 'l10n/strings.dart';
 
 part 'ui/home_views.dart';
 part 'ui/remote_views.dart';
 part 'ui/file_actions.dart';
+part 'ui/recovery_views.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -148,6 +153,13 @@ class _HomeState extends State<Home> {
   RepositorySnapshot? repository;
   late DocumentStore activeStore = widget.store;
   late final workspaces = WorkspaceManager(widget.store);
+  late final draftStore = DraftStore(
+    File('${workspaces.managed.path}/document-drafts.json'),
+  );
+  late final draftBackup = DraftBackup(draftStore);
+  late final AppLifecycleListener lifecycle;
+  List<DocumentDraft> recoverable = [];
+  AppErrorCode? draftLoadFailure;
   RepositoryService get git => RepositoryService(activeStore);
   Strings get s =>
       Strings(Localizations.localeOf(context).languageCode == 'zh');
@@ -162,11 +174,27 @@ class _HomeState extends State<Home> {
         });
       }
     });
+    draftBackup.addListener(() {
+      if (mounted) setState(() {});
+    });
+    lifecycle = AppLifecycleListener(
+      onExitRequested: () async {
+        try {
+          await draftBackup.flush();
+          return AppExitResponse.exit;
+        } catch (_) {
+          if (mounted) showMessage(s.error(AppErrorCode.draftStorageFailed));
+          return AppExitResponse.cancel;
+        }
+      },
+    );
   }
 
   @override
   void dispose() {
     chatController.dispose();
+    lifecycle.dispose();
+    draftBackup.dispose();
     for (final controller in liveControllers.values) {
       controller.dispose();
     }
@@ -202,6 +230,7 @@ class _HomeState extends State<Home> {
   }
 
   Future<void> refresh() async {
+    final workspace = activeStore;
     final listing = await activeStore.scan();
     final list = listing.files;
     final nextPreviews = <String, String>{};
@@ -212,8 +241,17 @@ class _HomeState extends State<Home> {
     if (await Directory('${activeStore.root.path}/.git').exists()) {
       snapshot = await git.execute(RepositoryCommand.status);
     }
-    if (mounted) {
+    var pending = <DocumentDraft>[];
+    AppErrorCode? failure;
+    try {
+      pending = await draftStore.list(workspace);
+    } on AppError catch (e) {
+      failure = e.code;
+    }
+    if (mounted && identical(workspace, activeStore)) {
       setState(() {
+        recoverable = pending;
+        draftLoadFailure = failure;
         paths = list;
         directories = listing.directories;
         if (chatDocument != null && !paths.contains(chatDocument)) {
@@ -229,22 +267,23 @@ class _HomeState extends State<Home> {
 
   Future<void> open(String path) async {
     final navigation = navigationRevision;
+    final workspace = activeStore;
     if (!sessions.containsKey(path)) {
-      final session = await activeStore.open(path);
-      sessions[path] = session;
-      controllers[path] = sourceController(session);
-      try {
-        final prepared = await LiveDocumentController.create(
-          controllers[path]! as SourceTextController,
-        );
-        if (!mounted) {
-          prepared.dispose();
-          return;
-        }
-        liveControllers[path] = prepared;
-      } catch (_) {
-        /* The source editor remains available if live preparation fails. */
+      final pending = recoverable.where((d) => d.path == path).firstOrNull;
+      DocumentSession? session;
+      if (pending != null) {
+        session = await reviewRecovery(pending);
+        if (session == null) return;
+      } else {
+        session = await workspace.open(path);
       }
+      if (!mounted ||
+          navigation != navigationRevision ||
+          !identical(workspace, activeStore)) {
+        session.dispose();
+        return;
+      }
+      await installSession(session, workspace, navigation);
     }
     if (mounted && navigation == navigationRevision) {
       setState(() {
