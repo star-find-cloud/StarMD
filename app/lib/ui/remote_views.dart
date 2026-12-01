@@ -146,9 +146,16 @@ extension _RemoteViews on _HomeState {
       builder: (_) => RemoteAccessDialog(url: url),
     );
     if (request == null || !mounted) return;
-    final outcome = await withRemoteCancellation(
-      (token) => remote.pull(request.access, cancellation: token),
-    );
+    late PullOutcome outcome;
+    try {
+      outcome = await withRemoteCancellation(
+        (token) => remote.pull(request.access, cancellation: token),
+      );
+    } on AppError catch (e) {
+      if (e.code != AppErrorCode.branchesDiverged) rethrow;
+      await mergeGit();
+      return;
+    }
     if (!mounted) return;
     releaseSessions();
     await refresh();
@@ -165,6 +172,35 @@ extension _RemoteViews on _HomeState {
         ),
       );
     }
+  }
+
+  Future<void> mergeGit() async {
+    await requireSavedDocuments();
+    final merge = MergeRepository(
+      activeStore,
+      MergeDraftStore(File('${workspaces.managed.path}/merges.json')),
+    );
+    if (!await merge.inProgress()) {
+      final plan = await merge.plan();
+      if (!mounted ||
+          !await confirm(
+            s
+                .get('mergeStart')
+                .replaceAll('{target}', plan.target)
+                .replaceAll('{branch}', plan.branch)
+                .replaceAll('{ours}', plan.head)
+                .replaceAll('{theirs}', plan.theirs),
+          )) {
+        return;
+      }
+      await merge.start(plan);
+    }
+    if (!mounted) return;
+    releaseSessions();
+    await Navigator.of(context).push<bool>(
+      MaterialPageRoute(builder: (_) => MergePage(repository: merge)),
+    );
+    if (mounted) await refresh();
   }
 
   Future<void> chooseWorkspace() async {

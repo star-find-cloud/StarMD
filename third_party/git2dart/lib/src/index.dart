@@ -529,6 +529,13 @@ class IndexEntry extends Equatable {
   /// Stage number.
   int get stage => bindings.entryStage(_indexEntryPointer);
 
+  /// Set the stage on this owned copy before explicitly resolving a conflict.
+  set stage(int value) {
+    RangeError.checkValueInInterval(value, 0, 3, 'stage');
+    _indexEntryPointer.ref.flags =
+        (_indexEntryPointer.ref.flags & ~0x3000) | (value << 12);
+  }
+
   /// Whether the given index entry is a conflict (has a high stage entry).
   bool get isConflict => bindings.entryIsConflict(_indexEntryPointer);
 

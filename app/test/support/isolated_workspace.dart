@@ -29,4 +29,18 @@ class IsolatedWorkspace {
     }
     if (await container.exists()) await container.delete(recursive: true);
   }
+
+  /// Attach only to the temporary fixture left by a separate acceptance process.
+  static Future<IsolatedWorkspace> resume(String path) async {
+    final root = Directory(p.normalize(path));
+    final parent = root.parent;
+    if (!p.isAbsolute(path) ||
+        p.basename(root.path) != 'workspace' ||
+        !p.basename(parent.path).startsWith('starmd-test-') ||
+        !p.isWithin(Directory.systemTemp.absolute.path, parent.path) ||
+        !p.equals(await root.resolveSymbolicLinks(), root.path)) {
+      throw StateError('Refusing to resume a non-test workspace');
+    }
+    return IsolatedWorkspace._(parent, DocumentStore(root, WorkspaceQueue()));
+  }
 }

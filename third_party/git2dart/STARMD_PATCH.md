@@ -12,6 +12,9 @@ original LICENSE is retained. Native git2dart_binaries remains 1.14.1.
 - Return native authentication errors from the credential callback rather than
   throwing a Dart exception across the FFI callback boundary.
 - Expose the existing reference-name validator for explicit Push target checks.
+- W07: use UTF-8 byte length for `Index.addFromBuffer`, and expose a validated
+  stage setter on an owned entry copy. This allows exact Unicode merge results
+  at stage 0 without worktree filters rewriting BOM or mixed line endings.
 
 The default callback options remain compatible with upstream callers. StarMD opts
 into the stricter credential policy. StarMD's HTTP transport instead routes

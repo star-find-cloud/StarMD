@@ -58,6 +58,19 @@ enum AppErrorCode {
   branchesDiverged,
   pullRecoveryRequired,
 
+  /// Merge parents, conflict stages, disk or confirmed Index changed.
+  mergeStale,
+  mergeUnsupported,
+  mergeUnresolved,
+  mergeDraftIncompatible,
+  mergeDraftStorageFailed,
+
+  /// Result is on disk; the recovery record permits retrying Index only.
+  mergeIndexUpdateFailed,
+
+  /// A merge commit exists but repository state cleanup must be retried.
+  mergeCleanupRequired,
+
   /// The document changed while its editing menu was open.
   editorChanged,
 

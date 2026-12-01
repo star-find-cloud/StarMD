@@ -389,7 +389,7 @@ void addFromBuffer({
       indexPointer,
       entryPointer,
       bufferC.cast(),
-      buffer.length,
+      utf8.encode(buffer).length,
     );
 
     checkErrorAndThrow(error);

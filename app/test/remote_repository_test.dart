@@ -10,6 +10,8 @@ import 'package:starmd/files/workspace_manager.dart';
 import 'package:starmd/git/remote_access.dart';
 import 'package:starmd/git/remote_repository_service.dart';
 import 'package:starmd/git/remote_cancellation.dart';
+import 'package:starmd/merge/merge_repository.dart';
+import 'package:starmd/merge/merge_session.dart';
 
 import 'support/http_git_server.dart';
 
@@ -490,6 +492,31 @@ void remoteTests({bool native = false}) {
       throwsA(failure(AppErrorCode.branchesDiverged)),
     );
     expect(await git(first.path, ['rev-parse', 'HEAD']), before);
+    final merge = MergeRepository(
+      a.store,
+      MergeDraftStore(File('${temporary.path}/merge-draft.json')),
+    );
+    await merge.start(await merge.plan());
+    final doc = await merge.open((await merge.files()).single);
+    for (var i = 0; i < doc.session.blocks.length; i++) {
+      if (doc.session.blocks[i].conflict) {
+        doc.session.resolve(i, Resolution.oursFirst);
+      }
+    }
+    await merge.apply(doc);
+    final merged = await merge.commit(
+      await merge.commitPlan(),
+      'Synthetic',
+      'test@example.invalid',
+      'merged divergence',
+    );
+    await a.push(await a.preparePush(), const RemoteAccess());
+    expect(await b.pull(const RemoteAccess()), PullOutcome.fastForwarded);
+    expect((await git(origin.path, ['rev-parse', 'main'])).trim(), merged);
+    expect(
+      await File('${second.path}/a.md').readAsString(),
+      doc.session.finish(),
+    );
     await git(origin.path, ['fsck', '--full']);
   });
 

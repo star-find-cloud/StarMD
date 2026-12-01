@@ -512,6 +512,7 @@ extension _HomeViews on _HomeState {
           ('add', Icons.playlist_add),
           ('commit', Icons.commit),
           ('push', Icons.upload_outlined),
+          ('merge', Icons.merge),
         ])
           Padding(
             padding: const EdgeInsets.only(bottom: 10),
@@ -531,6 +532,8 @@ extension _HomeViews on _HomeState {
                           run(pullGit);
                         case 'push':
                           run(pushGit);
+                        case 'merge':
+                          run(mergeGit);
                         case 'add':
                           rebuild(() => detail = 'changes');
                         case 'commit':

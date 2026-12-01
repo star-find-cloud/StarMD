@@ -25,6 +25,8 @@ import 'git/remote_cancellation.dart';
 import 'ui/remote_access_dialog.dart';
 import 'ui/fields_dialog.dart';
 import 'ui/document_review_dialog.dart';
+import 'ui/merge_page.dart';
+import 'merge/merge_repository.dart';
 import 'l10n/strings.dart';
 
 part 'ui/home_views.dart';
@@ -344,6 +346,14 @@ class _HomeState extends State<Home> {
     }
     if (!mounted) return;
     if (command == RepositoryCommand.commit) {
+      final merge = MergeRepository(
+        activeStore,
+        MergeDraftStore(File('${workspaces.managed.path}/merges.json')),
+      );
+      if (await merge.inProgress()) {
+        await mergeGit();
+        return;
+      }
       final latest = await git.execute(RepositoryCommand.status);
       if (!mounted) return;
       setState(() => repository = latest);
