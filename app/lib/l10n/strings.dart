@@ -6,7 +6,23 @@ class Strings {
   final bool zh;
   String get(String key) => (zh ? _zh : _en)[key] ?? _en[key]!;
   String error(AppErrorCode code) => get('error_${code.name}');
+  String fileDeletePrompt(String path) =>
+      get('deleteFilePrompt').replaceAll('{path}', path);
   static const _en = {
+    'fileActions': 'File actions',
+    'rename': 'Rename',
+    'deleteFile': 'Delete file',
+    'deleteFilePrompt': 'Delete {path} from the working tree? This does not change the Git index or commits.',
+    'saveBeforeFileAction':
+        'Save the unsaved changes before renaming or deleting this file?',
+    'newDirectory': 'New folder',
+    'directoryName': 'Folder name',
+    'targetDirectory': 'Target folder',
+    'workspaceRoot': 'Workspace root',
+    'openWorkspace': 'Open existing folder or repository',
+    'noSearchResults': 'No matching documents or folders.',
+    'error_pathAlreadyExists':
+        'A file or folder with that name already exists. Choose another name.',
     'fenceLanguage': 'Code block language',
     "insertTable": "Table",
     "rowAbove": "Insert row above",
@@ -135,6 +151,18 @@ class Strings {
     'error_invalidInput': 'Enter your name, email and a commit message.',
   };
   static const _zh = {
+    'fileActions': '文件操作',
+    'rename': '重命名',
+    'deleteFile': '删除文件',
+    'deleteFilePrompt': '从工作区删除 {path}？此操作不修改 Git 暂存区或提交历史。',
+    'saveBeforeFileAction': '先保存未保存的修改，再重命名或删除此文件？',
+    'newDirectory': '新建文件夹',
+    'directoryName': '文件夹名称',
+    'targetDirectory': '目标文件夹',
+    'workspaceRoot': '工作区根目录',
+    'openWorkspace': '打开已有文件夹或仓库',
+    'noSearchResults': '没有匹配的文档或文件夹。',
+    'error_pathAlreadyExists': '已存在同名文件或文件夹，请使用其他名称。',
     'fenceLanguage': '代码块语言',
     "insertTable": "表格",
     "rowAbove": "向上添加一行",

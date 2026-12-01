@@ -4,6 +4,10 @@ import 'package:flutter/services.dart';
 
 const filesChannel = MethodChannel('dev.starmd/files');
 
+/// Windows returns only the directory explicitly selected by the user.
+Future<String?> pickWorkspaceDirectory() =>
+    filesChannel.invokeMethod<String>('pickDirectory');
+
 /// Android returns authorized bytes; Windows returns a user-selected path whose
 /// file I/O stays asynchronous in Dart. Neither path is recorded in metadata.
 Future<Map<String, dynamic>?> pickDocument() async {

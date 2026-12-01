@@ -17,8 +17,9 @@ class WorkspaceQueue {
 }
 
 class DocumentSession extends ChangeNotifier {
-  DocumentSession(this.path, this._text, this._bytes, this.hasBom);
-  final String path;
+  DocumentSession(this._path, this._text, this._bytes, this.hasBom);
+  String _path;
+  String get path => _path;
   String _text;
   String get text => _text;
   Uint8List _bytes;
@@ -38,6 +39,19 @@ class DocumentSession extends ChangeNotifier {
     savedRevision = revision;
     notifyListeners();
   }
+
+  void _renamed(String path) {
+    _path = path;
+    notifyListeners();
+  }
+}
+
+class WorkspaceListing {
+  WorkspaceListing(List<String> files, List<String> directories)
+    : files = List.unmodifiable(files),
+      directories = List.unmodifiable(directories);
+  final List<String> files;
+  final List<String> directories;
 }
 
 class DocumentStore {
@@ -52,13 +66,47 @@ class DocumentStore {
   }
 
   /// Reject traversal, metadata paths and every symlink component.
-  Future<File> resolve(String relative, {bool markdownOnly = true}) async {
+  Future<File> resolve(String relative, {bool markdownOnly = true}) async =>
+      File(await _resolve(relative, markdownOnly: markdownOnly));
+
+  Future<Directory> resolveDirectory(String relative) async {
+    if (relative.isEmpty) {
+      await _validateRoot();
+      return root;
+    }
+    return Directory(await _resolve(relative, directory: true));
+  }
+
+  Future<void> _validateRoot() async {
+    if (await FileSystemEntity.type(root.path, followLinks: false) !=
+            FileSystemEntityType.directory ||
+        !p.equals(await root.resolveSymbolicLinks(), root.absolute.path)) {
+      throw const AppError(AppErrorCode.invalidPath);
+    }
+  }
+
+  Future<String> _resolve(
+    String relative, {
+    bool markdownOnly = false,
+    bool directory = false,
+  }) async {
     final parts = relative.split('/');
     if (p.isAbsolute(relative) ||
         relative.contains('\\') ||
         parts.any(
           (s) =>
-              s.isEmpty || s == '.' || s == '..' || s.toLowerCase() == '.git',
+              s.isEmpty ||
+              s == '.' ||
+              s == '..' ||
+              s.toLowerCase() == '.git' ||
+              s.startsWith('.starmd-') ||
+              s.endsWith('.') ||
+              s.endsWith(' ') ||
+              RegExp(r'[<>:"|?*\x00-\x1f]').hasMatch(s) ||
+              RegExp(
+                r'^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)',
+                caseSensitive: false,
+              ).hasMatch(s),
         ) ||
         (markdownOnly &&
             ![
@@ -68,23 +116,70 @@ class DocumentStore {
       throw const AppError(AppErrorCode.invalidPath);
     }
     var current = root.absolute.path;
-    if (await FileSystemEntity.type(current, followLinks: false) !=
-        FileSystemEntityType.directory) {
-      throw const AppError(AppErrorCode.invalidPath);
-    }
+    await _validateRoot();
     for (var i = 0; i < parts.length; i++) {
       current = p.join(current, parts[i]);
       final type = await FileSystemEntity.type(current, followLinks: false);
       if (type == FileSystemEntityType.link ||
           (i < parts.length - 1 && type != FileSystemEntityType.directory) ||
           (i == parts.length - 1 &&
-              type != FileSystemEntityType.file &&
+              type !=
+                  (directory
+                      ? FileSystemEntityType.directory
+                      : FileSystemEntityType.file) &&
               type != FileSystemEntityType.notFound)) {
         throw const AppError(AppErrorCode.invalidPath);
       }
     }
-    return File(current);
+    return current;
   }
+
+  Future<void> createDirectory(String relative) => queue.run(() async {
+    try {
+      final target = await resolveDirectory(relative);
+      if (await target.exists()) {
+        throw const AppError(AppErrorCode.pathAlreadyExists);
+      }
+      await target.create();
+    } on FileSystemException {
+      throw const AppError(AppErrorCode.storageFailed);
+    }
+  });
+
+  Future<File> _unchanged(DocumentSession session) async {
+    if (session.dirty) throw const AppError(AppErrorCode.unsavedDocuments);
+    final file = await resolve(session.path);
+    if (!listEquals(await file.readAsBytes(), session._bytes)) {
+      throw const AppError(AppErrorCode.fileChangedExternally);
+    }
+    return file;
+  }
+
+  /// Rename only the worktree file. Preserve the session and its edit history.
+  Future<void> rename(DocumentSession session, String target) =>
+      queue.run(() async {
+        try {
+          final original = await _unchanged(session);
+          if (session.path == target) return;
+          final destination = await resolve(target);
+          if (await destination.exists()) {
+            throw const AppError(AppErrorCode.pathAlreadyExists);
+          }
+          await original.rename(destination.path);
+          session._renamed(target);
+        } on FileSystemException {
+          throw const AppError(AppErrorCode.storageFailed);
+        }
+      });
+
+  /// Delete a confirmed, unchanged file; never recursively remove a directory.
+  Future<void> delete(DocumentSession session) => queue.run(() async {
+    try {
+      await (await _unchanged(session)).delete();
+    } on FileSystemException {
+      throw const AppError(AppErrorCode.storageFailed);
+    }
+  });
 
   Future<DocumentSession> open(String relative) async {
     try {
@@ -142,14 +237,18 @@ class DocumentStore {
     }
   });
 
-  Future<List<String>> list() async {
+  Future<List<String>> list() async => (await scan()).files;
+
+  Future<WorkspaceListing> scan() async {
     final paths = <String>[];
+    final directories = <String>[];
     Future<void> visit(Directory dir, String prefix) async {
       await for (final entry in dir.list(followLinks: false)) {
         final name = p.basename(entry.path);
         if (name == '.git' || name.startsWith('.starmd-save-')) continue;
         final relative = '$prefix$name';
         if (entry is Directory) {
+          directories.add(relative);
           await visit(entry, '$relative/');
         }
         if (entry is File &&
@@ -159,9 +258,15 @@ class DocumentStore {
       }
     }
 
-    await visit(root, '');
+    try {
+      await _validateRoot();
+      await visit(root, '');
+    } on FileSystemException {
+      throw const AppError(AppErrorCode.storageFailed);
+    }
     paths.sort();
-    return List.unmodifiable(paths);
+    directories.sort();
+    return WorkspaceListing(paths, directories);
   }
 
   Future<String> preview(String path) async {
@@ -182,13 +287,17 @@ class DocumentStore {
   Future<String> import(String name, List<int> bytes) => queue.run(() async {
     final base = p.basenameWithoutExtension(name);
     final ext = p.extension(name);
+    final parent = p.posix.dirname(name);
     var relative = name;
     var counter = 1;
     while (await (await resolve(relative)).exists()) {
-      relative = '$base (${counter++})$ext';
+      final nextName = '$base (${counter++})$ext';
+      relative = parent == '.' ? nextName : p.posix.join(parent, nextName);
     }
     try {
-      await (await resolve(relative)).writeAsBytes(bytes, flush: true);
+      final target = await resolve(relative);
+      await target.create(exclusive: true);
+      await target.writeAsBytes(bytes, flush: true);
       return relative;
     } on FileSystemException {
       throw const AppError(AppErrorCode.storageFailed);

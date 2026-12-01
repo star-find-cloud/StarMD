@@ -19,10 +19,12 @@ import 'files/workspace_manager.dart';
 import 'git/repository_service.dart';
 import 'git/remote_repository_service.dart';
 import 'ui/remote_access_dialog.dart';
+import 'ui/fields_dialog.dart';
 import 'l10n/strings.dart';
 
 part 'ui/home_views.dart';
 part 'ui/remote_views.dart';
+part 'ui/file_actions.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -142,6 +144,7 @@ class _HomeState extends State<Home> {
   final previews = <String, String>{};
   int navigationRevision = 0;
   List<String> paths = [];
+  List<String> directories = [];
   RepositorySnapshot? repository;
   late DocumentStore activeStore = widget.store;
   late final workspaces = WorkspaceManager(widget.store);
@@ -199,7 +202,8 @@ class _HomeState extends State<Home> {
   }
 
   Future<void> refresh() async {
-    final list = await activeStore.list();
+    final listing = await activeStore.scan();
+    final list = listing.files;
     final nextPreviews = <String, String>{};
     for (final path in list) {
       nextPreviews[path] = await activeStore.preview(path);
@@ -211,6 +215,10 @@ class _HomeState extends State<Home> {
     if (mounted) {
       setState(() {
         paths = list;
+        directories = listing.directories;
+        if (chatDocument != null && !paths.contains(chatDocument)) {
+          chatDocument = null;
+        }
         previews
           ..clear()
           ..addAll(nextPreviews);
@@ -268,42 +276,16 @@ class _HomeState extends State<Home> {
         ),
       ) ??
       false;
-  Future<List<String>?> form(List<String> keys) async {
-    final fields = keys.map((_) => TextEditingController()).toList();
-    final result = await showDialog<List<String>>(
+  Future<List<String>?> form(List<String> keys, {List<String>? initial}) async {
+    return showDialog<List<String>>(
       context: context,
-      builder: (context) => AlertDialog(
-        content: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              for (var i = 0; i < keys.length; i++)
-                TextField(
-                  controller: fields[i],
-                  decoration: InputDecoration(labelText: s.get(keys[i])),
-                ),
-            ],
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: Text(s.get('cancel')),
-          ),
-          FilledButton(
-            onPressed: () =>
-                Navigator.pop(context, fields.map((c) => c.text).toList()),
-            child: Text(s.get('confirm')),
-          ),
-        ],
+      builder: (context) => FieldsDialog(
+        labels: keys.map(s.get).toList(),
+        initial: initial,
+        cancel: s.get('cancel'),
+        confirm: s.get('confirm'),
       ),
     );
-    // Dialog exit animation may still reference the controllers.
-    await Future<void>.delayed(const Duration(milliseconds: 300));
-    for (final field in fields) {
-      field.dispose();
-    }
-    return result;
   }
 
   Future<void> command(RepositoryCommand command, {String? path}) async {

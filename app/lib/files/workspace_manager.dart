@@ -9,9 +9,12 @@ import '../git/remote_repository_service.dart';
 import 'document_store.dart';
 
 class WorkspaceEntry {
-  const WorkspaceEntry(this.id, this.label);
+  const WorkspaceEntry(this.id, this.label, {this.externalPath});
   final String id;
   final String label;
+
+  /// User-selected desktop directory; null denotes an app-managed clone.
+  final String? externalPath;
 }
 
 /// App-private metadata is outside every worktree. Existing local files remain
@@ -32,27 +35,50 @@ class WorkspaceManager {
       try {
         final data =
             jsonDecode(await metadata.readAsString()) as Map<String, dynamic>;
-        if (data['version'] != 1) {
+        if (data['version'] != 1 && data['version'] != 2) {
           throw const AppError(AppErrorCode.invalidInput);
         }
+        final loaded = <WorkspaceEntry>[];
         for (final row in data['repositories'] as List) {
           final id = row['id'] as String;
           if (!RegExp(r'^repo-[a-zA-Z0-9_-]+$').hasMatch(id)) {
             throw const AppError(AppErrorCode.invalidPath);
           }
-          _entries.add(WorkspaceEntry(id, row['label'] as String));
+          final externalPath = data['version'] == 2
+              ? row['externalPath'] as String?
+              : null;
+          if (loaded.any((e) => e.id == id) ||
+              (externalPath != null && !p.isAbsolute(externalPath))) {
+            throw const AppError(AppErrorCode.invalidPath);
+          }
+          loaded.add(
+            WorkspaceEntry(
+              id,
+              row['label'] as String,
+              externalPath: externalPath,
+            ),
+          );
         }
-        activeId = data['active'] as String;
-        if (!entries.any((e) => e.id == activeId)) {
+        final selected = data['active'] as String;
+        if (selected != 'local' && !loaded.any((e) => e.id == selected)) {
           throw const AppError(AppErrorCode.invalidPath);
         }
+        _entries
+          ..clear()
+          ..addAll(loaded);
+        // Keep the current valid workspace on failed restoration. The recent
+        // entries remain available so the user can explicitly select another.
+        await store(selected).resolveDirectory('');
+        activeId = selected;
       } on AppError {
         rethrow;
       } catch (_) {
         throw const AppError(AppErrorCode.storageFailed);
       }
     }
-    return store(activeId);
+    final selected = store(activeId);
+    await selected.resolveDirectory('');
+    return selected;
   }
 
   DocumentStore store(String id) {
@@ -61,19 +87,43 @@ class WorkspaceManager {
     }
     return id == 'local'
         ? local
-        : DocumentStore(Directory(p.join(managed.path, id)), local.queue);
+        : DocumentStore(
+            Directory(
+              entries.firstWhere((e) => e.id == id).externalPath ??
+                  p.join(managed.path, id),
+            ),
+            local.queue,
+          );
   }
 
   Future<void> _write(String selected, List<WorkspaceEntry> entries) async {
+    // A newer app's manifest must survive even when initial load was rejected.
+    if (await metadata.exists()) {
+      try {
+        final data = jsonDecode(await metadata.readAsString());
+        if (data['version'] != 1 && data['version'] != 2) {
+          throw const AppError(AppErrorCode.invalidInput);
+        }
+      } on AppError {
+        rethrow;
+      } catch (_) {
+        throw const AppError(AppErrorCode.storageFailed);
+      }
+    }
     await managed.create(recursive: true);
     final temporary = File('${metadata.path}.tmp');
     try {
       await temporary.writeAsString(
         jsonEncode({
-          'version': 1,
+          'version': 2,
           'active': selected,
           'repositories': [
-            for (final e in entries) {'id': e.id, 'label': e.label},
+            for (final e in entries)
+              {
+                'id': e.id,
+                'label': e.label,
+                if (e.externalPath != null) 'externalPath': e.externalPath,
+              },
           ],
         }),
         flush: true,
@@ -86,13 +136,49 @@ class WorkspaceManager {
 
   Future<DocumentStore> select(String id) => local.queue.run(() async {
     final selected = store(id);
-    if (await FileSystemEntity.type(selected.root.path, followLinks: false) !=
-        FileSystemEntityType.directory) {
-      throw const AppError(AppErrorCode.invalidPath);
-    }
+    await selected.resolveDirectory('');
     await _write(id, _entries);
     activeId = id;
     return selected;
+  });
+
+  /// Registers an existing directory without copying or owning its contents.
+  Future<DocumentStore> openDirectory(String path) => local.queue.run(() async {
+    if (!p.isAbsolute(path)) throw const AppError(AppErrorCode.invalidPath);
+    final directory = Directory(p.normalize(path));
+    if (await FileSystemEntity.type(directory.path, followLinks: false) !=
+        FileSystemEntityType.directory) {
+      throw const AppError(AppErrorCode.invalidPath);
+    }
+    final canonical = await directory.resolveSymbolicLinks();
+    if (!p.equals(canonical, directory.path) ||
+        p.split(canonical).any((s) => s.toLowerCase() == '.git') ||
+        p.isWithin(managed.path, canonical) ||
+        p.equals(managed.path, canonical)) {
+      throw const AppError(AppErrorCode.invalidPath);
+    }
+    if (p.equals(local.root.absolute.path, canonical)) {
+      await _write('local', _entries);
+      activeId = 'local';
+      return local;
+    }
+    final matches = _entries.where(
+      (e) => e.externalPath != null && p.equals(e.externalPath!, canonical),
+    );
+    final entry = matches.isNotEmpty
+        ? matches.first
+        : WorkspaceEntry(
+            'repo-external-${DateTime.now().microsecondsSinceEpoch}-${_entries.length}',
+            p.basename(canonical),
+            externalPath: canonical,
+          );
+    final next = matches.isNotEmpty ? _entries.toList() : [..._entries, entry];
+    await _write(entry.id, next);
+    _entries
+      ..clear()
+      ..addAll(next);
+    activeId = entry.id;
+    return store(entry.id);
   });
   Future<DocumentStore> importRepository(
     String url,

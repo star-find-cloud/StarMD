@@ -89,6 +89,7 @@ extension _HomeViews on _HomeState {
                           ),
                         ),
                       ),
+                      if (session != null) fileMenu(session.path),
                       if (!nested && tab < 2)
                         PopupMenuButton<String>(
                           tooltip: s.get('more'),
@@ -199,6 +200,7 @@ extension _HomeViews on _HomeState {
                   ('localImport', Icons.folder_outlined),
                   ('gitImport', Icons.account_tree_outlined),
                   ('new', Icons.note_add_outlined),
+                  ('newDirectory', Icons.create_new_folder_outlined),
                 ])
                   row(
                     item.$2,
@@ -217,18 +219,26 @@ extension _HomeViews on _HomeState {
       return;
     }
     await run(() async {
-      if (choice == 'new') {
-        final values = await form(['filename']);
+      final directory = await chooseTargetDirectory();
+      if (directory == null || !mounted) return;
+      final prefix = directory.isEmpty ? '' : '$directory/';
+      if (choice == 'newDirectory') {
+        final values = await form(['directoryName']);
+        if (values == null) return;
+        await activeStore.createDirectory('$prefix${values.first}');
+      } else if (choice == 'new') {
+        final values = await form(['filename'], initial: [prefix]);
         if (values == null) return;
         await activeStore.import(values.first, []);
       } else {
         final picked = await pickDocument();
         if (picked == null) return;
         await activeStore.import(
-          picked['name'] as String,
+          '$prefix${picked['name'] as String}',
           picked['bytes'] as Uint8List,
         );
       }
+      if (prefix.isNotEmpty) expanded.add(prefix);
       await refresh();
     });
   }
@@ -236,6 +246,7 @@ extension _HomeViews on _HomeState {
   Widget documents() => page(
     Column(
       children: [
+        workspaceHeading(),
         LayoutBuilder(
           builder: (context, constraints) {
             final title = Text(
@@ -303,7 +314,7 @@ extension _HomeViews on _HomeState {
             ),
           ),
         Expanded(
-          child: paths.isEmpty
+          child: paths.isEmpty && directories.isEmpty
               ? Align(
                   alignment: Alignment.topCenter,
                   child: Padding(
@@ -315,15 +326,24 @@ extension _HomeViews on _HomeState {
                     ),
                   ),
                 )
+              : search.isNotEmpty &&
+                    !paths.any(
+                      (p) => p.toLowerCase().contains(search.toLowerCase()),
+                    ) &&
+                    !directories.any(
+                      (p) => p.toLowerCase().contains(search.toLowerCase()),
+                    )
+              ? Text(s.get('noSearchResults'))
               : SingleChildScrollView(
                   child: tree(
                     '',
-                    paths
+                    [...paths, ...directories.map((d) => '$d/')]
                         .where(
                           (path) =>
                               path.toLowerCase().contains(search.toLowerCase()),
                         )
-                        .toList(),
+                        .toList()
+                      ..sort(),
                   ),
                 ),
         ),
@@ -341,6 +361,7 @@ extension _HomeViews on _HomeState {
           : constraints.maxWidth;
       for (final path in files) {
         final rest = path.substring(prefix.length);
+        if (rest.isEmpty) continue;
         if (rest.contains('/')) {
           final name = rest.split('/').first;
           final folder = '$prefix$name/';
@@ -442,6 +463,7 @@ extension _HomeViews on _HomeState {
                               ),
                             ),
                           ),
+                          fileMenu(path),
                           const Icon(Icons.chevron_right, size: 18),
                         ],
                       ),
@@ -475,6 +497,7 @@ extension _HomeViews on _HomeState {
   Widget gitPage() => page(
     ListView(
       children: [
+        workspaceHeading(),
         for (final item in [
           ('init', Icons.create_new_folder_outlined),
           ('pull', Icons.download_outlined),

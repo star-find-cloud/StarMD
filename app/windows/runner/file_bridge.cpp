@@ -23,14 +23,16 @@ std::unique_ptr<flutter::MethodChannel<EncodableValue>> CreateFilesChannel(
       const auto root = std::filesystem::path(folder) / L"StarMD" / L"workspace";
       CoTaskMemFree(folder);
       result->Success(EncodableValue(Utf8FromUtf16(root.c_str())));
-    } else if (call.method_name() == "pick") {
+    } else if (call.method_name() == "pick" || call.method_name() == "pickDirectory") {
+      const bool pick_directory = call.method_name() == "pickDirectory";
       ComPtr<IFileOpenDialog> dialog;
       if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER,
                                   IID_PPV_ARGS(&dialog)))) {
         result->Error("picker_failed");
         return;
       }
-      dialog->SetOptions(FOS_FILEMUSTEXIST | FOS_PATHMUSTEXIST | FOS_FORCEFILESYSTEM);
+      dialog->SetOptions(FOS_PATHMUSTEXIST | FOS_FORCEFILESYSTEM |
+                         (pick_directory ? FOS_PICKFOLDERS : FOS_FILEMUSTEXIST));
       const HRESULT shown = dialog->Show(owner);
       if (shown == HRESULT_FROM_WIN32(ERROR_CANCELLED)) {
         result->Success();
@@ -45,6 +47,10 @@ std::unique_ptr<flutter::MethodChannel<EncodableValue>> CreateFilesChannel(
       }
       const std::filesystem::path path(selected);
       CoTaskMemFree(selected);
+      if (pick_directory) {
+        result->Success(EncodableValue(Utf8FromUtf16(path.c_str())));
+        return;
+      }
       result->Success(EncodableValue(flutter::EncodableMap{
           {EncodableValue("path"), EncodableValue(Utf8FromUtf16(path.c_str()))},
           {EncodableValue("name"), EncodableValue(Utf8FromUtf16(path.filename().c_str()))},

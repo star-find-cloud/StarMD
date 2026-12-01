@@ -1,5 +1,8 @@
 enum AppErrorCode {
   invalidPath,
+
+  /// Creating or renaming would replace an existing path.
+  pathAlreadyExists,
   unsupportedEncoding,
   fileChangedExternally,
   storageFailed,

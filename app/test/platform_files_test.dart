@@ -29,4 +29,17 @@ void main() {
     messenger.setMockMethodCallHandler(filesChannel, (_) async => null);
     expect(await pickDocument(), isNull);
   });
+
+  test(
+    'directory picker returns selected path and preserves cancellation',
+    () async {
+      messenger.setMockMethodCallHandler(filesChannel, (call) async {
+        expect(call.method, 'pickDirectory');
+        return r'E:\chosen-workspace';
+      });
+      expect(await pickWorkspaceDirectory(), r'E:\chosen-workspace');
+      messenger.setMockMethodCallHandler(filesChannel, (_) async => null);
+      expect(await pickWorkspaceDirectory(), isNull);
+    },
+  );
 }

@@ -23,6 +23,8 @@ extension _RemoteViews on _HomeState {
     expanded.clear();
     previews.clear();
     paths = [];
+    directories = [];
+    search = '';
     selected = null;
     chatDocument = null;
     repository = null;
@@ -82,6 +84,11 @@ extension _RemoteViews on _HomeState {
       builder: (context) => SimpleDialog(
         title: Text(s.get('workspace')),
         children: [
+          if (Platform.isWindows)
+            SimpleDialogOption(
+              onPressed: () => Navigator.pop(context, 'openDirectory'),
+              child: Text(s.get('openWorkspace')),
+            ),
           for (final entry in workspaces.entries)
             SimpleDialogOption(
               onPressed: () => Navigator.pop(context, entry.id),
@@ -102,6 +109,16 @@ extension _RemoteViews on _HomeState {
       ),
     );
     if (id == null || !mounted) return;
+    if (id == 'openDirectory') {
+      final path = await pickWorkspaceDirectory();
+      if (path == null || !mounted) return;
+      final opened = await workspaces.openDirectory(path);
+      if (!mounted) return;
+      releaseSessions();
+      activeStore = opened;
+      await refresh();
+      return;
+    }
     final selected = await workspaces.select(id);
     if (!mounted) return;
     releaseSessions();
