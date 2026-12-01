@@ -1,0 +1,28 @@
+name: starmd
+description: Offline Markdown and standard Git client.
+publish_to: none
+version: 0.4.1+8
+environment:
+  sdk: ^3.14.0
+dependencies:
+  flutter:
+    sdk: flutter
+  flutter_localizations:
+    sdk: flutter
+  git2dart: 0.5.6
+  git2dart_binaries: 1.14.1
+  path: ^1.9.1
+  flutter_markdown_plus: 1.0.12
+  flark_flutter:
+    path: ../third_party/flark_flutter
+  flark: 0.5.1
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  integration_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+flutter:
+  uses-material-design: true
+  assets:
+    - assets/branding/red-panda-icon.png

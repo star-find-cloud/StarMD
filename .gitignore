@@ -1,0 +1,91 @@
+# ---------------------------------------------------------------------------
+# StarMD 仓库根 .gitignore
+#
+# 约定：app/ 与 poc/* 各自保留 Flutter 模板生成的 .gitignore，负责子工程内部细节；
+#       本文件只维护仓库级、跨子工程的通用规则，避免同一规则在多处重复。
+#       规则顺序按“范围由宽到窄”，新增规则请追加到对应分组末尾。
+# ---------------------------------------------------------------------------
+
+# --- 操作系统杂项 ---------------------------------------------------------
+.DS_Store
+._*
+Thumbs.db
+ehthumbs.db
+Desktop.ini
+$RECYCLE.BIN/
+*.lnk
+
+# --- IDE / 编辑器 ---------------------------------------------------------
+.idea/
+*.iml
+*.ipr
+*.iws
+.vscode/
+.fleet/
+.history/
+*.swp
+*.swo
+*~
+
+# --- Dart / Flutter 构建与依赖缓存 ----------------------------------------
+.dart_tool/
+.pub-cache/
+.pub/
+.packages
+build/
+coverage/
+**/doc/api/
+.flutter-plugins
+.flutter-plugins-dependencies
+app.*.symbols
+app.*.map.json
+
+# --- Flutter 各平台生成文件 ----------------------------------------------
+**/ios/Flutter/.last_build_id
+**/ios/Flutter/ephemeral/
+**/linux/flutter/ephemeral/
+**/macos/Flutter/ephemeral/
+**/windows/flutter/ephemeral/
+**/flutter_export_environment.sh
+**/Flutter-Generated.xcconfig
+**/GeneratedPluginRegistrant.java
+**/GeneratedPluginRegistrant.swift
+**/generated_plugin_registrant.dart
+
+# --- Android / Gradle -----------------------------------------------------
+.gradle/
+.kotlin/
+.gradle-local/
+gradle-wrapper.jar
+gradlew
+gradlew.bat
+local.properties
+.cxx/
+**/captures/
+
+# 签名材料与密钥：绝不入库
+*.jks
+*.keystore
+key.properties
+
+# --- Visual Studio / Windows 构建 ----------------------------------------
+*.suo
+*.user
+*.userosscache
+*.sln.docstates
+x64/
+x86/
+
+# --- 二进制产物（防止大文件误提交）--------------------------------------
+*.apk
+*.aab
+*.ipa
+
+# --- 日志与临时文件 -------------------------------------------------------
+*.log
+*.tmp
+*.bak
+*.orig
+*.rej
+
+docs

@@ -1,0 +1,17 @@
+name: starmd_editor_probe
+description: Isolated Flutter feasibility tests for source-first Markdown editing.
+publish_to: none
+version: 0.1.0
+environment:
+  sdk: ^3.13.1
+dependencies:
+  flutter:
+    sdk: flutter
+  livemd_flutter:
+    path: ../../third_party/livemd_flutter
+  flutter_markdown_plus: ^1.0.7
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+flutter:
+  uses-material-design: true

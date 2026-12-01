@@ -1,0 +1,13 @@
+name: star_md_git_probe
+description: Native Git feasibility experiment for StarMD.
+publish_to: none
+environment:
+  sdk: '>=3.7.2 <4.0.0'
+  flutter: '>=3.29.3'
+dependencies:
+  flutter:
+    sdk: flutter
+  git2dart: 0.5.6
+dev_dependencies:
+  flutter_test:
+    sdk: flutter

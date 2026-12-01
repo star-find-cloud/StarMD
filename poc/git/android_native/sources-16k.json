@@ -1,0 +1,47 @@
+[
+  {
+    "file": "openssl.tar.gz",
+    "url": "https://codeload.github.com/openssl/openssl/tar.gz/refs/tags/openssl-3.0.15",
+    "sha256": "9f823ef7168cd78315fe61f2147b6d65bb344a32755f4fe76b3002af91a1bb0b"
+  },
+  {
+    "file": "libssh2.tar.gz",
+    "url": "https://codeload.github.com/libssh2/libssh2/tar.gz/refs/tags/libssh2-1.11.1",
+    "sha256": "82b35c61c78b475647bdc981a183c5b5ab0d979e1caee94186e8f9150f2b0d0d"
+  },
+  {
+    "file": "libgit2.tar.gz",
+    "url": "https://codeload.github.com/libgit2/libgit2/tar.gz/refs/tags/v1.9.7",
+    "sha256": "1a4fbe7589e814777ae76b64734ad80f4ecad22cd33a22682a2aaea4ae5375e7"
+  },
+  {
+    "file": "perl-locale.tar.gz",
+    "url": "https://cpan.metacpan.org/authors/id/J/JE/JESSE/Locale-Maketext-Simple-0.21.tar.gz",
+    "sha256": "b009ff51f4fb108d19961a523e99b4373ccf958d37ca35bf1583215908dca9a9"
+  },
+  {
+    "file": "perl-makemaker.tar.gz",
+    "url": "https://cpan.metacpan.org/authors/id/B/BI/BINGOS/ExtUtils-MakeMaker-7.78.tar.gz",
+    "sha256": "43b33c20f8d82dba7cc48f8cd702f8fc9811e9d07880886dfd31b7077bd4a3a6"
+  },
+  {
+    "file": "Pod-Usage.tar.gz",
+    "url": "https://cpan.metacpan.org/authors/id/M/MA/MAREKR/Pod-Usage-2.05.tar.gz",
+    "sha256": "100c27908757c56ebfeca8b7bf15a9867e449df663ff013de3855d183dfbea30"
+  },
+  {
+    "file": "Pod-Simple.tar.gz",
+    "url": "https://cpan.metacpan.org/authors/id/K/KH/KHW/Pod-Simple-3.48.tar.gz",
+    "sha256": "3297cf3c078de9d8297942423ec6ab59e85e30dfb38b782242699e386727c63a"
+  },
+  {
+    "file": "podlators.tar.gz",
+    "url": "https://cpan.metacpan.org/authors/id/R/RR/RRA/podlators-v6.1.1.tar.gz",
+    "sha256": "709a7dc4a2259683eb2f89e085ec70cf743710d950510e489ec6ddca3eb80c68"
+  },
+  {
+    "file": "Pod-Escapes.tar.gz",
+    "url": "https://cpan.metacpan.org/authors/id/N/NE/NEILB/Pod-Escapes-1.07.tar.gz",
+    "sha256": "dbf7c827984951fb248907f940fd8f19f2696bc5545c0a15287e0fbe56a52308"
+  }
+]

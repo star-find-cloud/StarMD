@@ -1,0 +1,34 @@
+name: android_probe
+description: Android host for the isolated StarMD feasibility probes.
+publish_to: 'none'
+version: 0.1.1+2
+
+environment:
+  sdk: ^3.13.1
+
+dependencies:
+  flutter:
+    sdk: flutter
+  flutter_localizations:
+    sdk: flutter
+  flark_flutter: 0.5.1
+  livemd_flutter:
+    path: ../../third_party/livemd_flutter
+  star_md_git_probe:
+    path: ../git
+  starmd_editor_probe:
+    path: ../editor
+  starmd_merge_probe:
+    path: ../merge
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  integration_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+
+flutter:
+  uses-material-design: true
+  assets:
+    - assets/documents/

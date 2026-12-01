@@ -1,0 +1,139 @@
+import 'dart:io';
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:starmd/files/document_store.dart';
+import 'package:starmd/main.dart';
+import 'package:starmd/editor/live_document_editor.dart';
+import 'package:flark_flutter/flark_flutter_legacy.dart' as live;
+
+void main() {
+  testWidgets('system font updates body and button typography together', (
+    tester,
+  ) async {
+    const channel = MethodChannel('starmd/appearance');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(channel, (_) async => 'Initial UI');
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    final root = (await tester.runAsync(
+      () => Directory.systemTemp.createTemp('starmd_font_'),
+    ))!;
+    addTearDown(() => root.delete(recursive: true));
+    await tester.runAsync(() async {
+      await tester.pumpWidget(
+        StarMdApp(store: DocumentStore(root, WorkspaceQueue())),
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+    });
+    await tester.pumpAndSettle();
+    TextTheme typography() =>
+        Theme.of(tester.element(find.byType(Home))).textTheme;
+    expect(typography().bodyMedium!.fontFamily, 'Initial UI');
+    expect(typography().labelLarge!.fontFamily, 'Initial UI');
+    await messenger.handlePlatformMessage(
+      channel.name,
+      channel.codec.encodeMethodCall(
+        const MethodCall('systemUiFontChanged', 'Updated UI'),
+      ),
+      (_) {},
+    );
+    await tester.pumpAndSettle();
+    expect(typography().bodyMedium!.fontFamily, 'Updated UI');
+    expect(typography().labelLarge!.fontFamily, 'Updated UI');
+    await tester.pumpWidget(const SizedBox());
+  }, skip: !Platform.isWindows && !Platform.isAndroid);
+  for (final width in [320.0, 820.0]) {
+    testWidgets('unsupported locale and large system text at $width', (
+      tester,
+    ) async {
+      final root = (await tester.runAsync(
+        () => Directory.systemTemp.createTemp('starmd_scale_'),
+      ))!;
+      addTearDown(() => root.delete(recursive: true));
+      tester.view.physicalSize = Size(width, 1000);
+      tester.view.devicePixelRatio = 1;
+      tester.platformDispatcher.localeTestValue = const Locale('fr');
+      tester.platformDispatcher.textScaleFactorTestValue = 2;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.platformDispatcher.clearLocaleTestValue);
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      await tester.runAsync(() async {
+        await tester.pumpWidget(
+          StarMdApp(store: DocumentStore(root, WorkspaceQueue())),
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+      });
+      await tester.pumpAndSettle();
+      expect(find.text('Documents'), findsOneWidget);
+      for (final label in ['Git', 'AI', 'Me', 'MD']) {
+        await tester.tap(find.text(label));
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+      }
+      await tester.pumpWidget(const SizedBox());
+    });
+  }
+  testWidgets(
+    'four tabs and locale changes preserve source draft at narrow width',
+    (tester) async {
+      final root = (await tester.runAsync(
+        () => Directory.systemTemp.createTemp('starmd_ui_'),
+      ))!;
+      addTearDown(() => root.delete(recursive: true));
+      tester.view.physicalSize = const Size(320, 800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final store = DocumentStore(root, WorkspaceQueue());
+      await tester.runAsync(() => store.import('a.md', [65]));
+      await tester.runAsync(() async {
+        await tester.pumpWidget(StarMdApp(store: store));
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+      });
+      await tester.pumpAndSettle();
+      await tester.runAsync(() async {
+        await tester.tap(find.text('a.md').first);
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+      });
+      await tester.pumpAndSettle();
+      final editor = tester.widget<LiveDocumentEditor>(
+        find.byType(LiveDocumentEditor),
+      );
+      editor.controller.input.command(const live.SetSelection(0, 1));
+      editor.controller.input.command(const live.InsertText('draft 中文 📝'));
+      await tester.pump();
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Me'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('language')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('简体中文').last);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('MD'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('a.md').first);
+      await tester.pumpAndSettle();
+      expect(
+        tester
+            .widget<LiveDocumentEditor>(find.byType(LiveDocumentEditor))
+            .controller
+            .source
+            .text,
+        'draft 中文 📝',
+      );
+      for (final label in ['源码', '即时编辑', '阅读']) {
+        expect(find.text(label), findsNothing);
+      }
+      expect(find.text('有未保存更改'), findsOneWidget);
+      expect(
+        await tester.runAsync(() => File('${root.path}/a.md').readAsString()),
+        'A',
+      );
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+}

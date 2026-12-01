@@ -1,0 +1,16 @@
+name: starmd_merge_probe
+description: Isolated three-way merge feasibility probe for StarMD.
+version: 0.1.0
+publish_to: none
+environment:
+  sdk: '>=3.10.0 <4.0.0'
+dependencies:
+  flutter:
+    sdk: flutter
+  re_editor: 0.10.0
+  diff_match_patch: 0.4.1
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+flutter:
+  uses-material-design: true

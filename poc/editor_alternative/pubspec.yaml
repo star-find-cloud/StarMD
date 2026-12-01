@@ -1,0 +1,12 @@
+name: starmd_flark_probe
+description: P0 comparison of the Flark live Markdown surface.
+publish_to: none
+environment:
+  sdk: ^3.12.2
+dependencies:
+  flutter:
+    sdk: flutter
+  flark_flutter: 0.5.1
+dev_dependencies:
+  flutter_test:
+    sdk: flutter

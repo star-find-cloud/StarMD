@@ -1,0 +1,110 @@
+import 'dart:convert';
+
+import 'package:git2dart/git2dart.dart';
+
+import '../core/errors/app_error.dart';
+
+enum RemoteProtocol { http, https, ssh }
+
+/// A validated remote address. HTTP userinfo/query strings are never persisted.
+class RemoteAddress {
+  const RemoteAddress._(this.url, this.host, this.protocol, this.sshUser);
+  final String url;
+  final String host;
+  final RemoteProtocol protocol;
+  final String? sshUser;
+  factory RemoteAddress.parse(String input) {
+    final url = input.trim();
+    if (url.isEmpty || RegExp(r'[\s\x00-\x1f]').hasMatch(url)) {
+      throw const AppError(AppErrorCode.invalidRemoteUrl);
+    }
+    final scp = RegExp(r'^([\w.-]+)@([\w.-]+):([^?\#]+)$').firstMatch(url);
+    if (scp != null) {
+      return RemoteAddress._(url, scp[2]!, RemoteProtocol.ssh, scp[1]);
+    }
+    final uri = Uri.tryParse(url);
+    if (uri == null ||
+        uri.host.isEmpty ||
+        uri.path.isEmpty ||
+        uri.hasQuery ||
+        uri.hasFragment ||
+        !['http', 'https', 'ssh'].contains(uri.scheme) ||
+        (uri.scheme != 'ssh' && uri.userInfo.isNotEmpty) ||
+        uri.userInfo.contains(':')) {
+      throw const AppError(AppErrorCode.invalidRemoteUrl);
+    }
+    return RemoteAddress._(url, uri.host.toLowerCase(), switch (uri.scheme) {
+      'http' => RemoteProtocol.http,
+      'https' => RemoteProtocol.https,
+      _ => RemoteProtocol.ssh,
+    }, uri.userInfo.isEmpty ? null : uri.userInfo);
+  }
+}
+
+/// Operation-scoped credentials only. Never serialize or log this object.
+class RemoteAccess {
+  const RemoteAccess({
+    this.username = '',
+    this.password = '',
+    this.publicKey = '',
+    this.privateKey = '',
+    this.passphrase = '',
+    this.hostFingerprint = '',
+  });
+  final String username;
+  final String password;
+  final String publicKey;
+  final String privateKey;
+  final String passphrase;
+  final String hostFingerprint;
+  void validate(RemoteAddress address) {
+    if (address.protocol == RemoteProtocol.http &&
+        (username.isNotEmpty || password.isNotEmpty)) {
+      throw const AppError(AppErrorCode.insecureCredentials);
+    }
+    if (address.protocol == RemoteProtocol.ssh &&
+        ((username.isEmpty && address.sshUser == null) ||
+            publicKey.isEmpty ||
+            privateKey.isEmpty ||
+            !RegExp(r'^SHA256:[A-Za-z0-9+/]{43}$').hasMatch(hostFingerprint))) {
+      throw const AppError(AppErrorCode.invalidInput);
+    }
+  }
+}
+
+/// Lives entirely within one worker; default TLS validation stays mandatory.
+class RemoteCallbacks {
+  RemoteCallbacks(this.address, this.access);
+  final RemoteAddress address;
+  final RemoteAccess access;
+  bool verificationRejected = false;
+  bool acceptsHostKey(String host, List<int>? sha256) =>
+      host.toLowerCase() == address.host.toLowerCase() &&
+      sha256 != null &&
+      'SHA256:${base64.encode(sha256).replaceAll('=', '')}' ==
+          access.hostFingerprint;
+  Callbacks get callbacks => Callbacks(
+    credentials: address.protocol == RemoteProtocol.ssh
+        ? KeypairFromMemory(
+            username: access.username.isEmpty
+                ? address.sshUser!
+                : access.username,
+            pubKey: access.publicKey,
+            privateKey: access.privateKey,
+            passPhrase: access.passphrase,
+          )
+        : access.password.isEmpty
+        ? null
+        : UserPass(username: access.username, password: access.password),
+    certificateCheck: (certificate, host, {required valid}) {
+      final accepted = address.protocol == RemoteProtocol.ssh
+          ? certificate.type == GitCertificateType.hostkeyLibssh2 &&
+                acceptsHostKey(host, certificate.hostkey?.sha256)
+          : certificate.type == GitCertificateType.x509 &&
+                valid &&
+                host.toLowerCase() == address.host.toLowerCase();
+      if (!accepted) verificationRejected = true;
+      return accepted;
+    },
+  );
+}
