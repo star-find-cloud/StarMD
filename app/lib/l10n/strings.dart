@@ -13,6 +13,18 @@ class Strings {
   String fileDeletePrompt(String path) =>
       get('deleteFilePrompt').replaceAll('{path}', path);
   static const _en = {
+    'chatNoFiles': 'No Markdown files in this workspace.',
+    'chatNoMatches': 'No matching documents',
+    'chatScopeNote': 'Only attached documents will be sent. Text paths alone do not attach files.',
+    'chatInvalidReference': '{path} · unavailable',
+    'chatRemoveReference': 'Remove reference {path}',
+    'chatCancel': 'Cancel request',
+    'chatCancelled': 'Request cancelled. Partial text was not applied.',
+    'chatSending': 'Waiting for response…',
+    'chatRetry': 'Retry this request',
+    'error_chatReferenceInvalid': 'A referenced document is missing or outside this workspace. Remove or reselect it.',
+    'error_modelTransportUnavailable': 'Model requests are not connected yet. Your message is retained; offline editing remains available.',
+    'error_modelRequestFailed': 'The model request failed. No document was changed; retry after checking authorization and connection.',
     'delete': 'Delete',
     'modelName': 'Display name',
     'modelId': 'Model ID',
@@ -280,6 +292,18 @@ class Strings {
     'error_invalidInput': 'Enter your name, email and a commit message.',
   };
   static const _zh = {
+    'chatNoFiles': '此工作区没有 Markdown 文件。',
+    'chatNoMatches': '没有匹配的文档',
+    'chatScopeNote': '只发送已附加的文档；输入路径文字不会自动附加文件。',
+    'chatInvalidReference': '{path} · 已失效',
+    'chatRemoveReference': '移除引用 {path}',
+    'chatCancel': '取消请求',
+    'chatCancelled': '请求已取消，部分回复未写入文档。',
+    'chatSending': '等待回复…',
+    'chatRetry': '重试此请求',
+    'error_chatReferenceInvalid': '引用文档已失效或不属于当前工作区。请移除或重新选择。',
+    'error_modelTransportUnavailable': '模型请求尚未接通。消息已保留，离线编辑仍可使用。',
+    'error_modelRequestFailed': '模型请求失败，未改动文档。请检查授权和网络后重试。',
     'delete': '删除',
     'modelName': '显示名称',
     'modelId': '模型 ID',

@@ -31,6 +31,8 @@ import 'l10n/strings.dart';
 import 'models/preferences_store.dart';
 import 'models/model_registry.dart';
 import 'ui/models_page.dart';
+import 'ai/chat_session.dart';
+import 'ui/chat_page.dart';
 
 part 'ui/home_views.dart';
 part 'ui/remote_views.dart';
@@ -45,8 +47,13 @@ Future<void> main() async {
 }
 
 class StarMdApp extends StatefulWidget {
-  const StarMdApp({super.key, required this.store});
+  const StarMdApp({
+    super.key,
+    required this.store,
+    this.chatResponder = const UnconfiguredChatResponder(),
+  });
   final DocumentStore store;
+  final ChatResponder chatResponder;
   @override
   State<StarMdApp> createState() => _StarMdAppState();
 }
@@ -124,15 +131,22 @@ class _StarMdAppState extends State<StarMdApp> {
     ),
     home: Home(
       store: widget.store,
+      chatResponder: widget.chatResponder,
       onLocale: (value) => setState(() => locale = value),
     ),
   );
 }
 
 class Home extends StatefulWidget {
-  const Home({super.key, required this.store, required this.onLocale});
+  const Home({
+    super.key,
+    required this.store,
+    required this.onLocale,
+    this.chatResponder = const UnconfiguredChatResponder(),
+  });
   final DocumentStore store;
   final ValueChanged<Locale?> onLocale;
+  final ChatResponder chatResponder;
   @override
   State<Home> createState() => _HomeState();
 }
@@ -142,8 +156,8 @@ class _HomeState extends State<Home> {
   String? detail;
   String languageChoice = 'system';
   bool searchVisible = false;
-  final chatController = TextEditingController();
-  String? chatDocument;
+  final conversations = <String, ChatSession>{};
+  late ChatSession activeChat;
   bool cards = true;
   bool busy = false;
   RemoteCancellation? remoteCancellation;
@@ -177,6 +191,8 @@ class _HomeState extends State<Home> {
   @override
   void initState() {
     super.initState();
+    activeChat = ChatSession(widget.store.root.absolute.path);
+    conversations[activeChat.workspace] = activeChat;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) {
         run(() async {
@@ -212,7 +228,9 @@ class _HomeState extends State<Home> {
   void dispose() {
     models.removeListener(applyPreferences);
     models.dispose();
-    chatController.dispose();
+    for (final chat in conversations.values) {
+      chat.dispose();
+    }
     lifecycle.dispose();
     draftBackup.dispose();
     for (final controller in liveControllers.values) {
@@ -300,9 +318,11 @@ class _HomeState extends State<Home> {
         draftLoadFailure = failure;
         paths = list;
         directories = listing.directories;
-        if (chatDocument != null && !paths.contains(chatDocument)) {
-          chatDocument = null;
-        }
+        activeChat = conversations.putIfAbsent(
+          workspace.root.absolute.path,
+          () => ChatSession(workspace.root.absolute.path),
+        );
+        activeChat.updateIndex(list);
         previews
           ..clear()
           ..addAll(nextPreviews);

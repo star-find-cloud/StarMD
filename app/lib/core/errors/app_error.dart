@@ -28,6 +28,15 @@ enum AppErrorCode {
 
   /// Private settings cannot be read or atomically replaced.
   preferencesStorageFailed,
+
+  /// A selected reference no longer belongs to this workspace index.
+  chatReferenceInvalid,
+
+  /// No production model request adapter has been configured.
+  modelTransportUnavailable,
+
+  /// Safe model error without raw provider messages or request content.
+  modelRequestFailed,
   invalidRemoteUrl,
   insecureCredentials,
 

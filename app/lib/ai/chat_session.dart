@@ -1,0 +1,302 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:flutter/widgets.dart';
+
+import '../core/errors/app_error.dart';
+import '../models/model_config.dart';
+
+enum ChatTurnState { pending, complete, failed, cancelled }
+
+enum ChatRole { user, assistant }
+
+class ChatMessage {
+  const ChatMessage(this.role, this.text);
+  final ChatRole role;
+  final String text;
+}
+
+/// Cooperative cancellation also prevents late UI updates from old attempts.
+class ChatCancellation {
+  final _cancelled = Completer<void>();
+  bool get cancelled => _cancelled.isCompleted;
+  Future<void> get whenCancelled => _cancelled.future;
+  void cancel() {
+    if (!cancelled) _cancelled.complete();
+  }
+
+  void check() {
+    if (cancelled) throw const AppError(AppErrorCode.operationCancelled);
+  }
+}
+
+class ChatRequest {
+  ChatRequest({
+    required this.workspace,
+    required this.model,
+    required this.prompt,
+    required List<String> paths,
+    List<ChatMessage> history = const [],
+  }) : paths = List.unmodifiable(paths),
+       history = List.unmodifiable(history);
+  final String workspace, prompt;
+  final ModelConfig model;
+
+  /// Only explicitly attached paths, never an implicit workspace scan.
+  final List<String> paths;
+  final List<ChatMessage> history;
+}
+
+class ChatReply {
+  const ChatReply(this.text);
+  final String text;
+}
+
+abstract interface class ChatResponder {
+  Future<ChatReply> respond(
+    ChatRequest request,
+    ChatCancellation cancel,
+    void Function(String) onDelta,
+  );
+}
+
+/// No production canned replies. W10 installs a real scoped request adapter.
+class UnconfiguredChatResponder implements ChatResponder {
+  const UnconfiguredChatResponder();
+  @override
+  Future<ChatReply> respond(
+    ChatRequest request,
+    ChatCancellation cancel,
+    void Function(String) onDelta,
+  ) async {
+    throw const AppError(AppErrorCode.modelTransportUnavailable);
+  }
+}
+
+class ChatTurn {
+  ChatTurn(this.request);
+  final ChatRequest request;
+  ChatTurnState _state = ChatTurnState.pending;
+  String _response = '';
+  AppErrorCode? _error;
+  ChatReply? _reply;
+  ChatTurnState get state => _state;
+  String get response => _response;
+  AppErrorCode? get error => _error;
+  ChatReply? get reply => _reply;
+}
+
+/// One in-memory conversation per workspace. Its draft survives page disposal;
+/// switching models changes future requests, never historical messages.
+class ChatSession extends ChangeNotifier {
+  ChatSession(this.workspace) {
+    draft.addListener(_notify);
+  }
+  final String workspace;
+  final draft = TextEditingController();
+  List<String> _index = [];
+  final _references = <String>[];
+  final _turns = <ChatTurn>[];
+  ChatCancellation? _active;
+  ChatTurn? _pending;
+  bool _disposed = false;
+  List<String> get index => List.unmodifiable(_index);
+  List<String> get references => List.unmodifiable(_references);
+  List<ChatTurn> get turns => List.unmodifiable(_turns);
+  List<String> get invalidReferences =>
+      _references.where((p) => !_index.contains(p)).toList();
+  bool get sending => _active != null;
+  void _notify() {
+    if (!_disposed) notifyListeners();
+  }
+
+  void updateIndex(List<String> paths) {
+    _index = paths.toSet().toList()..sort();
+    _notify();
+  }
+
+  void attach(String path) {
+    if (!_index.contains(path)) {
+      throw const AppError(AppErrorCode.chatReferenceInvalid);
+    }
+    if (!_references.contains(path)) {
+      _references.add(path);
+      _notify();
+    }
+  }
+
+  void detach(String path) {
+    _references.remove(path);
+    _notify();
+  }
+
+  void rename(String oldPath, String next) {
+    _index = [for (final p in _index) p == oldPath ? next : p];
+    final index = _references.indexOf(oldPath);
+    if (index != -1) {
+      _references[index] = next;
+    }
+    // Historical requests keep the exact path that was sent at that time.
+    _notify();
+  }
+
+  static String referenceToken(String path) =>
+      '@${RegExp(r'[\s@"\\,;!?，。；！？]').hasMatch(path) ? jsonEncode(path) : path}';
+  Future<void> send(ModelConfig model, ChatResponder responder) async {
+    if (sending) return;
+    final prompt = draft.text.trim();
+    if (prompt.isEmpty) throw const AppError(AppErrorCode.invalidInput);
+    if (invalidReferences.isNotEmpty) {
+      throw const AppError(AppErrorCode.chatReferenceInvalid);
+    }
+    final request = ChatRequest(
+      workspace: workspace,
+      model: model,
+      prompt: prompt,
+      paths: _references,
+      // Do not carry content to another model or resurrect detached references.
+      history: [
+        for (final turn
+            in _turns.reversed
+                .where(
+                  (t) =>
+                      t.state == ChatTurnState.complete &&
+                      t.request.model.fingerprint == model.fingerprint &&
+                      t.request.paths.every(_references.contains),
+                )
+                .take(8)
+                .toList()
+                .reversed) ...[
+          ChatMessage(ChatRole.user, turn.request.prompt),
+          ChatMessage(ChatRole.assistant, turn.response),
+        ],
+      ],
+    );
+    draft.clear();
+    await _run(ChatTurn(request), responder);
+  }
+
+  Future<void> retry(ChatTurn turn, ChatResponder responder) async {
+    if (sending ||
+        !_turns.contains(turn) ||
+        ![ChatTurnState.failed, ChatTurnState.cancelled].contains(turn.state)) {
+      return;
+    }
+    if (turn.request.paths.any((p) => !_index.contains(p))) {
+      throw const AppError(AppErrorCode.chatReferenceInvalid);
+    }
+    await _run(ChatTurn(turn.request), responder);
+  }
+
+  Future<void> _run(ChatTurn turn, ChatResponder responder) async {
+    final token = ChatCancellation();
+    _active = token;
+    _pending = turn;
+    _turns.add(turn);
+    _notify();
+    try {
+      final reply = await Future.any<ChatReply>([
+        responder.respond(turn.request, token, (text) {
+          if (!_disposed && identical(_active, token) && !token.cancelled) {
+            turn._response += text;
+            _notify();
+          }
+        }),
+        token.whenCancelled.then(
+          (_) => throw const AppError(AppErrorCode.operationCancelled),
+        ),
+      ]);
+      token.check();
+      if (_disposed || !identical(_active, token)) return;
+      turn._reply = reply;
+      turn._response = reply.text;
+      turn._state = ChatTurnState.complete;
+    } catch (e) {
+      if (_disposed) return;
+      final code = e is AppError ? e.code : AppErrorCode.modelRequestFailed;
+      turn._error = code;
+      turn._state = code == AppErrorCode.operationCancelled
+          ? ChatTurnState.cancelled
+          : ChatTurnState.failed;
+    } finally {
+      if (identical(_active, token)) {
+        _active = null;
+        _pending = null;
+      }
+      _notify();
+    }
+  }
+
+  void cancel() {
+    _active?.cancel();
+    _pending?._state = ChatTurnState.cancelled;
+    _active = null;
+    _pending = null;
+    _notify();
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    _active?.cancel();
+    draft.removeListener(_notify);
+    draft.dispose();
+    super.dispose();
+  }
+}
+
+class MentionQuery {
+  const MentionQuery(this.startUtf16, this.endUtf16, this.query);
+  final int startUtf16, endUtf16;
+  final String query;
+  static MentionQuery? from(TextEditingValue value) {
+    if (!value.selection.isValid ||
+        !value.selection.isCollapsed ||
+        (value.composing.isValid && !value.composing.isCollapsed)) {
+      return null;
+    }
+    final end = value.selection.extentOffset;
+    if (end > value.text.length) return null;
+    final match = RegExp(r'(?:^|[^\w@＠./+\-])[@＠]([^\s@＠,;!?，。；！？]*)$')
+        .firstMatch(value.text.substring(0, end));
+    return match == null
+        ? null
+        : MentionQuery(end - match[1]!.length - 1, end, match[1]!);
+  }
+
+  static int? _score(String candidate, String query) {
+    final text = candidate.toLowerCase();
+    final term = query.toLowerCase();
+    if (term.isEmpty) return 0;
+    final exact = text.indexOf(term);
+    if (exact >= 0) return exact;
+    var start = -1, end = -1;
+    for (final rune in term.runes) {
+      end = text.indexOf(String.fromCharCode(rune), end + 1);
+      if (end < 0) return null;
+      if (start < 0) start = end;
+    }
+    return 100 + start + end - start + 1 - term.length;
+  }
+
+  List<String> search(List<String> paths) {
+    final ranked = <(String, int)>[];
+    for (final path in paths) {
+      final filename = _score(path.split('/').last, query);
+      final full = _score(path, query);
+      if (filename != null || full != null) {
+        final score = filename == null
+            ? full! + 40
+            : full == null
+            ? filename
+            : (filename < full + 40 ? filename : full + 40);
+        ranked.add((path, score));
+      }
+    }
+    ranked.sort((a, b) {
+      final score = a.$2.compareTo(b.$2);
+      return score != 0 ? score : a.$1.compareTo(b.$1);
+    });
+    return ranked.take(8).map((e) => e.$1).toList();
+  }
+}

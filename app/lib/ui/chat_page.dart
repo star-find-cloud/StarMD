@@ -1,0 +1,525 @@
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+
+import '../ai/chat_session.dart';
+import '../core/errors/app_error.dart';
+import '../l10n/strings.dart';
+import '../models/model_registry.dart';
+import 'prototype_widgets.dart';
+
+class ChatPage extends StatefulWidget {
+  const ChatPage({
+    super.key,
+    required this.session,
+    required this.models,
+    required this.configure,
+    this.enabled = true,
+    this.responder = const UnconfiguredChatResponder(),
+  });
+  final ChatSession session;
+  final ModelRegistry models;
+  final VoidCallback configure;
+  final ChatResponder responder;
+  final bool enabled;
+  @override
+  State<ChatPage> createState() => _ChatPageState();
+}
+
+class _ChatPageState extends State<ChatPage> {
+  final inputFocus = FocusNode();
+  final suggestions = ScrollController();
+  final messages = ScrollController();
+  int _turnCount = 0;
+  String _lastResponse = '';
+  ChatTurnState? _lastState;
+  bool _scrollScheduled = false;
+  MentionQuery? mention;
+  List<String> matches = [];
+  int selected = 0;
+  Strings get s =>
+      Strings(Localizations.localeOf(context).languageCode == 'zh');
+  @override
+  void initState() {
+    super.initState();
+    widget.session.draft.addListener(updateMention);
+    widget.session.addListener(followMessages);
+    updateMention(notify: false);
+    followMessages();
+  }
+
+  @override
+  void dispose() {
+    widget.session.draft.removeListener(updateMention);
+    widget.session.removeListener(followMessages);
+    inputFocus.dispose();
+    suggestions.dispose();
+    messages.dispose();
+    super.dispose();
+  }
+
+  void followMessages() {
+    final turns = widget.session.turns;
+    final response = turns.lastOrNull?.response ?? '';
+    final added = turns.length != _turnCount;
+    final changed =
+        response != _lastResponse || turns.lastOrNull?.state != _lastState;
+    _turnCount = turns.length;
+    _lastResponse = response;
+    _lastState = turns.lastOrNull?.state;
+    if ((!added && !changed) ||
+        _scrollScheduled ||
+        (!added && messages.hasClients && messages.position.extentAfter > 80)) {
+      return;
+    }
+    _scrollScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _scrollScheduled = false;
+      if (mounted && messages.hasClients) {
+        messages.jumpTo(messages.position.maxScrollExtent);
+      }
+    });
+  }
+
+  void updateMention({bool notify = true}) {
+    mention = MentionQuery.from(widget.session.draft.value);
+    matches = mention?.search(widget.session.index) ?? [];
+    selected = 0;
+    if (notify && mounted) setState(() {});
+  }
+
+  void chooseMention(String path) {
+    final query = mention;
+    if (query == null) return;
+    final value = widget.session.draft.value;
+    // A composing range is never rewritten by the completion UI.
+    if (value.composing.isValid && !value.composing.isCollapsed) return;
+    if (!widget.session.index.contains(path)) {
+      updateMention();
+      return;
+    }
+    widget.session.attach(path);
+    final token = '${ChatSession.referenceToken(path)} ';
+    widget.session.draft.value = TextEditingValue(
+      text: value.text.replaceRange(query.startUtf16, query.endUtf16, token),
+      selection: TextSelection.collapsed(
+        offset: query.startUtf16 + token.length,
+      ),
+    );
+    setState(() => mention = null);
+    inputFocus.requestFocus();
+  }
+
+  KeyEventResult key(FocusNode node, KeyEvent event) {
+    if (event is! KeyDownEvent || mention == null) {
+      return KeyEventResult.ignored;
+    }
+    if (event.logicalKey == LogicalKeyboardKey.escape) {
+      setState(() => mention = null);
+      return KeyEventResult.handled;
+    }
+    if (matches.isEmpty) return KeyEventResult.ignored;
+    if (event.logicalKey == LogicalKeyboardKey.enter) {
+      chooseMention(matches[selected]);
+      return KeyEventResult.handled;
+    }
+    if ([
+      LogicalKeyboardKey.arrowUp,
+      LogicalKeyboardKey.arrowDown,
+    ].contains(event.logicalKey)) {
+      setState(
+        () => selected =
+            (selected +
+                (event.logicalKey == LogicalKeyboardKey.arrowDown ? 1 : -1)) %
+            matches.length,
+      );
+      final selectedPath = matches[selected];
+      // Keep a keyboard-selected row visible, including at large text sizes.
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        final context = _optionKeys[selectedPath]?.currentContext;
+        if (context != null) {
+          Scrollable.ensureVisible(
+            context,
+            duration: const Duration(milliseconds: 100),
+          );
+        }
+      });
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
+  }
+
+  final _optionKeys = <String, GlobalKey>{};
+  Future<void> run(Future<void> Function() action) async {
+    try {
+      await action();
+    } on AppError catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(s.error(e.code))));
+      }
+    }
+  }
+
+  Future<void> attach() async {
+    final path = await showDialog<String>(
+      context: context,
+      builder: (context) => AlertDialog(
+        backgroundColor: Colors.white,
+        surfaceTintColor: Colors.transparent,
+        title: Text(s.get('chooseDocument')),
+        content: SizedBox(
+          width: 480,
+          height: 360,
+          child: widget.session.index.isEmpty
+              ? Text(s.get('chatNoFiles'))
+              : ListView.builder(
+                  itemCount: widget.session.index.length,
+                  itemBuilder: (_, i) => ListTile(
+                    title: Text(widget.session.index[i]),
+                    onTap: () =>
+                        Navigator.pop(context, widget.session.index[i]),
+                  ),
+                ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: Text(s.get('cancel')),
+          ),
+        ],
+      ),
+    );
+    if (path != null && mounted) widget.session.attach(path);
+  }
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: Listenable.merge([widget.session, widget.models]),
+    builder: (_, _) {
+      final model = widget.models.selected;
+      final authorized = model != null && widget.models.keyFor(model) != null;
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (model != null)
+            DropdownButton<String>(
+              key: const ValueKey('chatModel'),
+              isExpanded: true,
+              value: model.id,
+              dropdownColor: Colors.white,
+              items: [
+                for (final m in widget.models.value.models)
+                  DropdownMenuItem(
+                    value: m.id,
+                    child: Text(
+                      m.name,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+              ],
+              onChanged: (id) {
+                if (id != null) run(() => widget.models.setDefault(id));
+              },
+            ),
+          if (model != null)
+            Text(
+              s.get('model_${widget.models.connection(model).name}'),
+              style: const TextStyle(fontSize: 12, color: muted),
+            ),
+          Expanded(
+            child: LayoutBuilder(
+              builder: (context, constraints) => Column(
+                children: [
+                  Expanded(
+                    child: ListView(
+                      controller: messages,
+                      padding: const EdgeInsets.symmetric(vertical: 12),
+                      children: [
+                        if (widget.session.turns.isEmpty)
+                          Padding(
+                            padding: const EdgeInsets.symmetric(vertical: 24),
+                            child: Column(
+                              children: [
+                                const Icon(
+                                  Icons.auto_awesome_outlined,
+                                  size: 32,
+                                ),
+                                Text(
+                                  s.get('chatWelcome'),
+                                  textAlign: TextAlign.center,
+                                  style: const TextStyle(
+                                    fontSize: 24,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                                Text(
+                                  s.get('chatHint'),
+                                  textAlign: TextAlign.center,
+                                  style: const TextStyle(color: muted),
+                                ),
+                              ],
+                            ),
+                          ),
+                        for (final turn in widget.session.turns) _turn(turn),
+                      ],
+                    ),
+                  ),
+                  ConstrainedBox(
+                    constraints: BoxConstraints(
+                      maxHeight: constraints.maxHeight * .65,
+                    ),
+                    child: SingleChildScrollView(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          if (!authorized)
+                            Container(
+                              padding: const EdgeInsets.all(10),
+                              decoration: BoxDecoration(
+                                color: const Color(0xfffff4d5),
+                                border: Border.all(
+                                  color: const Color(0xfff0dda4),
+                                ),
+                                borderRadius: BorderRadius.circular(12),
+                              ),
+                              child: Wrap(
+                                spacing: 8,
+                                crossAxisAlignment: WrapCrossAlignment.center,
+                                children: [
+                                  const Icon(
+                                    Icons.warning_amber_rounded,
+                                    size: 18,
+                                    color: Color(0xff705017),
+                                  ),
+                                  Text(
+                                    s.get('modelUnavailable'),
+                                    style: const TextStyle(
+                                      color: Color(0xff705017),
+                                    ),
+                                  ),
+                                  TextButton(
+                                    onPressed: widget.configure,
+                                    child: Text(s.get('configure')),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          const SizedBox(height: 8),
+                          PrototypePanel(
+                            radius: 20,
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                if (widget.session.references.isNotEmpty)
+                                  Wrap(
+                                    spacing: 4,
+                                    children: [
+                                      for (final path
+                                          in widget.session.references)
+                                        InputChip(
+                                          key: ValueKey('reference:$path'),
+                                          backgroundColor: Colors.white,
+                                          side: const BorderSide(color: line),
+                                          labelStyle: const TextStyle(
+                                            color: ink,
+                                          ),
+                                          deleteIconColor: muted,
+                                          label: Text(
+                                            widget.session.invalidReferences
+                                                    .contains(path)
+                                                ? s
+                                                      .get(
+                                                        'chatInvalidReference',
+                                                      )
+                                                      .replaceAll(
+                                                        '{path}',
+                                                        path,
+                                                      )
+                                                : path,
+                                          ),
+                                          deleteButtonTooltipMessage: s
+                                              .get('chatRemoveReference')
+                                              .replaceAll('{path}', path),
+                                          onDeleted: () =>
+                                              widget.session.detach(path),
+                                        ),
+                                    ],
+                                  ),
+                                if (mention != null)
+                                  ConstrainedBox(
+                                    constraints: const BoxConstraints(
+                                      maxHeight: 160,
+                                    ),
+                                    child: matches.isEmpty
+                                        ? Text(s.get('chatNoMatches'))
+                                        : ListView(
+                                            shrinkWrap: true,
+                                            controller: suggestions,
+                                            children: [
+                                              for (
+                                                var i = 0;
+                                                i < matches.length;
+                                                i++
+                                              )
+                                                Semantics(
+                                                  selected: i == selected,
+                                                  button: true,
+                                                  child: Material(
+                                                    color: Colors.transparent,
+                                                    child: ListTile(
+                                                      key: _optionKeys
+                                                          .putIfAbsent(
+                                                            matches[i],
+                                                            GlobalKey.new,
+                                                          ),
+                                                      selected: i == selected,
+                                                      selectedTileColor:
+                                                          navSurface,
+                                                      title: Text(
+                                                        matches[i]
+                                                            .split('/')
+                                                            .last,
+                                                      ),
+                                                      subtitle: Text(
+                                                        matches[i],
+                                                      ),
+                                                      onTap: () =>
+                                                          chooseMention(
+                                                            matches[i],
+                                                          ),
+                                                    ),
+                                                  ),
+                                                ),
+                                            ],
+                                          ),
+                                  ),
+                                Focus(
+                                  onKeyEvent: key,
+                                  child: TextField(
+                                    key: const ValueKey('chatInput'),
+                                    controller: widget.session.draft,
+                                    focusNode: inputFocus,
+                                    minLines: 2,
+                                    maxLines: 4,
+                                    decoration: InputDecoration(
+                                      hintText: s.get('chatPlaceholder'),
+                                      border: InputBorder.none,
+                                    ),
+                                  ),
+                                ),
+                                Text(
+                                  s.get('chatScopeNote'),
+                                  style: const TextStyle(
+                                    fontSize: 12,
+                                    color: muted,
+                                  ),
+                                ),
+                                Wrap(
+                                  alignment: WrapAlignment.spaceBetween,
+                                  spacing: 8,
+                                  crossAxisAlignment: WrapCrossAlignment.center,
+                                  children: [
+                                    TextButton.icon(
+                                      onPressed: () => run(attach),
+                                      icon: const Icon(Icons.attach_file),
+                                      label: Text(s.get('chooseDocument')),
+                                    ),
+                                    if (widget.session.sending)
+                                      TextButton(
+                                        onPressed: widget.session.cancel,
+                                        child: Text(s.get('chatCancel')),
+                                      )
+                                    else
+                                      IconButton(
+                                        key: const ValueKey('chatSend'),
+                                        tooltip: s.get('send'),
+                                        onPressed:
+                                            !widget.enabled ||
+                                                !authorized ||
+                                                widget.session.draft.text
+                                                    .trim()
+                                                    .isEmpty ||
+                                                widget
+                                                    .session
+                                                    .invalidReferences
+                                                    .isNotEmpty
+                                            ? null
+                                            : () => run(
+                                                () => widget.session.send(
+                                                  model,
+                                                  widget.responder,
+                                                ),
+                                              ),
+                                        style: IconButton.styleFrom(
+                                          backgroundColor: Colors.black,
+                                          foregroundColor: Colors.white,
+                                        ),
+                                        icon: const Icon(Icons.arrow_upward),
+                                      ),
+                                  ],
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      );
+    },
+  );
+
+  Widget _turn(ChatTurn turn) => Padding(
+    padding: const EdgeInsets.symmetric(vertical: 8),
+    child: PrototypePanel(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            turn.request.model.name,
+            style: const TextStyle(fontSize: 12, color: muted),
+          ),
+          SelectableText(
+            turn.request.prompt,
+            style: const TextStyle(fontWeight: FontWeight.w600),
+          ),
+          if (turn.request.paths.isNotEmpty)
+            Text(
+              turn.request.paths.join('\n'),
+              style: const TextStyle(fontSize: 12, color: muted),
+            ),
+          if (turn.response.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 8),
+              child: SelectableText(turn.response),
+            ),
+          if (turn.state == ChatTurnState.pending) ...[
+            const LinearProgressIndicator(),
+            Text(s.get('chatSending')),
+          ],
+          if (turn.state == ChatTurnState.cancelled)
+            Text(s.get('chatCancelled')),
+          if (turn.state == ChatTurnState.failed) Text(s.error(turn.error!)),
+          if ([
+            ChatTurnState.failed,
+            ChatTurnState.cancelled,
+          ].contains(turn.state))
+            TextButton(
+              onPressed: !widget.enabled || widget.session.sending
+                  ? null
+                  : () =>
+                        run(() => widget.session.retry(turn, widget.responder)),
+              child: Text(s.get('chatRetry')),
+            ),
+        ],
+      ),
+    ),
+  );
+}

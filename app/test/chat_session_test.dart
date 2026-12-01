@@ -1,0 +1,175 @@
+import 'dart:async';
+
+import 'package:flutter/widgets.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:starmd/ai/chat_session.dart';
+import 'package:starmd/core/errors/app_error.dart';
+import 'package:starmd/models/model_config.dart';
+
+class ControlledChatResponder implements ChatResponder {
+  final requests = <ChatRequest>[];
+  final responses = <Completer<ChatReply>>[];
+  final deltas = <void Function(String)>[];
+  final cancellations = <ChatCancellation>[];
+  @override
+  Future<ChatReply> respond(
+    ChatRequest request,
+    ChatCancellation cancel,
+    void Function(String) onDelta,
+  ) {
+    requests.add(request);
+    cancellations.add(cancel);
+    deltas.add(onDelta);
+    final response = Completer<ChatReply>();
+    responses.add(response);
+    return response.future;
+  }
+}
+
+void main() {
+  test('fuzzy mentions match filename and full path; composing and email are excluded', () {
+    MentionQuery? query(String text) => MentionQuery.from(
+      TextEditingValue(
+        text: text,
+        selection: TextSelection.collapsed(offset: text.length),
+      ),
+    );
+    expect(query('hi@example.invalid'), isNull);
+    expect(query('read @ab')!.search(['a/b.md', 'ab.md', 'abc.md', 'x.md']), [
+      'ab.md',
+      'abc.md',
+      'a/b.md',
+    ]);
+    expect(query('＠中文')!.search(['notes/中间文.md', '中文.md']), [
+      '中文.md',
+      'notes/中间文.md',
+    ]);
+    expect(query('@notes/b')!.search(['b.md', 'notes/b.md']), ['notes/b.md']);
+    expect(
+      MentionQuery.from(
+        const TextEditingValue(
+          text: '@zhong',
+          selection: TextSelection.collapsed(offset: 6),
+          composing: TextRange(start: 1, end: 6),
+        ),
+      ),
+      isNull,
+    );
+    expect(ChatSession.referenceToken('notes/a b.md'), '@"notes/a b.md"');
+  });
+
+  test('explicit references deduplicate, rename and remain visibly invalid after deletion', () async {
+    final chat = ChatSession('workspace-a');
+    addTearDown(chat.dispose);
+    chat.updateIndex(['a.md', 'other/a.md']);
+    chat.attach('a.md');
+    chat.attach('a.md');
+    chat.attach('other/a.md');
+    expect(chat.references, ['a.md', 'other/a.md']);
+    chat.rename('a.md', 'renamed.md');
+    expect(chat.references, ['renamed.md', 'other/a.md']);
+    chat.updateIndex(['renamed.md']);
+    expect(chat.invalidReferences, ['other/a.md']);
+    chat.draft.text = 'keep this draft';
+    await expectLater(
+      chat.send(modelPreset(ModelProvider.deepseek), ControlledChatResponder()),
+      throwsA(isA<AppError>()),
+    );
+    expect(chat.draft.text, 'keep this draft');
+    expect(chat.turns, isEmpty);
+    chat.detach('other/a.md');
+    expect(chat.invalidReferences, isEmpty);
+    final other = ChatSession('workspace-b');
+    addTearDown(other.dispose);
+    other.updateIndex(['renamed.md']);
+    expect(other.references, isEmpty);
+    expect(other.draft.text, isEmpty);
+  });
+
+  test('request snapshots and history never sweep workspace or cross model/reference scope', () async {
+    final chat = ChatSession('workspace-a');
+    addTearDown(chat.dispose);
+    final service = ControlledChatResponder(),
+        model = modelPreset(ModelProvider.deepseek);
+    chat.updateIndex(['a.md', 'secret.md']);
+    chat.attach('a.md');
+    chat.draft.text = 'first';
+    var pending = chat.send(model, service);
+    expect(service.requests.single.paths, ['a.md']);
+    chat.draft.text = 'next';
+    service.deltas.single('partial');
+    expect(chat.turns.single.response, 'partial');
+    service.responses.single.complete(const ChatReply('complete'));
+    await pending;
+    expect(chat.draft.text, 'next');
+    expect(chat.turns.single.state, ChatTurnState.complete);
+    pending = chat.send(model, service);
+    expect(service.requests.last.history.map((m) => m.text), [
+      'first',
+      'complete',
+    ]);
+    service.responses.last.complete(const ChatReply('second'));
+    await pending;
+    chat.detach('a.md');
+    chat.draft.text = 'third';
+    pending = chat.send(model, service);
+    expect(service.requests.last.history, isEmpty);
+    expect(service.requests.last.paths, isEmpty);
+    service.responses.last.complete(const ChatReply('third'));
+    await pending;
+    chat.draft.text = 'different model';
+    pending = chat.send(modelPreset(ModelProvider.kimi), service);
+    expect(service.requests.last.history, isEmpty);
+    service.responses.last.complete(const ChatReply('fourth'));
+    await pending;
+  });
+
+  test(
+    'cancel ignores late text, retry preserves original request and new draft',
+    () async {
+      final chat = ChatSession('workspace-a');
+      addTearDown(chat.dispose);
+      final service = ControlledChatResponder();
+      chat.draft.text = 'request';
+      final first = chat.send(modelPreset(ModelProvider.deepseek), service);
+      await chat.send(modelPreset(ModelProvider.deepseek), service);
+      expect(service.requests.length, 1);
+      chat.cancel();
+      await first;
+      expect(service.cancellations.first.cancelled, true);
+      chat.draft.text = 'new draft';
+      final retry = chat.retry(chat.turns.first, service);
+      expect(identical(service.requests.first, service.requests.last), true);
+      service.deltas.first('late leak');
+      service.responses.first.complete(const ChatReply('late'));
+      service.responses.last.completeError(
+        const AppError(AppErrorCode.modelRequestFailed),
+      );
+      await retry;
+      expect(chat.turns.first.response, isEmpty);
+      expect(chat.turns.last.state, ChatTurnState.failed);
+      expect(chat.draft.text, 'new draft');
+      final finalTry = chat.retry(chat.turns.last, service);
+      service.responses.last.complete(const ChatReply('recovered'));
+      await finalTry;
+      expect(chat.turns.last.response, 'recovered');
+      expect(chat.draft.text, 'new draft');
+    },
+  );
+
+  test(
+    'default production responder fails explicitly and never invents a reply',
+    () async {
+      final chat = ChatSession('workspace-a');
+      addTearDown(chat.dispose);
+      chat.draft.text = 'hello';
+      await chat.send(
+        modelPreset(ModelProvider.deepseek),
+        const UnconfiguredChatResponder(),
+      );
+      expect(chat.turns.single.state, ChatTurnState.failed);
+      expect(chat.turns.single.error, AppErrorCode.modelTransportUnavailable);
+      expect(chat.turns.single.response, isEmpty);
+    },
+  );
+}

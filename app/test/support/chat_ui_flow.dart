@@ -1,0 +1,250 @@
+import 'dart:io';
+import 'dart:ui' as ui;
+
+import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:starmd/ai/chat_session.dart';
+import 'package:starmd/core/errors/app_error.dart';
+import 'package:starmd/files/workspace_manager.dart';
+import 'package:starmd/main.dart';
+import 'package:starmd/models/model_config.dart';
+import 'package:starmd/models/model_registry.dart';
+import 'package:starmd/models/preferences_store.dart';
+import 'package:starmd/ui/chat_page.dart';
+
+import '../chat_session_test.dart' show ControlledChatResponder;
+import 'isolated_workspace.dart';
+
+void chatUiTests() {
+  testWidgets('formal AI mentions, multi-reference, drafts, cancel and retry', (
+    tester,
+  ) async {
+    tester.platformDispatcher.localesTestValue = const [Locale('en')];
+    addTearDown(tester.platformDispatcher.clearLocalesTestValue);
+    tester.view.physicalSize = const Size(1200, 1000);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    if (!tester.testTextInput.isRegistered) {
+      tester.testTextInput.register();
+      addTearDown(tester.testTextInput.unregister);
+    }
+    final f = (await tester.runAsync(() async {
+      final f = await IsolatedWorkspace.create();
+      await f.store.createDirectory('nested');
+      await f.store.createDirectory('notes');
+      for (final path in [
+        'a.md',
+        'nested/a.md',
+        'notes/a b.md',
+        'private.md',
+      ]) {
+        await f.store.import(path, 'synthetic $path'.codeUnits);
+      }
+      final models = ModelRegistry(
+        PreferencesStore(
+          File('${WorkspaceManager(f.store).managed.path}/preferences.json'),
+        ),
+      );
+      await models.load();
+      await models.addPreset(ModelProvider.deepseek);
+      await models.addPreset(ModelProvider.kimi);
+      models.dispose();
+      return f;
+    }))!;
+    addTearDown(f.dispose);
+    final service = ControlledChatResponder();
+    final width = ValueNotifier<double>(390);
+    addTearDown(width.dispose);
+    final captureKey = GlobalKey();
+    Future<void> io(Future<void> Function() action) async {
+      await tester.runAsync(() async {
+        await action();
+        await tester.pump();
+        await Future<void>.delayed(const Duration(milliseconds: 180));
+        await tester.pump(const Duration(milliseconds: 350));
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+      });
+      await tester.pump(const Duration(milliseconds: 350));
+    }
+
+    Future<void> click(Finder finder) async {
+      expect(finder, findsOneWidget);
+      await tester.ensureVisible(finder);
+      await tester.pump(const Duration(milliseconds: 100));
+      await io(() => tester.tap(finder));
+    }
+
+    Future<void> tap(String text) async {
+      debugPrint('Chat UI: $text');
+      expect(
+        find.text(text),
+        findsWidgets,
+        reason: tester
+            .widgetList<Text>(find.byType(Text))
+            .map((w) => w.data)
+            .join(' | '),
+      );
+      await click(find.text(text).last);
+    }
+
+    Future<void> type(Finder finder, String text) async {
+      await click(finder);
+      await tester.enterText(finder, text);
+      await tester.pump();
+    }
+
+    await io(
+      () => tester.pumpWidget(
+        RepaintBoundary(
+          key: captureKey,
+          child: ValueListenableBuilder<double>(
+            valueListenable: width,
+            builder: (_, w, _) => Center(
+              child: SizedBox(
+                width: w,
+                child: StarMdApp(store: f.store, chatResponder: service),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tap('Me');
+    await tap('LLM model management');
+    await click(find.text('Authorization').first);
+    await type(find.byKey(const ValueKey('modelApiKey')), 'synthetic-chat-ui');
+    await tap('Confirm');
+    await tester.pageBack();
+    await io(() async {});
+    await tap('AI');
+    ChatSession chat() =>
+        tester.widget<ChatPage>(find.byType(ChatPage)).session;
+    final session = chat();
+    final input = find.byKey(const ValueKey('chatInput'));
+    await type(input, 'Review @a');
+    expect(find.widgetWithText(ListTile, 'nested/a.md'), findsOneWidget);
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pump();
+    expect(session.references, ['nested/a.md']);
+    expect(session.draft.text, contains('@nested/a.md'));
+    await type(input, '${session.draft.text}@notes/ab');
+    await click(find.widgetWithText(ListTile, 'notes/a b.md'));
+    expect(session.references, ['nested/a.md', 'notes/a b.md']);
+    await tap('Choose Markdown document');
+    await tap('nested/a.md');
+    expect(session.references.length, 2);
+    await type(input, '${session.draft.text}@missing');
+    expect(find.text('No matching documents'), findsOneWidget);
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pump();
+    expect(find.text('No matching documents'), findsNothing);
+    await type(input, 'Review these two references');
+    final before = session.draft.value;
+    session.draft.value = const TextEditingValue(
+      text: '@zhong',
+      selection: TextSelection.collapsed(offset: 6),
+      composing: TextRange(start: 1, end: 6),
+    );
+    await tester.pump();
+    expect(find.byType(ListTile), findsNothing);
+    expect(session.draft.value.composing, const TextRange(start: 1, end: 6));
+    session.draft.value = before;
+    await tester.pump();
+    await tap('Me');
+    await tap('LLM model management');
+    await tester.pageBack();
+    await io(() async {});
+    await tap('AI');
+    expect(identical(chat(), session), true);
+    expect(session.draft.value, before);
+    await click(find.byKey(const ValueKey('chatSend')));
+    expect(service.requests.single.paths, ['nested/a.md', 'notes/a b.md']);
+    expect(service.requests.single.history, isEmpty);
+    expect(service.requests.single.paths, isNot(contains('private.md')));
+    service.deltas.first('Synthetic partial response');
+    await tester.pump();
+    await tap('Cancel request');
+    expect(session.turns.single.state, ChatTurnState.cancelled);
+    await type(input, 'new draft stays');
+    await tap('Retry this request');
+    expect(service.requests.length, 2);
+    service.deltas.first('late text must not appear');
+    service.responses.first.complete(const ChatReply('late answer'));
+    await io(() async {
+      service.responses.last.completeError(
+        const AppError(AppErrorCode.modelRequestFailed),
+      );
+    });
+    expect(find.text('late answer'), findsNothing);
+    expect(session.draft.text, 'new draft stays');
+    await click(find.text('Retry this request').last);
+    await io(() async {
+      service.responses.last.complete(
+        const ChatReply('Synthetic verified UI response'),
+      );
+    });
+    expect(session.turns.last.state, ChatTurnState.complete);
+    expect(session.draft.text, 'new draft stays');
+    expect(find.text('Synthetic verified UI response'), findsOneWidget);
+    expect(
+      find.text('Synthetic verified UI response').hitTestable(),
+      findsOneWidget,
+    );
+    await click(find.byKey(const ValueKey('chatModel')));
+    await tap('Kimi');
+    expect(session.draft.text, 'new draft stays');
+    expect(session.references.length, 2);
+    expect(
+      tester
+          .widget<IconButton>(find.byKey(const ValueKey('chatSend')))
+          .onPressed,
+      isNull,
+    );
+    session.updateIndex(['a.md', 'notes/a b.md', 'private.md']);
+    await tester.pump();
+    expect(find.text('nested/a.md · unavailable'), findsOneWidget);
+    await click(find.byTooltip('Remove reference nested/a.md'));
+    expect(session.references, ['notes/a b.md']);
+    await tap('Me');
+    await click(find.byKey(const ValueKey('language')));
+    await tap('简体中文');
+    await tap('AI');
+    width.value = 320;
+    tester.platformDispatcher.textScaleFactorTestValue = 2;
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    await tester.pump();
+    expect(tester.takeException(), isNull);
+    final evidence = Platform.environment['STARMDS_EVIDENCE'];
+    if (evidence != null) {
+      await tester.runAsync(() async {
+        final boundary =
+            captureKey.currentContext!.findRenderObject()!
+                as RenderRepaintBoundary;
+        final image = await boundary.toImage();
+        final bytes = await image.toByteData(format: ui.ImageByteFormat.png);
+        await File('$evidence/chat-narrow-zh-2x.png')
+            .writeAsBytes(bytes!.buffer.asUint8List());
+        image.dispose();
+      });
+    }
+    width.value = 1000;
+    await tester.pump();
+    expect(identical(chat(), session), true);
+    expect(session.draft.text, 'new draft stays');
+    expect(tester.takeException(), isNull);
+    expect(
+      await tester.runAsync(
+        () =>
+            (f.store.resolve('nested/a.md'))
+                .then((file) => file.readAsString()),
+      ),
+      'synthetic nested/a.md',
+    );
+    await io(() => tester.pumpWidget(const SizedBox()));
+  });
+}

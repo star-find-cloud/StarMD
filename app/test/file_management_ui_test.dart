@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:starmd/editor/live_document_editor.dart';
 import 'package:starmd/main.dart';
+import 'package:starmd/ui/chat_page.dart';
 
 import 'support/isolated_workspace.dart';
 
@@ -41,6 +42,12 @@ void main() {
         await Future<void>.delayed(const Duration(milliseconds: 450));
       });
       await settleIo();
+      await click(find.text('AI'));
+      await click(find.text('Choose Markdown document'));
+      await click(find.text('a.md').last);
+      final chat = tester.widget<ChatPage>(find.byType(ChatPage)).session;
+      expect(chat.references, ['a.md']);
+      await click(find.text('MD'));
       await click(find.text('a.md').first);
       await settleIo();
       final controller = tester
@@ -72,6 +79,7 @@ void main() {
       await click(find.text('Confirm'));
       await settleIo();
       expect(controller.source.session.path, 'renamed.md');
+      expect(chat.references, ['renamed.md']);
       expect(
         tester
             .widget<LiveDocumentEditor>(find.byType(LiveDocumentEditor))
@@ -105,6 +113,8 @@ void main() {
       await click(find.text('Confirm'));
       await settleIo();
       expect(await tester.runAsync(fixture.store.list), isEmpty);
+      expect(chat.references, ['renamed.md']);
+      expect(chat.invalidReferences, ['renamed.md']);
       expect(find.byType(LiveDocumentEditor), findsNothing);
       expect(tester.takeException(), isNull);
       await tester.pumpWidget(const SizedBox());

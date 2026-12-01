@@ -56,7 +56,7 @@ extension _FileActions on _HomeState {
           if (live != null) liveControllers[next] = live;
         }
         if (selected == path) selected = next;
-        if (chatDocument == path) chatDocument = next;
+        activeChat.rename(path, next);
         final pieces = next.split('/')..removeLast();
         var prefix = '';
         for (final part in pieces) {
@@ -72,7 +72,6 @@ extension _FileActions on _HomeState {
         controllers.remove(path)?.dispose();
         sessions.remove(path)?.dispose();
         if (selected == path) selected = null;
-        if (chatDocument == path) chatDocument = null;
         navigationRevision++;
       }
       await refresh();
