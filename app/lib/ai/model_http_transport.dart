@@ -42,6 +42,7 @@ class ModelHttpTransport {
     required ChatCancellation cancellation,
     required void Function(String) onDelta,
     List<ModelTool> tools = const [],
+    String? effort,
   }) async {
     cancellation.check();
     model.scope.authorize(CredentialPurpose.model, model.endpoint, model.id);
@@ -49,6 +50,9 @@ class ModelHttpTransport {
       throw const AppError(AppErrorCode.credentialInvalid);
     }
     final base = Uri.parse(model.endpoint);
+    if (effort != null && !ModelConfig.validEffort(effort)) {
+      throw const AppError(AppErrorCode.invalidInput);
+    }
     final uri = base.replace(
       path:
           '${base.path.replaceFirst(RegExp(r'/+$'), '')}/${model.protocol == ModelProtocol.responses ? 'responses' : 'chat/completions'}',
@@ -60,19 +64,26 @@ class ModelHttpTransport {
         if (tools.isNotEmpty)
           'tools': [for (final tool in tools) tool.definition(model.protocol)],
         if (model.protocol == ModelProtocol.responses) ...{
+          if (effort != null) 'reasoning': {'effort': effort},
           'input': messages,
           'store': false,
           'max_output_tokens': 4096,
           if (tools.isNotEmpty) 'include': ['reasoning.encrypted_content'],
         } else ...{
+          if (effort != null &&
+              !(model.officialDeepSeekChat && effort == 'none'))
+            'reasoning_effort': effort,
           'messages': messages,
           'max_tokens': 4096,
           // Restored conversations do not retain provider reasoning from
           // earlier turns. DeepSeek requires it when thinking and tools mix.
-          if (tools.isNotEmpty &&
-              model.provider == ModelProvider.deepseek &&
-              base.host == 'api.deepseek.com')
-            'thinking': {'type': 'disabled'},
+          if (model.officialDeepSeekChat &&
+              (tools.isNotEmpty || effort != null))
+            'thinking': {
+              'type': effort == null || effort == 'none'
+                  ? 'disabled'
+                  : 'enabled',
+            },
         },
       }),
     );
@@ -110,6 +121,9 @@ class ModelHttpTransport {
       }
       if ([408, 504].contains(response.statusCode)) {
         throw const AppError(AppErrorCode.modelTimeout);
+      }
+      if (effort != null && [400, 422].contains(response.statusCode)) {
+        throw const AppError(AppErrorCode.modelRequestWithEffortRejected);
       }
       if (response.statusCode < 200 || response.statusCode >= 300) {
         throw const AppError(AppErrorCode.modelRequestFailed);

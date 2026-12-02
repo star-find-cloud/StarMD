@@ -37,6 +37,7 @@ enum AppErrorCode {
 
   /// Safe model error without raw provider messages or request content.
   modelRequestFailed,
+  modelRequestWithEffortRejected,
 
   /// Provider refused the supplied model credential.
   modelAuthenticationFailed,

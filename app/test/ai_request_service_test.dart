@@ -22,9 +22,11 @@ import 'support/isolated_workspace.dart';
 class _ModelTransport extends ModelHttpTransport {
   int calls = 0;
   List<Map<String, Object?>> sent = [];
+  String? usedEffort;
   String response = 'synthetic answer';
   @override
   Future<ModelTurn> sendTurn({
+    String? effort,
     required ModelConfig model,
     required String key,
     required List<Map<String, Object?>> messages,
@@ -33,6 +35,7 @@ class _ModelTransport extends ModelHttpTransport {
     List<ModelTool> tools = const [],
   }) async {
     calls++;
+    usedEffort = effort;
     sent = messages;
     cancellation.check();
     return ModelTurn(response);
@@ -80,6 +83,24 @@ void aiRequestTests({bool native = false}) {
   );
   Future<ChatReply> send(ChatRequest request) =>
       service.respond(request, ChatCancellation(), (_) {});
+  check('DeepSeek thinking sends scoped prior answers as data and keeps tool-call reasoning within the live turn', () async {
+    await send(
+      ChatRequest(
+        workspace: fixture.store.root.absolute.path,
+        model: models.selected!,
+        paths: [],
+        prompt: 'continue',
+        effort: 'high',
+        history: const [
+          ChatMessage(ChatRole.user, 'previous question'),
+          ChatMessage(ChatRole.assistant, 'previous answer'),
+        ],
+      ),
+    );
+    expect(transport.usedEffort, 'high');
+    expect(transport.sent.map((m) => m['role']), ['system', 'user']);
+    expect(transport.sent.last['content'], contains('previous answer'));
+  });
   setUp(() async {
     fixture = await IsolatedWorkspace.create();
     controllers = {};

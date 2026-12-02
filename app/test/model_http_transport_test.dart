@@ -62,6 +62,49 @@ void modelTransportTests({bool native = false}) {
     onDelta: delta ?? (_) {},
   );
 
+  check(
+    'a custom effort is sent exactly and default omits the effort field',
+    () async {
+      final transport = ModelHttpTransport(clientFactory: server.client);
+      for (final protocol in ModelProtocol.values) {
+        server.handler = (r) async {
+          r.response.statusCode = 400;
+        };
+        for (final effort in ['future-level', null]) {
+          await expectLater(
+            transport.sendTurn(
+              model: config(protocol),
+              key: 'fixture',
+              messages: [],
+              cancellation: ChatCancellation(),
+              onDelta: (_) {},
+              effort: effort,
+            ),
+            throwsA(
+              failure(
+                effort == null
+                    ? AppErrorCode.modelRequestFailed
+                    : AppErrorCode.modelRequestWithEffortRejected,
+              ),
+            ),
+          );
+          final body = server.bodies.last;
+          if (effort == null) {
+            expect(
+              body.containsKey('reasoning') ||
+                  body.containsKey('reasoning_effort'),
+              isFalse,
+            );
+          } else if (protocol == ModelProtocol.responses) {
+            expect(body['reasoning'], {'effort': 'future-level'});
+          } else {
+            expect(body['reasoning_effort'], 'future-level');
+          }
+        }
+      }
+    },
+  );
+
   check('model HTTPS certificate validation, auth and full endpoint', () async {
     await expectLater(
       send(transport: ModelHttpTransport()),

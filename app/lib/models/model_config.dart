@@ -56,10 +56,18 @@ class ModelConfig {
   final String id, name, model, endpoint;
   final ModelProvider provider;
   final ModelProtocol protocol;
+  bool get officialDeepSeekChat =>
+      provider == ModelProvider.deepseek &&
+      protocol == ModelProtocol.chatCompletions &&
+      Uri.parse(endpoint).host == 'api.deepseek.com';
   final String? credentialReference;
   CredentialScope get scope =>
       CredentialScope(CredentialPurpose.model, endpoint, id);
   String get fingerprint => '$id|$endpoint|${protocol.wire}|$model';
+  static bool validEffort(String value) =>
+      value.isNotEmpty &&
+      value.length <= 64 &&
+      !RegExp(r'[\s\x00-\x1f\x7f]').hasMatch(value);
   static String newId() {
     final random = Random.secure();
     return 'model-${List.generate(16, (_) => random.nextInt(256).toRadixString(16).padLeft(2, '0')).join()}';

@@ -145,6 +145,17 @@ void chatUiTests() {
     ChatSession chat() =>
         tester.widget<ChatPage>(find.byType(ChatPage)).session;
     final session = chat();
+    await click(find.byKey(const ValueKey('chatModel')));
+    await tap('Reasoning effort');
+    await capture('effort-menu');
+    await tap('Custom…');
+    final customInput = find.descendant(
+      of: find.byType(AlertDialog),
+      matching: find.byType(TextField),
+    );
+    await type(customInput, 'future-level');
+    await tap('Confirm');
+    expect(find.text('DeepSeek · future-level'), findsOneWidget);
     final input = find.byKey(const ValueKey('chatInput'));
     expect(find.text('Choose Markdown document'), findsNothing);
     width.value = 1000;
@@ -222,6 +233,7 @@ void chatUiTests() {
     await tester.pump();
     expect(service.requests.single.paths, ['nested/a.md', 'notes/a b.md']);
     expect(service.requests.single.history, isEmpty);
+    expect(service.requests.single.effort, 'future-level');
     expect(service.requests.single.paths, isNot(contains('private.md')));
     service.deltas.first('Synthetic partial response');
     await tester.pump();
@@ -239,7 +251,11 @@ void chatUiTests() {
     });
     expect(find.text('late answer'), findsNothing);
     expect(session.draft.text, 'new draft stays');
+    await click(find.byKey(const ValueKey('chatModel')));
+    await tap('Reasoning effort');
+    await click(find.widgetWithText(MenuItemButton, 'Default'));
     await click(find.text('Retry this request').last);
+    expect(service.requests.last.effort, isNull);
     await io(() async {
       service.responses.last.complete(
         const ChatReply('Synthetic verified UI response'),
@@ -306,7 +322,12 @@ void chatUiTests() {
         .value
         .models
         .last;
-    await click(find.byKey(ValueKey('chatModel:${kimi.id}')));
+    await click(find.byKey(ValueKey('chatModel:${kimi.fingerprint}')));
+    expect(chat().pickedModel?.id, kimi.id);
+    expect(
+      tester.widget<ChatPage>(find.byType(ChatPage)).models.selected!.id,
+      isNot(kimi.id),
+    );
     expect(session.draft.text, 'new draft stays');
     expect(session.references.length, 2);
     expect(

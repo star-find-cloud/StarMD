@@ -41,6 +41,26 @@ void main() {
     await root.delete(recursive: true);
   });
 
+  test(
+    'custom levels persist only for the selected configuration and API model',
+    () async {
+      await registry.addPreset(ModelProvider.openai);
+      final config = registry.selected!;
+      await registry.rememberEffort(config, 'future-level');
+      final restored = ModelRegistry(PreferencesStore(file));
+      addTearDown(restored.dispose);
+      await restored.load();
+      expect(restored.value.efforts[config.fingerprint], 'future-level');
+      await registry.addPreset(ModelProvider.grok);
+      expect(
+        registry.value.efforts[registry.value.models.last.fingerprint],
+        isNull,
+      );
+      await registry.rememberEffort(config, null);
+      expect(registry.value.efforts, isEmpty);
+    },
+  );
+
   test('provider presets are idempotent and default/language/layout survive reload', () async {
     expect(await file.exists(), false);
     for (final provider in ModelProvider.values.where(

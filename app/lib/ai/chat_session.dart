@@ -41,6 +41,7 @@ class ChatRequest {
     List<ChatMessage> history = const [],
     Map<String, AiSelection> selections = const {},
     this.includeGit = false,
+    this.effort,
   }) : paths = List.unmodifiable(paths),
        selections = Map.unmodifiable(selections),
        history = List.unmodifiable(history);
@@ -52,6 +53,18 @@ class ChatRequest {
   final List<ChatMessage> history;
   final Map<String, AiSelection> selections;
   final bool includeGit;
+  final String? effort;
+
+  ChatRequest withEffort(String? value) => ChatRequest(
+    workspace: workspace,
+    model: model,
+    prompt: prompt,
+    paths: paths,
+    history: history,
+    selections: selections,
+    includeGit: includeGit,
+    effort: value,
+  );
 }
 
 class ChatReply {
@@ -103,6 +116,19 @@ class ChatSession extends ChangeNotifier {
     draft.addListener(_notify);
   }
   final String workspace;
+  ModelConfig? _pickedModel;
+  ModelConfig? get pickedModel => _pickedModel;
+  final _efforts = <String, String?>{};
+  String? effortFor(ModelConfig model, String? remembered) =>
+      _efforts.containsKey(model.fingerprint)
+      ? _efforts[model.fingerprint]
+      : remembered;
+  void chooseModel(ModelConfig model, String? effort) {
+    _pickedModel = model;
+    _efforts[model.fingerprint] = effort;
+    _notify();
+  }
+
   final draft = TextEditingController();
   List<String> _index = [];
   final _references = <String>[];
@@ -135,6 +161,7 @@ class ChatSession extends ChangeNotifier {
       _turns.isEmpty &&
       draft.text.isEmpty &&
       _references.isEmpty &&
+      _pickedModel == null &&
       !_includeGit;
   String get title => _turns.firstOrNull?.request.prompt ?? draft.text.trim();
   void _notify() {
@@ -179,7 +206,11 @@ class ChatSession extends ChangeNotifier {
 
   static String referenceToken(String path) =>
       '@${RegExp(r'[\s@"\\,;!?，。；！？]').hasMatch(path) ? jsonEncode(path) : path}';
-  Future<void> send(ModelConfig model, ChatResponder responder) async {
+  Future<void> send(
+    ModelConfig model,
+    ChatResponder responder, {
+    String? effort,
+  }) async {
     if (sending) return;
     final prompt = draft.text.trim();
     if (prompt.isEmpty) throw const AppError(AppErrorCode.invalidInput);
@@ -189,6 +220,7 @@ class ChatSession extends ChangeNotifier {
     final request = ChatRequest(
       workspace: workspace,
       model: model,
+      effort: effort,
       prompt: prompt,
       paths: _references,
       selections: _selections,
@@ -220,6 +252,7 @@ class ChatSession extends ChangeNotifier {
         ],
       ],
     );
+    chooseModel(model, effort);
     draft.clear();
     await _run(ChatTurn(request), responder);
   }
@@ -233,7 +266,12 @@ class ChatSession extends ChangeNotifier {
     if (turn.request.paths.any((p) => !_index.contains(p))) {
       throw const AppError(AppErrorCode.chatReferenceInvalid);
     }
-    await _run(ChatTurn(turn.request), responder);
+    final request = turn.request;
+    final effort = effortFor(request.model, request.effort);
+    await _run(
+      ChatTurn(effort == request.effort ? request : request.withEffort(effort)),
+      responder,
+    );
   }
 
   Future<void> _run(ChatTurn turn, ChatResponder responder) async {

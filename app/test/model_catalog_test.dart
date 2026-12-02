@@ -133,6 +133,12 @@ void catalogTests() {
       await tester.pumpAndSettle();
       expect(server.paths, ['/v1/models']);
       expect(server.authorizations, ['Bearer fixture-catalog-key']);
+      final discovered = registry.availableModels.singleWhere(
+        (m) => m.model == 'new-id',
+      );
+      expect(registry.resolve(discovered)?.fingerprint, discovered.fingerprint);
+      expect(registry.keyFor(discovered), 'fixture-catalog-key');
+      expect(registry.selected!.model, 'original');
       await tester.runAsync(
         () => tester.tap(find.byType(DropdownButton<String>)),
       );

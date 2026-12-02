@@ -68,10 +68,7 @@ Do not wrap the whole reply or a reproduced Markdown document in a code fence un
   }
 
   String _key(ChatRequest request) {
-    final current = models.value.models
-        .where((m) => m.id == request.model.id)
-        .firstOrNull;
-    if (current?.fingerprint != request.model.fingerprint) {
+    if (models.resolve(request.model) == null) {
       throw const AppError(AppErrorCode.credentialScopeChanged);
     }
     final key = models.keyFor(request.model);
@@ -112,20 +109,35 @@ Do not wrap the whole reply or a reproduced Markdown document in a code fence un
     final git = request.includeGit && gitPaths.isNotEmpty
         ? await readAiGitContext(store, gitPaths)
         : null;
+    // DeepSeek thinking + tools requires reasoning on replayed assistant
+    // messages. Historical Q&A is scoped text; raw tool traces are ephemeral.
+    final historyAsContext =
+        request.model.officialDeepSeekChat &&
+        request.effort != null &&
+        request.effort != 'none';
     final context = jsonEncode({
+      if (historyAsContext && request.history.isNotEmpty)
+        'conversation_history': [
+          for (final message in request.history)
+            {
+              'role': message.role == ChatRole.user ? 'user' : 'assistant',
+              'text': message.text,
+            },
+        ],
       'documents': snapshots.map((s) => s.toContext()).toList(),
       'git': ?git,
     });
     final messages = <Map<String, Object?>>[
       {'role': 'system', 'content': instructions},
-      for (final message in request.history)
-        {
-          'role': switch (message.role) {
-            ChatRole.user => 'user',
-            ChatRole.assistant => 'assistant',
+      if (!historyAsContext)
+        for (final message in request.history)
+          {
+            'role': switch (message.role) {
+              ChatRole.user => 'user',
+              ChatRole.assistant => 'assistant',
+            },
+            'content': message.text,
           },
-          'content': message.text,
-        },
       {
         'role': 'user',
         'content':
@@ -178,6 +190,7 @@ Do not wrap the whole reply or a reproduced Markdown document in a code fence un
         var started = false;
         final response = await transport.sendTurn(
           model: request.model,
+          effort: request.effort,
           key: key,
           messages: List.unmodifiable(messages),
           cancellation: cancel,

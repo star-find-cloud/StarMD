@@ -13,9 +13,12 @@ class Preferences {
     this.cards = true,
     List<ModelConfig> models = const [],
     this.defaultModel,
-  }) : models = List.unmodifiable(models) {
+    Map<String, String> efforts = const {},
+  }) : _efforts = Map.unmodifiable(efforts),
+       models = List.unmodifiable(models) {
     if (!['system', 'en', 'zh'].contains(language) ||
         models.map((m) => m.id).toSet().length != models.length ||
+        efforts.values.any((e) => !ModelConfig.validEffort(e)) ||
         (defaultModel != null && !models.any((m) => m.id == defaultModel))) {
       throw const AppError(AppErrorCode.preferencesIncompatible);
     }
@@ -23,6 +26,8 @@ class Preferences {
   final String language;
   final bool cards;
   final List<ModelConfig> models;
+  final Map<String, String>? _efforts;
+  Map<String, String> get efforts => _efforts ?? const {};
   final String? defaultModel;
   Map<String, Object?> toJson() => {
     'version': 1,
@@ -30,6 +35,7 @@ class Preferences {
     'cards': cards,
     'models': models.map((m) => m.toJson()).toList(),
     'default': defaultModel,
+    if (efforts.isNotEmpty) 'efforts': efforts,
   };
   factory Preferences.fromJson(Map<String, dynamic> data) {
     if (data['version'] != 1) {
@@ -42,6 +48,7 @@ class Preferences {
           .map((m) => ModelConfig.fromJson(m as Map<String, dynamic>))
           .toList(),
       defaultModel: data['default'] as String?,
+      efforts: (data['efforts'] as Map?)?.cast<String, String>() ?? const {},
     );
   }
 }

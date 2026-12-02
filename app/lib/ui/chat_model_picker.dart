@@ -1,7 +1,10 @@
 import 'package:flutter/material.dart';
 
+import 'dart:math' as math;
+
 import '../l10n/strings.dart';
 import '../models/model_config.dart';
+import '../models/model_catalog.dart';
 import 'prototype_widgets.dart';
 
 /// Anchors the provider filter and the configured models to the composer.
@@ -12,13 +15,21 @@ class ChatModelPicker extends StatefulWidget {
     required this.selected,
     required this.connectionLabel,
     required this.onSelect,
+    required this.effort,
+    required this.metadata,
+    required this.onEffort,
+    required this.onCustom,
     required this.configure,
   });
 
   final List<ModelConfig> models;
   final ModelConfig? selected;
   final String? connectionLabel;
-  final ValueChanged<String> onSelect;
+  final ValueChanged<ModelConfig> onSelect;
+  final String? effort;
+  final CatalogModel? metadata;
+  final ValueChanged<String?> onEffort;
+  final VoidCallback onCustom;
   final VoidCallback configure;
 
   @override
@@ -35,7 +46,15 @@ class _ChatModelPickerState extends State<ChatModelPicker> {
     final providers = widget.models.map((model) => model.provider).toSet();
     final provider = providers.contains(_provider)
         ? _provider
-        : widget.selected?.provider;
+        : widget.selected?.provider ?? providers.firstOrNull;
+    final label = [
+      widget.selected?.name ?? s.get('chatChooseModel'),
+      ?widget.effort,
+    ].join(' · ');
+    final visibleModels = widget.models
+        .where((m) => m.provider == provider)
+        .toList();
+    final metadata = widget.metadata;
     return MenuAnchor(
       style: const MenuStyle(
         alignment: AlignmentDirectional.topEnd,
@@ -46,6 +65,11 @@ class _ChatModelPickerState extends State<ChatModelPicker> {
       menuChildren: [
         SizedBox(
           width: (viewport.width - 24).clamp(120, 340).toDouble(),
+          height: math.min(
+            viewport.height * .55,
+            MediaQuery.textScalerOf(context)
+                .scale(190 + 64.0 * visibleModels.length),
+          ),
           child: ConstrainedBox(
             constraints: BoxConstraints(maxHeight: viewport.height * .55),
             child: Column(
@@ -85,40 +109,93 @@ class _ChatModelPickerState extends State<ChatModelPicker> {
                   ),
                   const Divider(height: 1),
                 ],
-                Flexible(
-                  child: SingleChildScrollView(
+                Expanded(
+                  child: CustomScrollView(
                     key: ValueKey(provider),
-                    padding: const EdgeInsets.symmetric(vertical: 4),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        for (final model in widget.models.where(
-                          (m) => m.provider == provider,
-                        ))
-                          MenuItemButton(
-                            key: ValueKey('chatModel:${model.id}'),
-                            trailingIcon: model.id == widget.selected?.id
+                    slivers: [
+                      SliverList.list(
+                        children: [
+                          if (metadata != null &&
+                              provider == widget.selected?.provider &&
+                              metadata.thinking != false)
+                            SubmenuButton(
+                              menuStyle: const MenuStyle(
+                                backgroundColor: WidgetStatePropertyAll(
+                                  Colors.white,
+                                ),
+                                surfaceTintColor: WidgetStatePropertyAll(
+                                  Colors.transparent,
+                                ),
+                              ),
+                              menuChildren: [
+                                MenuItemButton(
+                                  trailingIcon: widget.effort == null
+                                      ? const Icon(Icons.check, size: 16)
+                                      : null,
+                                  onPressed: () => widget.onEffort(null),
+                                  child: Text(
+                                    [
+                                      s.get('effortDefault'),
+                                      ?metadata.defaultLevel,
+                                    ].join(' · '),
+                                  ),
+                                ),
+                                for (final level in {
+                                  ...metadata.levels,
+                                  ?widget.effort,
+                                })
+                                  MenuItemButton(
+                                    onPressed: () => widget.onEffort(level),
+                                    trailingIcon: widget.effort == level
+                                        ? const Icon(Icons.check, size: 16)
+                                        : null,
+                                    child: Text(level),
+                                  ),
+                                MenuItemButton(
+                                  onPressed: widget.onCustom,
+                                  child: Text(s.get('effortCustom')),
+                                ),
+                              ],
+                              child: Text(s.get('effortTitle')),
+                            ),
+                        ],
+                      ),
+                      SliverList.builder(
+                        itemCount: visibleModels.length,
+                        itemBuilder: (_, index) {
+                          final model = visibleModels[index];
+                          return MenuItemButton(
+                            key: ValueKey('chatModel:${model.fingerprint}'),
+                            trailingIcon:
+                                model.fingerprint ==
+                                    widget.selected?.fingerprint
                                 ? const Icon(Icons.check, size: 18)
                                 : null,
-                            onPressed: () => widget.onSelect(model.id),
+                            onPressed: () => widget.onSelect(model),
                             child: Text(
                               [
                                 model.name,
-                                model.model,
-                                if (model.id == widget.selected?.id &&
+                                if (model.model != model.name) model.model,
+                                if (model.fingerprint ==
+                                        widget.selected?.fingerprint &&
                                     widget.connectionLabel != null)
                                   widget.connectionLabel!,
                               ].join('\n'),
                               maxLines: 3,
                               overflow: TextOverflow.ellipsis,
                             ),
+                          );
+                        },
+                      ),
+                      SliverList.list(
+                        children: [
+                          MenuItemButton(
+                            onPressed: widget.configure,
+                            child: Text(s.get('models')),
                           ),
-                        MenuItemButton(
-                          onPressed: widget.configure,
-                          child: Text(s.get('models')),
-                        ),
-                      ],
-                    ),
+                        ],
+                      ),
+                    ],
                   ),
                 ),
               ],
@@ -140,13 +217,13 @@ class _ChatModelPickerState extends State<ChatModelPicker> {
           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
         ),
         child: Tooltip(
-          message: widget.selected?.name ?? s.get('chatChooseModel'),
+          message: label,
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
               Flexible(
                 child: Text(
-                  widget.selected?.name ?? s.get('chatChooseModel'),
+                  label,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                 ),

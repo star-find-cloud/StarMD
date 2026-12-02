@@ -10,6 +10,8 @@ import '../core/errors/app_error.dart';
 import '../l10n/strings.dart';
 import '../models/model_registry.dart';
 import 'chat_model_picker.dart';
+import 'fields_dialog.dart';
+import '../models/model_config.dart';
 import 'prototype_widgets.dart';
 
 class ChatPage extends StatefulWidget {
@@ -195,8 +197,49 @@ class _ChatPageState extends State<ChatPage> {
   }
 
   final _optionKeys = <String, GlobalKey>{};
+  ModelConfig? get selectedModel {
+    final choice = widget.session.pickedModel;
+    return choice == null
+        ? widget.models.selected
+        : widget.models.resolve(choice);
+  }
+
+  String? selectedEffort(ModelConfig model) {
+    if (widget.models.metadata(model).thinking == false) return null;
+    return widget.session.effortFor(
+      model,
+      widget.models.value.efforts[model.fingerprint],
+    );
+  }
+
+  Future<void> chooseEffort(ModelConfig model, String? value) async {
+    final session = widget.session;
+    await widget.models.rememberEffort(model, value);
+    if (mounted && selectedModel?.fingerprint == model.fingerprint) {
+      session.chooseModel(model, value);
+    }
+  }
+
+  Future<void> customEffort(ModelConfig model) async {
+    final values = await showDialog<List<String>>(
+      context: context,
+      builder: (_) => FieldsDialog(
+        labels: [s.get('effortValue')],
+        initial: [selectedEffort(model) ?? ''],
+        cancel: s.get('cancel'),
+        confirm: s.get('confirm'),
+        validate: (values) => ModelConfig.validEffort(values.single.trim())
+            ? null
+            : s.get('effortInvalid'),
+      ),
+    );
+    if (values != null && mounted) {
+      await chooseEffort(model, values.single.trim());
+    }
+  }
+
   bool get canSend {
-    final model = widget.models.selected;
+    final model = selectedModel;
     final session = widget.session;
     final composing = session.draft.value.composing;
     return widget.enabled &&
@@ -210,7 +253,14 @@ class _ChatPageState extends State<ChatPage> {
 
   void submit() {
     if (canSend) {
-      run(() => widget.session.send(widget.models.selected!, widget.responder));
+      final model = selectedModel!;
+      run(
+        () => widget.session.send(
+          model,
+          widget.responder,
+          effort: selectedEffort(model),
+        ),
+      );
     }
   }
 
@@ -261,7 +311,7 @@ class _ChatPageState extends State<ChatPage> {
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: Listenable.merge([widget.session, widget.models]),
     builder: (_, _) {
-      final model = widget.models.selected;
+      final model = selectedModel;
       final authorized = model != null && widget.models.keyFor(model) != null;
       return Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -496,16 +546,29 @@ class _ChatPageState extends State<ChatPage> {
                                         maxWidth: constraints.maxWidth * .44,
                                       ),
                                       child: ChatModelPicker(
-                                        models: widget.models.value.models,
+                                        models: widget.models.availableModels,
                                         selected: model,
+                                        effort: model == null
+                                            ? null
+                                            : selectedEffort(model),
+                                        metadata: model == null
+                                            ? null
+                                            : widget.models.metadata(model),
+                                        onEffort: (value) => run(
+                                          () => chooseEffort(model!, value),
+                                        ),
+                                        onCustom: () =>
+                                            run(() => customEffort(model!)),
                                         connectionLabel: model == null
                                             ? null
                                             : s.get(
                                                 'model_${widget.models.connection(model).name}',
                                               ),
-                                        onSelect: (id) => run(
-                                          () => widget.models.setDefault(id),
-                                        ),
+                                        onSelect: (choice) =>
+                                            widget.session.chooseModel(
+                                              choice,
+                                              selectedEffort(choice),
+                                            ),
                                         configure: widget.configure,
                                       ),
                                     ),

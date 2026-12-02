@@ -13,12 +13,88 @@ class ModelRegistry extends ChangeNotifier {
   ModelRegistry(
     this.store, {
     this.vault = const CredentialVault(),
-    this.catalogClient = const ModelCatalogClient(),
+    this.catalogClient,
   });
-  final ModelCatalogClient catalogClient;
+  final ModelCatalogClient? catalogClient;
   final _catalogs = <String, List<CatalogModel>>{};
   List<CatalogModel> catalogFor(ModelConfig config) =>
       _catalogs[config.id] ?? const [];
+
+  List<ModelConfig>? _choices;
+  List<ModelConfig> get availableModels =>
+      _choices ??= List.unmodifiable(_availableModels());
+  Iterable<ModelConfig> _availableModels() sync* {
+    for (final config in value.models) {
+      yield config;
+      for (final entry in catalogFor(config)) {
+        if (entry.id != config.model) {
+          yield config.withModel(entry.id, entry.name);
+        }
+      }
+    }
+  }
+
+  ModelConfig? resolve(ModelConfig expected) {
+    final base = value.models.where((m) => m.id == expected.id).firstOrNull;
+    if (base == null ||
+        base.endpoint != expected.endpoint ||
+        base.provider != expected.provider ||
+        base.protocol != expected.protocol) {
+      return null;
+    }
+    if (base.model == expected.model) return base;
+    final entry = catalogFor(base)
+        .where((e) => e.id == expected.model)
+        .firstOrNull;
+    return entry == null ? null : base.withModel(entry.id, entry.name);
+  }
+
+  CatalogModel metadata(ModelConfig config) {
+    final entry = catalogFor(config)
+        .where((e) => e.id == config.model)
+        .firstOrNull;
+    if (entry != null && (entry.levels.isNotEmpty || entry.thinking == false)) {
+      return entry;
+    }
+    final levels = switch ((config.provider, config.model)) {
+      (ModelProvider.openai, 'gpt-6-luna')
+          when config.protocol == ModelProtocol.responses =>
+        ['none', 'low', 'medium', 'high', 'xhigh', 'max'],
+      (ModelProvider.gemini, 'gemini-4-hydrogen' || 'gemini-4-neon') => [
+        'low',
+        'medium',
+        'high',
+        'xhigh',
+      ],
+      (ModelProvider.gemini, 'gemini-4-carbon' || 'gemini-4-argon') => [
+        'low',
+        'medium',
+        'high',
+      ],
+      _ => <String>[],
+    };
+    return CatalogModel(
+      config.model,
+      entry?.name ?? config.name,
+      levels: levels,
+      defaultLevel: entry?.defaultLevel,
+      thinking: entry?.thinking,
+    );
+  }
+
+  Future<void> rememberEffort(ModelConfig model, String? effort) =>
+      _queue.run(() async {
+        if (resolve(model) == null) {
+          throw const AppError(AppErrorCode.preferencesChanged);
+        }
+        if (effort != null && !ModelConfig.validEffort(effort)) {
+          throw const AppError(AppErrorCode.invalidInput);
+        }
+        if (_value.efforts[model.fingerprint] == effort) return;
+        final next = Map.of(_value.efforts)..remove(model.fingerprint);
+        if (effort != null) next[model.fingerprint] = effort;
+        await _save(_models(_value.models, efforts: next));
+      });
 
   Future<List<CatalogModel>> refreshCatalog(ModelConfig expected) async {
     final config = _current(expected.id);
@@ -27,7 +103,10 @@ class ModelRegistry extends ChangeNotifier {
     }
     final key = keyFor(config);
     if (key == null) throw const AppError(AppErrorCode.credentialMissing);
-    final entries = await catalogClient.fetch(config, key);
+    final entries = await (catalogClient ?? const ModelCatalogClient()).fetch(
+      config,
+      key,
+    );
     if (_disposed ||
         _current(config.id).fingerprint != config.fingerprint ||
         keyFor(config) != key) {
@@ -49,6 +128,7 @@ class ModelRegistry extends ChangeNotifier {
   ModelConfig? get selected =>
       _value.models.where((m) => m.id == _value.defaultModel).firstOrNull;
   void _notify() {
+    _choices = null;
     if (!_disposed) notifyListeners();
   }
 
@@ -69,21 +149,32 @@ class ModelRegistry extends ChangeNotifier {
         cards: cards ?? _value.cards,
         models: _value.models,
         defaultModel: _value.defaultModel,
+        efforts: _value.efforts,
       ),
     ),
   );
-  Preferences _models(List<ModelConfig> list, {String? selected}) =>
-      Preferences(
-        language: _value.language,
-        cards: _value.cards,
-        models: list,
-        defaultModel:
-            selected ??
-            (_value.defaultModel != null &&
-                    list.any((m) => m.id == _value.defaultModel)
-                ? _value.defaultModel
-                : list.firstOrNull?.id),
-      );
+  Preferences _models(
+    List<ModelConfig> list, {
+    String? selected,
+    Map<String, String>? efforts,
+  }) => Preferences(
+    language: _value.language,
+    cards: _value.cards,
+    models: list,
+    efforts: Map.fromEntries(
+      (efforts ?? _value.efforts).entries.where(
+        (e) => list.any(
+          (m) => e.key.startsWith('${m.id}|${m.endpoint}|${m.protocol.wire}|'),
+        ),
+      ),
+    ),
+    defaultModel:
+        selected ??
+        (_value.defaultModel != null &&
+                list.any((m) => m.id == _value.defaultModel)
+            ? _value.defaultModel
+            : list.firstOrNull?.id),
+  );
   ModelConfig _current(String id) => _value.models.firstWhere(
     (m) => m.id == id,
     orElse: () => throw const AppError(AppErrorCode.preferencesChanged),
@@ -118,7 +209,7 @@ class ModelRegistry extends ChangeNotifier {
     if (!sameScope || old?.provider != config.provider) {
       _catalogs.remove(config.id);
     }
-    if (old?.fingerprint != config.fingerprint) _verified.remove(config.id);
+    if (old?.fingerprint != config.fingerprint) _clearVerification(config.id);
     _notify();
   });
   Future<void> setDefault(String id) => _queue.run(() async {
@@ -131,12 +222,14 @@ class ModelRegistry extends ChangeNotifier {
     await _save(_models(_value.models.where((m) => m.id != id).toList()));
     _keys.remove(id);
     _catalogs.remove(id);
-    _verified.remove(id);
+    _clearVerification(id);
     _notify();
   });
   ModelConnection connection(ModelConfig config) => keyFor(config) == null
       ? ModelConnection.needsAuthorization
-      : (_verified[config.id] ?? ModelConnection.needsVerification);
+      : (_verified[config.fingerprint] ?? ModelConnection.needsVerification);
+  void _clearVerification(String id) =>
+      _verified.removeWhere((fingerprint, _) => fingerprint.startsWith('$id|'));
   String? keyFor(ModelConfig config) {
     final key = _keys[config.id];
     return key != null && key.$1 == config.scope.reference ? key.$2 : null;
@@ -169,7 +262,7 @@ class ModelRegistry extends ChangeNotifier {
     }
     _catalogs.remove(config.id);
     _keys[config.id] = (config.scope.reference, key);
-    _verified.remove(config.id);
+    _clearVerification(config.id);
     _notify();
   });
   Future<void> loadCredential(ModelConfig expected) => _queue.run(() async {
@@ -183,7 +276,7 @@ class ModelRegistry extends ChangeNotifier {
     _validateKey(key);
     _catalogs.remove(config.id);
     _keys[config.id] = (config.scope.reference, key);
-    _verified.remove(config.id);
+    _clearVerification(config.id);
     _notify();
   });
   Future<void> forgetCredential(ModelConfig expected) => _queue.run(() async {
@@ -194,7 +287,7 @@ class ModelRegistry extends ChangeNotifier {
     await vault.forget(config.scope);
     _catalogs.remove(config.id);
     _keys.remove(config.id);
-    _verified.remove(config.id);
+    _clearVerification(config.id);
     _notify();
     await _save(
       _models([
@@ -210,12 +303,10 @@ class ModelRegistry extends ChangeNotifier {
     String usedKey, {
     required bool success,
   }) {
-    final current = _value.models.where((m) => m.id == expected.id).firstOrNull;
-    if (current?.fingerprint != expected.fingerprint ||
-        keyFor(expected) != usedKey) {
+    if (resolve(expected) == null || keyFor(expected) != usedKey) {
       return;
     }
-    _verified[expected.id] = success
+    _verified[expected.fingerprint] = success
         ? ModelConnection.ready
         : ModelConnection.failed;
     _notify();

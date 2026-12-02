@@ -13,6 +13,12 @@ class Strings {
   String fileDeletePrompt(String path) =>
       get('deleteFilePrompt').replaceAll('{path}', path);
   static const _en = {
+    'error_modelRequestWithEffortRejected': 'The provider rejected the request. Check the reasoning effort or choose Default, then retry.',
+    'effortTitle': 'Reasoning effort',
+    'effortDefault': 'Default',
+    'effortCustom': 'Custom…',
+    'effortValue': 'Custom reasoning effort',
+    'effortInvalid': 'Enter a value of up to 64 characters without spaces.',
     'provider_grok': 'xAI API key',
     'catalogConnect': 'Connect and list models',
     'catalogRefresh': 'Refresh models',
@@ -332,6 +338,12 @@ class Strings {
     'error_invalidInput': 'Enter your name, email and a commit message.',
   };
   static const _zh = {
+    'error_modelRequestWithEffortRejected': '厂商拒绝了本次请求。请检查推理等级，或选择默认后重试。',
+    'effortTitle': '推理等级',
+    'effortDefault': '默认',
+    'effortCustom': '自定义…',
+    'effortValue': '自定义推理等级',
+    'effortInvalid': '请输入不含空格且不超过 64 个字符的档位值。',
     'provider_grok': 'xAI API 密钥',
     'catalogConnect': '连接并获取模型',
     'catalogRefresh': '刷新模型',
