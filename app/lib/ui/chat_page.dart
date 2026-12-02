@@ -559,11 +559,6 @@ class _ChatPageState extends State<ChatPage> {
                                         ),
                                         onCustom: () =>
                                             run(() => customEffort(model!)),
-                                        connectionLabel: model == null
-                                            ? null
-                                            : s.get(
-                                                'model_${widget.models.connection(model).name}',
-                                              ),
                                         onSelect: (choice) =>
                                             widget.session.chooseModel(
                                               choice,

@@ -140,6 +140,10 @@ void chatUiTests() {
     await click(find.text('Authorization').first);
     await type(find.byKey(const ValueKey('modelApiKey')), 'synthetic-chat-ui');
     await tap('Confirm');
+    expect(
+      find.text('Authorized for this session · not verified'),
+      findsOneWidget,
+    );
     await tester.pageBack();
     await io(() async {});
     await tap('AI');
@@ -147,6 +151,8 @@ void chatUiTests() {
         tester.widget<ChatPage>(find.byType(ChatPage)).session;
     final session = chat();
     await click(find.byKey(const ValueKey('chatModel')));
+    expect(find.text('DeepSeek\ndeepseek-flash'), findsOneWidget);
+    expect(find.textContaining('not verified'), findsNothing);
     await tap('Reasoning effort');
     await capture('effort-menu');
     await tap('Custom…');

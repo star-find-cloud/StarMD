@@ -13,7 +13,6 @@ class ChatModelPicker extends StatefulWidget {
     super.key,
     required this.models,
     required this.selected,
-    required this.connectionLabel,
     required this.onSelect,
     required this.effort,
     required this.metadata,
@@ -24,7 +23,6 @@ class ChatModelPicker extends StatefulWidget {
 
   final List<ModelConfig> models;
   final ModelConfig? selected;
-  final String? connectionLabel;
   final ValueChanged<ModelConfig> onSelect;
   final String? effort;
   final CatalogModel? metadata;
@@ -176,12 +174,8 @@ class _ChatModelPickerState extends State<ChatModelPicker> {
                               [
                                 model.name,
                                 if (model.model != model.name) model.model,
-                                if (model.fingerprint ==
-                                        widget.selected?.fingerprint &&
-                                    widget.connectionLabel != null)
-                                  widget.connectionLabel!,
                               ].join('\n'),
-                              maxLines: 3,
+                              maxLines: 2,
                               overflow: TextOverflow.ellipsis,
                             ),
                           );
