@@ -1,8 +1,10 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:starmd/ai/model_http_transport.dart';
 import 'package:starmd/core/errors/app_error.dart';
 import 'package:starmd/credentials/credential_vault.dart';
 import 'package:starmd/models/model_config.dart';
@@ -15,6 +17,16 @@ class _UnavailableSecrets extends MemoryCredentialStore {
   @override
   Future<void> write(String reference, Uint8List bytes) async {
     throw const AppError(AppErrorCode.credentialStorageUnavailable);
+  }
+}
+
+class _DelayedVerification extends ModelHttpTransport {
+  final reply = Completer<ModelIdentity>();
+  int requests = 0;
+  @override
+  Future<ModelIdentity> verify(ModelConfig model, String key) {
+    requests++;
+    return reply.future;
   }
 }
 
@@ -40,6 +52,31 @@ void main() {
     registry.dispose();
     await root.delete(recursive: true);
   });
+
+  test(
+    'duplicate verification and reauthorization discard the stale result',
+    () async {
+      final transport = _DelayedVerification();
+      final models = ModelRegistry(
+        PreferencesStore(file),
+        transport: transport,
+      );
+      addTearDown(models.dispose);
+      await models.load();
+      await models.addPreset(ModelProvider.glm);
+      final model = models.selected!;
+      await models.authorize(model, 'fixture', remember: false);
+      final pending = models.verify(model);
+      await models.verify(model);
+      expect(transport.requests, 1);
+      expect(models.verification(model)!.pending, true);
+      await models.authorize(model, 'fixture', remember: false);
+      transport.reply.complete((model: model.model, fingerprint: 'stale'));
+      await pending;
+      expect(models.connection(model), ModelConnection.needsVerification);
+      expect(models.verification(model), isNull);
+    },
+  );
 
   test(
     'custom levels persist only for the selected configuration and API model',

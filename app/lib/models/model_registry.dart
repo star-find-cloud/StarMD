@@ -1,11 +1,23 @@
 import 'package:flutter/foundation.dart';
 
+import '../ai/model_http_transport.dart';
 import '../core/errors/app_error.dart';
 import '../credentials/credential_vault.dart';
 import '../files/document_store.dart';
 import 'model_config.dart';
 import 'model_catalog.dart';
 import 'preferences_store.dart';
+
+/// Latest explicit verification for this configuration and authorization.
+class ModelVerification {
+  ModelVerification._(this.previousFingerprint);
+  final String? previousFingerprint;
+  ModelIdentity? _identity;
+  AppErrorCode? _error;
+  ModelIdentity? get identity => _identity;
+  AppErrorCode? get error => _error;
+  bool get pending => _identity == null && _error == null;
+}
 
 /// Owns preferences and session-only keys. UI owns neither secret persistence
 /// nor connection truth. Every mutation is serialized and persisted first.
@@ -14,8 +26,10 @@ class ModelRegistry extends ChangeNotifier {
     this.store, {
     this.vault = const CredentialVault(),
     this.catalogClient,
+    this.transport,
   });
   final ModelCatalogClient? catalogClient;
+  final ModelHttpTransport? transport;
   final _catalogs = <String, List<CatalogModel>>{};
   List<CatalogModel> catalogFor(ModelConfig config) =>
       _catalogs[config.id] ?? const [];
@@ -123,6 +137,42 @@ class ModelRegistry extends ChangeNotifier {
   Preferences _value = Preferences();
   final _keys = <String, (String, String)>{};
   final _verified = <String, ModelConnection>{};
+  late final _probes = <String, ModelVerification>{};
+  ModelVerification? verification(ModelConfig config) =>
+      _probes[config.fingerprint];
+
+  Future<void> verify(ModelConfig config) async {
+    final scope = config.fingerprint;
+    final current = _current(config.id);
+    if (current.fingerprint != scope || current.provider != config.provider) {
+      throw const AppError(AppErrorCode.preferencesChanged);
+    }
+    final key = keyFor(config);
+    if (key == null) throw const AppError(AppErrorCode.credentialMissing);
+    final prior = _probes[scope];
+    if (prior?.pending == true) return;
+    final last = prior?.identity;
+    final baseline = last?.model == config.model
+        ? last?.fingerprint ?? prior?.previousFingerprint
+        : prior?.previousFingerprint;
+    final probe = ModelVerification._(baseline);
+    _probes[scope] = probe;
+    _notify();
+    try {
+      final result = await (transport ?? ModelHttpTransport()).verify(
+        config,
+        key,
+      );
+      if (_disposed || _probes[scope] != probe) return;
+      probe._identity = result;
+      recordResult(config, key, success: result.model == config.model);
+    } on AppError catch (e) {
+      if (_disposed || _probes[scope] != probe) return;
+      probe._error = e.code;
+      recordResult(config, key, success: false);
+    }
+  }
+
   bool _disposed = false;
   Preferences get value => _value;
   ModelConfig? get selected =>
@@ -209,7 +259,10 @@ class ModelRegistry extends ChangeNotifier {
     if (!sameScope || old?.provider != config.provider) {
       _catalogs.remove(config.id);
     }
-    if (old?.fingerprint != config.fingerprint) _clearVerification(config.id);
+    if (old?.fingerprint != config.fingerprint ||
+        old?.provider != config.provider) {
+      _clearVerification(config.id);
+    }
     _notify();
   });
   Future<void> setDefault(String id) => _queue.run(() async {
@@ -228,8 +281,11 @@ class ModelRegistry extends ChangeNotifier {
   ModelConnection connection(ModelConfig config) => keyFor(config) == null
       ? ModelConnection.needsAuthorization
       : (_verified[config.fingerprint] ?? ModelConnection.needsVerification);
-  void _clearVerification(String id) =>
-      _verified.removeWhere((fingerprint, _) => fingerprint.startsWith('$id|'));
+  void _clearVerification(String id) {
+    _verified.removeWhere((fingerprint, _) => fingerprint.startsWith('$id|'));
+    _probes.removeWhere((fingerprint, _) => fingerprint.startsWith('$id|'));
+  }
+
   String? keyFor(ModelConfig config) {
     final key = _keys[config.id];
     return key != null && key.$1 == config.scope.reference ? key.$2 : null;

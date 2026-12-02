@@ -228,6 +228,7 @@ class _HomeState extends State<Home> {
   late final workspaces = WorkspaceManager(widget.store);
   late final models = ModelRegistry(
     PreferencesStore(File('${workspaces.managed.path}/preferences.json')),
+    transport: widget.modelTransport,
   );
   late final draftStore = DraftStore(
     File('${workspaces.managed.path}/document-drafts.json'),

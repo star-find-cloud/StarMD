@@ -43,6 +43,41 @@ class ModelHttpTransport {
     required void Function(String) onDelta,
     List<ModelTool> tools = const [],
     String? effort,
+  }) => _request(
+    model: model,
+    key: key,
+    messages: messages,
+    cancellation: cancellation,
+    onDelta: onDelta,
+    tools: tools,
+    effort: effort,
+  );
+
+  /// Checks one completed inference without sending conversation or tool data.
+  Future<ModelIdentity> verify(ModelConfig model, String key) async {
+    final identity = _IdentityFields();
+    await _request(
+      model: model,
+      key: key,
+      messages: const [
+        {'role': 'user', 'content': 'Reply with OK.'},
+      ],
+      cancellation: ChatCancellation(),
+      onDelta: (_) {},
+      identity: identity,
+    );
+    return (model: identity.model, fingerprint: identity.fingerprint);
+  }
+
+  Future<ModelTurn> _request({
+    required ModelConfig model,
+    required String key,
+    required List<Map<String, Object?>> messages,
+    required ChatCancellation cancellation,
+    required void Function(String) onDelta,
+    List<ModelTool> tools = const [],
+    String? effort,
+    _IdentityFields? identity,
   }) async {
     cancellation.check();
     model.scope.authorize(CredentialPurpose.model, model.endpoint, model.id);
@@ -67,14 +102,14 @@ class ModelHttpTransport {
           if (effort != null) 'reasoning': {'effort': effort},
           'input': messages,
           'store': false,
-          'max_output_tokens': 4096,
+          'max_output_tokens': identity == null ? 4096 : 256,
           if (tools.isNotEmpty) 'include': ['reasoning.encrypted_content'],
         } else ...{
           if (effort != null &&
               !(model.officialDeepSeekChat && effort == 'none'))
             'reasoning_effort': effort,
           'messages': messages,
-          'max_tokens': 4096,
+          'max_tokens': identity == null ? 4096 : 256,
           // Restored conversations do not retain provider reasoning from
           // earlier turns. DeepSeek requires it when thinking and tools mix.
           if (model.officialDeepSeekChat &&
@@ -144,6 +179,7 @@ class ModelHttpTransport {
         body.transform(utf8.decoder).transform(const LineSplitter()),
         model.protocol,
         onDelta,
+        identity,
       );
       cancellation.check();
       if (timedOut) throw const AppError(AppErrorCode.modelTimeout);
@@ -234,6 +270,7 @@ class ModelHttpTransport {
     Stream<String> lines,
     ModelProtocol protocol,
     void Function(String) onDelta,
+    _IdentityFields? identity,
   ) async {
     final output = StringBuffer();
     final reasoning = StringBuffer();
@@ -258,6 +295,9 @@ class ModelHttpTransport {
       }
       String? delta;
       if (protocol == ModelProtocol.responses) {
+        if (value['response'] case final Map<String, dynamic> response) {
+          identity?.read(response);
+        }
         if (value['type'] == 'response.output_text.delta') {
           delta = value['delta'] as String;
         }
@@ -270,6 +310,7 @@ class ModelHttpTransport {
           throw const AppError(AppErrorCode.modelResponseInvalid);
         }
       } else {
+        identity?.read(value);
         final choices = value['choices'] as List;
         if (choices.isEmpty) {
           return; // Usage-only events are legal for compatible providers.
@@ -329,5 +370,26 @@ class ModelHttpTransport {
           },
       ],
     );
+  }
+}
+
+class _IdentityFields {
+  String? model, fingerprint;
+
+  void read(Map<String, dynamic> fields) {
+    model = _merge(model, fields['model']);
+    fingerprint = _merge(fingerprint, fields['system_fingerprint']);
+  }
+
+  String? _merge(String? previous, Object? value) {
+    if (value == null || value == '') return previous;
+    if (value is! String ||
+        value.length > 256 ||
+        RegExp(r'[\s\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]')
+            .hasMatch(value) ||
+        (previous != null && previous != value)) {
+      throw const AppError(AppErrorCode.modelResponseInvalid);
+    }
+    return value;
   }
 }

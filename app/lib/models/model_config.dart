@@ -29,6 +29,9 @@ enum ModelProtocol {
 /// In-memory verification applies only to this configuration and authorization.
 enum ModelConnection { needsAuthorization, needsVerification, ready, failed }
 
+/// Identity fields reported by the inference endpoint, scoped to one response.
+typedef ModelIdentity = ({String? model, String? fingerprint});
+
 /// Public configuration only. A credential reference never contains the key.
 class ModelConfig {
   ModelConfig({

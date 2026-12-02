@@ -116,11 +116,15 @@ class _ModelsPageState extends State<ModelsPage> {
         ModelAuthorizationDialog(registry: widget.registry, config: config),
   );
 
-  Future<void> refreshCatalog(ModelConfig config) async {
+  Future<bool> ensureAuthorized(ModelConfig config) async {
     if (widget.registry.keyFor(config) == null) {
       await authorize(config);
-      if (!mounted || widget.registry.keyFor(config) == null) return;
     }
+    return mounted && widget.registry.keyFor(config) != null;
+  }
+
+  Future<void> refreshCatalog(ModelConfig config) async {
+    if (!await ensureAuthorized(config)) return;
     final entries = await widget.registry.refreshCatalog(config);
     if (mounted && entries.isEmpty) {
       ScaffoldMessenger.of(context)
@@ -214,8 +218,9 @@ class _ModelsPageState extends State<ModelsPage> {
                     key: const PageStorageKey('endpoint'),
                     style: const TextStyle(fontSize: 12, color: muted),
                   ),
-                  Text(
-                    s.get('model_${widget.registry.connection(config).name}'),
+                  Semantics(
+                    liveRegion: true,
+                    child: Text(_verificationText(config)),
                   ),
                   if (config.credentialReference != null)
                     Text(
@@ -263,6 +268,19 @@ class _ModelsPageState extends State<ModelsPage> {
                         child: Text(s.get('modelAuthorize')),
                       ),
                       TextButton(
+                        onPressed:
+                            busy ||
+                                widget.registry.verification(config)?.pending ==
+                                    true
+                            ? null
+                            : () => run(() async {
+                                if (await ensureAuthorized(config)) {
+                                  await widget.registry.verify(config);
+                                }
+                              }),
+                        child: Text(s.get('modelVerify')),
+                      ),
+                      TextButton(
                         onPressed: busy
                             ? null
                             : () => run(() => remove(config)),
@@ -281,6 +299,36 @@ class _ModelsPageState extends State<ModelsPage> {
   String _modelName(ModelConfig config) {
     final name = widget.registry.metadata(config).name;
     return name == config.provider.label ? config.model : name;
+  }
+
+  String _verificationText(ModelConfig config) {
+    final check = widget.registry.verification(config);
+    if (check == null) {
+      return s.get('model_${widget.registry.connection(config).name}');
+    }
+    if (check.pending) return s.get('modelVerifying');
+    if (check.error case final error?) return s.error(error);
+    final identity = check.identity!;
+    final id = identity.model;
+    if (id == null) return s.get('modelIdMissing');
+    if (id != config.model) {
+      return s
+          .get('modelIdMismatch')
+          .replaceAll('{expected}', config.model)
+          .replaceAll('{actual}', id);
+    }
+    final matched = s.get('modelIdMatched').replaceAll('{id}', id);
+    final fingerprint = identity.fingerprint;
+    if (fingerprint == null) {
+      return '$matched\n${s.get('modelFingerprintMissing')}';
+    }
+    final previous = check.previousFingerprint;
+    final label = previous == null
+        ? 'modelFingerprintFirst'
+        : previous == fingerprint
+        ? 'modelFingerprintMatched'
+        : 'modelFingerprintChanged';
+    return '$matched\n${s.get(label).replaceAll('{previous}', previous ?? '').replaceAll('{value}', fingerprint)}';
   }
 }
 

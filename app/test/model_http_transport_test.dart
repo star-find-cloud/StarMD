@@ -128,6 +128,49 @@ void modelTransportTests({bool native = false}) {
     );
   });
 
+  check('Responses verification reads provider metadata and rejects conflicting stream identity', () async {
+    final transport = ModelHttpTransport(clientFactory: server.client);
+    final selected = config(ModelProtocol.responses);
+    var finalId = selected.model;
+    server.handler = (request) async {
+      final response = request.response;
+      startModelSse(response);
+      response.write(
+        'data: ${jsonEncode({
+          'type': 'response.created',
+          'response': {'model': selected.model},
+        })}\n\n',
+      );
+      response.write(
+        'data: ${jsonEncode({
+          'type': 'response.completed',
+          'response': {
+            'status': 'completed',
+            'model': finalId,
+            'output': [
+              {
+                'type': 'message',
+                'content': [
+                  {'type': 'output_text', 'text': 'system_fingerprint: invented'},
+                ],
+              },
+            ],
+          },
+        })}\n\n',
+      );
+    };
+    final identity = await transport.verify(selected, 'fixture');
+    expect(identity.model, selected.model);
+    expect(identity.fingerprint, isNull);
+    expect(server.paths.single, '/v1/responses');
+    expect(server.bodies.single['store'], false);
+    finalId = 'different';
+    await expectLater(
+      transport.verify(selected, 'fixture'),
+      throwsA(failure(AppErrorCode.modelResponseInvalid)),
+    );
+  });
+
   check(
     'a successful JSON completion is rejected instead of buffering a reply',
     () async {

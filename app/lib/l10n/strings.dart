@@ -97,6 +97,20 @@ class Strings {
     'model_needsAuthorization': 'Needs authorization',
     'model_needsVerification': 'Authorized for this session · not verified',
     'model_ready': 'Request verified',
+    'modelVerify': 'Verify',
+    'modelVerifying': 'Verifying model…',
+    'modelIdMatched': 'Model ID verified · {id}',
+    'modelIdMissing':
+        'Model ID unavailable in the response. Identity unverified.',
+    'modelIdMismatch':
+        'Model ID differs. Requested {expected}, received {actual}.',
+    'modelFingerprintMissing':
+        'The provider did not supply a backend fingerprint.',
+    'modelFingerprintFirst': 'First reported fingerprint · {value}',
+    'modelFingerprintMatched':
+        'Fingerprint matches the previous check · {value}',
+    'modelFingerprintChanged':
+        'Backend fingerprint changed · {previous} → {value}',
     'model_failed': 'Request failed · retry or reauthorize',
     'error_invalidModelEndpoint': 'Enter an HTTPS API base URL without credentials, query parameters or a fragment.',
     'error_preferencesIncompatible': 'Settings have an unknown or damaged format. The original file is preserved; configuration changes are blocked.',
@@ -421,6 +435,15 @@ class Strings {
     'model_needsAuthorization': '待授权',
     'model_needsVerification': '本次已授权 · 待验证',
     'model_ready': '请求已验证',
+    'modelVerify': '验证',
+    'modelVerifying': '正在验证模型…',
+    'modelIdMatched': '模型 ID 已验证 · {id}',
+    'modelIdMissing': '厂商未返回模型 ID，模型身份待验证。',
+    'modelIdMismatch': '模型 ID 不一致。请求的是 {expected}，厂商返回 {actual}。',
+    'modelFingerprintMissing': '厂商未提供后端指纹。',
+    'modelFingerprintFirst': '首次记录厂商指纹 · {value}',
+    'modelFingerprintMatched': '指纹与上次验证一致 · {value}',
+    'modelFingerprintChanged': '厂商指纹已变化 · {previous} → {value}',
     'model_failed': '请求失败 · 请重试或重新授权',
     'error_invalidModelEndpoint': '请输入 HTTPS API 基础地址，不含凭据、查询参数或片段。',
     'error_preferencesIncompatible': '设置格式未知或损坏，已保留原文件，暂停配置写入。',

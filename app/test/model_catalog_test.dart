@@ -3,7 +3,9 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:starmd/ai/model_http_transport.dart';
 import 'package:starmd/core/errors/app_error.dart';
+import 'package:starmd/l10n/strings.dart';
 import 'package:starmd/models/model_catalog.dart';
 import 'package:starmd/models/model_config.dart';
 import 'package:starmd/models/model_registry.dart';
@@ -79,7 +81,7 @@ void catalogTests() {
   );
 
   testWidgets(
-    'management fetches a TLS catalog, selects the API ID and preserves choices on failed refresh',
+    'management selects a catalog model and verifies its returned ID and fingerprint over TLS',
     (tester) async {
       final previous = HttpOverrides.current;
       HttpOverrides.global = RealModelHttpOverrides();
@@ -90,6 +92,7 @@ void catalogTests() {
         final r = ModelRegistry(
           PreferencesStore(File('${server.directory.path}/prefs.json')),
           catalogClient: ModelCatalogClient(clientFactory: server.client),
+          transport: ModelHttpTransport(clientFactory: server.client),
         );
         await r.load();
         final c = ModelConfig(
@@ -179,6 +182,64 @@ void catalogTests() {
       });
       expect(server.paths, ['/v1/models', '/v1/models']);
       expect(registry.catalogFor(registry.selected!).single.id, 'new-id');
+      final config = registry.selected!;
+      String? returnedId = config.model, fingerprint = 'fp_one';
+      server.handler = (r) async {
+        startModelSse(r.response);
+        r.response.write(
+          'data: ${jsonEncode({'model': returnedId, 'system_fingerprint': fingerprint, 'choices': []})}\n\n',
+        );
+        writeChatDelta(r.response, 'OK');
+        finishChatSse(r.response);
+      };
+      Future<void> verify(String status) async {
+        final before = server.bodies.length;
+        final button = find.text('Verify');
+        await tester.ensureVisible(button);
+        await tester.runAsync(() async {
+          await tester.tap(button);
+          for (var i = 0; i < 120; i++) {
+            if (server.bodies.length > before &&
+                registry.verification(config)?.pending == false) {
+              break;
+            }
+            await Future<void>.delayed(const Duration(milliseconds: 25));
+          }
+        });
+        await tester.pumpAndSettle();
+        expect(server.bodies.length, before + 1);
+        expect(find.textContaining(status), findsOneWidget);
+      }
+
+      await verify('First reported fingerprint · fp_one');
+      expect(registry.connection(config), ModelConnection.ready);
+      expect(server.bodies.last['model'], config.model);
+      expect(server.bodies.last['messages'], [
+        {'role': 'user', 'content': 'Reply with OK.'},
+      ]);
+      expect(server.bodies.last.containsKey('tools'), false);
+      await verify('Fingerprint matches the previous check');
+      fingerprint = 'fp_two';
+      await verify('Backend fingerprint changed · fp_one → fp_two');
+      fingerprint = null;
+      await verify('The provider did not supply a backend fingerprint');
+      returnedId = 'different';
+      await verify('Requested new-id, received different');
+      expect(registry.connection(config), ModelConnection.failed);
+      returnedId = null;
+      await verify('Model ID unavailable');
+      server.handler = (r) async {
+        r.response.statusCode = 401;
+      };
+      await verify(
+        const Strings(false).error(AppErrorCode.modelAuthenticationFailed),
+      );
+      await tester.runAsync(
+        () => registry.authorize(config, 'replacement', remember: false),
+      );
+      await tester.pumpAndSettle();
+      expect(registry.verification(config), isNull);
+      expect(registry.connection(config), ModelConnection.needsVerification);
       await tester.tap(find.text('Custom'));
       await tester.pumpAndSettle();
       expect(find.text('New version'), findsOneWidget);
