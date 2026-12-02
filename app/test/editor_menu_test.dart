@@ -28,7 +28,7 @@ void main() {
     await tester.pumpAndSettle();
   }
 
-  testWidgets('right-click changes only the fence language and supports undo', (
+  testWidgets('clicking the language edits it in place and supports undo', (
     tester,
   ) async {
     const original = '~~~~go title=demo\r\nprint(1)\n~~~~\r\n\n```go\nx\n```';
@@ -44,23 +44,26 @@ void main() {
     );
     await tester.pumpAndSettle();
     Future<void> picker() async {
-      await openMenu(tester, true);
-      await tester.tap(find.text('Code block language'));
+      final label =
+          tester.getTopLeft(find.byType(LiveDocumentEditor)) +
+          const Offset(26, 32);
+      await tester.tapAt(label);
       await tester.pumpAndSettle();
+      expect(tester.getRect(find.byType(TextField)).contains(label), isTrue);
     }
 
     await picker();
     expect(
-      tester.widget<TextFormField>(find.byType(TextFormField)).initialValue,
+      tester.widget<TextField>(find.byType(TextField)).controller!.text,
       'go',
     );
-    await tester.enterText(find.byType(TextFormField), 'py');
+    await tester.enterText(find.byType(TextField), 'py');
     await tester.tap(find.text('Python'));
     await tester.pumpAndSettle();
     expect(session.text, original.replaceFirst('go', 'python'));
     await picker();
-    await tester.enterText(find.byType(TextFormField), 'my-lang');
-    await tester.tap(find.text('OK'));
+    await tester.enterText(find.byType(TextField), 'my-lang');
+    await tester.testTextInput.receiveAction(TextInputAction.done);
     await tester.pumpAndSettle();
     expect(session.text, original.replaceFirst('go', 'my-lang'));
     controller.input.command(const live.Undo());
@@ -149,6 +152,34 @@ void main() {
         await tester.pumpAndSettle();
         expect(source.text, contains('```\n\n```'));
         expect(controller.engine.selection.extent, 4);
+        expect(
+          tester
+              .widget<EditableText>(find.byType(EditableText))
+              .focusNode
+              .hasPrimaryFocus,
+          isTrue,
+        );
+        expect(find.text('JavaScript'), findsOneWidget);
+        if (mouse) {
+          await tester.tap(find.text('JavaScript'));
+        } else {
+          await tester.enterText(find.byType(TextField), 'custom-lang');
+          await tester.testTextInput.receiveAction(TextInputAction.done);
+        }
+        await tester.pumpAndSettle();
+        final language = mouse ? 'javascript' : 'custom-lang';
+        expect(source.text, contains('```$language\n\n```'));
+        expect(find.byType(TextField), findsNothing);
+        expect(controller.engine.selection.extent, 4 + language.length);
+        expect(
+          tester
+              .widget<live.FlarkEditorWidget>(
+                find.byType(live.FlarkEditorWidget),
+              )
+              .focusNode!
+              .hasPrimaryFocus,
+          isTrue,
+        );
         controller.input.sourceMode(true);
         await tester.pumpAndSettle();
         expect(find.textContaining('Source mode'), findsNothing);

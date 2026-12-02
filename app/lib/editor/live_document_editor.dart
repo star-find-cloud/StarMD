@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flark/code.dart' show codeAutoLanguage, codeInfoLanguage;
 import 'package:flark_flutter/code.dart';
 import 'package:flark_flutter/flark_flutter_legacy.dart' as live;
@@ -175,6 +177,9 @@ class _LiveDocumentEditorState extends State<LiveDocumentEditor> {
     if (oldWidget.controller != widget.controller) {
       _languagePopup.hide();
       _dismissedRevision = null;
+      _headerPopup.hide();
+      _editing = null;
+      _headerBounds = null;
     }
   }
 
@@ -182,6 +187,8 @@ class _LiveDocumentEditorState extends State<LiveDocumentEditor> {
       Strings(Localizations.localeOf(context).languageCode == 'zh');
   @override
   void dispose() {
+    _headerText.dispose();
+    _headerFocus.dispose();
     focus.dispose();
     super.dispose();
   }
@@ -269,30 +276,8 @@ class _LiveDocumentEditorState extends State<LiveDocumentEditor> {
       }
       switch (action) {
         case _MenuAction.codeLanguage:
-          final engine = controller.engine;
-          final info = engine.document.codeInfo(row!)!;
-          final current = codeInfoLanguage(info);
-          final language = await _pickLanguage(current);
-          if (language == null ||
-              language == current ||
-              (language.isEmpty &&
-                  current == codeAutoLanguage &&
-                  info != current) ||
-              !mounted ||
-              !identical(widget.controller, controller)) {
-            return;
-          }
-          if (engine.revision != revision ||
-              !engine.canSetCodeLanguage() ||
-              engine.document.caretRow.index != row.index) {
-            throw const AppError(AppErrorCode.editorChanged);
-          }
-          if (!controller.input.command(
-            live.SetCodeLanguage(language),
-            expectedRevision: revision,
-          )) {
-            throw const AppError(AppErrorCode.editorInsertFailed);
-          }
+          _startLanguage(row!);
+          return;
         case _MenuAction.rowAbove:
         case _MenuAction.rowBelow:
         case _MenuAction.columnLeft:
@@ -319,6 +304,11 @@ class _LiveDocumentEditorState extends State<LiveDocumentEditor> {
             firstColumn: s.get('firstColumn'),
             secondColumn: s.get('secondColumn'),
           );
+          if (action == _MenuAction.code && !controller.engine.sourceMode) {
+            focus.requestFocus();
+            _startLanguage(controller.engine.document.caretRow);
+            return;
+          }
         case _MenuAction.copy:
         case _MenuAction.cut:
           await Clipboard.setData(ClipboardData(text: selected));
@@ -359,72 +349,189 @@ class _LiveDocumentEditorState extends State<LiveDocumentEditor> {
     }
   }
 
-  Future<String?> _pickLanguage(String current) {
-    var value = current;
-    var filtered = _languages('');
-    final strings = s;
-    return showDialog<String>(
-      context: context,
-      builder: (context) => StatefulBuilder(
-        builder: (context, refresh) {
-          final choices = filtered;
-          final valid =
-              value.isEmpty ||
-              RegExp(r'^[a-zA-Z0-9_+.#-]{1,40}$').hasMatch(value);
-          final material = MaterialLocalizations.of(context);
-          return AlertDialog(
-            title: Text(strings.get('fenceLanguage')),
-            content: SizedBox(
-              width: 320,
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  TextFormField(
-                    initialValue: current,
-                    autofocus: true,
-                    decoration: InputDecoration(
-                      labelText: strings.get('languageName'),
-                      errorText: valid
-                          ? null
-                          : strings.get('invalidLanguageName'),
-                    ),
-                    onChanged: (text) => refresh(() {
-                      value = text.trim();
-                      if (mounted) filtered = _languages(value);
-                    }),
-                    onFieldSubmitted: (_) {
-                      if (valid) Navigator.pop(context, value);
-                    },
+  final _headerPopup = OverlayPortalController();
+  final _headerText = TextEditingController();
+  final _headerFocus = FocusNode(debugLabel: 'Code block language');
+  ({int row, int revision})? _editing;
+  Rect? _headerBounds;
+  String _filter = '';
+  static final _languageName = RegExp(r'^[a-zA-Z0-9_+.#-]{1,40}$');
+
+  void _startLanguage(live.ProjectedRow row) {
+    if (!row.fenced) return;
+    final engine = widget.controller.engine;
+    final language = codeInfoLanguage(engine.document.codeInfo(row)!);
+    _hideLanguages();
+    _headerText.value = TextEditingValue(
+      text: language,
+      selection: TextSelection(baseOffset: 0, extentOffset: language.length),
+    );
+    setState(() {
+      _editing = (row: row.index, revision: engine.revision);
+      _headerBounds = null;
+      _filter = '';
+    });
+  }
+
+  void _closeHeader({bool focusBody = false}) {
+    _headerPopup.hide();
+    setState(() {
+      _editing = null;
+      _headerBounds = null;
+    });
+    if (focusBody) focus.requestFocus();
+  }
+
+  void _updateHeader(Rect? bounds) {
+    final target = _editing;
+    if (target == null) return;
+    final engine = widget.controller.engine;
+    if (bounds == null ||
+        engine.revision != target.revision ||
+        !engine.canSetCodeLanguage() ||
+        engine.document.caretRow.index != target.row) {
+      _closeHeader();
+      return;
+    }
+    if (_headerBounds != bounds) setState(() => _headerBounds = bounds);
+    if (!_headerPopup.isShowing) {
+      _headerPopup.show();
+      _headerFocus.requestFocus();
+    }
+  }
+
+  void _submitLanguage(String value, {bool focusBody = true}) {
+    final target = _editing;
+    if (target == null) return;
+    final controller = widget.controller;
+    final engine = controller.engine;
+    final language = value.trim();
+    if (language.isNotEmpty && !_languageName.hasMatch(language)) return;
+    if (engine.revision == target.revision &&
+        engine.canSetCodeLanguage() &&
+        engine.document.caretRow.index == target.row) {
+      final info = engine.document.codeInfo(engine.document.caretRow)!;
+      final old = codeInfoLanguage(info);
+      final alreadyAuto =
+          language.isEmpty && old == codeAutoLanguage && info != old;
+      if (language != old &&
+          !alreadyAuto &&
+          !controller.input.command(
+            live.SetCodeLanguage(language),
+            expectedRevision: target.revision,
+          )) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(s.error(AppErrorCode.editorInsertFailed))),
+        );
+      }
+    }
+    _closeHeader(focusBody: focusBody);
+  }
+
+  Widget _buildHeader(BuildContext context) {
+    final bounds = _headerBounds;
+    if (bounds == null) return const SizedBox.shrink();
+    final overlay =
+        Overlay.of(context).context.findRenderObject()! as RenderBox;
+    final anchor = Rect.fromPoints(
+      overlay.globalToLocal(bounds.topLeft),
+      overlay.globalToLocal(bounds.bottomRight),
+    );
+    final valid = _filter.isEmpty || _languageName.hasMatch(_filter);
+    final languages = _languages(_filter);
+    final media = MediaQuery.of(context);
+    final viewport = Rect.fromLTRB(
+      0,
+      media.padding.top,
+      overlay.size.width,
+      overlay.size.height - media.viewInsets.bottom - media.padding.bottom,
+    );
+    final field = Rect.fromLTWH(
+      anchor.left,
+      anchor.top,
+      math.min(240, anchor.width),
+      anchor.height,
+    );
+    return Stack(
+      children: [
+        Positioned.fromRect(
+          rect: field,
+          child: TapRegion(
+            groupId: _headerPopup,
+            onTapOutside: (_) {
+              if (valid) {
+                _submitLanguage(_headerText.text, focusBody: false);
+              } else {
+                _closeHeader();
+              }
+            },
+            child: Material(
+              color: Theme.of(context).colorScheme.surface,
+              child: CallbackShortcuts(
+                bindings: {
+                  const SingleActivator(LogicalKeyboardKey.escape): () =>
+                      _closeHeader(focusBody: true),
+                },
+                child: TextField(
+                  controller: _headerText,
+                  focusNode: _headerFocus,
+                  style: Theme.of(context).textTheme.bodySmall,
+                  decoration: InputDecoration(
+                    isDense: true,
+                    contentPadding: const EdgeInsets.symmetric(horizontal: 4),
+                    hintText: s.get('languageName'),
                   ),
-                  Flexible(
-                    child: ConstrainedBox(
-                      constraints: const BoxConstraints(maxHeight: 200),
-                      child: ListView.builder(
-                        shrinkWrap: true,
-                        itemCount: choices.length,
-                        itemBuilder: (context, i) => ListTile(
-                          title: Text(choices[i].label),
-                          onTap: () => Navigator.pop(context, choices[i].name),
-                        ),
-                      ),
-                    ),
-                  ),
-                ],
+                  onChanged: (text) => setState(() => _filter = text.trim()),
+                  onEditingComplete: () {},
+                  onSubmitted: _submitLanguage,
+                ),
               ),
             ),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.pop(context),
-                child: Text(material.cancelButtonLabel),
+          ),
+        ),
+        if (languages.isNotEmpty || !valid)
+          CustomSingleChildLayout(
+            delegate: live.LinkPopoverLayout(() => field, viewport),
+            child: TapRegion(
+              groupId: _headerPopup,
+              child: Material(
+                elevation: 4,
+                borderRadius: BorderRadius.circular(6),
+                clipBehavior: Clip.antiAlias,
+                child: SizedBox(
+                  width: field.width,
+                  height: valid ? math.min(200.0, languages.length * 40.0) : 64,
+                  child: valid
+                      ? ListView.builder(
+                          primary: false,
+                          padding: EdgeInsets.zero,
+                          itemExtent: 40,
+                          itemCount: languages.length,
+                          itemBuilder: (context, i) {
+                            final language = languages[i];
+                            return InkWell(
+                              onTap: () => _submitLanguage(language.name),
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 12,
+                                ),
+                                child: Align(
+                                  alignment: Alignment.centerLeft,
+                                  child: Text(language.label),
+                                ),
+                              ),
+                            );
+                          },
+                        )
+                      : Padding(
+                          padding: const EdgeInsets.all(8),
+                          child: Text(s.get('invalidLanguageName')),
+                        ),
+                ),
               ),
-              TextButton(
-                onPressed: valid ? () => Navigator.pop(context, value) : null,
-                child: Text(material.okButtonLabel),
-              ),
-            ],
-          );
-        },
-      ),
+            ),
+          ),
+      ],
     );
   }
 
@@ -446,60 +553,69 @@ class _LiveDocumentEditorState extends State<LiveDocumentEditor> {
       ],
     ),
     child: OverlayPortal(
-      controller: _languagePopup,
-      overlayChildBuilder: _buildLanguages,
-      child: CallbackShortcuts(
-        bindings: {
-          if (_languagePopup.isShowing)
-            const SingleActivator(LogicalKeyboardKey.escape): _dismissLanguages,
-        },
-        child: live.FlarkEditorWidget(
-          onCaretBoundsChanged: _updateLanguages,
-          controller: widget.controller.input,
-          focusNode: focus,
-          onContextMenuRequested: menu,
-          onTableCellContextMenuRequested: menu,
-          onCodeBlockContextMenuRequested: menu,
-          showSourceModeNotice: false,
-          sourcePageLabel: s.sourcePage,
-          previousSourcePageLabel: s.get('previousSourcePage'),
-          nextSourcePageLabel: s.get('nextSourcePage'),
-          showToolbar: false,
-          showImagePreviews: false,
-          style: const TextStyle(
-            fontSize: 16,
-            height: 1.65,
-            color: Color(0xff171717),
-          ),
-          theme: live.FlarkThemeData(
-            inlineCodeDecoration: BoxDecoration(
-              color: const Color(0xfff5f5f5),
-              border: Border.all(color: Colors.black),
-              borderRadius: BorderRadius.circular(4),
+      controller: _headerPopup,
+      overlayChildBuilder: _buildHeader,
+      child: OverlayPortal(
+        controller: _languagePopup,
+        overlayChildBuilder: _buildLanguages,
+        child: CallbackShortcuts(
+          bindings: {
+            if (_languagePopup.isShowing)
+              const SingleActivator(LogicalKeyboardKey.escape):
+                  _dismissLanguages,
+          },
+          child: live.FlarkEditorWidget(
+            onCaretBoundsChanged: _updateLanguages,
+            controller: widget.controller.input,
+            focusNode: focus,
+            onContextMenuRequested: menu,
+            onTableCellContextMenuRequested: menu,
+            onCodeBlockContextMenuRequested: menu,
+            onCodeLanguagePressed: _startLanguage,
+            emptyCodeLanguageLabel: s.get('languageName'),
+            editingCodeRow: _editing?.row,
+            onCodeLanguageBoundsChanged: _updateHeader,
+            showSourceModeNotice: false,
+            sourcePageLabel: s.sourcePage,
+            previousSourcePageLabel: s.get('previousSourcePage'),
+            nextSourcePageLabel: s.get('nextSourcePage'),
+            showToolbar: false,
+            showImagePreviews: false,
+            style: const TextStyle(
+              fontSize: 16,
+              height: 1.65,
+              color: Color(0xff171717),
             ),
-            styles: {
-              // Override Flark's bundled code font with the host's body font.
-              live.FlarkTextRole.codeBlock: TextStyle(
-                fontFamily:
-                    Theme.of(context).textTheme.bodyLarge?.fontFamily ?? '',
+            theme: live.FlarkThemeData(
+              inlineCodeDecoration: BoxDecoration(
+                color: const Color(0xfff5f5f5),
+                border: Border.all(color: Colors.black),
+                borderRadius: BorderRadius.circular(4),
               ),
-              live.FlarkTextRole.inlineCode: TextStyle(
-                fontFamily:
-                    Theme.of(context).textTheme.bodyLarge?.fontFamily ?? '',
-              ),
-            },
-            colors: {
-              live.FlarkColorRole.canvas: Colors.white,
-              live.FlarkColorRole.codeBackground: const Color(0xfff5f5f5),
-              live.FlarkColorRole.caret: Colors.black,
-              live.FlarkColorRole.tableBorder: const Color(0xffdddddd),
-              live.FlarkColorRole.tableHeaderBackground: const Color(
-                0xfff5f5f5,
-              ),
-              live.FlarkColorRole.quoteBackground: const Color(0xfff8f8f8),
-              live.FlarkColorRole.quoteRail: const Color(0xffdddddd),
-              live.FlarkColorRole.selection: const Color(0x33171717),
-            },
+              styles: {
+                // Override Flark's bundled code font with the host's body font.
+                live.FlarkTextRole.codeBlock: TextStyle(
+                  fontFamily:
+                      Theme.of(context).textTheme.bodyLarge?.fontFamily ?? '',
+                ),
+                live.FlarkTextRole.inlineCode: TextStyle(
+                  fontFamily:
+                      Theme.of(context).textTheme.bodyLarge?.fontFamily ?? '',
+                ),
+              },
+              colors: {
+                live.FlarkColorRole.canvas: Colors.white,
+                live.FlarkColorRole.codeBackground: const Color(0xfff5f5f5),
+                live.FlarkColorRole.caret: Colors.black,
+                live.FlarkColorRole.tableBorder: const Color(0xffdddddd),
+                live.FlarkColorRole.tableHeaderBackground: const Color(
+                  0xfff5f5f5,
+                ),
+                live.FlarkColorRole.quoteBackground: const Color(0xfff8f8f8),
+                live.FlarkColorRole.quoteRail: const Color(0xffdddddd),
+                live.FlarkColorRole.selection: const Color(0x33171717),
+              },
+            ),
           ),
         ),
       ),

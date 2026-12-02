@@ -47,6 +47,10 @@ class FlarkEditorWidget extends StatefulWidget {
     this.onContextMenuRequested,
     this.onTableCellContextMenuRequested,
     this.onCodeBlockContextMenuRequested,
+    this.onCodeLanguagePressed,
+    this.emptyCodeLanguageLabel,
+    this.editingCodeRow,
+    this.onCodeLanguageBoundsChanged,
     this.showSourceModeNotice = true,
     this.sourcePageLabel,
     this.previousSourcePageLabel = 'Previous source page',
@@ -80,6 +84,12 @@ class FlarkEditorWidget extends StatefulWidget {
   /// The cell actually under the pointer, including an unwritten GFM cell.
   final void Function(Offset, ProjectedRow)? onTableCellContextMenuRequested;
   final void Function(Offset, ProjectedRow)? onCodeBlockContextMenuRequested;
+  final ValueChanged<ProjectedRow>? onCodeLanguagePressed;
+  final String? emptyCodeLanguageLabel;
+  final int? editingCodeRow;
+
+  /// Visible global bounds of the requested row's language field.
+  final ValueChanged<Rect?>? onCodeLanguageBoundsChanged;
 
   /// Hosts with a single editing surface can hide the source projection label.
   final bool showSourceModeNotice;
@@ -183,6 +193,7 @@ class _FlarkEditorWidgetState extends State<FlarkEditorWidget> {
   @override
   void didUpdateWidget(FlarkEditorWidget old) {
     super.didUpdateWidget(old);
+    if (widget.editingCodeRow != null) _scheduleGeometry();
     if (old.theme != widget.theme || old.style != widget.style) _theme = null;
     if (old.controller != c || old.readOnly != widget.readOnly) {
       _hideTouchSelection(rebuild: false);
@@ -410,6 +421,15 @@ class _FlarkEditorWidgetState extends State<FlarkEditorWidget> {
       if (!mounted) return;
       final surface = _surface;
       if (surface == null || !surface.hasSize) return;
+      final row = widget.editingCodeRow;
+      if (row != null) {
+        final rect = surface.codeLanguageRect(row);
+        widget.onCodeLanguageBoundsChanged?.call(
+          rect != null && surface.visibleRect.overlaps(rect)
+              ? MatrixUtils.transformRect(surface.getTransformTo(null), rect)
+              : null,
+        );
+      }
       final report = widget.onCaretBoundsChanged;
       if (report != null) {
         final caret = surface.caretRect;
@@ -463,6 +483,17 @@ class _FlarkEditorWidgetState extends State<FlarkEditorWidget> {
     }
     if (widget.readOnly) return;
     _hideTouchSelection();
+    if (primary && widget.onCodeLanguagePressed != null) {
+      final row = surface.projectedRowAt(point);
+      if (row != null &&
+          row.fenced &&
+          surface.codeLanguageRect(row.index)?.contains(point) == true) {
+        c.finishComposition();
+        _command(PlaceCaret(row.index, 0));
+        widget.onCodeLanguagePressed!(c.editor.document.caretRow);
+        return;
+      }
+    }
     _focus.requestFocus();
     // A text field elsewhere that has focus unfocuses itself when a mouse
     // presses outside it, after this listener, and its scope kept the focus
@@ -1893,6 +1924,8 @@ class _FlarkEditorWidgetState extends State<FlarkEditorWidget> {
                                   child: FlarkSurface(
                                     key: _surfaceKey,
                                     controller: c,
+                                    emptyCodeLanguageLabel:
+                                        widget.emptyCodeLanguageLabel,
                                     theme: resolvedTheme,
                                     textScaler: MediaQuery.textScalerOf(
                                       context,

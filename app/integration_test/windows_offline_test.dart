@@ -117,11 +117,17 @@ void main() {
     expect(label('Quote', '引用'), findsOneWidget);
     await tester.tap(label('Code block', '代码块'));
     await tester.pumpAndSettle();
+    final languageField = tester.widget<EditableText>(
+      find.byType(EditableText),
+    );
+    expect(languageField.focusNode.hasPrimaryFocus, isTrue);
+    await tester.tap(find.text('JavaScript'));
+    await tester.pumpAndSettle();
     await tester.tap(label('Save', '保存'));
     await tester.pumpAndSettle();
     final doc = await store.open(path);
     expect(doc.hasBom, isTrue);
-    expect(doc.text, contains('```\r\n\r\n```'));
+    expect(doc.text, contains('```javascript\r\n\r\n```'));
     expect(doc.text, contains('中文\r\n'));
     final git = RepositoryService(store);
     await git.execute(RepositoryCommand.init);

@@ -70,11 +70,13 @@ class FlarkSurface extends LeafRenderObjectWidget {
     this.baseUri,
     this.imageProvider,
     this.showImagePreviews = true,
+    this.emptyCodeLanguageLabel,
     this.handles,
   });
   final Uri? baseUri;
   final FlarkImageProvider? imageProvider;
   final bool showImagePreviews;
+  final String? emptyCodeLanguageLabel;
   final FlarkSurfaceController controller;
   final FlarkThemeData theme;
   final TextScaler textScaler;
@@ -105,6 +107,7 @@ class FlarkSurface extends LeafRenderObjectWidget {
         baseUri: baseUri,
         imageProvider: imageProvider,
         showImagePreviews: showImagePreviews,
+        emptyCodeLanguageLabel: emptyCodeLanguageLabel,
         handles: handles,
       );
   @override
@@ -127,6 +130,7 @@ class FlarkSurface extends LeafRenderObjectWidget {
     baseUri: baseUri,
     imageProvider: imageProvider,
     showImagePreviews: showImagePreviews,
+    emptyCodeLanguageLabel: emptyCodeLanguageLabel,
     handles: handles,
   );
 }
@@ -282,6 +286,7 @@ class RenderFlarkSurface extends RenderBox
     Uri? baseUri,
     FlarkImageProvider? imageProvider,
     this.showImagePreviews = true,
+    this.emptyCodeLanguageLabel,
     this.handles,
   }) {
     _images.configure(baseUri, imageProvider);
@@ -295,6 +300,7 @@ class RenderFlarkSurface extends RenderBox
 
   late final _images = SurfaceImageCache(markNeedsPaint);
   bool showImagePreviews;
+  String? emptyCodeLanguageLabel;
   FlarkSurfaceController controller;
   FlarkThemeData theme;
   TextScaler textScaler;
@@ -350,6 +356,7 @@ class RenderFlarkSurface extends RenderBox
     Uri? baseUri,
     FlarkImageProvider? imageProvider,
     bool showImagePreviews = true,
+    String? emptyCodeLanguageLabel,
     (LayerLink, LayerLink)? handles,
   }) {
     // The editor rebuilds for every edit, focus change and toolbar update.
@@ -367,6 +374,11 @@ class RenderFlarkSurface extends RenderBox
       semantics = true;
     }
     if (_images.configure(baseUri, imageProvider)) paint = true;
+    if (this.emptyCodeLanguageLabel != emptyCodeLanguageLabel) {
+      this.emptyCodeLanguageLabel = emptyCodeLanguageLabel;
+      _clearRows();
+      layout = true;
+    }
     if (this.showImagePreviews != showImagePreviews) {
       this.showImagePreviews = showImagePreviews;
       _clearRows();
@@ -901,10 +913,11 @@ class RenderFlarkSurface extends RenderBox
           base,
         );
         final language = codeInfoLanguage(codeInfo);
-        if (language.isNotEmpty) {
+        if (row?.fenced == true &&
+            (language.isNotEmpty || emptyCodeLanguageLabel != null)) {
           layout.languageLabel = TextPainter(
             text: TextSpan(
-              text: language,
+              text: language.isEmpty ? emptyCodeLanguageLabel : language,
               style: base.copyWith(fontSize: 12, fontWeight: FontWeight.w600),
             ),
             textDirection: TextDirection.ltr,
@@ -915,7 +928,9 @@ class RenderFlarkSurface extends RenderBox
         }
       }
       final base = layout.base;
-      final labelHeight = layout.languageLabel?.height ?? 0;
+      final labelHeight = layout.languageLabel == null
+          ? 0.0
+          : math.max(24.0, layout.languageLabel!.height);
       final height = math.max(
         textScaler.scale(base.fontSize!) * (base.height ?? 1.4),
         layout.painter.height,
@@ -1131,6 +1146,22 @@ class RenderFlarkSurface extends RenderBox
     _prepareRows();
     final layout = _rowAt(position);
     return layout.rect.contains(position) ? layout.row : null;
+  }
+
+  /// Editable header in surface coordinates, excluding the code body.
+  Rect? codeLanguageRect(int rowIndex) {
+    _prepareRows();
+    if (rowIndex < 0 || rowIndex >= _rows.length) return null;
+    final layout = _rows[rowIndex];
+    final label = layout.languageLabel;
+    if (label == null) return null;
+    final height = math.max(24.0, label.height);
+    return Rect.fromLTWH(
+      layout.origin.dx,
+      layout.origin.dy - height,
+      layout.width,
+      height,
+    );
   }
 
   /// The source offset a pointer at [position] selects, and whether it lies
