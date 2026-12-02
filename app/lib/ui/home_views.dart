@@ -750,6 +750,8 @@ extension _HomeViews on _HomeState {
       enabled: !busy,
       responder: widget.chatResponder ?? aiService,
       reviewPatch: (proposal) => reviewAiPatch(proposal, activeChat.workspace),
+      reviewGit: (proposal) =>
+          run(() => reviewAiGit(proposal, activeChat.workspace)),
       openGit: () => rebuild(() {
         selected = null;
         detail = null;

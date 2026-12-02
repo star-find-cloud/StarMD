@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:starmd/ai/chat_session.dart';
 import 'package:starmd/ai/model_http_transport.dart';
+import 'package:starmd/ai/model_tool_protocol.dart';
 import 'package:starmd/core/errors/app_error.dart';
 import 'package:starmd/models/model_config.dart';
 
@@ -210,6 +211,83 @@ void modelTransportTests({bool native = false}) {
       expect(server.bodies.single['input'], isA<List>());
     },
   );
+
+  check('Responses SSE completes tool calls and accepts correlated results with store disabled', () async {
+    final transport = ModelHttpTransport(clientFactory: server.client);
+    final model = config(ModelProtocol.responses);
+    final cancel = ChatCancellation();
+    final input = <Map<String, Object?>>[
+      {'role': 'user', 'content': 'Read my file'},
+    ];
+    const tools = [
+      ModelTool('read_markdown', 'Read attached text', {
+        'path': {'type': 'string'},
+      }),
+    ];
+    final output = [
+      {
+        'type': 'reasoning',
+        'id': 'rs_1',
+        'summary': [],
+        'encrypted_content': 'synthetic',
+      },
+      {
+        'type': 'function_call',
+        'id': 'fc_1',
+        'call_id': 'call_1',
+        'name': 'read_markdown',
+        'arguments': '{"path":"a.md"}',
+        'status': 'completed',
+      },
+    ];
+    server.handler = (request) async {
+      startModelSse(request.response);
+      final reply = server.bodies.length == 1
+          ? output
+          : [
+              {
+                'type': 'message',
+                'content': [
+                  {'type': 'output_text', 'text': 'Read successfully'},
+                ],
+              },
+            ];
+      request.response.write(
+        'data: ${jsonEncode({
+          'type': 'response.completed',
+          'response': {'status': 'completed', 'output': reply},
+        })}\n\n',
+      );
+    };
+    Future<ModelTurn> exchange() => transport.sendTurn(
+      model: model,
+      key: 'synthetic',
+      messages: input,
+      cancellation: cancel,
+      onDelta: (_) {},
+      tools: tools,
+    );
+    final first = await exchange();
+    expect(first.text, isEmpty);
+    final call = first.calls.single;
+    expect(call.id, 'call_1');
+    expect(call.name, 'read_markdown');
+    input.addAll(first.continuation);
+    input.add(call.result(model.protocol, 'scoped document contents'));
+    expect((await exchange()).text, 'Read successfully');
+    final initial = server.bodies.first;
+    expect(initial['store'], false);
+    expect(initial['include'], ['reasoning.encrypted_content']);
+    expect((initial['tools'] as List).single['name'], 'read_markdown');
+    expect((server.bodies.last['input'] as List).skip(1), [
+      ...output,
+      {
+        'type': 'function_call_output',
+        'call_id': 'call_1',
+        'output': 'scoped document contents',
+      },
+    ]);
+  });
 
   check('cancellation, timeout, rate limits and malformed output never report success', () async {
     final started = Completer<void>(), release = Completer<void>();

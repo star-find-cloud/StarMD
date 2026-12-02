@@ -37,6 +37,112 @@ extension _AiActions on _HomeState {
     }
   }
 
+  Future<void> reviewAiGit(AiGitProposal proposal, String workspace) async {
+    final store = activeStore;
+    if (proposal.applied || store.root.absolute.path != workspace) {
+      throw const AppError(AppErrorCode.aiContextChanged);
+    }
+    final service = RepositoryService(store);
+    final latest = await service.execute(
+      RepositoryCommand.status,
+      path: proposal.path,
+    );
+    if (!mounted || !identical(activeStore, store)) return;
+    final path = proposal.path;
+    final stage = proposal.kind == AiGitProposalKind.stage;
+    String diff;
+    if (stage) {
+      final file = path!;
+      if (sessions[file]?.dirty == true) {
+        throw const AppError(AppErrorCode.aiGitSaveFirst);
+      }
+      if (!latest.unstaged.contains(file)) {
+        throw const AppError(AppErrorCode.aiContextChanged);
+      }
+      diff = latest.pathDiff ?? '';
+      if (diff.isEmpty) throw const AppError(AppErrorCode.aiContextChanged);
+    } else {
+      if (latest.staged.isEmpty) {
+        throw const AppError(AppErrorCode.nothingStaged);
+      }
+      if (!latest.staged.every(proposal.allowedPaths.contains)) {
+        throw const AppError(AppErrorCode.aiGitUnapprovedIndex);
+      }
+      diff = latest.stagedDiff;
+    }
+    if (!mounted || !identical(activeStore, store)) return;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        backgroundColor: Colors.white,
+        surfaceTintColor: Colors.transparent,
+        title: Text(
+          s
+              .get(stage ? 'aiStageReview' : 'aiCommitReview')
+              .replaceAll('{path}', path ?? ''),
+        ),
+        content: SizedBox(
+          width: 680,
+          child: SingleChildScrollView(
+            child: SelectableText(
+              [
+                s
+                    .get('aiGitReviewBranch')
+                    .replaceAll('{branch}', latest.branch),
+                if (path != null) path else ...latest.staged,
+                if (proposal.message != null) proposal.message!,
+                '',
+                diff,
+              ].join('\n'),
+            ),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: Text(s.get('cancel')),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: Text(s.get('confirm')),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted || !identical(activeStore, store)) return;
+    List<String>? identity;
+    if (!stage) {
+      identity = await form(
+        ['name', 'email', 'message'],
+        initial: ['', '', proposal.message!],
+        validate: (values) =>
+            RepositoryService.validCommit(values[0], values[1], values[2])
+            ? null
+            : s.error(AppErrorCode.invalidInput),
+      );
+      if (identity == null || !mounted || !identical(activeStore, store)) {
+        return;
+      }
+    }
+    if (path != null && sessions[path]?.dirty == true) {
+      throw const AppError(AppErrorCode.aiGitSaveFirst);
+    }
+    final updated = await service.execute(
+      stage ? RepositoryCommand.stage : RepositoryCommand.commit,
+      path: path,
+      name: identity?[0],
+      email: identity?[1],
+      message: identity?[2],
+      reviewed: latest,
+    );
+    if (mounted && identical(activeStore, store)) {
+      rebuild(() {
+        proposal.applied = true;
+        repository = updated;
+      });
+    }
+  }
+
   void referenceSelection(DocumentSession session) {
     final source = controllers[session.path];
     if (source is! SourceTextController ||

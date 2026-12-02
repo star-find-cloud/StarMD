@@ -8,6 +8,7 @@ import 'package:starmd/ai/ai_request_service.dart';
 import 'package:starmd/ai/ai_scope.dart';
 import 'package:starmd/ai/chat_session.dart';
 import 'package:starmd/ai/model_http_transport.dart';
+import 'package:starmd/ai/model_tool_protocol.dart';
 import 'package:starmd/core/errors/app_error.dart';
 import 'package:starmd/editor/live_document_controller.dart';
 import 'package:starmd/editor/source_text_controller.dart';
@@ -20,20 +21,21 @@ import 'support/isolated_workspace.dart';
 
 class _ModelTransport extends ModelHttpTransport {
   int calls = 0;
-  List<Map<String, String>> sent = [];
+  List<Map<String, Object?>> sent = [];
   String response = 'synthetic answer';
   @override
-  Future<String> send({
+  Future<ModelTurn> sendTurn({
     required ModelConfig model,
     required String key,
-    required List<Map<String, String>> messages,
+    required List<Map<String, Object?>> messages,
     required ChatCancellation cancellation,
     required void Function(String) onDelta,
+    List<ModelTool> tools = const [],
   }) async {
     calls++;
     sent = messages;
     cancellation.check();
-    return response;
+    return ModelTurn(response);
   }
 }
 
@@ -328,6 +330,35 @@ void aiRequestTests({bool native = false}) {
     );
     expect(transport.calls, calls);
     expect((await git.execute(RepositoryCommand.status)).staged, ['a.md']);
+  });
+
+  check('reviewed Git mutations reject worktree or index changes after approval snapshot', () async {
+    final git = RepositoryService(fixture.store);
+    await git.execute(RepositoryCommand.init);
+    final file = await fixture.store.resolve('a.md');
+    final staging = await git.execute(RepositoryCommand.status, path: 'a.md');
+    expect(staging.pathDiff, contains('allow'));
+    await file.writeAsString('changed after staging review');
+    await expectLater(
+      git.execute(RepositoryCommand.stage, path: 'a.md', reviewed: staging),
+      throwsA(failure(AppErrorCode.aiContextChanged)),
+    );
+    expect((await git.execute(RepositoryCommand.status)).staged, isEmpty);
+    final reviewed = await git.execute(RepositoryCommand.stage, path: 'a.md');
+    await git.execute(RepositoryCommand.stage, path: 'private.md');
+    await expectLater(
+      git.execute(
+        RepositoryCommand.commit,
+        reviewed: reviewed,
+        name: 'Synthetic',
+        email: 'test@example.invalid',
+        message: 'reviewed',
+      ),
+      throwsA(failure(AppErrorCode.aiContextChanged)),
+    );
+    final current = await git.execute(RepositoryCommand.status);
+    expect(current.headOid, isNull);
+    expect(current.staged, ['a.md', 'private.md']);
   });
 }
 

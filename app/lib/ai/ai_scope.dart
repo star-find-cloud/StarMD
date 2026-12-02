@@ -139,7 +139,6 @@ class AiEditProposal {
     String text,
     List<AiDocumentSnapshot> snapshots,
   ) {
-    final groups = <String, List<AiReplacement>>{};
     final blocks = RegExp(r'```starmd-edit\s*\r?\n([\s\S]*?)\r?\n```')
         .allMatches(text)
         .toList();
@@ -147,44 +146,59 @@ class AiEditProposal {
       throw const AppError(AppErrorCode.aiProposalInvalid);
     }
     try {
+      final items = <Object?>[];
       for (final block in blocks) {
         final body = jsonDecode(block[1]!) as Map;
         if (body['version'] != 1 ||
             body.keys.any((k) => !['version', 'edits'].contains(k))) {
           throw const FormatException();
         }
-        for (final item in body['edits'] as List) {
-          final data = item as Map;
-          if (data.keys.any(
-            (k) => !['path', 'old_text', 'new_text'].contains(k),
-          )) {
-            throw const FormatException();
-          }
-          final path = data['path'] as String,
-              before = data['old_text'] as String,
-              after = data['new_text'] as String;
-          final snapshot = snapshots.where((s) => s.path == path).single;
-          if (before.isEmpty ||
-              before == after ||
-              after.contains('\u0000') ||
-              utf8.decode(utf8.encode(before)) != before ||
-              utf8.decode(utf8.encode(after)) != after) {
-            throw const FormatException();
-          }
-          final local = snapshot.content.indexOf(before);
-          if (local < 0 || snapshot.content.indexOf(before, local + 1) >= 0) {
-            throw const FormatException();
-          }
-          final start = snapshot.start + local;
-          final edits = groups.putIfAbsent(path, () => []);
-          if (edits.length >= 8 ||
-              edits.any(
-                (e) => start < e.end && start + before.length > e.start,
-              )) {
-            throw const FormatException();
-          }
-          edits.add(AiReplacement(start, start + before.length, before, after));
+        items.addAll(body['edits'] as List);
+      }
+      return validateEdits(items, snapshots);
+    } catch (_) {
+      throw const AppError(AppErrorCode.aiProposalInvalid);
+    }
+  }
+
+  /// Validates structured tool arguments against the same rules as reply blocks.
+  static List<AiEditProposal> validateEdits(
+    List<Object?> items,
+    List<AiDocumentSnapshot> snapshots,
+  ) {
+    final groups = <String, List<AiReplacement>>{};
+    try {
+      for (final item in items) {
+        final data = item as Map;
+        if (data.keys.any(
+          (k) => !['path', 'old_text', 'new_text'].contains(k),
+        )) {
+          throw const FormatException();
         }
+        final path = data['path'] as String,
+            before = data['old_text'] as String,
+            after = data['new_text'] as String;
+        final snapshot = snapshots.where((s) => s.path == path).single;
+        if (before.isEmpty ||
+            before == after ||
+            after.contains('\u0000') ||
+            utf8.decode(utf8.encode(before)) != before ||
+            utf8.decode(utf8.encode(after)) != after) {
+          throw const FormatException();
+        }
+        final local = snapshot.content.indexOf(before);
+        if (local < 0 || snapshot.content.indexOf(before, local + 1) >= 0) {
+          throw const FormatException();
+        }
+        final start = snapshot.start + local;
+        final edits = groups.putIfAbsent(path, () => []);
+        if (edits.length >= 8 ||
+            edits.any(
+              (e) => start < e.end && start + before.length > e.start,
+            )) {
+          throw const FormatException();
+        }
+        edits.add(AiReplacement(start, start + before.length, before, after));
       }
       if (groups.length > 8) throw const FormatException();
       return [

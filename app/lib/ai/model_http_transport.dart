@@ -6,6 +6,7 @@ import '../core/errors/app_error.dart';
 import '../credentials/credential_vault.dart';
 import '../models/model_config.dart';
 import 'chat_session.dart';
+import 'model_tool_protocol.dart';
 
 /// One short-lived client per request, exact HTTPS endpoint, no redirects.
 /// Injecting a client permits isolated TLS fixtures without changing OS trust.
@@ -26,6 +27,21 @@ class ModelHttpTransport {
     required List<Map<String, String>> messages,
     required ChatCancellation cancellation,
     required void Function(String) onDelta,
+  }) async => (await sendTurn(
+    model: model,
+    key: key,
+    messages: messages,
+    cancellation: cancellation,
+    onDelta: onDelta,
+  )).text;
+
+  Future<ModelTurn> sendTurn({
+    required ModelConfig model,
+    required String key,
+    required List<Map<String, Object?>> messages,
+    required ChatCancellation cancellation,
+    required void Function(String) onDelta,
+    List<ModelTool> tools = const [],
   }) async {
     cancellation.check();
     model.scope.authorize(CredentialPurpose.model, model.endpoint, model.id);
@@ -41,13 +57,22 @@ class ModelHttpTransport {
       jsonEncode({
         'model': model.model,
         'stream': true,
+        if (tools.isNotEmpty)
+          'tools': [for (final tool in tools) tool.definition(model.protocol)],
         if (model.protocol == ModelProtocol.responses) ...{
           'input': messages,
           'store': false,
           'max_output_tokens': 4096,
+          if (tools.isNotEmpty) 'include': ['reasoning.encrypted_content'],
         } else ...{
           'messages': messages,
           'max_tokens': 4096,
+          // Restored conversations do not retain provider reasoning from
+          // earlier turns. DeepSeek requires it when thinking and tools mix.
+          if (tools.isNotEmpty &&
+              model.provider == ModelProvider.deepseek &&
+              base.host == 'api.deepseek.com')
+            'thinking': {'type': 'disabled'},
         },
       }),
     );
@@ -108,7 +133,8 @@ class ModelHttpTransport {
       );
       cancellation.check();
       if (timedOut) throw const AppError(AppErrorCode.modelTimeout);
-      if (output.trim().isEmpty) {
+      if ((output.text.trim().isEmpty && output.calls.isEmpty) ||
+          (tools.isEmpty && output.calls.isNotEmpty)) {
         throw const AppError(AppErrorCode.modelResponseInvalid);
       }
       return output;
@@ -141,29 +167,67 @@ class ModelHttpTransport {
     }
   }
 
-  static String _completedResponseText(Map<String, dynamic> value) {
+  static ModelTurn _completedResponse(Map<String, dynamic> value) {
     if (value['status'] != 'completed') {
       throw const AppError(AppErrorCode.modelResponseInvalid);
     }
     final text = StringBuffer();
-    for (final item in value['output'] as List) {
+    final items = (value['output'] as List).cast<Map<String, dynamic>>();
+    final calls = <ModelToolCall>[];
+    for (final item in items) {
+      if (item['type'] == 'function_call') {
+        calls.add(
+          ModelToolCall(
+            item['call_id'] as String,
+            item['name'] as String,
+            item['arguments'] as String,
+          ),
+        );
+      }
       if (item['type'] != 'message') continue;
       for (final part in item['content'] as List) {
         if (part['type'] == 'output_text') text.write(part['text'] as String);
       }
     }
-    return text.toString();
+    return ModelTurn(
+      text.toString(),
+      calls: _checkedCalls(calls),
+      continuation: [
+        for (final item in items)
+          if (['function_call', 'message', 'reasoning'].contains(item['type']))
+            item,
+      ],
+    );
   }
 
-  static Future<String> _events(
+  static List<ModelToolCall> _checkedCalls(List<ModelToolCall> calls) {
+    if (calls.length > ChatToolFragments.maxCalls ||
+        calls.map((c) => c.id).toSet().length != calls.length ||
+        calls.any(
+          (c) =>
+              c.id.isEmpty ||
+              c.id.length > 256 ||
+              c.name.isEmpty ||
+              c.name.length > 128 ||
+              c.arguments.length > maxRequestBytes,
+        )) {
+      throw const AppError(AppErrorCode.modelResponseInvalid);
+    }
+    return List.unmodifiable(calls);
+  }
+
+  static Future<ModelTurn> _events(
     Stream<String> lines,
     ModelProtocol protocol,
     void Function(String) onDelta,
   ) async {
     final output = StringBuffer();
+    final reasoning = StringBuffer();
+    final fragments = ChatToolFragments();
     final data = <String>[];
-    var stopped = false, done = false;
-    String? complete;
+    var done = false;
+    String? finishReason;
+    ModelTurn? complete;
     void event() {
       if (data.isEmpty) return;
       final raw = data.join('\n');
@@ -184,7 +248,7 @@ class ModelHttpTransport {
           delta = value['delta'] as String;
         }
         if (value['type'] == 'response.completed') {
-          complete = _completedResponseText(
+          complete = _completedResponse(
             value['response'] as Map<String, dynamic>,
           );
         }
@@ -197,13 +261,17 @@ class ModelHttpTransport {
           return; // Usage-only events are legal for compatible providers.
         }
         final choice = choices.first as Map;
-        delta = (choice['delta'] as Map?)?['content'] as String?;
-        final finish = choice['finish_reason'];
+        final fields = choice['delta'] as Map?;
+        delta = fields?['content'] as String?;
+        reasoning.write(fields?['reasoning_content'] as String? ?? '');
+        final toolCalls = fields?['tool_calls'] as List?;
+        if (toolCalls != null) fragments.add(toolCalls);
+        final finish = choice['finish_reason'] as String?;
         if (finish != null) {
-          if (finish != 'stop') {
+          if (finish != 'stop' && finish != 'tool_calls') {
             throw const AppError(AppErrorCode.modelResponseInvalid);
           }
-          stopped = true;
+          finishReason = finish;
         }
       }
       if (delta != null && delta.isNotEmpty) {
@@ -227,9 +295,25 @@ class ModelHttpTransport {
       }
       return complete!;
     }
-    if (!done || !stopped) {
+    final calls = _checkedCalls(fragments.finish());
+    if (!done ||
+        finishReason == null ||
+        (finishReason == 'tool_calls') != calls.isNotEmpty) {
       throw const AppError(AppErrorCode.modelResponseInvalid);
     }
-    return output.toString();
+    final text = output.toString();
+    return ModelTurn(
+      text,
+      calls: calls,
+      continuation: [
+        if (calls.isNotEmpty)
+          {
+            'role': 'assistant',
+            'content': text,
+            if (reasoning.isNotEmpty) 'reasoning_content': reasoning.toString(),
+            'tool_calls': [for (final call in calls) call.chatItem],
+          },
+      ],
+    );
   }
 }

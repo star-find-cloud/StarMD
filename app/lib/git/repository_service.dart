@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:convert';
 import 'dart:isolate';
 
 import 'package:git2dart/git2dart.dart';
@@ -15,14 +16,20 @@ class RepositorySnapshot {
     this.unstaged,
     this.stagedDiff,
     this.worktreeDiff,
-    this.history,
-  );
+    this.history, {
+    this.headOid,
+    this.pathDiff,
+    this.stagedIdentity,
+  });
   final String branch;
   final List<String> staged;
   final List<String> unstaged;
   final String stagedDiff;
   final String worktreeDiff;
   final List<String> history;
+  final String? headOid;
+  final String? pathDiff;
+  final String? stagedIdentity;
 }
 
 class RepositoryService {
@@ -40,6 +47,7 @@ class RepositoryService {
     String? name,
     String? email,
     String? message,
+    RepositorySnapshot? reviewed,
   }) => store.queue.run(() async {
     await store.resolveDirectory('');
     if ((command == RepositoryCommand.stage ||
@@ -51,7 +59,15 @@ class RepositoryService {
     await PlatformSpecific.initialize();
     final root = store.root.path;
     try {
-      return await _background(root, command, path, name, email, message);
+      return await _background(
+        root,
+        command,
+        path,
+        name,
+        email,
+        message,
+        reviewed,
+      );
     } on AppError {
       rethrow;
     } catch (_) {
@@ -68,7 +84,10 @@ Future<RepositorySnapshot> _background(
   String? name,
   String? email,
   String? message,
-) => Isolate.run(() => _execute(root, command, path, name, email, message));
+  RepositorySnapshot? reviewed,
+) => Isolate.run(
+  () => _execute(root, command, path, name, email, message, reviewed),
+);
 
 RepositorySnapshot _execute(
   String root,
@@ -77,6 +96,7 @@ RepositorySnapshot _execute(
   String? name,
   String? email,
   String? message,
+  RepositorySnapshot? reviewed,
 ) {
   final metadataType = FileSystemEntity.typeSync(
     '$root/.git',
@@ -100,6 +120,9 @@ RepositorySnapshot _execute(
       if (command != RepositoryCommand.status &&
           (repo.state != GitRepositoryState.none || index.hasConflicts)) {
         throw const AppError(AppErrorCode.repositoryBusy);
+      }
+      if (reviewed != null) {
+        _checkReviewed(repo, index, root, command, reviewed);
       }
       if (command == RepositoryCommand.stage) {
         if (File('$root/$path').existsSync()) {
@@ -184,15 +207,7 @@ RepositorySnapshot _execute(
       final head = repo.isBranchUnborn ? null : repo.headCommit;
       final tree = head?.tree;
       final cached = Diff.treeToIndex(repo: repo, tree: tree, index: index);
-      final working = Diff.indexToWorkdir(
-        repo: repo,
-        index: index,
-        flags: {
-          GitDiff.includeUntracked,
-          GitDiff.showUntrackedContent,
-          GitDiff.recurseUntrackedDirs,
-        },
-      );
+      final working = _workingDiff(repo, index);
       final history = <String>[];
       try {
         // Read both sides independently. The wrapper's status map collapses
@@ -219,16 +234,17 @@ RepositorySnapshot _execute(
         final ref = repo.isBranchUnborn ? null : repo.head;
         try {
           return RepositorySnapshot(
-            ref?.shorthand ??
-                File('$root/.git/HEAD')
-                    .readAsStringSync()
-                    .trim()
-                    .replaceFirst('ref: refs/heads/', ''),
+            _branch(root, ref),
             List.unmodifiable(staged),
             List.unmodifiable(unstaged),
             cached.patch,
             working.patch,
             List.unmodifiable(history),
+            headOid: head?.oid.sha,
+            stagedIdentity: _stagedIdentity(cached),
+            pathDiff: command == RepositoryCommand.status && path != null
+                ? _pathDiff(working, path)
+                : null,
           );
         } finally {
           ref?.free();
@@ -244,6 +260,94 @@ RepositorySnapshot _execute(
     }
   } finally {
     repo.free();
+  }
+}
+
+String _pathDiff(Diff diff, String path) {
+  final patches = StringBuffer();
+  final deltas = diff.deltas;
+  for (var i = 0; i < deltas.length; i++) {
+    if (deltas[i].oldFile.path != path || deltas[i].newFile.path != path) {
+      continue;
+    }
+    final patch = Patch.fromDiff(diff: diff, index: i);
+    try {
+      patches.write(patch.text);
+    } finally {
+      patch.free();
+    }
+  }
+  return patches.toString();
+}
+
+// A patch can omit binary contents. Use staged Git object IDs and modes too.
+String _stagedIdentity(Diff diff) =>
+    jsonEncode([for (final delta in diff.deltas) _stagedEntry(delta.newFile)]);
+
+List<Object> _stagedEntry(DiffFile file) {
+  final oid = file.oid;
+  try {
+    return [file.path, file.mode.value, oid.sha];
+  } finally {
+    oid.free();
+  }
+}
+
+String _branch(String root, Reference? ref) =>
+    ref?.shorthand ??
+    File('$root/.git/HEAD')
+        .readAsStringSync()
+        .trim()
+        .replaceFirst('ref: refs/heads/', '');
+
+Diff _workingDiff(Repository repo, Index index) => Diff.indexToWorkdir(
+  repo: repo,
+  index: index,
+  flags: {
+    GitDiff.includeUntracked,
+    GitDiff.showUntrackedContent,
+    GitDiff.recurseUntrackedDirs,
+  },
+);
+
+void _checkReviewed(
+  Repository repo,
+  Index index,
+  String root,
+  RepositoryCommand command,
+  RepositorySnapshot reviewed,
+) {
+  final head = repo.isBranchUnborn ? null : repo.headCommit;
+  final ref = head == null ? null : repo.head;
+  final tree = head?.tree;
+  try {
+    if (_branch(root, ref) != reviewed.branch ||
+        head?.oid.sha != reviewed.headOid) {
+      throw const AppError(AppErrorCode.aiContextChanged);
+    }
+    final cached = Diff.treeToIndex(repo: repo, tree: tree, index: index);
+    try {
+      if (cached.patch != reviewed.stagedDiff ||
+          _stagedIdentity(cached) != reviewed.stagedIdentity) {
+        throw const AppError(AppErrorCode.aiContextChanged);
+      }
+    } finally {
+      cached.free();
+    }
+    if (command == RepositoryCommand.stage) {
+      final working = _workingDiff(repo, index);
+      try {
+        if (working.patch != reviewed.worktreeDiff) {
+          throw const AppError(AppErrorCode.aiContextChanged);
+        }
+      } finally {
+        working.free();
+      }
+    }
+  } finally {
+    tree?.free();
+    ref?.free();
+    head?.free();
   }
 }
 

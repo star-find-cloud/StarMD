@@ -58,6 +58,15 @@ enum AppErrorCode {
   /// An attached document has a pending recovery choice in the editor.
   aiDraftRecoveryRequired,
 
+  /// The model exceeded the number of tool calls allowed in one request.
+  aiToolLimit,
+
+  /// Git stage would ignore unsaved changes in the attached document.
+  aiGitSaveFirst,
+
+  /// The current Index also contains files outside the model's scope.
+  aiGitUnapprovedIndex,
+
   /// A selected document, selection, repository or authorization changed.
   aiContextChanged,
 

@@ -100,6 +100,21 @@ void chatUiTests() {
       await tester.pump();
     }
 
+    Future<void> capture(String name) async {
+      final evidence = Platform.environment['STARMDS_EVIDENCE'];
+      if (evidence == null) return;
+      await tester.runAsync(() async {
+        final boundary =
+            captureKey.currentContext!.findRenderObject()!
+                as RenderRepaintBoundary;
+        final image = await boundary.toImage();
+        final bytes = await image.toByteData(format: ui.ImageByteFormat.png);
+        await File('$evidence/$name.png')
+            .writeAsBytes(bytes!.buffer.asUint8List());
+        image.dispose();
+      });
+    }
+
     await io(
       () => tester.pumpWidget(
         RepaintBoundary(
@@ -170,6 +185,17 @@ void chatUiTests() {
     expect(identical(chat(), session), true);
     expect(session.draft.value, before);
     await click(input);
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    await tester.pump();
+    expect(
+      tester.widget<TextField>(input).textInputAction,
+      TextInputAction.newline,
+    );
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    expect(service.requests, isEmpty);
+    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+    session.draft.value = before;
+    await tester.pump();
     await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
     await tester.sendKeyEvent(LogicalKeyboardKey.enter);
     await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
@@ -210,7 +236,12 @@ void chatUiTests() {
       findsOneWidget,
     );
     await click(find.byKey(const ValueKey('chatModel')));
+    final modelButton = tester.getRect(find.byKey(const ValueKey('chatModel')));
+    final sendButton = tester.getRect(find.byKey(const ValueKey('chatSend')));
+    expect(modelButton.right, closeTo(sendButton.left, 1));
+    expect(sendButton.right, greaterThan(tester.getRect(input).right - 10));
     await tap('Kimi');
+    await capture('model-picker');
     final kimi = tester
         .widget<ChatPage>(find.byType(ChatPage))
         .models
@@ -240,19 +271,7 @@ void chatUiTests() {
     addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
     await tester.pump();
     expect(tester.takeException(), isNull);
-    final evidence = Platform.environment['STARMDS_EVIDENCE'];
-    if (evidence != null) {
-      await tester.runAsync(() async {
-        final boundary =
-            captureKey.currentContext!.findRenderObject()!
-                as RenderRepaintBoundary;
-        final image = await boundary.toImage();
-        final bytes = await image.toByteData(format: ui.ImageByteFormat.png);
-        await File('$evidence/chat-narrow-zh-2x.png')
-            .writeAsBytes(bytes!.buffer.asUint8List());
-        image.dispose();
-      });
-    }
+    await capture('chat-narrow-zh-2x');
     width.value = 1000;
     await tester.pump();
     expect(identical(chat(), session), true);

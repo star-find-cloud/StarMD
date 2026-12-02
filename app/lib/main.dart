@@ -36,6 +36,7 @@ import 'ai/chat_session.dart';
 import 'ui/chat_page.dart';
 import 'ai/ai_request_service.dart';
 import 'ai/ai_scope.dart';
+import 'ai/ai_tools.dart';
 import 'ai/model_http_transport.dart';
 import 'ui/ai_review_dialogs.dart';
 

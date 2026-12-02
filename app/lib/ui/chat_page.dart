@@ -5,6 +5,7 @@ import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 
 import '../ai/chat_session.dart';
 import '../ai/ai_scope.dart';
+import '../ai/ai_tools.dart';
 import '../core/errors/app_error.dart';
 import '../l10n/strings.dart';
 import '../models/model_registry.dart';
@@ -20,6 +21,7 @@ class ChatPage extends StatefulWidget {
     this.enabled = true,
     this.responder = const UnconfiguredChatResponder(),
     this.reviewPatch,
+    this.reviewGit,
     this.openGit,
   });
   final ChatSession session;
@@ -28,6 +30,7 @@ class ChatPage extends StatefulWidget {
   final ChatResponder responder;
   final bool enabled;
   final Future<void> Function(AiEditProposal)? reviewPatch;
+  final Future<void> Function(AiGitProposal)? reviewGit;
   final VoidCallback? openGit;
   @override
   State<ChatPage> createState() => _ChatPageState();
@@ -520,7 +523,10 @@ class _ChatPageState extends State<ChatPage> {
                                         ),
                                       ),
                                     ),
-                                    Flexible(
+                                    ConstrainedBox(
+                                      constraints: BoxConstraints(
+                                        maxWidth: constraints.maxWidth * .44,
+                                      ),
                                       child: ChatModelPicker(
                                         models: widget.models.value.models,
                                         selected: model,
@@ -644,6 +650,26 @@ class _ChatPageState extends State<ChatPage> {
                       proposal.applied ? 'aiProposalApplied' : 'aiReviewPatch',
                     )
                     .replaceAll('{path}', proposal.snapshot.path),
+              ),
+            ),
+          for (final proposal in turn.reply?.gitProposals ?? <AiGitProposal>[])
+            TextButton(
+              onPressed:
+                  !widget.enabled ||
+                      proposal.applied ||
+                      widget.reviewGit == null
+                  ? null
+                  : () => run(() => widget.reviewGit!(proposal)),
+              child: Text(
+                s
+                    .get(
+                      proposal.applied
+                          ? 'aiGitApplied'
+                          : proposal.kind == AiGitProposalKind.stage
+                          ? 'aiStageReview'
+                          : 'aiCommitReview',
+                    )
+                    .replaceAll('{path}', proposal.path ?? ''),
               ),
             ),
           if (turn.reply?.proposals.isNotEmpty == true &&

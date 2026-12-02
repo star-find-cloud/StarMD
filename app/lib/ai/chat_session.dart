@@ -6,6 +6,7 @@ import 'package:flutter/widgets.dart';
 import '../core/errors/app_error.dart';
 import '../models/model_config.dart';
 import 'ai_scope.dart';
+import 'ai_tools.dart';
 
 enum ChatTurnState { pending, complete, failed, cancelled }
 
@@ -57,6 +58,7 @@ class ChatReply {
   const ChatReply(this.text);
   final String text;
   List<AiEditProposal> get proposals => const [];
+  List<AiGitProposal> get gitProposals => const [];
   AppErrorCode? get proposalError => null;
 }
 

@@ -25,7 +25,7 @@ import 'model_server.dart';
 
 void aiUiTests() {
   testWidgets(
-    'TLS request review, live SSE reply, excerpt proposal, and explicit save and Git commit',
+    'TLS SSE tool rounds edit an excerpt and review Git writes in the actual UI',
     (tester) async {
       tester.platformDispatcher.localesTestValue = const [Locale('en')];
       addTearDown(tester.platformDispatcher.clearLocalesTestValue);
@@ -74,6 +74,12 @@ void aiUiTests() {
         server.handler = (request) async {
           final response = request.response;
           startModelSse(response);
+          final input = server.bodies.last['messages'] as List;
+          if ((input.last as Map)['role'] == 'tool') {
+            writeChatDelta(response, 'The edit is ready for review.');
+            finishChatSse(response);
+            return;
+          }
           writeChatDelta(response, '## Early answer from SSE\n\n');
           writeChatDelta(
             response,
@@ -85,15 +91,17 @@ void aiUiTests() {
             response,
             '\n| Step | State |\n| --- | --- |\n| Review | Ready |\n\n'
             '```sh\ngit status\n```\n\n'
-            '![Diagram placeholder](file:///Z:/unopened.png)\n\n'
-            '```starmd-edit\n${jsonEncode({
-              'version': 1,
-              'edits': [
-                {'path': 'a.md', 'old_text': '😀 token', 'new_text': '😃 reviewed'},
-              ],
-            })}\n```',
+            '![Diagram placeholder](file:///Z:/unopened.png)\n\n',
           );
-          finishChatSse(response);
+          writeChatTool(response, 0, 'read_markdown', {'path': 'a.md'});
+          writeChatTool(response, 1, 'read_markdown', {'path': 'private.md'});
+          writeChatTool(response, 2, 'propose_markdown_edit', {
+            'path': 'a.md',
+            'edits': [
+              {'old_text': '😀 token', 'new_text': '😃 reviewed'},
+            ],
+          });
+          finishChatSse(response, tools: true);
         };
         return (f, server);
       }))!;
@@ -260,18 +268,36 @@ void aiUiTests() {
         findsOneWidget,
       );
       await capture('markdown-reply');
-      expect(server.bodies.length, 1);
-      final messages = server.bodies.single['messages'] as List;
+      expect(server.bodies.length, 2);
+      final messages = server.bodies.first['messages'] as List;
       expect(messages.first, {
         'role': 'system',
         'content': AiRequestService.instructions,
       });
-      final sent = jsonEncode(server.bodies.single);
+      final definitions = (server.bodies.first['tools'] as List).map(
+        (tool) => tool['function']['name'],
+      );
+      expect(definitions, ['read_markdown', 'propose_markdown_edit']);
+      final sent = jsonEncode(server.bodies.first);
       expect(sent, contains('allow 😀 token'));
       expect(sent, isNot(contains('PRIVATE_OUTSIDE_SELECTION')));
       expect(sent, isNot(contains('private.md')));
       expect(sent, isNot(contains('PRIVATE_FILE_SENTINEL')));
-      expect(server.authorizations, ['Bearer synthetic-ui-only']);
+      final toolResults = (server.bodies.last['messages'] as List)
+          .where((message) => message['role'] == 'tool')
+          .map((message) => jsonDecode(message['content'] as String) as Map)
+          .toList();
+      expect(toolResults.map((result) => result['status']), [
+        'ok',
+        'path_not_authorized',
+        'queued_for_review',
+      ]);
+      expect(toolResults.first['content'], 'allow 😀 token');
+      expect(jsonEncode(toolResults), isNot(contains('PRIVATE_')));
+      expect(server.authorizations, [
+        'Bearer synthetic-ui-only',
+        'Bearer synthetic-ui-only',
+      ]);
       expect(controller.source.session.text, original);
       await tap('Review proposed Diff');
       await capture('proposal-diff-narrow');
@@ -319,19 +345,81 @@ void aiUiTests() {
       await tap('Init');
       await tap('Confirm');
       await git(['config', 'core.autocrlf', 'false']);
-      await tap('Add');
-      await click(
-        find.descendant(
-          of: find.byKey(const ValueKey('unstaged:a.md')),
-          matching: find.byType(TextButton),
-        ),
+      server.handler = (request) async {
+        final response = request.response;
+        startModelSse(response);
+        final input = server.bodies.last['messages'] as List;
+        if ((input.last as Map)['role'] == 'tool') {
+          writeChatDelta(response, 'Staging and commit are ready for review.');
+          finishChatSse(response);
+        } else {
+          writeChatTool(response, 0, 'git_status', {});
+          writeChatTool(response, 1, 'git_diff', {});
+          writeChatTool(response, 2, 'git_stage', {'path': 'private.md'});
+          writeChatTool(response, 3, 'git_stage', {'path': 'a.md'});
+          writeChatTool(response, 4, 'git_commit', {
+            'message': 'Reviewed AI proposal',
+          });
+          finishChatSse(response, tools: true);
+        }
+      };
+      await tap('AI');
+      await tap('Choose Markdown document');
+      await click(find.widgetWithText(ListTile, 'a.md'));
+      await click(find.byType(CheckboxListTile));
+      await type(
+        find.byKey(const ValueKey('chatInput')),
+        'Stage and commit the saved changes',
       );
+      await click(find.byKey(const ValueKey('chatSend')));
+      for (var i = 0; i < 15 && chat.sending; i++) {
+        await io(() async {});
+      }
+      expect(chat.turns.last.state, ChatTurnState.complete);
+      expect(chat.turns.last.reply!.gitProposals, hasLength(2));
+      final gitToolResults = (server.bodies.last['messages'] as List)
+          .where((message) => message['role'] == 'tool')
+          .map((message) => jsonDecode(message['content'] as String) as Map)
+          .toList();
+      expect(gitToolResults.map((result) => result['status']), [
+        'ok',
+        'ok',
+        'path_not_authorized',
+        'queued_for_review',
+        'queued_for_review',
+      ]);
+      expect(gitToolResults.first['unstaged'], ['a.md']);
+      expect(
+        jsonEncode(gitToolResults),
+        isNot(contains('PRIVATE_FILE_SENTINEL')),
+      );
+      expect(await git(['diff', '--cached', '--name-only']), isEmpty);
+      await tap('Review staging a.md');
+      await tap('Cancel');
+      expect(await git(['diff', '--cached', '--name-only']), isEmpty);
+      await tap('Review staging a.md');
+      await capture('git-stage-review');
+      await tap('Confirm');
       expect(await git(['diff', '--cached', '--name-only']), 'a.md\n');
-      await io(tester.pageBack);
-      await tap('Commit');
-      await type(find.byType(TextField).at(0), 'Synthetic');
-      await type(find.byType(TextField).at(1), 'test@example.invalid');
-      await type(find.byType(TextField).at(2), 'Reviewed AI proposal');
+      await git(['add', '--', 'private.md']);
+      await tap('Review local commit');
+      expect(
+        find.text(
+          'The index includes files outside this request. Review them in the Git tab.',
+        ),
+        findsOneWidget,
+      );
+      await git(['rm', '--cached', '--', 'private.md']);
+      await tap('Review local commit');
+      await capture('git-commit-review');
+      await tap('Confirm');
+      final fields = find.descendant(
+        of: find.byType(AlertDialog),
+        matching: find.byType(TextField),
+      );
+      await type(fields.at(0), 'Synthetic');
+      await type(fields.at(1), 'test@example.invalid');
+      expect(find.text('Reviewed AI proposal'), findsWidgets);
       await tap('Confirm');
       final objectBytes = await tester.runAsync(
         () async =>

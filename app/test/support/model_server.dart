@@ -96,6 +96,45 @@ void writeChatDelta(HttpResponse response, String text) => response.write(
   })}\n\n',
 );
 
-void finishChatSse(HttpResponse response) => response.write(
-  'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',
+void writeChatToolFragment(
+  HttpResponse response,
+  Map<String, Object> fragment,
+) => response.write(
+  'data: ${jsonEncode({
+    'choices': [
+      {
+        'delta': {
+          'tool_calls': [fragment],
+        },
+        'finish_reason': null,
+      },
+    ],
+  })}\n\n',
+);
+
+void writeChatTool(
+  HttpResponse response,
+  int index,
+  String name,
+  Map<String, Object> args,
+) {
+  final arguments = jsonEncode(args);
+  final split = arguments.length ~/ 2;
+  writeChatToolFragment(response, {
+    'index': index,
+    'id': 'call-$name-$index',
+    'type': 'function',
+    'function': {'name': name, 'arguments': arguments.substring(0, split)},
+  });
+  writeChatToolFragment(response, {
+    'index': index,
+    'function': {'arguments': arguments.substring(split)},
+  });
+}
+
+void finishChatSse(
+  HttpResponse response, {
+  bool tools = false,
+}) => response.write(
+  'data: {"choices":[{"delta":{},"finish_reason":"${tools ? 'tool_calls' : 'stop'}"}]}\n\ndata: [DONE]\n\n',
 );
