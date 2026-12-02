@@ -73,6 +73,7 @@ void modelTransportTests({bool native = false}) {
     expect(server.bodies.single['messages'], [
       {'role': 'user', 'content': 'synthetic selected content'},
     ]);
+    expect(server.bodies.single['stream'], true);
     server.handler = (request) async {
       request.response.statusCode = 401;
       request.response.write('synthetic-secret-error');
@@ -82,6 +83,28 @@ void modelTransportTests({bool native = false}) {
       throwsA(failure(AppErrorCode.modelAuthenticationFailed)),
     );
   });
+
+  check(
+    'a successful JSON completion is rejected instead of buffering a reply',
+    () async {
+      server.handler = (request) async {
+        expect(
+          request.headers.value(HttpHeaders.acceptHeader),
+          'text/event-stream',
+        );
+        request.response.headers.contentType = ContentType.json;
+        request.response.write(
+          '''{"choices":[{"message":{"content":"non-streaming reply"},"finish_reason":"stop"}]}''',
+        );
+      };
+      final deltas = <String>[];
+      await expectLater(
+        send(delta: deltas.add),
+        throwsA(failure(AppErrorCode.modelStreamingRequired)),
+      );
+      expect(deltas, isEmpty);
+    },
+  );
 
   check(
     'all redirects refuse forwarding credentials and document bodies',
@@ -217,8 +240,8 @@ void modelTransportTests({bool native = false}) {
     };
     await expectLater(send(), throwsA(failure(AppErrorCode.modelRateLimited)));
     server.handler = (request) async {
-      request.response.headers.contentType = ContentType.json;
-      request.response.write('{invalid synthetic-private-response');
+      startModelSse(request.response);
+      request.response.write('data: {invalid synthetic-private-response\n\n');
     };
     await expectLater(
       send(),
@@ -241,8 +264,10 @@ void modelTransportTests({bool native = false}) {
     );
     expect(server.paths, isEmpty);
     server.handler = (request) async {
-      request.response.headers.contentType = ContentType.json;
-      request.response.write('x' * (ModelHttpTransport.maxResponseBytes + 1));
+      startModelSse(request.response);
+      request.response.write(
+        ':${'x' * ModelHttpTransport.maxResponseBytes}\n\n',
+      );
     };
     await expectLater(
       send(),

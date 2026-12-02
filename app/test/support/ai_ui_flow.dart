@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:ui' as ui;
@@ -22,7 +23,7 @@ import 'model_server.dart';
 
 void aiUiTests() {
   testWidgets(
-    'TLS request review, excerpt proposal, cancel/apply/undo, save and explicit Git commit',
+    'TLS request review, live SSE reply, excerpt proposal, and explicit save and Git commit',
     (tester) async {
       tester.platformDispatcher.localesTestValue = const [Locale('en')];
       addTearDown(tester.platformDispatcher.clearLocalesTestValue);
@@ -37,6 +38,7 @@ void aiUiTests() {
       final previous = HttpOverrides.current;
       HttpOverrides.global = RealModelHttpOverrides();
       addTearDown(() => HttpOverrides.global = previous);
+      final finishReply = Completer<void>();
       final (f, server) = (await tester.runAsync(() async {
         final f = await IsolatedWorkspace.create();
         final server = await ModelServer.create();
@@ -68,30 +70,29 @@ void aiUiTests() {
         );
         registry.dispose();
         server.handler = (request) async {
-          request.response.headers.contentType = ContentType.json;
-          request.response.write(
-            jsonEncode({
-              'choices': [
-                {
-                  'message': {
-                    'content':
-                        '```starmd-edit\n${jsonEncode({
-                          'version': 1,
-                          'edits': [
-                            {'path': 'a.md', 'old_text': '😀 token', 'new_text': '😃 reviewed'},
-                          ],
-                        })}\n```',
-                  },
-                  'finish_reason': 'stop',
-                },
+          final response = request.response;
+          startModelSse(response);
+          writeChatDelta(response, 'Early answer from SSE');
+          await response.flush();
+          await finishReply.future;
+          writeChatDelta(
+            response,
+            '\n\n```starmd-edit\n${jsonEncode({
+              'version': 1,
+              'edits': [
+                {'path': 'a.md', 'old_text': '😀 token', 'new_text': '😃 reviewed'},
               ],
-            }),
+            })}\n```',
           );
+          finishChatSse(response);
         };
         return (f, server);
       }))!;
       addTearDown(server.close);
       addTearDown(f.dispose);
+      addTearDown(() {
+        if (!finishReply.isCompleted) finishReply.complete();
+      });
       final width = ValueNotifier<double>(390);
       addTearDown(width.dispose);
       final captureKey = GlobalKey();
@@ -214,6 +215,15 @@ void aiUiTests() {
       await tap('Retry this request');
       await capture('send-review-narrow');
       await tap('Send this content');
+      for (var i = 0; i < 15 && chat.turns.last.response.isEmpty; i++) {
+        await io(() async {});
+      }
+      expect(chat.turns.last.state, ChatTurnState.pending);
+      expect(find.text('Early answer from SSE').hitTestable(), findsOneWidget);
+      expect(find.text('Receiving response…'), findsOneWidget);
+      expect(find.text('Review proposed Diff'), findsNothing);
+      await capture('live-sse-reply');
+      await io(() async => finishReply.complete());
       for (var i = 0; i < 15 && chat.sending; i++) {
         await io(() async {});
       }

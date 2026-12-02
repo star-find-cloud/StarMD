@@ -56,17 +56,9 @@ class ModelServer {
         if (fixture.handler != null) {
           await fixture.handler!(request);
         } else {
-          request.response.headers.contentType = ContentType.json;
-          request.response.write(
-            jsonEncode({
-              'choices': [
-                {
-                  'message': {'content': 'synthetic response'},
-                  'finish_reason': 'stop',
-                },
-              ],
-            }),
-          );
+          startModelSse(request.response);
+          writeChatDelta(request.response, 'synthetic response');
+          finishChatSse(request.response);
         }
         await request.response.close();
       } on SocketException {
@@ -83,3 +75,27 @@ class ModelServer {
     await directory.delete(recursive: true);
   }
 }
+
+void startModelSse(HttpResponse response) {
+  response.headers.contentType = ContentType(
+    'text',
+    'event-stream',
+    charset: 'utf-8',
+  );
+  response.bufferOutput = false;
+}
+
+void writeChatDelta(HttpResponse response, String text) => response.write(
+  'data: ${jsonEncode({
+    'choices': [
+      {
+        'delta': {'content': text},
+        'finish_reason': null,
+      },
+    ],
+  })}\n\n',
+);
+
+void finishChatSse(HttpResponse response) => response.write(
+  'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',
+);

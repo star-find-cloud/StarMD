@@ -553,7 +553,9 @@ class _ChatPageState extends State<ChatPage> {
             ),
           if (turn.state == ChatTurnState.pending) ...[
             const LinearProgressIndicator(),
-            Text(s.get('chatSending')),
+            Text(
+              s.get(turn.response.isEmpty ? 'chatSending' : 'chatStreaming'),
+            ),
           ],
           if (turn.state == ChatTurnState.cancelled)
             Text(s.get('chatCancelled')),

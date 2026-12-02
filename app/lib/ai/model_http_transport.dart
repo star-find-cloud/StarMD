@@ -70,10 +70,7 @@ class ModelHttpTransport {
       request.followRedirects = false;
       request.headers.contentType = ContentType.json;
       request.headers.set(HttpHeaders.authorizationHeader, 'Bearer $key');
-      request.headers.set(
-        HttpHeaders.acceptHeader,
-        'text/event-stream, application/json',
-      );
+      request.headers.set(HttpHeaders.acceptHeader, 'text/event-stream');
       request.add(payload);
       final response = await request.close().timeout(idleTimeout);
       cancellation.check();
@@ -92,6 +89,9 @@ class ModelHttpTransport {
       if (response.statusCode < 200 || response.statusCode >= 300) {
         throw const AppError(AppErrorCode.modelRequestFailed);
       }
+      if (response.headers.contentType?.mimeType != 'text/event-stream') {
+        throw const AppError(AppErrorCode.modelStreamingRequired);
+      }
       var bytes = 0;
       final body = response.timeout(idleTimeout).map((chunk) {
         cancellation.check();
@@ -101,20 +101,11 @@ class ModelHttpTransport {
         }
         return chunk;
       });
-      final streaming =
-          response.headers.contentType?.mimeType == 'text/event-stream';
-      String output;
-      if (streaming) {
-        output = await _events(
-          body.transform(utf8.decoder).transform(const LineSplitter()),
-          model.protocol,
-          onDelta,
-        );
-      } else {
-        final text = await body.transform(utf8.decoder).join();
-        final value = jsonDecode(text) as Map<String, dynamic>;
-        output = _complete(value, model.protocol);
-      }
+      final output = await _events(
+        body.transform(utf8.decoder).transform(const LineSplitter()),
+        model.protocol,
+        onDelta,
+      );
       cancellation.check();
       if (timedOut) throw const AppError(AppErrorCode.modelTimeout);
       if (output.trim().isEmpty) {
@@ -150,28 +141,18 @@ class ModelHttpTransport {
     }
   }
 
-  static String _complete(Map<String, dynamic> value, ModelProtocol protocol) {
-    if (value['error'] != null) {
-      throw const AppError(AppErrorCode.modelRequestFailed);
-    }
-    if (protocol == ModelProtocol.responses) {
-      if (value['status'] != 'completed') {
-        throw const AppError(AppErrorCode.modelResponseInvalid);
-      }
-      final text = StringBuffer();
-      for (final item in value['output'] as List) {
-        if (item['type'] != 'message') continue;
-        for (final part in item['content'] as List) {
-          if (part['type'] == 'output_text') text.write(part['text'] as String);
-        }
-      }
-      return text.toString();
-    }
-    final choice = (value['choices'] as List).first as Map;
-    if (choice['finish_reason'] != 'stop') {
+  static String _completedResponseText(Map<String, dynamic> value) {
+    if (value['status'] != 'completed') {
       throw const AppError(AppErrorCode.modelResponseInvalid);
     }
-    return (choice['message'] as Map)['content'] as String;
+    final text = StringBuffer();
+    for (final item in value['output'] as List) {
+      if (item['type'] != 'message') continue;
+      for (final part in item['content'] as List) {
+        if (part['type'] == 'output_text') text.write(part['text'] as String);
+      }
+    }
+    return text.toString();
   }
 
   static Future<String> _events(
@@ -203,9 +184,8 @@ class ModelHttpTransport {
           delta = value['delta'] as String;
         }
         if (value['type'] == 'response.completed') {
-          complete = _complete(
+          complete = _completedResponseText(
             value['response'] as Map<String, dynamic>,
-            protocol,
           );
         }
         if (value['type'] == 'response.incomplete') {
@@ -226,7 +206,7 @@ class ModelHttpTransport {
           stopped = true;
         }
       }
-      if (delta != null) {
+      if (delta != null && delta.isNotEmpty) {
         output.write(delta);
         onDelta(delta);
       }
