@@ -104,9 +104,12 @@ void main() {
           home: Scaffold(body: ModelsPage(registry: registry)),
         ),
       );
-      await tester.tap(find.text('Continue with ChatGPT'));
-      await tester.pumpAndSettle();
-      expect(find.textContaining('system browser'), findsOneWidget);
+      expect(find.text('Continue with ChatGPT'), findsNothing);
+      await tester.tap(find.text('Connect provider'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+      expect(find.text('ChatGPT API'), findsOneWidget);
+      expect(find.text('ChatGPT subscription'), findsOneWidget);
       expect(find.byType(TextField), findsNothing);
       expect(
         tester.widget<CheckboxListTile>(find.byType(CheckboxListTile)).value,
@@ -114,7 +117,8 @@ void main() {
       );
       await tester.tap(find.text('Cancel'));
       await tester.pumpAndSettle();
-      expect(find.text('Continue with ChatGPT'), findsOneWidget);
+      expect(find.text('ChatGPT subscription'), findsNothing);
     },
+    skip: !Platform.isWindows,
   );
 }

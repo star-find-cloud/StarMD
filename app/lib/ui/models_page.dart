@@ -51,7 +51,8 @@ class _ModelsPageState extends State<ModelsPage> {
   }
 
   Future<void> presets() async {
-    final provider = await showDialog<ModelProvider>(
+    var rememberSubscription = false;
+    final connect = await showDialog<Future<void> Function()>(
       context: context,
       barrierDismissible: false,
       builder: (context) => AlertDialog(
@@ -64,14 +65,38 @@ class _ModelsPageState extends State<ModelsPage> {
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
+                if (Platform.isWindows) ...[
+                  ListTile(
+                    title: Text(s.get('chatGptSubscription')),
+                    subtitle: Text(s.get('chatGptQuickConnectNote')),
+                    onTap: () => Navigator.pop(
+                      context,
+                      () => signIn(remember: rememberSubscription),
+                    ),
+                  ),
+                  StatefulBuilder(
+                    builder: (_, update) => CheckboxListTile(
+                      dense: true,
+                      value: rememberSubscription,
+                      title: Text(s.get('rememberCredential')),
+                      onChanged: (value) =>
+                          update(() => rememberSubscription = value == true),
+                    ),
+                  ),
+                  const Divider(),
+                ],
                 Text(s.get('modelPresetNote')),
                 for (final p in ModelProvider.values.where(
                   (p) => p != ModelProvider.custom,
                 ))
                   ListTile(
-                    title: Text(p.label),
+                    title: Text(
+                      p == ModelProvider.openai ? s.get('chatGptApi') : p.label,
+                    ),
                     subtitle: Text(s.get('provider_${p.wire}')),
-                    onTap: () => Navigator.pop(context, p),
+                    onTap: () => Navigator.pop(context, () async {
+                      await widget.registry.addPreset(p);
+                    }),
                   ),
               ],
             ),
@@ -85,7 +110,7 @@ class _ModelsPageState extends State<ModelsPage> {
         ],
       ),
     );
-    if (provider != null) await widget.registry.addPreset(provider);
+    if (mounted) await connect?.call();
   }
 
   Future<void> remove(ModelConfig config) async {
@@ -113,7 +138,7 @@ class _ModelsPageState extends State<ModelsPage> {
   }
 
   Future<void> authorize(ModelConfig config) => config.chatGptSubscription
-      ? signIn(config)
+      ? signIn(config: config)
       : showDialog<void>(
           context: context,
           barrierDismissible: false,
@@ -123,12 +148,16 @@ class _ModelsPageState extends State<ModelsPage> {
           ),
         );
 
-  Future<void> signIn([ModelConfig? config]) => showDialog<void>(
-    context: context,
-    barrierDismissible: false,
-    builder: (_) =>
-        ChatGptSignInDialog(registry: widget.registry, config: config),
-  );
+  Future<void> signIn({ModelConfig? config, bool remember = false}) =>
+      showDialog<void>(
+        context: context,
+        barrierDismissible: false,
+        builder: (_) => ChatGptSignInDialog(
+          registry: widget.registry,
+          config: config,
+          remember: remember,
+        ),
+      );
 
   Future<bool> ensureAuthorized(ModelConfig config) async {
     if (!widget.registry.isAuthorized(config)) {
@@ -139,7 +168,7 @@ class _ModelsPageState extends State<ModelsPage> {
 
   Future<void> refreshCatalog(ModelConfig config) async {
     if (config.chatGptSubscription && !widget.registry.isAuthorized(config)) {
-      await signIn(config);
+      await signIn(config: config);
       return;
     }
     if (!await ensureAuthorized(config)) return;
@@ -162,12 +191,6 @@ class _ModelsPageState extends State<ModelsPage> {
           spacing: 8,
           runSpacing: 8,
           children: [
-            if (Platform.isWindows)
-              TextButton.icon(
-                onPressed: busy ? null : () => signIn(),
-                icon: const Icon(Icons.open_in_browser),
-                label: Text(s.get('chatGptContinue')),
-              ),
             TextButton(
               onPressed: busy ? null : () => run(edit),
               child: Text(s.get('manualAdd')),
@@ -198,6 +221,8 @@ class _ModelsPageState extends State<ModelsPage> {
                       ? '${s.get('chatGptSubscription')} · ${config.id.substring(6, 14)}'
                       : config.provider == ModelProvider.custom
                       ? s.get('chatCustomProvider')
+                      : config.provider == ModelProvider.openai
+                      ? s.get('chatGptApi')
                       : config.provider.label,
                   style: const TextStyle(fontWeight: FontWeight.w600),
                 ),

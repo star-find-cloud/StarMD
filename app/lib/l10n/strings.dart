@@ -13,6 +13,7 @@ class Strings {
         .replaceAll('{media}', detail.media)
         .replaceAll('{shape}', detail.shape);
   }
+
   String sourcePage(int page, int count) =>
       get('sourcePage')
           .replaceAll('{page}', '$page')
@@ -21,15 +22,20 @@ class Strings {
       get('deleteFilePrompt').replaceAll('{path}', path);
   static const _en = {
     'chatGptStreamFormat': 'ChatGPT subscription returned HTTP {status}. Media type: {media}. Body format: {shape}. A completed event stream is required.',
-    'chatGptContinue': 'Continue with ChatGPT',
+    'chatGptApi': 'ChatGPT API',
+    'chatGptQuickConnectNote':
+        'Sign in with your browser to use your ChatGPT plan.',
+    'chatGptRetry': 'Retry sign-in',
     'chatGptSubscription': 'ChatGPT subscription',
     'chatGptSignOut': 'Sign out',
     'chatGptCallbackReceived': 'Callback received. Return to StarMD.',
     'chatGptCallbackRejected': 'Invalid sign-in callback. Return to StarMD.',
     'chatGptBrowserNote': 'Sign in and allow plan usage in your system browser, then return to StarMD.',
-    'chatGptRevokeUnconfirmed': 'Signed out locally. Check the app connection in ChatGPT Settings.',
+    'chatGptRevokeUnconfirmed':
+        'Signed out locally. Check the app connection in ChatGPT Settings.',
     'error_chatGptUsageLimit': 'The ChatGPT plan usage limit was reached. Check Usage in ChatGPT Settings.',
-    'error_chatGptUsageUnavailable': 'ChatGPT plan usage is temporarily unavailable. Retry later.',
+    'error_chatGptUsageUnavailable':
+        'ChatGPT plan usage is temporarily unavailable. Retry later.',
     'error_chatGptListenerFailed': 'StarMD could not listen for the local callback. Check that loopback connections are allowed and try again.',
     'error_chatGptBrowserFailed': 'Windows could not open the sign-in page. Check your default browser and try again.',
     'error_chatGptCallbackInvalid': 'The browser callback did not match this sign-in attempt. Close the old sign-in tab and start again in StarMD.',
@@ -122,8 +128,8 @@ class Strings {
     'modelEndpointNote': 'Enter the HTTPS base URL, without a key, query or completion suffix. Changing the address removes its previous authorization.',
     'modelDeletePrompt':
         'Delete {name} and its local credential? Remote keys are not revoked.',
-    'modelPresetNote': 'Presets only add editable configuration. API access and billing depend on the provider and region.',
-    'provider_openai': 'OpenAI API · separate from ChatGPT subscription',
+    'modelPresetNote': 'API presets add editable configurations. Access and billing depend on the provider and region.',
+    'provider_openai': 'Use an OpenAI API key',
     'provider_gemini': 'Gemini API · OpenAI compatible',
     'provider_deepseek': 'Standard DeepSeek API',
     'provider_qwen': 'Beijing standard API · use a matching region key',
@@ -422,8 +428,11 @@ class Strings {
     'error_invalidInput': 'Enter your name, email and a commit message.',
   };
   static const _zh = {
-    'chatGptStreamFormat': '订阅接口返回 HTTP {status}。媒体类型为 {media}，正文格式为 {shape}。本次未收到完整事件流。',
-    'chatGptContinue': '使用 ChatGPT 继续',
+    'chatGptStreamFormat':
+        '订阅接口返回 HTTP {status}。媒体类型为 {media}，正文格式为 {shape}。本次未收到完整事件流。',
+    'chatGptApi': 'ChatGPT API',
+    'chatGptQuickConnectNote': '通过浏览器登录，使用 ChatGPT 套餐额度。',
+    'chatGptRetry': '重新登录',
     'chatGptSubscription': 'ChatGPT 订阅',
     'chatGptSignOut': '退出此账号',
     'chatGptCallbackReceived': 'StarMD 已收到登录回调。请返回 StarMD 查看授权结果。',
@@ -436,7 +445,8 @@ class Strings {
     'error_chatGptBrowserFailed': 'Windows 未能打开登录页。请检查默认浏览器，然后重试。',
     'error_chatGptCallbackInvalid': '浏览器回调与本次登录不匹配。请关闭旧登录标签页，从 StarMD 重新登录。',
     'error_chatGptExchangeFailed': 'StarMD 已收到回调，但未能用授权码换取令牌。请从 StarMD 重新登录。',
-    'error_chatGptExchangeNetworkFailed': 'StarMD 已收到回调，但无法与令牌服务建立安全连接。请检查 StarMD 使用的网络连接。',
+    'error_chatGptExchangeNetworkFailed':
+        'StarMD 已收到回调，但无法与令牌服务建立安全连接。请检查 StarMD 使用的网络连接。',
     'error_chatGptKeysFailed': 'StarMD 未能获取 OpenAI 的签名公钥。请检查网络连接，然后重新登录。',
     'error_chatGptIdentityInvalid': 'StarMD 未能验证本次注册返回的账号身份。请从 StarMD 重新登录。',
     'error_chatGptSignInFailed': 'StarMD 未能完成登录。请关闭登录标签页，然后重新发起登录。',
@@ -522,8 +532,8 @@ class Strings {
     'modelSavedCredential': '已保存凭据引用；读取后才授权本次会话。',
     'modelEndpointNote': '填写 HTTPS 基础地址，不含密钥、查询参数或请求路径后缀。修改地址后需重新授权。',
     'modelDeletePrompt': '删除 {name} 及其本机凭据？此操作不会撤销远端密钥。',
-    'modelPresetNote': '预设只添加可编辑配置。API 权限和计费取决于服务商及区域。',
-    'provider_openai': 'OpenAI API · 与 ChatGPT 订阅分别授权',
+    'modelPresetNote': 'API 预设会添加可编辑配置。权限和计费取决于服务商及区域。',
+    'provider_openai': '使用 OpenAI API 密钥',
     'provider_gemini': 'Gemini API · OpenAI 兼容接口',
     'provider_deepseek': 'DeepSeek 标准 API',
     'provider_qwen': '北京标准 API · 密钥需匹配区域',

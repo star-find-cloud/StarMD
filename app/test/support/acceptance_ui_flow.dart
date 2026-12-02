@@ -130,7 +130,8 @@ void acceptanceUiTests() {
       await tap('LLM 模型管理');
       await tap('一键接入');
       for (final provider in [
-        'ChatGPT',
+        'ChatGPT API',
+        if (Platform.isWindows) 'ChatGPT 订阅',
         'Gemini',
         'DeepSeek',
         'Qwen',

@@ -7,17 +7,31 @@ import '../models/model_config.dart';
 import '../models/model_registry.dart';
 
 class ChatGptSignInDialog extends StatefulWidget {
-  const ChatGptSignInDialog({super.key, required this.registry, this.config});
+  const ChatGptSignInDialog({
+    super.key,
+    required this.registry,
+    this.config,
+    this.remember = false,
+  });
   final ModelRegistry registry;
   final ModelConfig? config;
+  final bool remember;
   @override
   State<ChatGptSignInDialog> createState() => _SignInState();
 }
 
 class _SignInState extends State<ChatGptSignInDialog> {
-  bool remember = false, busy = false, canCancel = true;
+  late bool remember;
+  bool busy = false, canCancel = true;
   AppErrorCode? error;
   static const browser = MethodChannel('starmd/credentials');
+
+  @override
+  void initState() {
+    super.initState();
+    remember = widget.remember;
+    if (widget.config == null) run();
+  }
 
   Future<void> run({bool restore = false}) async {
     setState(() {
@@ -63,13 +77,14 @@ class _SignInState extends State<ChatGptSignInDialog> {
           mainAxisSize: MainAxisSize.min,
           children: [
             Text(s.get('chatGptBrowserNote')),
-            CheckboxListTile(
-              value: remember,
-              title: Text(s.get('rememberCredential')),
-              onChanged: busy
-                  ? null
-                  : (v) => setState(() => remember = v == true),
-            ),
+            if (widget.config != null)
+              CheckboxListTile(
+                value: remember,
+                title: Text(s.get('rememberCredential')),
+                onChanged: busy
+                    ? null
+                    : (v) => setState(() => remember = v == true),
+              ),
             if (busy) const LinearProgressIndicator(),
             if (error != null) Text(s.error(error!)),
           ],
@@ -89,10 +104,13 @@ class _SignInState extends State<ChatGptSignInDialog> {
               onPressed: busy ? null : () => run(restore: true),
               child: Text(s.get('loadCredential')),
             ),
-          FilledButton(
-            onPressed: busy ? null : () => run(),
-            child: Text(s.get('chatGptContinue')),
-          ),
+          if (!busy)
+            FilledButton(
+              onPressed: () => run(),
+              child: Text(
+                s.get(error == null ? 'modelAuthorize' : 'chatGptRetry'),
+              ),
+            ),
         ],
       ),
     );
