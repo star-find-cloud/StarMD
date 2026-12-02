@@ -36,3 +36,12 @@
 - [ ] **回归与结论。** 对修改文件做格式检查，执行静态分析、相关单元及 Widget 测试，并在 Windows Debug 实测主流程。记录缺 Runtime 或初始化失败的实际或受控结果，标明验证方法。交付“可采用／有条件采用／暂缓”的结论，说明依据、限制和下一步。
 
 每个可独立验收的任务完成后即时更新[实施清单](docs/IMPLEMENTATION_TASKS.md)与[开发进度](docs/IMPLEMENTATION_STATUS.md)，仅提交该任务文件。建议将截图、操作日志、版本和字节比对存入 `app/build/windows-debug-acceptance/html-preview/`，最终报告附相对路径及本地提交号。主机、Windows Debug、真机、远端分开记账，未执行的平台保留待验。需要开发者决定的事项按[决策备忘录](docs/DECISION_MEMO.md)登记，继续独立项。实验结果用于决定是否正式接入。
+
+## W37 执行记录（2026-12-03）
+
+- [x] T1 已核对两份交接、规则与工作区。起点 master 8661f26，仅 LICENSE-Apache-2.0.txt 已暂存；完整基线在 app/build/windows-debug-acceptance/html-preview/baseline.log。HTML 与 OAuth 实验分别维护本地化、测试和实现文件。
+- [ ] T2 Windows 宿主
+- [ ] T3 编辑器入口
+- [ ] T4 可复用的独立验收样例
+- [ ] T5 Windows Debug 桌面与磁盘验收
+- [ ] T6 回归与采用建议
