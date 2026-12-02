@@ -204,6 +204,13 @@ class Branch extends Equatable {
   /// Throws a [LibGit2Error] if error occurred.
   Reference get upstream => Reference(bindings.getUpstream(_branchPointer));
 
+  /// The caller owns the returned reference. An unconfigured or missing
+  /// upstream returns null.
+  Reference? get upstreamOrNull {
+    final pointer = bindings.upstreamOrNull(_branchPointer);
+    return pointer == null ? null : Reference(pointer);
+  }
+
   /// Sets a branch's upstream branch.
   ///
   /// This will update the configuration to set the branch named [branchName] as

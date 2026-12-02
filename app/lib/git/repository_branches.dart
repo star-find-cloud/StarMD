@@ -1,12 +1,44 @@
 part of 'repository_service.dart';
 
-typedef RepositoryBranch = ({String name, String? remoteBranch, bool current});
+/// [name] is the local checkout destination, including for a remote row.
+typedef RepositoryBranch = ({
+  String name,
+  String? remoteBranch,
+  String? remote,
+  String? upstream,
+  bool current,
+  bool createLocal,
+});
+
+class BranchCatalog implements RepositoryHead {
+  const BranchCatalog(this.branch, this.headOid, this.branches);
+  @override
+  final String branch;
+  @override
+  final String? headOid;
+  final List<RepositoryBranch> branches;
+}
 
 extension RepositoryBranches on RepositoryService {
   Future<List<RepositoryBranch>> listBranches() =>
       _withBranches(_branchChoices);
 
-  Future<void> switchBranch(RepositoryBranch target, RepositorySnapshot from) {
+  Future<BranchCatalog> branchCatalog() => _withBranches((repo) {
+    final head = repo.isBranchUnborn ? null : repo.head;
+    final oid = head?.target;
+    try {
+      return BranchCatalog(
+        _branch(repo.workdir, head),
+        oid?.sha,
+        List.unmodifiable(_branchChoices(repo)),
+      );
+    } finally {
+      oid?.free();
+      head?.free();
+    }
+  });
+
+  Future<void> switchBranch(RepositoryBranch target, RepositoryHead from) {
     final branch = from.branch;
     final headOid = from.headOid;
     return _withBranches(
@@ -43,35 +75,59 @@ Future<T> _branchWorker<T>(String root, T Function(Repository) operation) =>
     });
 
 List<RepositoryBranch> _branchChoices(Repository repo) {
-  final local = <String>{};
+  final local = <String, RepositoryBranch>{};
   final choices = <RepositoryBranch>[];
   final branches = repo.branchesLocal;
   try {
     for (final branch in branches) {
-      local.add(branch.name);
-      choices.add((
-        name: branch.name,
-        remoteBranch: null,
-        current: branch.isHead,
-      ));
+      final upstream = branch.upstreamOrNull;
+      try {
+        local[branch.name] = (
+          name: branch.name,
+          remoteBranch: null,
+          remote: null,
+          upstream: upstream?.name,
+          current: branch.isHead,
+          createLocal: false,
+        );
+      } finally {
+        upstream?.free();
+      }
     }
   } finally {
     for (final branch in branches) {
       branch.free();
     }
   }
+  choices.addAll(local.values);
   final remotes = repo.branchesRemote;
   try {
     for (final branch in remotes) {
       final tracking = branch.name;
-      final prefix = '${branch.remoteName}/';
+      final remote = branch.remoteName;
+      final prefix = '$remote/';
       if (!tracking.startsWith(prefix)) continue;
       final name = tracking.substring(prefix.length);
-      if (local.contains(name)) continue;
       final ref = Reference.lookup(repo: repo, name: 'refs/remotes/$tracking');
       try {
         if (ref.type == ReferenceType.direct) {
-          choices.add((name: name, remoteBranch: tracking, current: false));
+          final matches =
+              local.values.where((b) => b.upstream == ref.name).toList()
+                ..sort((a, b) => a.name.compareTo(b.name));
+          final existing =
+              matches.where((b) => b.current).firstOrNull ??
+              matches.where((b) => b.name == name).firstOrNull ??
+              matches.firstOrNull;
+          choices.add((
+            name:
+                existing?.name ??
+                _availableBranchName(name, tracking, local.keys),
+            remoteBranch: tracking,
+            remote: remote,
+            upstream: null,
+            current: existing?.current ?? false,
+            createLocal: existing == null,
+          ));
         }
       } finally {
         ref.free();
@@ -87,6 +143,30 @@ List<RepositoryBranch> _branchChoices(Repository repo) {
     return (a.remoteBranch ?? a.name).compareTo(b.remoteBranch ?? b.name);
   });
   return choices;
+}
+
+String _availableBranchName(
+  String name,
+  String tracking,
+  Iterable<String> local,
+) {
+  bool occupied(String candidate) {
+    final key = candidate.toLowerCase();
+    return local.any((branch) {
+      final other = branch.toLowerCase();
+      return other == key ||
+          other.startsWith('$key/') ||
+          key.startsWith('$other/');
+    });
+  }
+
+  if (!occupied(name)) return name;
+  final base = tracking.replaceAll('/', '-');
+  var candidate = base;
+  for (var suffix = 2; occupied(candidate); suffix++) {
+    candidate = '$base-$suffix';
+  }
+  return candidate;
 }
 
 void _switchBranch(
@@ -128,7 +208,7 @@ void _switchBranch(
   Branch? created;
 
   try {
-    if (tracking != null) {
+    if (tracking != null && target.createLocal) {
       final remote = Branch.lookup(
         repo: repo,
         name: tracking,

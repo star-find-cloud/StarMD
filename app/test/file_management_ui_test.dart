@@ -138,8 +138,10 @@ void directoryTreeTests() {
     tester.platformDispatcher.localesTestValue = const [Locale('en')];
     addTearDown(tester.platformDispatcher.clearLocalesTestValue);
     final manager = WorkspaceManager(fixture.store);
+    final captureKey = GlobalKey();
     const id = 'repo-example';
     final root = '${manager.managed.path}/$id';
+    final secondRoot = '${manager.managed.path}/repo-second';
     Future<String> git(List<String> arguments) async {
       final result = await Process.run('git', ['-C', root, ...arguments]);
       expect(result.exitCode, 0, reason: result.stderr.toString());
@@ -156,6 +158,7 @@ void directoryTreeTests() {
           'active': id,
           'repositories': [
             {'id': id, 'label': 'Example'},
+            {'id': 'repo-second', 'label': 'Second'},
           ],
         }),
       );
@@ -176,25 +179,29 @@ void directoryTreeTests() {
         'Fixture',
       ]);
       await git(['branch', 'docs-review']);
+      await git(['branch', 'topic/appendix']);
+      await git(['clone', root, secondRoot]);
       final projectStore = await manager.load();
       final session = await projectStore.open('docs/guide/README.MD');
       session.edit('# Unsaved draft');
       await DraftStore(File('${manager.managed.path}/document-drafts.json'))
           .put(DocumentDraft.capture(projectStore, session));
       session.dispose();
-      await tester.pumpWidget(StarMdApp(store: fixture.store));
+      await tester.pumpWidget(
+        RepaintBoundary(
+          key: captureKey,
+          child: StarMdApp(store: fixture.store),
+        ),
+      );
       await Future<void>.delayed(const Duration(milliseconds: 450));
     });
     await tester.pumpAndSettle();
     final project = find.byKey(const ValueKey('workspace-root:repo-example'));
     final branchMenu = find.byKey(const ValueKey('document-branch'));
     expect(
-      find.descendant(of: branchMenu, matching: find.text('main')),
+      find.descendant(of: branchMenu, matching: find.text('Example · main')),
       findsOneWidget,
     );
-    await tester.tap(branchMenu);
-    await tester.pumpAndSettle();
-    expect(find.text('Update branch'), findsOneWidget);
     Future<void> choose(Finder item) async {
       await tester.runAsync(() async {
         await tester.tap(item);
@@ -205,10 +212,15 @@ void directoryTreeTests() {
       await tester.pump(const Duration(milliseconds: 350));
     }
 
-    await choose(find.text('Switch branch'));
+    await choose(branchMenu);
+    expect(find.text('Local branches in Example'), findsOneWidget);
+    expect(find.text('Remote branches in Example'), findsOneWidget);
     await choose(find.text('docs-review'));
     expect(
-      find.descendant(of: branchMenu, matching: find.text('docs-review')),
+      find.descendant(
+        of: branchMenu,
+        matching: find.text('Example · docs-review'),
+      ),
       findsOneWidget,
     );
     expect(find.text('Drafts available to recover'), findsOneWidget);
@@ -218,8 +230,7 @@ void directoryTreeTests() {
     await choose(find.text('Discard draft and use disk'));
     await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
-    await tester.tap(branchMenu);
-    await tester.pumpAndSettle();
+    await choose(branchMenu);
     await choose(find.text('Update branch'));
     expect(find.textContaining('no usable upstream'), findsOneWidget);
     ScaffoldMessenger.of(tester.element(branchMenu)).hideCurrentSnackBar();
@@ -241,6 +252,26 @@ void directoryTreeTests() {
     await tester.tap(find.text('guide'));
     await tester.pumpAndSettle();
     expect(find.text('README.MD'), findsOneWidget);
+    await choose(branchMenu);
+    await choose(find.byKey(const ValueKey('branch-project:repo-second')));
+    expect(find.text('Remote branches in Second'), findsOneWidget);
+    await captureDirectoryEvidence(tester, captureKey, 'branch-picker');
+    expect(find.byKey(const ValueKey('branch-ref:heads/main')), findsOneWidget);
+    await tester.enterText(find.byType(TextField), 'appendix');
+    await tester.pump();
+    expect(find.byKey(const ValueKey('branch-ref:heads/main')), findsNothing);
+    await choose(
+      find.byKey(const ValueKey('branch-ref:remotes/origin/topic/appendix')),
+    );
+    expect(find.text('Second · topic/appendix'), findsOneWidget);
+    await tester.runAsync(() async {
+      expect((await git(['branch', '--show-current'])).trim(), 'docs-review');
+      expect(
+        (await git(['-C', secondRoot, 'rev-parse', '--abbrev-ref', '@{u}']))
+            .trim(),
+        'origin/topic/appendix',
+      );
+    });
     final local = find.byKey(const ValueKey('workspace-root:local'));
     await tester.ensureVisible(local);
     await tester.runAsync(() async {
@@ -353,19 +384,7 @@ void directoryTreeTests() {
         find.byKey(const ValueKey('file-menu:Notes/Archive/0.md')),
         findsOneWidget,
       );
-      final evidence = Platform.environment['STARMDS_EVIDENCE'];
-      if (evidence != null) {
-        await tester.runAsync(() async {
-          final boundary =
-              captureKey.currentContext!.findRenderObject()!
-                  as RenderRepaintBoundary;
-          final image = await boundary.toImage();
-          final data = await image.toByteData(format: ui.ImageByteFormat.png);
-          await File('$evidence/directory-tree.png')
-              .writeAsBytes(data!.buffer.asUint8List());
-          image.dispose();
-        });
-      }
+      await captureDirectoryEvidence(tester, captureKey, 'directory-tree');
       await click(find.text('List'));
       await settleIo();
       expect(find.text('0.md'), findsOneWidget);
@@ -387,4 +406,25 @@ void directoryTreeTests() {
       await tester.pumpWidget(const SizedBox());
     },
   );
+}
+
+Future<void> captureDirectoryEvidence(
+  WidgetTester tester,
+  GlobalKey key,
+  String name,
+) async {
+  final evidence = Platform.environment['STARMDS_EVIDENCE'];
+  if (evidence == null) return;
+  await tester.runAsync(() async {
+    final boundary =
+        key.currentContext!.findRenderObject()! as RenderRepaintBoundary;
+    final image = await boundary.toImage();
+    try {
+      final data = await image.toByteData(format: ui.ImageByteFormat.png);
+      await File('$evidence/$name.png')
+          .writeAsBytes(data!.buffer.asUint8List());
+    } finally {
+      image.dispose();
+    }
+  });
 }

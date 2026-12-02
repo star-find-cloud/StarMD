@@ -42,6 +42,7 @@ import 'ui/ai_review_dialogs.dart';
 
 part 'ui/home_views.dart';
 part 'ui/remote_views.dart';
+part 'ui/branch_picker.dart';
 part 'ui/file_actions.dart';
 part 'ui/recovery_views.dart';
 part 'ui/ai_actions.dart';

@@ -230,6 +230,44 @@ void remoteTests({bool native = false}) {
       throwsA(failure(AppErrorCode.insecureCredentials)),
     );
   });
+  check('remote rows keep same-name branches distinct and reuse their local tracker', () async {
+    final checkout = Directory('${temporary.path}/checkout');
+    await git(seed.path, ['clone', origin.path, checkout.path]);
+    await git(checkout.path, ['remote', 'add', 'fork', origin.path]);
+    await git(checkout.path, ['fetch', 'fork']);
+    final service = RepositoryService(
+      DocumentStore(checkout, WorkspaceQueue()),
+    );
+    final catalog = await service.branchCatalog();
+    final target = catalog.branches.singleWhere(
+      (b) => b.remoteBranch == 'fork/main',
+    );
+    expect(target.createLocal, isTrue);
+    expect(target.name, 'fork-main');
+    await service.switchBranch(target, catalog);
+    expect(
+      (await git(checkout.path, ['rev-parse', '--abbrev-ref', '@{u}'])).trim(),
+      'fork/main',
+    );
+    expect(
+      (await git(checkout.path, [
+        'rev-parse',
+        '--abbrev-ref',
+        'main@{u}',
+      ])).trim(),
+      'origin/main',
+    );
+    final updated = await service.branchCatalog();
+    final originMain = updated.branches.singleWhere(
+      (b) => b.remoteBranch == 'origin/main',
+    );
+    expect(originMain.createLocal, isFalse);
+    await service.switchBranch(originMain, updated);
+    expect(
+      (await git(checkout.path, ['branch', '--show-current'])).trim(),
+      'main',
+    );
+  });
   check('switch a cloned remote branch and pull its own upstream', () async {
     await git(seed.path, ['switch', '-c', 'topic/docs']);
     final topic = File('${seed.path}/topic.md');
@@ -249,8 +287,17 @@ void remoteTests({bool native = false}) {
     final service = RepositoryService(store);
     final root = store.root.path;
     final choices = await service.listBranches();
-    expect(choices.map((b) => b.name), ['main', 'topic/docs']);
-    final target = choices.last;
+    expect(
+      choices.where((b) => b.remote == null).single.upstream,
+      'refs/remotes/origin/main',
+    );
+    expect(
+      choices.where((b) => b.remote == 'origin').map((b) => b.remoteBranch),
+      containsAll(['origin/main', 'origin/topic/docs']),
+    );
+    final target = choices.singleWhere(
+      (b) => b.remoteBranch == 'origin/topic/docs',
+    );
     expect(target.remoteBranch, 'origin/topic/docs');
     final from = await service.execute(RepositoryCommand.status);
     final pending = File('$root/local.txt');
@@ -320,7 +367,7 @@ void remoteTests({bool native = false}) {
     await git(root, ['restore', 'a.md']);
     expect(await File('$root/topic.md').readAsString(), 'second');
     final main = (await service.listBranches()).singleWhere(
-      (b) => b.name == 'main',
+      (b) => b.name == 'main' && b.remote == null,
     );
     await expectLater(
       service.switchBranch(main, from),

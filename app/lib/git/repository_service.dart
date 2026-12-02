@@ -13,7 +13,12 @@ part 'repository_branches.dart';
 
 enum RepositoryCommand { init, status, stage, unstage, commit }
 
-class RepositorySnapshot {
+abstract interface class RepositoryHead {
+  String get branch;
+  String? get headOid;
+}
+
+class RepositorySnapshot implements RepositoryHead {
   const RepositorySnapshot(
     this.branch,
     this.staged,
@@ -25,12 +30,14 @@ class RepositorySnapshot {
     this.pathDiff,
     this.stagedIdentity,
   });
+  @override
   final String branch;
   final List<String> staged;
   final List<String> unstaged;
   final String stagedDiff;
   final String worktreeDiff;
   final List<String> history;
+  @override
   final String? headOid;
   final String? pathDiff;
   final String? stagedIdentity;

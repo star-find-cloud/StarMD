@@ -139,42 +139,63 @@ extension _RemoteViews on _HomeState {
     await refresh();
   }
 
-  Future<void> chooseBranch(RepositorySnapshot snapshot) async {
-    final workspace = activeStore;
-    final service = git;
-    final branches = await service.listBranches();
-    if (!mounted || workspace != activeStore) return;
-    final selected = await showDialog<RepositoryBranch>(
+  Future<void> chooseBranch(Rect anchor) async {
+    final original = activeStore;
+    final initialId = workspaces.activeId;
+    final ids = {...projectIds, initialId};
+    if (await Directory('${workspaces.local.root.path}/.git').exists()) {
+      ids.add('local');
+    }
+    final projects = <_BranchProject>[];
+    for (final entry in workspaces.entries.where((e) => ids.contains(e.id))) {
+      final service = RepositoryService(workspaces.store(entry.id));
+      BranchCatalog? catalog;
+      try {
+        catalog = await service.branchCatalog();
+      } on AppError {
+        // An unavailable registered checkout must not hide the other projects.
+      }
+      if (!mounted || activeStore != original) return;
+      projects.add((
+        id: entry.id,
+        path: service.store.root.path,
+        label: entry.id == 'local' ? s.get('localWorkspace') : entry.label,
+        catalog: catalog,
+      ));
+    }
+    if (!mounted || activeStore != original) return;
+    final choice = await showDialog<_BranchAction>(
       context: context,
-      builder: (context) => SimpleDialog(
-        title: Text(s.get('switchBranch')),
-        children: [
-          if (branches.isEmpty)
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 8),
-              child: Text(s.get('noBranches')),
-            ),
-          for (final branch in branches)
-            SimpleDialogOption(
-              onPressed: branch.current
-                  ? null
-                  : () => Navigator.pop(context, branch),
-              child: Row(
-                children: [
-                  Expanded(child: Text(branch.remoteBranch ?? branch.name)),
-                  if (branch.current) const Icon(Icons.check, size: 18),
-                ],
-              ),
-            ),
-        ],
+      barrierColor: Colors.black12,
+      builder: (_) => _BranchPicker(
+        projects: projects,
+        initialId: initialId,
+        strings: s,
+        anchor: anchor,
       ),
     );
-    if (selected == null || !mounted || workspace != activeStore) return;
-    // Drafts have their own durable baseline outside the working tree.
+    if (choice == null || !mounted || activeStore != original) return;
     await draftBackup.flush();
+    if (choice.project.id != initialId) {
+      await selectWorkspace(choice.project.id);
+      if (!mounted) return;
+    }
+    final workspace = activeStore;
+    final catalog = choice.project.catalog!;
+    final target = choice.branch;
+    if (target == null) {
+      final latest = await git.branchCatalog();
+      if (catalog.branch != latest.branch ||
+          catalog.headOid != latest.headOid) {
+        await refresh();
+        throw const AppError(AppErrorCode.branchSelectionChanged);
+      }
+      await pullGit();
+      return;
+    }
     BranchStashRecovery? recovery;
     try {
-      await service.switchBranch(selected, snapshot);
+      await git.switchBranch(target, catalog);
     } on BranchStashRecovery catch (error) {
       recovery = error;
     } catch (_) {

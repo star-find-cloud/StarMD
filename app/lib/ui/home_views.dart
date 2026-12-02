@@ -360,35 +360,26 @@ extension _HomeViews on _HomeState {
           child: Wrap(
             alignment: WrapAlignment.spaceBetween,
             children: [
-              if (repository case final snapshot?)
-                MenuAnchor(
-                  alignmentOffset: const Offset(0, 2),
-                  builder: (context, controller, child) => TextButton.icon(
+              if (repository != null)
+                Builder(
+                  builder: (buttonContext) => TextButton.icon(
                     key: const ValueKey('document-branch'),
                     onPressed: busy
                         ? null
-                        : controller.isOpen
-                        ? controller.close
-                        : controller.open,
+                        : () {
+                            final box =
+                                buttonContext.findRenderObject() as RenderBox;
+                            final anchor =
+                                box.localToGlobal(Offset.zero) & box.size;
+                            run(() => chooseBranch(anchor));
+                          },
                     icon: const Icon(Icons.account_tree_outlined, size: 18),
                     label: Text(
-                      snapshot.branch,
+                      workspaceTitle,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                     ),
                   ),
-                  menuChildren: [
-                    MenuItemButton(
-                      leadingIcon: const Icon(Icons.swap_horiz, size: 18),
-                      onPressed: () => run(() => chooseBranch(snapshot)),
-                      child: Text(s.get('switchBranch')),
-                    ),
-                    MenuItemButton(
-                      leadingIcon: const Icon(Icons.sync, size: 18),
-                      onPressed: () => run(pullGit),
-                      child: Text(s.get('updateBranch')),
-                    ),
-                  ],
                 )
               else
                 Padding(

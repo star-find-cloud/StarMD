@@ -250,8 +250,12 @@ String remoteName({
       branchNameC,
     );
 
-    checkErrorAndThrow(error);
-    return out.ref.ptr.toDartString(length: out.ref.size);
+    try {
+      checkErrorAndThrow(error);
+      return out.ref.ptr.toDartString(length: out.ref.size);
+    } finally {
+      libgit2Runtime.bindings.git_buf_dispose(out);
+    }
   });
 }
 
@@ -268,6 +272,16 @@ Pointer<git_reference> getUpstream(Pointer<git_reference> branch) {
     final error = libgit2Runtime.bindings.git_branch_upstream(out, branch);
 
     checkErrorAndThrow(error);
+    return out.value;
+  });
+}
+
+Pointer<git_reference>? upstreamOrNull(Pointer<git_reference> branch) {
+  return using((arena) {
+    final out = arena<Pointer<git_reference>>();
+    final code = libgit2Runtime.bindings.git_branch_upstream(out, branch);
+    if (code == git_error_code.GIT_ENOTFOUND.value) return null;
+    checkErrorAndThrow(code);
     return out.value;
   });
 }
