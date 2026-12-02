@@ -2,10 +2,31 @@ import 'dart:ffi';
 import 'dart:io';
 
 import 'package:ffi/ffi.dart';
+import 'package:flutter/services.dart';
 
-/// Apply the current Windows user's manual proxy to OpenAI subscription HTTPS
-/// connections. HttpClient still performs TLS verification for the target.
-void configureChatGptHttpClient(HttpClient client) {
+/// Resolve the system route for a subscription request before opening its TLS connection.
+Future<void> configureChatGptHttpClient(HttpClient client, Uri uri) async {
+  if (Platform.isAndroid) {
+    if (uri.scheme != 'https' ||
+        uri.port != 443 ||
+        uri.userInfo.isNotEmpty ||
+        !const {'auth.openai.com', 'api.openai.com'}.contains(uri.host)) {
+      throw const HttpException('Unexpected subscription endpoint');
+    }
+    try {
+      final route = await const MethodChannel('starmd/chatgpt')
+          .invokeMethod<String>('selectProxy', uri.toString())
+          .timeout(const Duration(seconds: 10));
+      if (route == null || route.isEmpty) {
+        throw const HttpException('Missing system route');
+      }
+      client.findProxy = (target) =>
+          target == uri ? route : HttpClient.findProxyFromEnvironment(target);
+    } on PlatformException {
+      throw const HttpException('System proxy resolution failed');
+    }
+    return;
+  }
   if (!Platform.isWindows) return;
   final settings = _manualProxySettings();
   if (settings == null) return;

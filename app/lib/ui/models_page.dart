@@ -64,7 +64,7 @@ class _ModelsPageState extends State<ModelsPage> {
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                if (Platform.isWindows)
+                if (Platform.isWindows || Platform.isAndroid)
                   ListTile(
                     title: Text(s.get('chatGptSubscription')),
                     onTap: () => Navigator.pop(context, () => signIn()),

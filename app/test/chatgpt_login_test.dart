@@ -159,6 +159,17 @@ class _Fixture {
 Matcher _error(AppErrorCode code) =>
     throwsA(isA<AppError>().having((e) => e.code, 'code', code));
 
+/// Exercises the platform verifier through the real loopback callback.
+Future<void> checkChatGptPlatformSignature() async {
+  final fixture = _Fixture();
+  expect((await fixture.signIn()).registration.subject, 'account-a');
+  fixture.corrupt = true;
+  await expectLater(
+    fixture.signIn(),
+    _error(AppErrorCode.chatGptIdentityInvalid),
+  );
+}
+
 void main() {
   test(
     'loopback PKCE, verified signature, returning account and listener cleanup',

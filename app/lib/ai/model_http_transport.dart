@@ -159,9 +159,6 @@ class ModelHttpTransport {
     }
     final client = _clientFactory()
       ..connectionTimeout = const Duration(seconds: 15);
-    if (subscription && _clientFactory == HttpClient.new) {
-      configureChatGptHttpClient(client);
-    }
     var finished = false, timedOut = false;
     cancellation.whenCancelled.then((_) {
       if (!finished) client.close(force: true);
@@ -171,6 +168,10 @@ class ModelHttpTransport {
       client.close(force: true);
     });
     try {
+      if (subscription && _clientFactory == HttpClient.new) {
+        await configureChatGptHttpClient(client, uri);
+        cancellation.check();
+      }
       final request = await client.postUrl(uri).timeout(idleTimeout);
       cancellation.check();
       request.followRedirects = false;

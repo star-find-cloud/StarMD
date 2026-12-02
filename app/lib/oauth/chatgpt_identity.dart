@@ -1,9 +1,11 @@
 import 'dart:convert';
 import 'dart:ffi';
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
 import 'package:ffi/ffi.dart';
+import 'package:flutter/services.dart' show MethodChannel;
 
 import '../core/errors/app_error.dart';
 
@@ -148,13 +150,13 @@ bool verifyWindowsRs256({
   });
 }
 
-String validateChatGptIdentity(
+Future<String> validateChatGptIdentity(
   String token,
   List<dynamic> keys,
   String clientId,
   String nonce,
   DateTime now,
-) {
+) async {
   const invalid = AppError(AppErrorCode.modelAuthenticationFailed);
   final parts = token.split('.');
   if (parts.length != 3 || token.length > 64 * 1024) throw invalid;
@@ -175,15 +177,28 @@ String validateChatGptIdentity(
   final key = matches.single;
   if (key['kty'] != 'RSA' ||
       (key['use'] != null && key['use'] != 'sig') ||
-      (key['alg'] != null && key['alg'] != 'RS256') ||
-      !verifyWindowsRs256(
-        modulus: decode(key['n'] as String),
-        exponent: decode(key['e'] as String),
-        signature: decode(parts.last),
-        signedBytes: ascii.encode('${parts[0]}.${parts[1]}'),
-      )) {
+      (key['alg'] != null && key['alg'] != 'RS256')) {
     throw invalid;
   }
+  final modulus = decode(key['n'] as String);
+  final exponent = decode(key['e'] as String);
+  final signature = decode(parts.last);
+  final signedBytes = ascii.encode('${parts[0]}.${parts[1]}');
+  final verified = Platform.isAndroid
+      ? await const MethodChannel('starmd/chatgpt')
+            .invokeMethod<bool>('verifyRs256', {
+              'modulus': modulus,
+              'exponent': exponent,
+              'signature': signature,
+              'signedBytes': signedBytes,
+            })
+      : verifyWindowsRs256(
+          modulus: modulus,
+          exponent: exponent,
+          signature: signature,
+          signedBytes: signedBytes,
+        );
+  if (verified != true) throw invalid;
   final claims = jsonDecode(utf8.decode(decode(parts[1]))) as Map;
   final aud = claims['aud'];
   final azp = claims['azp'];

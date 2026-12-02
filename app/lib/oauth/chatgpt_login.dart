@@ -264,10 +264,17 @@ class ChatGptLogin {
       final now = DateTime.now().toUtc();
       final String subject;
       try {
-        subject = validateChatGptIdentity(idToken, keys, issued, nonce, now);
+        subject = await validateChatGptIdentity(
+          idToken,
+          keys,
+          issued,
+          nonce,
+          now,
+        );
       } catch (_) {
         throw const AppError(AppErrorCode.chatGptIdentityInvalid);
       }
+      attempt.check();
       if (registration != null && registration.subject != subject) {
         throw const AppError(AppErrorCode.credentialScopeChanged);
       }
@@ -297,9 +304,6 @@ class ChatGptLogin {
 }
 
 class _Attempt {
-  _Attempt() {
-    configureChatGptHttpClient(client);
-  }
   final cancelled = Completer<AppError>();
   final client = HttpClient()..connectionTimeout = const Duration(seconds: 15);
   HttpServer? listener;
@@ -325,6 +329,8 @@ class _Attempt {
     Uri uri,
     Map<String, String>? form,
   ) async {
+    await configureChatGptHttpClient(client, uri);
+    check();
     final req = await client.openUrl(form == null ? 'GET' : 'POST', uri);
     req.followRedirects = false;
     if (form != null) {

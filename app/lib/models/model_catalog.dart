@@ -48,9 +48,6 @@ class ModelCatalogClient {
   Future<List<CatalogModel>> fetch(ModelConfig config, String key) async {
     final client = clientFactory()
       ..connectionTimeout = const Duration(seconds: 10);
-    if (config.chatGptSubscription && clientFactory == HttpClient.new) {
-      configureChatGptHttpClient(client);
-    }
     try {
       return await _pages(
         client,
@@ -89,6 +86,9 @@ class ModelCatalogClient {
               queryParameters: {'pageSize': '100', 'pageToken': ?token},
             )
           : base;
+      if (config.chatGptSubscription && clientFactory == HttpClient.new) {
+        await configureChatGptHttpClient(client, uri);
+      }
       final request = await client.getUrl(uri);
       request.followRedirects = false;
       request.headers.set(

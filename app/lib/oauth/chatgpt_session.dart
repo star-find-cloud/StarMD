@@ -305,8 +305,8 @@ Future<_OAuthReply> _request(Uri uri, {Map<String, String>? form}) async {
     throw const AppError(AppErrorCode.credentialScopeChanged);
   }
   final client = HttpClient()..connectionTimeout = const Duration(seconds: 10);
-  configureChatGptHttpClient(client);
   Future<_OAuthReply> run() async {
+    await configureChatGptHttpClient(client, uri);
     final req = await client.openUrl(form == null ? 'GET' : 'POST', uri);
     req.followRedirects = false;
     if (form != null) {

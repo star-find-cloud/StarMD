@@ -59,8 +59,8 @@ void main() {
     () async {
       final client = HttpClient()
         ..connectionTimeout = const Duration(seconds: 10);
-      configureChatGptHttpClient(client);
       try {
+        await configureChatGptHttpClient(client, auth);
         final request = await client.getUrl(auth);
         request.followRedirects = false;
         final response = await request.close();

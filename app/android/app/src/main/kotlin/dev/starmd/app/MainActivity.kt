@@ -9,10 +9,13 @@ import android.widget.TextView
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
+import io.flutter.plugin.common.StandardMethodCodec
 
 class MainActivity : FlutterActivity() {
     private var pending: MethodChannel.Result? = null
     private var appearance: MethodChannel? = null
+    private var chatGpt: MethodChannel? = null
+    private var credentials: MethodChannel? = null
 
     private fun systemUiFont(): String {
         if (Build.VERSION.SDK_INT >= 34) {
@@ -33,6 +36,10 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun cleanUpFlutterEngine(engine: FlutterEngine) {
+        chatGpt?.setMethodCallHandler(null)
+        chatGpt = null
+        credentials?.setMethodCallHandler(null)
+        credentials = null
         appearance?.setMethodCallHandler(null)
         appearance = null
         super.cleanUpFlutterEngine(engine)
@@ -40,6 +47,14 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(engine: FlutterEngine) {
         super.configureFlutterEngine(engine)
+        chatGpt = MethodChannel(engine.dartExecutor.binaryMessenger, "starmd/chatgpt").also {
+            it.setMethodCallHandler(ChatGptAuthorization(this))
+        }
+        val messenger = engine.dartExecutor.binaryMessenger
+        credentials = MethodChannel(
+            messenger, "starmd/credentials",
+            StandardMethodCodec.INSTANCE, messenger.makeBackgroundTaskQueue()
+        ).also { it.setMethodCallHandler(AndroidCredentialStore(applicationContext)) }
         appearance = MethodChannel(engine.dartExecutor.binaryMessenger, "starmd/appearance").also { channel ->
             channel.setMethodCallHandler { call, result ->
                 if (call.method == "systemUiFont") result.success(systemUiFont())

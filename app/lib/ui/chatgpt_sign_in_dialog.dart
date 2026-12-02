@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -17,7 +19,9 @@ class ChatGptSignInDialog extends StatefulWidget {
 class _SignInState extends State<ChatGptSignInDialog> {
   bool remember = false, busy = false, canCancel = true;
   AppErrorCode? error;
-  static const browser = MethodChannel('starmd/credentials');
+  static final browser = MethodChannel(
+    Platform.isAndroid ? 'starmd/chatgpt' : 'starmd/credentials',
+  );
 
   Future<void> run({bool restore = false}) async {
     setState(() {
