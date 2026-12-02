@@ -67,3 +67,7 @@ flutter analyze --no-pub --no-fatal-infos
 交接前，`LICENSE-Apache-2.0.txt` 已暂存。工作树另有 `.rule/merge.md`、`AGENTS.md`、`LICENSE.md`、`app/lib/files/platform_files.dart` 及其测试的修改，原产品计划文件显示删除，根目录 `readme.md` 尚未跟踪。接手时先用 `git status --short --branch` 和 `git diff --cached` 核对，后续每项通过验收后仅提交该项文件。
 
 复现 A02 制品时应以构建清单为准。其中 `platform_files.dart` 的哈希对应构建时工作区里的修改，单独检出 `7c10e0d` 不能保证得到同一制品。此交接文档随源码提交；详细计划、ADR、日志及 APK 分别位于本机忽略的 `docs/` 和 `app/build/`。换机接手时需另行移交这些资料。
+
+## Windows 原生选择器复验（2026-12-03）
+
+- W36.1 取消原生文件选择器后首页关联数仍为零。从首页＋点「本地导入」，Windows UI Automation 显示「打开」对话框、文件名框和取消按钮。按 Esc 返回首页，导入按钮恢复可用，点击前后均无「已关联文档」，本地目录仍为原来的三份文档。
