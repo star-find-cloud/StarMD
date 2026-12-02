@@ -107,6 +107,16 @@ void acceptanceUiTests() {
           );
         }
         await capture('${tab == '我的' ? 'me' : tab.toLowerCase()}-390-zh');
+        if (tab == 'Git') {
+          await io(() => tester.tap(find.byTooltip('Git 教程')));
+          expect(find.text('保存文档并暂存改动'), findsOneWidget);
+          await capture('git-tutorial-390-zh');
+          final back = MaterialLocalizations.of(
+            tester.element(find.text('Git 教程')),
+          ).backButtonTooltip;
+          await io(() => tester.tap(find.byTooltip(back)));
+          expect(find.text('Init'), findsOneWidget);
+        }
       }
       await tap('实验工具');
       expect(find.textContaining('不会创建示例文档或仓库'), findsOneWidget);

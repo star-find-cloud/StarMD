@@ -223,6 +223,15 @@ void directoryTreeTests() {
       }
 
       expectInitOnly();
+      await click(find.byTooltip('Git tutorial'));
+      expect(
+        find.text('Choose a project or initialize a folder'),
+        findsOneWidget,
+      );
+      expect(find.text('Save and stage a change'), findsOneWidget);
+      await captureDirectoryEvidence(tester, captureKey, 'git-tutorial');
+      await click(find.byTooltip('Back'));
+      expectInitOnly();
       await click(picker);
       expect(find.text('Projects'), findsOneWidget);
       expect(find.text('Folders'), findsOneWidget);
@@ -238,6 +247,11 @@ void directoryTreeTests() {
       expect(find.text('existing · main'), findsOneWidget);
       expect(find.text('Init'), findsNothing);
       await captureDirectoryEvidence(tester, captureKey, 'git-directory');
+      await click(find.byTooltip('Git tutorial'));
+      await tester.scrollUntilVisible(find.text('Sync with a remote'), 100);
+      expect(find.text('Sync with a remote'), findsOneWidget);
+      await click(find.byTooltip('Back'));
+      expect(find.text('existing · main'), findsOneWidget);
       await click(find.text('Add'));
       expect(find.byKey(const ValueKey('unstaged:note.md')), findsOneWidget);
       await click(find.byTooltip('Back'));

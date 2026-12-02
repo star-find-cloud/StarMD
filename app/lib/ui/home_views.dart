@@ -136,6 +136,13 @@ extension _HomeViews on _HomeState {
                             ),
                           ],
                         ),
+                      if (!nested && tab == 1)
+                        IconButton(
+                          tooltip: s.get('gitTutorial'),
+                          onPressed: () =>
+                              rebuild(() => detail = 'gitTutorial'),
+                          icon: const Icon(Icons.menu_book_outlined),
+                        ),
                     ],
                   ),
                 ),
@@ -160,6 +167,7 @@ extension _HomeViews on _HomeState {
                       'models' => modelsPage(),
                       'changes' => changesPage(),
                       'history' => historyPage(),
+                      'gitTutorial' => gitTutorialPage(),
                       _ => switch (tab) {
                         0 => documents(),
                         1 => gitPage(),
@@ -886,6 +894,35 @@ extension _HomeViews on _HomeState {
         ],
       ],
     ),
+  );
+
+  Widget gitTutorialPage() => page(
+    ListView(
+      key: const ValueKey('git-tutorial-content'),
+      children: [
+        for (final section in [
+          'gitTutorialWorkspace',
+          'gitTutorialStage',
+          'gitTutorialCommit',
+          'gitTutorialSync',
+        ]) ...[
+          Semantics(
+            header: true,
+            child: Text(
+              s.get(section),
+              style: Theme.of(context).textTheme.titleLarge,
+            ),
+          ),
+          const SizedBox(height: 6),
+          Text(
+            s.get('${section}Body'),
+            style: Theme.of(context).textTheme.bodyLarge,
+          ),
+          const SizedBox(height: 24),
+        ],
+      ],
+    ),
+    width: 720,
   );
 
   Widget changesPage() => page(
