@@ -184,7 +184,8 @@ class _RemoteAccessDialogState extends State<RemoteAccessDialog> {
       enabled: !picking,
       obscureText: secret,
       autocorrect: false,
-      enableSuggestions: false,
+      // Android adds a password input flag when suggestions are disabled.
+      enableSuggestions: controller == url || controller == user,
       keyboardType: secret ? TextInputType.visiblePassword : TextInputType.text,
       decoration: InputDecoration(
         labelText: s.get(label),

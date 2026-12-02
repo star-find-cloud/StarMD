@@ -24,6 +24,14 @@ void main() {
     await tester.tap(find.text('open'));
     await tester.pumpAndSettle();
     final url = find.byType(TextField).first;
+    for (final field in [url, find.byType(TextField).at(1)]) {
+      await tester.showKeyboard(field);
+      final config = tester.testTextInput.setClientArgs!;
+      expect(config['inputType'], TextInputType.text.toJson());
+      expect(config['enableSuggestions'], isTrue);
+      expect(config['obscureText'], isFalse);
+      expect(config['autocorrect'], isFalse);
+    }
     await tester.enterText(url, 'http://example.invalid/project.git');
     await tester.pumpAndSettle();
     expect(find.byType(TextField), findsOneWidget);
