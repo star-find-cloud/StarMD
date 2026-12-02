@@ -4,6 +4,7 @@ import '../core/errors/app_error.dart';
 import '../editor/live_document_controller.dart';
 import '../files/document_store.dart';
 import '../models/model_registry.dart';
+import '../oauth/chatgpt_evidence.dart';
 import 'ai_git_context.dart';
 import 'ai_scope.dart';
 import 'ai_tools.dart';
@@ -44,8 +45,11 @@ class AiRequestService implements ChatResponder {
     required this.currentStore,
     required this.document,
     this.confirm,
+    ChatGptEvidenceSink? evidenceSink,
     ModelHttpTransport? transport,
-  }) : transport = transport ?? ModelHttpTransport();
+  }) : transport = transport ?? ModelHttpTransport(),
+       evidenceSink = evidenceSink ?? ChatGptEvidence.debugSink;
+  final ChatGptEvidenceSink? evidenceSink;
   final ModelRegistry models;
   final DocumentStore Function() currentStore;
   final Future<LiveDocumentController> Function(String path) document;
@@ -67,15 +71,6 @@ Do not wrap the whole reply or a reproduced Markdown document in a code fence un
     return store;
   }
 
-  String _key(ChatRequest request) {
-    if (models.resolve(request.model) == null) {
-      throw const AppError(AppErrorCode.credentialScopeChanged);
-    }
-    final key = models.keyFor(request.model);
-    if (key == null) throw const AppError(AppErrorCode.credentialMissing);
-    return key;
-  }
-
   @override
   Future<ChatReply> respond(
     ChatRequest request,
@@ -83,7 +78,26 @@ Do not wrap the whole reply or a reproduced Markdown document in a code fence un
     void Function(String) onDelta,
   ) async {
     cancel.check();
-    final store = _workspace(request), key = _key(request);
+    final store = _workspace(request);
+    final model = request.model;
+    final epoch = models.authorizationEpoch(model.id);
+    final initialKey = models.keyFor(model);
+    if (models.resolve(model) == null) {
+      throw const AppError(AppErrorCode.credentialScopeChanged);
+    }
+    if (!models.isAuthorized(model)) {
+      throw const AppError(AppErrorCode.credentialMissing);
+    }
+    void checkAuthorization() {
+      if (models.resolve(model) == null ||
+          !models.isAuthorized(model) ||
+          (model.chatGptSubscription
+              ? models.authorizationEpoch(model.id) != epoch
+              : models.keyFor(model) != initialKey)) {
+        throw const AppError(AppErrorCode.credentialScopeChanged);
+      }
+    }
+
     final folder = request.folder;
     final folderPaths = request.folderPaths.toSet();
     if (folder == null && folderPaths.isNotEmpty ||
@@ -185,9 +199,7 @@ Do not wrap the whole reply or a reproduced Markdown document in a code fence un
       if (!identical(_workspace(request), store)) {
         throw const AppError(AppErrorCode.aiContextChanged);
       }
-      if (_key(request) != key) {
-        throw const AppError(AppErrorCode.credentialScopeChanged);
-      }
+      checkAuthorization();
       for (final snapshot in snapshots) {
         await snapshot.validate(store, await document(snapshot.path));
       }
@@ -200,27 +212,33 @@ Do not wrap the whole reply or a reproduced Markdown document in a code fence un
       if (!identical(_workspace(request), store)) {
         throw const AppError(AppErrorCode.aiContextChanged);
       }
-      if (_key(request) != key) {
-        throw const AppError(AppErrorCode.credentialScopeChanged);
-      }
+      checkAuthorization();
       for (final snapshot in snapshots) {
         snapshot.validateMemory(snapshot.controller);
       }
     }
 
-    await validateScope();
+    final sink = evidenceSink;
+    final evidence = model.chatGptSubscription && sink != null
+        ? ChatGptEvidence(sink)
+        : null;
     final tools = AiTools(
       snapshots,
       git,
       gitPaths,
       folderPaths: folderPaths,
       load: capture,
+      onMarkdownRead: evidence?.succeeded,
     );
     final replies = <String>[];
     final callIds = <String>{};
+    var key = initialKey ?? '';
     try {
       for (var round = 0; ; round++) {
-        if (round > 0) await validateScope();
+        checkAuthorization();
+        key = await models.requestKey(model);
+        await validateScope();
+        evidence?.beginRound();
         var started = false;
         final response = await transport.sendTurn(
           model: request.model,
@@ -228,14 +246,17 @@ Do not wrap the whole reply or a reproduced Markdown document in a code fence un
           key: key,
           messages: List.unmodifiable(messages),
           cancellation: cancel,
+          evidence: evidence,
           tools: tools.definitions,
           onDelta: (text) {
+            checkAuthorization();
             if (!started && replies.isNotEmpty) onDelta('\n\n');
             started = true;
             onDelta(text);
           },
         );
         cancel.check();
+        checkAuthorization();
         if (response.text.trim().isNotEmpty) replies.add(response.text);
         if (response.calls.isEmpty) break;
         if (round >= 4 || callIds.length + response.calls.length > 16) {
@@ -252,10 +273,10 @@ Do not wrap the whole reply or a reproduced Markdown document in a code fence un
           );
         }
       }
-      models.recordResult(request.model, key, success: true);
+      models.recordResult(model, key, success: true, epoch: epoch);
     } on AppError catch (e) {
       if (e.code != AppErrorCode.operationCancelled) {
-        models.recordResult(request.model, key, success: false);
+        models.recordResult(model, key, success: false, epoch: epoch);
       }
       rethrow;
     }

@@ -16,6 +16,7 @@ import 'package:starmd/git/repository_service.dart';
 import 'package:starmd/models/model_config.dart';
 import 'package:starmd/models/model_registry.dart';
 import 'package:starmd/models/preferences_store.dart';
+import 'package:starmd/oauth/chatgpt_evidence.dart';
 
 import 'support/isolated_workspace.dart';
 
@@ -28,6 +29,7 @@ class _ModelTransport extends ModelHttpTransport {
   @override
   Future<ModelTurn> sendTurn({
     String? effort,
+    ChatGptEvidence? evidence,
     required ModelConfig model,
     required String key,
     required List<Map<String, Object?>> messages,

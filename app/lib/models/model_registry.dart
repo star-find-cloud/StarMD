@@ -4,6 +4,8 @@ import '../ai/model_http_transport.dart';
 import '../core/errors/app_error.dart';
 import '../credentials/credential_vault.dart';
 import '../files/document_store.dart';
+import '../oauth/chatgpt_login.dart';
+import '../oauth/chatgpt_session.dart';
 import 'model_config.dart';
 import 'model_catalog.dart';
 import 'preferences_store.dart';
@@ -27,6 +29,145 @@ class ModelRegistry extends ChangeNotifier {
     this.vault = const CredentialVault(),
     this.catalogClient,
     this.transport,
+    ChatGptLogin? login,
+    ChatGptSession? subscription,
+  }) : login = login ?? ChatGptLogin(),
+       subscription = subscription ?? ChatGptSession();
+  final ChatGptLogin login;
+  final ChatGptSession subscription;
+  int _accountEpoch = 0;
+  int _loginAttempt = 0;
+  void cancelSignIn() {
+    _loginAttempt++;
+    login.cancel();
+  }
+
+  int authorizationEpoch(String configId) => _accountEpoch;
+
+  Future<String> requestKey(ModelConfig config) async {
+    if (config.chatGptSubscription) {
+      final registration = _current(config.id).registration;
+      if (registration == null || registration != config.registration) {
+        throw const AppError(AppErrorCode.credentialScopeChanged);
+      }
+      try {
+        return await subscription.accessToken(registration);
+      } finally {
+        if (subscription.registration == null &&
+            _catalogs.containsKey(config.id)) {
+          _invalidateSubscriptionCatalogs();
+        }
+      }
+    }
+    return keyFor(config) ??
+        (throw const AppError(AppErrorCode.credentialMissing));
+  }
+
+  bool isAuthorized(ModelConfig config) => config.chatGptSubscription
+      ? config.registration != null &&
+            config.registration == subscription.registration
+      : keyFor(config) != null;
+
+  Future<String> _hostId() => _queue.run(() async {
+    final existing = value.chatGptHostId;
+    if (existing != null) return existing;
+    final h = ModelConfig.newId().substring(6);
+    final variant = ((int.parse(h[16], radix: 16) & 3) | 8).toRadixString(16);
+    final id =
+        'urn:uuid:${h.substring(0, 8)}-${h.substring(8, 12)}-4${h.substring(13, 16)}-$variant${h.substring(17, 20)}-${h.substring(20)}';
+    await _save(_models(value.models, hostId: id));
+    return id;
+  });
+
+  Future<void> signInChatGpt({
+    ModelConfig? expected,
+    required bool remember,
+    required Future<void> Function(Uri) openBrowser,
+    VoidCallback? onAuthorized,
+  }) async {
+    final attempt = ++_loginAttempt;
+    final hostId = await _hostId();
+    if (attempt != _loginAttempt || _disposed) {
+      throw const AppError(AppErrorCode.operationCancelled);
+    }
+    final tokens = await login.signIn(
+      hostId: hostId,
+      registration: expected?.registration,
+      idTokenHint: expected?.registration == subscription.registration
+          ? subscription.idTokenHint
+          : null,
+      openBrowser: openBrowser,
+    );
+    if (_disposed || attempt != _loginAttempt) {
+      throw const AppError(AppErrorCode.operationCancelled);
+    }
+    onAuthorized?.call();
+    final config = await _queue.run(() async {
+      if (_disposed || attempt != _loginAttempt) {
+        throw const AppError(AppErrorCode.operationCancelled);
+      }
+      if (expected != null &&
+          _current(expected.id).registration != tokens.registration) {
+        throw const AppError(AppErrorCode.credentialScopeChanged);
+      }
+      final old = value.models
+          .where((m) => m.registration == tokens.registration)
+          .firstOrNull;
+      final config =
+          old ??
+          ModelConfig(
+            id: ModelConfig.newId(),
+            provider: ModelProvider.openai,
+            name: 'ChatGPT',
+            model: 'pending-catalog',
+            endpoint: 'https://api.openai.com/v1',
+            protocol: ModelProtocol.responses,
+            chatGptSubscription: true,
+            registration: tokens.registration,
+          );
+      if (old == null) await _save(_models([...value.models, config]));
+      await subscription.activate(
+        tokens,
+        remember: remember,
+        clearRemembered: !remember && old != null,
+      );
+      _invalidateSubscriptionCatalogs();
+      return config;
+    });
+    await refreshCatalog(config);
+  }
+
+  void _invalidateSubscriptionCatalogs() {
+    _accountEpoch++;
+    for (final item in value.models.where((m) => m.chatGptSubscription)) {
+      _catalogs.remove(item.id);
+      _clearVerification(item.id);
+    }
+    _notify();
+  }
+
+  Future<void> restoreChatGpt(ModelConfig expected) async {
+    await _queue.run(() async {
+      final registration = _current(expected.id).registration;
+      if (registration == null ||
+          expected.registration != registration ||
+          !await subscription.restore(registration)) {
+        throw const AppError(AppErrorCode.credentialMissing);
+      }
+      _invalidateSubscriptionCatalogs();
+    });
+    await refreshCatalog(expected);
+  }
+
+  Future<bool> signOutChatGpt(ModelConfig config) => _queue.run(() async {
+    if (!isAuthorized(config)) {
+      throw const AppError(AppErrorCode.credentialScopeChanged);
+    }
+    try {
+      return await subscription.signOut();
+    } finally {
+      _invalidateSubscriptionCatalogs();
+    }
   });
   final ModelCatalogClient? catalogClient;
   final ModelHttpTransport? transport;
@@ -39,7 +180,10 @@ class ModelRegistry extends ChangeNotifier {
       _choices ??= List.unmodifiable(_availableModels());
   Iterable<ModelConfig> _availableModels() sync* {
     for (final config in value.models) {
-      yield config;
+      if (!config.chatGptSubscription ||
+          catalogFor(config).any((e) => e.id == config.model)) {
+        yield config;
+      }
       for (final entry in catalogFor(config)) {
         if (entry.id != config.model) {
           yield config.withModel(entry.id, entry.name);
@@ -53,7 +197,11 @@ class ModelRegistry extends ChangeNotifier {
     if (base == null ||
         base.endpoint != expected.endpoint ||
         base.provider != expected.provider ||
-        base.protocol != expected.protocol) {
+        base.protocol != expected.protocol ||
+        base.registration != expected.registration ||
+        base.chatGptSubscription != expected.chatGptSubscription ||
+        (base.chatGptSubscription &&
+            !catalogFor(base).any((e) => e.id == expected.model))) {
       return null;
     }
     if (base.model == expected.model) return base;
@@ -115,19 +263,34 @@ class ModelRegistry extends ChangeNotifier {
     if (config.fingerprint != expected.fingerprint) {
       throw const AppError(AppErrorCode.preferencesChanged);
     }
-    final key = keyFor(config);
-    if (key == null) throw const AppError(AppErrorCode.credentialMissing);
+    final epoch = _accountEpoch;
+    final key = await requestKey(config);
     final entries = await (catalogClient ?? const ModelCatalogClient()).fetch(
       config,
       key,
     );
-    if (_disposed ||
-        _current(config.id).fingerprint != config.fingerprint ||
-        keyFor(config) != key) {
-      throw const AppError(AppErrorCode.credentialScopeChanged);
-    }
-    _catalogs[config.id] = entries;
-    _notify();
+    await _queue.run(() async {
+      if (_disposed ||
+          _current(config.id).fingerprint != expected.fingerprint ||
+          (config.chatGptSubscription
+              ? epoch != _accountEpoch || !isAuthorized(config)
+              : keyFor(config) != key)) {
+        throw const AppError(AppErrorCode.credentialScopeChanged);
+      }
+      if (config.chatGptSubscription &&
+          entries.isNotEmpty &&
+          !entries.any((entry) => entry.id == config.model)) {
+        final first = config.withModel(entries.first.id, entries.first.name);
+        await _save(
+          _models([
+            for (final item in value.models)
+              item.id == config.id ? first : item,
+          ]),
+        );
+      }
+      _catalogs[config.id] = entries;
+      _notify();
+    });
     return entries;
   }
 
@@ -147,8 +310,11 @@ class ModelRegistry extends ChangeNotifier {
     if (current.fingerprint != scope || current.provider != config.provider) {
       throw const AppError(AppErrorCode.preferencesChanged);
     }
-    final key = keyFor(config);
-    if (key == null) throw const AppError(AppErrorCode.credentialMissing);
+    if (config.chatGptSubscription && resolve(config) == null) {
+      throw const AppError(AppErrorCode.credentialScopeChanged);
+    }
+    final epoch = _accountEpoch;
+    final key = await requestKey(config);
     final prior = _probes[scope];
     if (prior?.pending == true) return;
     final last = prior?.identity;
@@ -165,11 +331,16 @@ class ModelRegistry extends ChangeNotifier {
       );
       if (_disposed || _probes[scope] != probe) return;
       probe._identity = result;
-      recordResult(config, key, success: result.model == config.model);
+      recordResult(
+        config,
+        key,
+        success: result.model == config.model,
+        epoch: epoch,
+      );
     } on AppError catch (e) {
       if (_disposed || _probes[scope] != probe) return;
       probe._error = e.code;
-      recordResult(config, key, success: false);
+      recordResult(config, key, success: false, epoch: epoch);
     }
   }
 
@@ -196,6 +367,7 @@ class ModelRegistry extends ChangeNotifier {
     () => _save(
       Preferences(
         language: language ?? _value.language,
+        chatGptHostId: _value.chatGptHostId,
         cards: cards ?? _value.cards,
         models: _value.models,
         defaultModel: _value.defaultModel,
@@ -206,9 +378,11 @@ class ModelRegistry extends ChangeNotifier {
   Preferences _models(
     List<ModelConfig> list, {
     String? selected,
+    String? hostId,
     Map<String, String>? efforts,
   }) => Preferences(
     language: _value.language,
+    chatGptHostId: hostId ?? _value.chatGptHostId,
     cards: _value.cards,
     models: list,
     efforts: Map.fromEntries(
@@ -231,7 +405,7 @@ class ModelRegistry extends ChangeNotifier {
   );
   Future<String> addPreset(ModelProvider provider) => _queue.run(() async {
     final existing = _value.models
-        .where((m) => m.provider == provider)
+        .where((m) => m.provider == provider && !m.chatGptSubscription)
         .firstOrNull;
     if (existing != null) return existing.id;
     final config = modelPreset(provider);
@@ -240,6 +414,13 @@ class ModelRegistry extends ChangeNotifier {
   });
   Future<void> put(ModelConfig config) => _queue.run(() async {
     final old = _value.models.where((m) => m.id == config.id).firstOrNull;
+    if (old?.chatGptSubscription == true || config.chatGptSubscription) {
+      if (old?.registration != config.registration ||
+          !config.chatGptSubscription ||
+          !catalogFor(config).any((entry) => entry.id == config.model)) {
+        throw const AppError(AppErrorCode.credentialScopeChanged);
+      }
+    }
     final sameScope = old?.scope.reference == config.scope.reference;
     var next = config.withCredential(
       sameScope && old?.credentialReference != null,
@@ -271,6 +452,13 @@ class ModelRegistry extends ChangeNotifier {
   });
   Future<void> remove(String id) => _queue.run(() async {
     final config = _current(id);
+    if (config.registration case final registration?) {
+      if (isAuthorized(config)) {
+        await subscription.deactivate();
+        _invalidateSubscriptionCatalogs();
+      }
+      await subscription.forget(registration);
+    }
     if (config.credentialReference != null) await vault.forget(config.scope);
     await _save(_models(_value.models.where((m) => m.id != id).toList()));
     _keys.remove(id);
@@ -278,7 +466,7 @@ class ModelRegistry extends ChangeNotifier {
     _clearVerification(id);
     _notify();
   });
-  ModelConnection connection(ModelConfig config) => keyFor(config) == null
+  ModelConnection connection(ModelConfig config) => !isAuthorized(config)
       ? ModelConnection.needsAuthorization
       : (_verified[config.fingerprint] ?? ModelConnection.needsVerification);
   void _clearVerification(String id) {
@@ -303,7 +491,8 @@ class ModelRegistry extends ChangeNotifier {
     required bool remember,
   }) => _queue.run(() async {
     final config = _current(expected.id);
-    if (config.fingerprint != expected.fingerprint) {
+    if (config.chatGptSubscription ||
+        config.fingerprint != expected.fingerprint) {
       throw const AppError(AppErrorCode.credentialScopeChanged);
     }
     _validateKey(key);
@@ -323,7 +512,8 @@ class ModelRegistry extends ChangeNotifier {
   });
   Future<void> loadCredential(ModelConfig expected) => _queue.run(() async {
     final config = _current(expected.id);
-    if (config.fingerprint != expected.fingerprint) {
+    if (config.chatGptSubscription ||
+        config.fingerprint != expected.fingerprint) {
       throw const AppError(AppErrorCode.credentialScopeChanged);
     }
     final data = await vault.read(config.scope);
@@ -337,7 +527,8 @@ class ModelRegistry extends ChangeNotifier {
   });
   Future<void> forgetCredential(ModelConfig expected) => _queue.run(() async {
     final config = _current(expected.id);
-    if (config.scope.reference != expected.scope.reference) {
+    if (config.chatGptSubscription ||
+        config.scope.reference != expected.scope.reference) {
       throw const AppError(AppErrorCode.credentialScopeChanged);
     }
     await vault.forget(config.scope);
@@ -358,8 +549,12 @@ class ModelRegistry extends ChangeNotifier {
     ModelConfig expected,
     String usedKey, {
     required bool success,
+    int? epoch,
   }) {
-    if (resolve(expected) == null || keyFor(expected) != usedKey) {
+    if (resolve(expected) == null ||
+        (expected.chatGptSubscription
+            ? epoch != _accountEpoch || !isAuthorized(expected)
+            : keyFor(expected) != usedKey)) {
       return;
     }
     _verified[expected.fingerprint] = success
@@ -371,6 +566,8 @@ class ModelRegistry extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    cancelSignIn();
+    subscription.deactivate();
     _keys.clear();
     super.dispose();
   }

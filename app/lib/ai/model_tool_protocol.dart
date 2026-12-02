@@ -2,6 +2,7 @@ import '../core/errors/app_error.dart';
 import '../models/model_config.dart';
 
 class ModelTool {
+  static const subscriptionNamespace = 'starmd';
   const ModelTool(this.name, this.description, this.properties);
   final String name, description;
   final Map<String, Object> properties;
@@ -32,8 +33,15 @@ class ModelTool {
 }
 
 class ModelToolCall {
-  const ModelToolCall(this.id, this.name, this.arguments, {this.extraContent});
+  const ModelToolCall(
+    this.id,
+    this.name,
+    this.arguments, {
+    this.extraContent,
+    this.namespace,
+  });
   final String id, name, arguments;
+  final String? namespace;
   final Map<String, dynamic>? extraContent;
 
   Map<String, Object> get chatItem => {
@@ -43,19 +51,22 @@ class ModelToolCall {
     'extra_content': ?extraContent,
   };
 
-  Map<String, Object> result(ModelProtocol protocol, String output) =>
-      switch (protocol) {
-        ModelProtocol.responses => {
-          'type': 'function_call_output',
-          'call_id': id,
-          'output': output,
-        },
-        ModelProtocol.chatCompletions => {
-          'role': 'tool',
-          'tool_call_id': id,
-          'content': output,
-        },
-      };
+  Map<String, Object> result(
+    ModelProtocol protocol,
+    String output,
+  ) => switch (protocol) {
+    ModelProtocol.responses => {
+      'type': 'function_call_output',
+      'call_id': id,
+      if (namespace case final owner?) ...{'namespace': owner, 'name': name},
+      'output': output,
+    },
+    ModelProtocol.chatCompletions => {
+      'role': 'tool',
+      'tool_call_id': id,
+      'content': output,
+    },
+  };
 }
 
 /// A terminal SSE round. Continuation items live only within the active request.

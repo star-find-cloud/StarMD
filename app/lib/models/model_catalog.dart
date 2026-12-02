@@ -24,6 +24,9 @@ class ModelCatalogClient {
   final HttpClient Function() clientFactory;
 
   static Uri endpoint(ModelConfig config) {
+    if (config.chatGptSubscription) {
+      return Uri.https('api.openai.com', '/v1/models');
+    }
     if (_google(config)) {
       return Uri.https('generativelanguage.googleapis.com', '/v1beta/models');
     }
@@ -123,16 +126,24 @@ class ModelCatalogClient {
     Map<String, dynamic> page,
   ) sync* {
     final google = _google(config);
-    final items = page['data'] ?? page['models'];
+    final subscription = config.chatGptSubscription;
+    final items = subscription
+        ? page['models']
+        : page['data'] ?? page['models'];
     if (items is! List) throw const AppError(AppErrorCode.modelResponseInvalid);
     for (final item in items.whereType<Map>()) {
+      if (subscription && item['visibility'] != 'list') continue;
       if (google &&
           !(item['supportedGenerationMethods'] as List? ?? []).contains(
             'generateContent',
           )) {
         continue;
       }
-      final raw = google ? item['name'] : item['id'];
+      final raw = subscription
+          ? item['slug']
+          : google
+          ? item['name']
+          : item['id'];
       if (raw is! String) continue;
       final id = google ? raw.replaceFirst(RegExp(r'^models/'), '') : raw;
       if (id.isEmpty ||
@@ -140,7 +151,11 @@ class ModelCatalogClient {
           RegExp(r'[\s\x00-\x1f\x7f]').hasMatch(id)) {
         continue;
       }
-      final label = google ? item['displayName'] : item['name'];
+      final label = subscription
+          ? item['display_name']
+          : google
+          ? item['displayName']
+          : item['name'];
       final effort = item['effort'];
       final caps = item['capabilities'];
       final levels = effort is Map

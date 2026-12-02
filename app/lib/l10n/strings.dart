@@ -13,6 +13,13 @@ class Strings {
   String fileDeletePrompt(String path) =>
       get('deleteFilePrompt').replaceAll('{path}', path);
   static const _en = {
+    'chatGptContinue': 'Continue with ChatGPT',
+    'chatGptSubscription': 'ChatGPT subscription',
+    'chatGptSignOut': 'Sign out',
+    'chatGptBrowserNote': 'Sign in and allow plan usage in your system browser, then return to StarMD.',
+    'chatGptRevokeUnconfirmed': 'Signed out locally. Check the app connection in ChatGPT Settings.',
+    'error_chatGptUsageLimit': 'The ChatGPT plan usage limit was reached. Check Usage in ChatGPT Settings.',
+    'error_chatGptUsageUnavailable': 'ChatGPT plan usage is temporarily unavailable. Retry later.',
     'linkedDocuments': 'Linked documents',
     'error_linkReadOnly': 'This provider grants read-only access. Save a draft copy to keep your edits.',
     'error_linkedDocumentTooLarge': 'Linked documents can be up to 16 MiB.',
@@ -396,6 +403,13 @@ class Strings {
     'error_invalidInput': 'Enter your name, email and a commit message.',
   };
   static const _zh = {
+    'chatGptContinue': '使用 ChatGPT 继续',
+    'chatGptSubscription': 'ChatGPT 订阅',
+    'chatGptSignOut': '退出此账号',
+    'chatGptBrowserNote': '请在系统浏览器中登录并允许使用套餐额度，然后返回 StarMD。',
+    'chatGptRevokeUnconfirmed': '已在本机退出。请在 ChatGPT 设置中核对应用连接。',
+    'error_chatGptUsageLimit': 'ChatGPT 套餐用量已达上限，请在 ChatGPT 设置中查看用量。',
+    'error_chatGptUsageUnavailable': 'ChatGPT 套餐额度暂时不可用，请稍后重试。',
     'linkedDocuments': '已关联文档',
     'error_linkReadOnly': '文件提供方仅允许读取，可另存草稿以保留修改。',
     'error_linkedDocumentTooLarge': '关联文档最大支持 16 MiB。',

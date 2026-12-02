@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 
 import '../core/errors/app_error.dart';
@@ -5,6 +7,7 @@ import '../l10n/strings.dart';
 import '../models/model_config.dart';
 import '../models/model_registry.dart';
 import 'prototype_widgets.dart';
+import 'chatgpt_sign_in_dialog.dart';
 
 class ModelsPage extends StatefulWidget {
   const ModelsPage({super.key, required this.registry});
@@ -109,21 +112,36 @@ class _ModelsPageState extends State<ModelsPage> {
     if (confirmed == true) await widget.registry.remove(config.id);
   }
 
-  Future<void> authorize(ModelConfig config) => showDialog<void>(
+  Future<void> authorize(ModelConfig config) => config.chatGptSubscription
+      ? signIn(config)
+      : showDialog<void>(
+          context: context,
+          barrierDismissible: false,
+          builder: (_) => ModelAuthorizationDialog(
+            registry: widget.registry,
+            config: config,
+          ),
+        );
+
+  Future<void> signIn([ModelConfig? config]) => showDialog<void>(
     context: context,
     barrierDismissible: false,
     builder: (_) =>
-        ModelAuthorizationDialog(registry: widget.registry, config: config),
+        ChatGptSignInDialog(registry: widget.registry, config: config),
   );
 
   Future<bool> ensureAuthorized(ModelConfig config) async {
-    if (widget.registry.keyFor(config) == null) {
+    if (!widget.registry.isAuthorized(config)) {
       await authorize(config);
     }
-    return mounted && widget.registry.keyFor(config) != null;
+    return mounted && widget.registry.isAuthorized(config);
   }
 
   Future<void> refreshCatalog(ModelConfig config) async {
+    if (config.chatGptSubscription && !widget.registry.isAuthorized(config)) {
+      await signIn(config);
+      return;
+    }
     if (!await ensureAuthorized(config)) return;
     final entries = await widget.registry.refreshCatalog(config);
     if (mounted && entries.isEmpty) {
@@ -144,6 +162,12 @@ class _ModelsPageState extends State<ModelsPage> {
           spacing: 8,
           runSpacing: 8,
           children: [
+            if (Platform.isWindows)
+              TextButton.icon(
+                onPressed: busy ? null : () => signIn(),
+                icon: const Icon(Icons.open_in_browser),
+                label: Text(s.get('chatGptContinue')),
+              ),
             TextButton(
               onPressed: busy ? null : () => run(edit),
               child: Text(s.get('manualAdd')),
@@ -170,7 +194,9 @@ class _ModelsPageState extends State<ModelsPage> {
                 key: PageStorageKey(config.id),
                 shape: const Border(),
                 title: Text(
-                  config.provider == ModelProvider.custom
+                  config.chatGptSubscription
+                      ? '${s.get('chatGptSubscription')} · ${config.id.substring(6, 14)}'
+                      : config.provider == ModelProvider.custom
                       ? s.get('chatCustomProvider')
                       : config.provider.label,
                   style: const TextStyle(fontWeight: FontWeight.w600),
@@ -247,17 +273,20 @@ class _ModelsPageState extends State<ModelsPage> {
                           ),
                         ),
                       ),
-                      TextButton(
-                        onPressed: busy ? null : () => run(() => edit(config)),
-                        child: Text(s.get('modelEdit')),
-                      ),
+                      if (!config.chatGptSubscription)
+                        TextButton(
+                          onPressed: busy
+                              ? null
+                              : () => run(() => edit(config)),
+                          child: Text(s.get('modelEdit')),
+                        ),
                       TextButton(
                         onPressed: busy
                             ? null
                             : () => run(() => refreshCatalog(config)),
                         child: Text(
                           s.get(
-                            widget.registry.keyFor(config) == null
+                            !widget.registry.isAuthorized(config)
                                 ? 'catalogConnect'
                                 : 'catalogRefresh',
                           ),
@@ -267,6 +296,27 @@ class _ModelsPageState extends State<ModelsPage> {
                         onPressed: busy ? null : () => authorize(config),
                         child: Text(s.get('modelAuthorize')),
                       ),
+                      if (config.chatGptSubscription &&
+                          widget.registry.isAuthorized(config))
+                        TextButton(
+                          onPressed: busy
+                              ? null
+                              : () => run(() async {
+                                  final confirmed = await widget.registry
+                                      .signOutChatGpt(config);
+                                  if (!confirmed && mounted) {
+                                    ScaffoldMessenger.of(this.context)
+                                        .showSnackBar(
+                                          SnackBar(
+                                            content: Text(
+                                              s.get('chatGptRevokeUnconfirmed'),
+                                            ),
+                                          ),
+                                        );
+                                  }
+                                }),
+                          child: Text(s.get('chatGptSignOut')),
+                        ),
                       TextButton(
                         onPressed:
                             busy ||
@@ -275,7 +325,11 @@ class _ModelsPageState extends State<ModelsPage> {
                             ? null
                             : () => run(() async {
                                 if (await ensureAuthorized(config)) {
-                                  await widget.registry.verify(config);
+                                  final current = widget.registry.value.models
+                                      .firstWhere(
+                                        (item) => item.id == config.id,
+                                      );
+                                  await widget.registry.verify(current);
                                 }
                               }),
                         child: Text(s.get('modelVerify')),

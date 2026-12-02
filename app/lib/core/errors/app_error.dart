@@ -53,6 +53,8 @@ enum AppErrorCode {
   /// Do not forward document content or credentials to a redirect target.
   modelRedirectRejected,
   modelRateLimited,
+  chatGptUsageLimit,
+  chatGptUsageUnavailable,
   modelTimeout,
 
   /// The complete request exceeds the explicit local transfer limit.

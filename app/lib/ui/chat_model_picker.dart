@@ -173,7 +173,10 @@ class _ChatModelPickerState extends State<ChatModelPicker> {
                             child: Text(
                               [
                                 model.name,
-                                if (model.model != model.name) model.model,
+                                if (model.chatGptSubscription)
+                                  '${s.get('chatGptSubscription')} · ${model.id.substring(6, 14)}'
+                                else if (model.model != model.name)
+                                  model.model,
                               ].join('\n'),
                               maxLines: 2,
                               overflow: TextOverflow.ellipsis,

@@ -1,0 +1,409 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:starmd/ai/ai_request_service.dart';
+import 'package:starmd/ai/ai_tools.dart';
+import 'package:starmd/ai/chat_session.dart';
+import 'package:starmd/ai/model_http_transport.dart';
+import 'package:starmd/core/errors/app_error.dart';
+import 'package:starmd/editor/live_document_controller.dart';
+import 'package:starmd/editor/source_text_controller.dart';
+import 'package:starmd/models/model_catalog.dart';
+import 'package:starmd/models/model_config.dart';
+import 'package:starmd/models/model_registry.dart';
+import 'package:starmd/oauth/chatgpt_types.dart';
+import 'package:starmd/oauth/chatgpt_evidence.dart';
+
+import 'model_http_transport_test.dart' show RealModelHttpOverrides;
+import 'support/isolated_workspace.dart';
+import 'support/model_server.dart';
+
+/// Re-route only the two production HTTPS URIs into the test's isolated server.
+class _LoopbackClient extends Fake implements HttpClient {
+  _LoopbackClient(this.server) : client = server.client();
+  final ModelServer server;
+  final HttpClient client;
+  @override
+  set connectionTimeout(Duration? value) => client.connectionTimeout = value;
+  @override
+  Future<HttpClientRequest> getUrl(Uri url) {
+    expect(url.toString(), 'https://api.openai.com/v1/models');
+    return client.getUrl(Uri.parse('${server.endpoint}/models'));
+  }
+
+  @override
+  Future<HttpClientRequest> postUrl(Uri url) {
+    expect(url.toString(), 'https://api.openai.com/v1/responses');
+    return client.postUrl(Uri.parse('${server.endpoint}/responses'));
+  }
+
+  @override
+  void close({bool force = false}) => client.close(force: force);
+}
+
+/// Rotation changes the bearer every round; switching also changes the epoch.
+class _Accounts extends Fake implements ModelRegistry {
+  int epoch = 7;
+  int requests = 0;
+  @override
+  ModelConfig resolve(ModelConfig expected) => expected;
+  @override
+  String? keyFor(ModelConfig config) => null;
+  @override
+  bool isAuthorized(ModelConfig config) => true;
+  @override
+  int authorizationEpoch(String configId) => epoch;
+  @override
+  Future<String> requestKey(ModelConfig config) async =>
+      'fixture-${++requests}';
+  @override
+  void recordResult(
+    ModelConfig expected,
+    String usedKey, {
+    required bool success,
+    int? epoch,
+  }) {}
+}
+
+void main() {
+  final config = ModelConfig(
+    id: ModelConfig.newId(),
+    name: 'Test',
+    model: 'fixture-model',
+    endpoint: 'https://api.openai.com/v1',
+    provider: ModelProvider.openai,
+    protocol: ModelProtocol.responses,
+    chatGptSubscription: true,
+    registration: const ChatGptRegistration(
+      issuer: 'https://auth.openai.com',
+      subject: 'fixture-sub',
+      clientId: 'fixture-client',
+      hostId: 'urn:uuid:00000000-0000-4000-8000-000000000001',
+    ),
+  );
+  late ModelServer server;
+  late ModelHttpTransport transport;
+  late HttpOverrides? previous;
+  setUp(() async {
+    previous = HttpOverrides.current;
+    HttpOverrides.global = RealModelHttpOverrides();
+    server = await ModelServer.create();
+    transport = ModelHttpTransport(
+      clientFactory: () => _LoopbackClient(server),
+    );
+  });
+  tearDown(() async {
+    await server.close();
+    HttpOverrides.global = previous;
+  });
+
+  Map<String, Object> call(
+    String id,
+    String name,
+    Map<String, Object> args, {
+    String namespace = 'starmd',
+  }) => {
+    'type': 'function_call',
+    'namespace': namespace,
+    'name': name,
+    'call_id': id,
+    'arguments': jsonEncode(args),
+  };
+  void completed(HttpResponse response, List<Map<String, Object>> items) {
+    startModelSse(response);
+    response.write(
+      'data: ${jsonEncode({
+        'type': 'response.completed',
+        'response': {'status': 'completed', 'output': items},
+      })}\n\n',
+    );
+  }
+
+  Map<String, Object> answer(String text) => {
+    'type': 'message',
+    'content': [
+      {'type': 'output_text', 'text': text},
+    ],
+  };
+
+  test('account catalog uses visible slugs and labels in server order and rejects redirects', () async {
+    final catalog = ModelCatalogClient(
+      clientFactory: () => _LoopbackClient(server),
+    );
+    server.handler = (r) async {
+      r.response.write(
+        jsonEncode({
+          'models': [
+            {
+              'id': 'wrong',
+              'slug': 'b',
+              'display_name': 'Beta',
+              'visibility': 'list',
+            },
+            {'slug': 'private', 'visibility': 'hidden'},
+            {'slug': 'a', 'display_name': 'Alpha', 'visibility': 'list'},
+            {'slug': 'unlisted'},
+          ],
+        }),
+      );
+    };
+    final models = await catalog.fetch(config, 'fixture');
+    expect(models.map((m) => [m.id, m.name]), [
+      ['b', 'Beta'],
+      ['a', 'Alpha'],
+    ]);
+    expect(server.authorizations.single, 'Bearer fixture');
+    server.handler = (r) async {
+      r.response.statusCode = 307;
+      r.response.headers.set('location', '/should-never-receive-a-bearer');
+    };
+    await expectLater(
+      catalog.fetch(config, 'fixture'),
+      throwsA(
+        isA<AppError>().having(
+          (e) => e.code,
+          'code',
+          AppErrorCode.modelRedirectRejected,
+        ),
+      ),
+    );
+    expect(server.paths, ['/v1/models', '/v1/models']);
+  });
+
+  final allTools = AiTools([], {}, [], folderPaths: {'fixture.md'}).definitions;
+  Future<void> turn() async {
+    await transport.sendTurn(
+      model: config,
+      key: 'fixture',
+      messages: const [
+        {'role': 'system', 'content': 'Help'},
+      ],
+      cancellation: ChatCancellation(),
+      onDelta: (_) {},
+      tools: allTools,
+    );
+  }
+
+  test('all six tools declared and wrong namespace, undeclared tool, duplicate call ID rejected', () async {
+    for (final items in [
+      [call('a', 'read_markdown', {}, namespace: 'other')],
+      [call('b', 'unknown', {})],
+      [call('same', 'git_status', {}), call('same', 'git_diff', {})],
+    ]) {
+      server.handler = (r) async => completed(r.response, items);
+      await expectLater(
+        turn(),
+        throwsA(
+          isA<AppError>().having(
+            (e) => e.code,
+            'code',
+            AppErrorCode.modelResponseInvalid,
+          ),
+        ),
+      );
+    }
+    final body = server.bodies.first;
+    final namespace = (body['tools'] as List).single;
+    expect(namespace['type'], 'namespace');
+    expect(namespace['name'], 'starmd');
+    expect(
+      [for (final t in namespace['tools']) t['name']],
+      [
+        'read_markdown',
+        'propose_markdown_edit',
+        'git_status',
+        'git_diff',
+        'git_stage',
+        'git_commit',
+      ],
+    );
+    expect(body['input'], [
+      {'role': 'developer', 'content': 'Help'},
+    ]);
+    expect(body['store'], false);
+    expect(body['stream'], true);
+    expect(body.containsKey('max_output_tokens'), false);
+  });
+
+  test('usage limit, temporary unavailability, invalid identity and stream interruption remain distinct', () async {
+    for (final (code, expected) in [
+      (
+        'subscription_sharing_usage_limit_exceeded',
+        AppErrorCode.chatGptUsageLimit,
+      ),
+      (
+        'subscription_sharing_usage_unavailable',
+        AppErrorCode.chatGptUsageUnavailable,
+      ),
+      (
+        'subscription_sharing_invalid_user',
+        AppErrorCode.modelAuthenticationFailed,
+      ),
+    ]) {
+      final error = {'code': code};
+      for (final streaming in [false, true]) {
+        server.handler = (r) async {
+          if (streaming) {
+            startModelSse(r.response);
+            r.response.write(
+              'data: ${jsonEncode({
+                'type': 'response.failed',
+                'response': {'error': error},
+              })}\n\n',
+            );
+          } else {
+            r.response.statusCode = 429;
+            r.response.write(jsonEncode({'error': error}));
+          }
+        };
+        await expectLater(
+          turn(),
+          throwsA(isA<AppError>().having((e) => e.code, 'code', expected)),
+        );
+      }
+    }
+    server.handler = (r) async {
+      startModelSse(r.response);
+      r.response.write(
+        'data: {"type":"response.output_text.delta","delta":"partial"}\n\n',
+      );
+    };
+    await expectLater(
+      turn(),
+      throwsA(
+        isA<AppError>().having(
+          (e) => e.code,
+          'code',
+          AppErrorCode.modelResponseInvalid,
+        ),
+      ),
+    );
+  });
+
+  for (final switchAccount in [false, true]) {
+    test(switchAccount ? 'account switch blocks a pending tool call' : 'scoped read crosses the wire with matching call ID after rotation; edits await review', () async {
+      final workspace = await IsolatedWorkspace.create();
+      addTearDown(workspace.dispose);
+      const sentinel = 'saffron-184';
+      await workspace.store.import('fixture.md', utf8.encode(sentinel));
+      final accounts = _Accounts();
+      final source = SourceTextController(
+        await workspace.store.open('fixture.md'),
+      );
+      final controller = await LiveDocumentController.create(source);
+      addTearDown(() {
+        controller.dispose();
+        source.dispose();
+        source.session.dispose();
+      });
+      var reads = 0;
+      final operations = <int>{};
+      final trace = <(ChatGptEvidenceEvent, int, int?)>[];
+      final service = AiRequestService(
+        evidenceSink: (event, operation, round, call) {
+          operations.add(operation);
+          trace.add((event, round, call));
+        },
+        models: accounts,
+        currentStore: () => workspace.store,
+        document: (path) async {
+          reads++;
+          expect(path, 'fixture.md');
+          return controller;
+        },
+        transport: transport,
+      );
+      server.handler = (r) async {
+        if (server.bodies.length == 1) {
+          if (switchAccount) accounts.epoch++;
+          completed(r.response, [
+            call('r1', 'read_markdown', {'path': 'fixture.md'}),
+            call('r2', 'read_markdown', {'path': 'private.md'}),
+            call('e1', 'propose_markdown_edit', {
+              'path': 'fixture.md',
+              'edits': [
+                {'old_text': sentinel, 'new_text': 'reviewed'},
+              ],
+            }),
+          ]);
+        } else {
+          final items = server.bodies.last['input'] as List;
+          final outputs = items
+              .where((i) => i['type'] == 'function_call_output')
+              .toList();
+          final read = jsonDecode(outputs.first['output'] as String);
+          completed(r.response, [answer('Read ${read['content']}')]);
+        }
+      };
+      final pending = service.respond(
+        ChatRequest(
+          workspace: workspace.store.root.absolute.path,
+          model: config,
+          prompt: 'Read my folder',
+          paths: [],
+          folder: '',
+          folderPaths: ['fixture.md'],
+        ),
+        ChatCancellation(),
+        (_) {},
+      );
+      if (switchAccount) {
+        await expectLater(
+          pending,
+          throwsA(
+            isA<AppError>().having(
+              (e) => e.code,
+              'code',
+              AppErrorCode.credentialScopeChanged,
+            ),
+          ),
+        );
+        expect(server.bodies, hasLength(1));
+        expect(reads, 0);
+        expect(
+          trace.where((e) => e.$1 == ChatGptEvidenceEvent.outputAccepted),
+          isEmpty,
+        );
+        return;
+      }
+      final reply = await pending;
+      expect(jsonEncode(server.bodies.first), isNot(contains(sentinel)));
+      expect(server.paths, ['/v1/responses', '/v1/responses']);
+      expect(server.authorizations, ['Bearer fixture-1', 'Bearer fixture-2']);
+      final outputs = (server.bodies.last['input'] as List)
+          .where((i) => i['type'] == 'function_call_output')
+          .toList();
+      expect(
+        [
+          for (final i in outputs)
+            [
+              i['call_id'],
+              i['namespace'],
+              i['name'],
+              jsonDecode(i['output'])['status'],
+            ],
+        ],
+        [
+          ['r1', 'starmd', 'read_markdown', 'ok'],
+          ['r2', 'starmd', 'read_markdown', 'path_not_authorized'],
+          ['e1', 'starmd', 'propose_markdown_edit', 'queued_for_review'],
+        ],
+      );
+      expect(jsonDecode(outputs.first['output'])['content'], sentinel);
+      expect(reply.text, 'Read $sentinel');
+      expect(operations, hasLength(1));
+      expect(trace, [
+        (ChatGptEvidenceEvent.readReceived, 1, 1),
+        (ChatGptEvidenceEvent.readReceived, 1, 2),
+        (ChatGptEvidenceEvent.completed, 1, null),
+        (ChatGptEvidenceEvent.readSucceeded, 1, 1),
+        (ChatGptEvidenceEvent.outputAccepted, 2, 1),
+        (ChatGptEvidenceEvent.completed, 2, null),
+      ]);
+      expect(reply.proposals.single.result, 'reviewed');
+      expect(source.session.text, sentinel);
+      expect((await workspace.store.open('fixture.md')).text, sentinel);
+    });
+  }
+}

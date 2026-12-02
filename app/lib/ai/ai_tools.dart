@@ -31,12 +31,14 @@ class AiTools {
     this.gitPaths, {
     this.folderPaths = const {},
     this.load,
+    this.onMarkdownRead,
   });
   final List<AiDocumentSnapshot> documents;
   final Map<String, Object>? git;
   final List<String> gitPaths;
   final Set<String> folderPaths;
   final Future<AiDocumentSnapshot> Function(String path)? load;
+  final void Function(String callId)? onMarkdownRead;
   final edits = <AiEditProposal>[];
   final gitProposals = <AiGitProposal>[];
 
@@ -115,7 +117,9 @@ class AiTools {
           }
           if (doc == null) return result('path_not_authorized');
           if (call.name == 'read_markdown') {
-            return result('ok', doc.toContext());
+            final output = result('ok', doc.toContext());
+            onMarkdownRead?.call(call.id);
+            return output;
           }
           if (edits.any((edit) => edit.snapshot.path == path)) {
             return result('proposal_already_queued');

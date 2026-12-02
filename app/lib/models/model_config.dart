@@ -2,6 +2,7 @@ import 'dart:math';
 
 import '../core/errors/app_error.dart';
 import '../credentials/credential_vault.dart';
+import '../oauth/chatgpt_types.dart';
 
 enum ModelProvider {
   openai('openai', 'ChatGPT'),
@@ -42,10 +43,18 @@ class ModelConfig {
     required String endpoint,
     required this.protocol,
     this.credentialReference,
+    this.chatGptSubscription = false,
+    this.registration,
   }) : name = name.trim(),
        model = model.trim(),
        endpoint = normalizeEndpoint(endpoint) {
-    if (!RegExp(r'^model-[a-f0-9]{32}$').hasMatch(id) ||
+    if (chatGptSubscription != (registration != null) ||
+        (chatGptSubscription &&
+            (provider != ModelProvider.openai ||
+                this.endpoint != 'https://api.openai.com/v1' ||
+                protocol != ModelProtocol.responses ||
+                credentialReference != null)) ||
+        !RegExp(r'^model-[a-f0-9]{32}$').hasMatch(id) ||
         this.name.isEmpty ||
         this.name.length > 120 ||
         this.model.isEmpty ||
@@ -57,6 +66,8 @@ class ModelConfig {
     }
   }
   final String id, name, model, endpoint;
+  final bool chatGptSubscription;
+  final ChatGptRegistration? registration;
   final ModelProvider provider;
   final ModelProtocol protocol;
   bool get officialDeepSeekChat =>
@@ -102,6 +113,8 @@ class ModelConfig {
     endpoint: endpoint,
     protocol: protocol,
     credentialReference: remembered ? scope.reference : null,
+    chatGptSubscription: chatGptSubscription,
+    registration: registration,
   );
   ModelConfig withModel(String apiId, String label) => ModelConfig(
     id: id,
@@ -111,6 +124,8 @@ class ModelConfig {
     endpoint: endpoint,
     protocol: protocol,
     credentialReference: credentialReference,
+    chatGptSubscription: chatGptSubscription,
+    registration: registration,
   );
   Map<String, Object?> toJson() => {
     'id': id,
@@ -120,6 +135,7 @@ class ModelConfig {
     'endpoint': endpoint,
     'protocol': protocol.wire,
     'credential': credentialReference,
+    if (chatGptSubscription) 'chatGptRegistration': registration!.toJson(),
   };
   factory ModelConfig.fromJson(Map<String, dynamic> data) => ModelConfig(
     id: data['id'] as String,
@@ -133,6 +149,12 @@ class ModelConfig {
       (p) => p.wire == data['protocol'],
     ),
     credentialReference: data['credential'] as String?,
+    chatGptSubscription: data['chatGptRegistration'] != null,
+    registration: data['chatGptRegistration'] == null
+        ? null
+        : ChatGptRegistration.fromJson(
+            data['chatGptRegistration'] as Map<String, dynamic>,
+          ),
   );
 }
 

@@ -206,10 +206,8 @@ class _ChatPageState extends State<ChatPage> {
 
   final _optionKeys = <String, GlobalKey>{};
   ModelConfig? get selectedModel {
-    final choice = widget.session.pickedModel;
-    return choice == null
-        ? widget.models.selected
-        : widget.models.resolve(choice);
+    final choice = widget.session.pickedModel ?? widget.models.selected;
+    return choice == null ? null : widget.models.resolve(choice);
   }
 
   String? selectedEffort(ModelConfig model) {
@@ -252,7 +250,7 @@ class _ChatPageState extends State<ChatPage> {
     final composing = session.draft.value.composing;
     return widget.enabled &&
         model != null &&
-        widget.models.keyFor(model) != null &&
+        widget.models.isAuthorized(model) &&
         !session.sending &&
         session.draft.text.trim().isNotEmpty &&
         session.invalidReferences.isEmpty &&
@@ -354,7 +352,7 @@ class _ChatPageState extends State<ChatPage> {
     listenable: Listenable.merge([widget.session, widget.models]),
     builder: (_, _) {
       final model = selectedModel;
-      final authorized = model != null && widget.models.keyFor(model) != null;
+      final authorized = model != null && widget.models.isAuthorized(model);
       return Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [

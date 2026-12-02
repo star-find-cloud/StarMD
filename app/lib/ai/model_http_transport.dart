@@ -5,6 +5,7 @@ import 'dart:io';
 import '../core/errors/app_error.dart';
 import '../credentials/credential_vault.dart';
 import '../models/model_config.dart';
+import '../oauth/chatgpt_evidence.dart';
 import 'chat_session.dart';
 import 'model_tool_protocol.dart';
 
@@ -43,6 +44,7 @@ class ModelHttpTransport {
     required void Function(String) onDelta,
     List<ModelTool> tools = const [],
     String? effort,
+    ChatGptEvidence? evidence,
   }) => _request(
     model: model,
     key: key,
@@ -51,6 +53,7 @@ class ModelHttpTransport {
     onDelta: onDelta,
     tools: tools,
     effort: effort,
+    evidence: evidence,
   );
 
   /// Checks one completed inference without sending conversation or tool data.
@@ -78,6 +81,7 @@ class ModelHttpTransport {
     List<ModelTool> tools = const [],
     String? effort,
     _IdentityFields? identity,
+    ChatGptEvidence? evidence,
   }) async {
     cancellation.check();
     model.scope.authorize(CredentialPurpose.model, model.endpoint, model.id);
@@ -88,21 +92,43 @@ class ModelHttpTransport {
     if (effort != null && !ModelConfig.validEffort(effort)) {
       throw const AppError(AppErrorCode.invalidInput);
     }
-    final uri = base.replace(
-      path:
-          '${base.path.replaceFirst(RegExp(r'/+$'), '')}/${model.protocol == ModelProtocol.responses ? 'responses' : 'chat/completions'}',
-    );
+    final subscription = model.chatGptSubscription;
+    final uri = subscription
+        ? Uri.https('api.openai.com', '/v1/responses')
+        : base.replace(
+            path:
+                '${base.path.replaceFirst(RegExp(r'/+$'), '')}/${model.protocol == ModelProtocol.responses ? 'responses' : 'chat/completions'}',
+          );
+    final definitions = [
+      for (final tool in tools) tool.definition(model.protocol),
+    ];
     final payload = utf8.encode(
       jsonEncode({
         'model': model.model,
         'stream': true,
         if (tools.isNotEmpty)
-          'tools': [for (final tool in tools) tool.definition(model.protocol)],
+          'tools': subscription
+              ? [
+                  {
+                    'type': 'namespace',
+                    'name': ModelTool.subscriptionNamespace,
+                    'description':
+                        'Authorized local Markdown and Git operations.',
+                    'tools': definitions,
+                  },
+                ]
+              : definitions,
         if (model.protocol == ModelProtocol.responses) ...{
           if (effort != null) 'reasoning': {'effort': effort},
-          'input': messages,
+          'input': [
+            for (final message in messages)
+              if (subscription && message['role'] == 'system')
+                {...message, 'role': 'developer'}
+              else
+                message,
+          ],
           'store': false,
-          'max_output_tokens': identity == null ? 4096 : 256,
+          if (!subscription) 'max_output_tokens': identity == null ? 4096 : 256,
           if (tools.isNotEmpty) 'include': ['reasoning.encrypted_content'],
         } else ...{
           if (effort != null &&
@@ -148,6 +174,12 @@ class ModelHttpTransport {
       if (response.statusCode >= 300 && response.statusCode < 400) {
         throw const AppError(AppErrorCode.modelRedirectRejected);
       }
+      if (subscription && response.statusCode >= 400) {
+        final code = await _subscriptionHttpError(
+          response.timeout(idleTimeout),
+        );
+        if (code != null) throw AppError(code);
+      }
       if ([401, 403].contains(response.statusCode)) {
         throw const AppError(AppErrorCode.modelAuthenticationFailed);
       }
@@ -166,6 +198,7 @@ class ModelHttpTransport {
       if (response.headers.contentType?.mimeType != 'text/event-stream') {
         throw const AppError(AppErrorCode.modelStreamingRequired);
       }
+      if (subscription) evidence?.accepted(messages);
       var bytes = 0;
       final body = response.timeout(idleTimeout).map((chunk) {
         cancellation.check();
@@ -180,12 +213,19 @@ class ModelHttpTransport {
         model.protocol,
         onDelta,
         identity,
+        subscription ? tools.map((t) => t.name).toSet() : null,
       );
       cancellation.check();
       if (timedOut) throw const AppError(AppErrorCode.modelTimeout);
       if ((output.text.trim().isEmpty && output.calls.isEmpty) ||
           (tools.isEmpty && output.calls.isNotEmpty)) {
         throw const AppError(AppErrorCode.modelResponseInvalid);
+      }
+      if (subscription && evidence != null) {
+        for (final call in output.calls) {
+          if (call.name == 'read_markdown') evidence.received(call.id);
+        }
+        evidence.completed();
       }
       return output;
     } on AppError {
@@ -217,7 +257,42 @@ class ModelHttpTransport {
     }
   }
 
-  static ModelTurn _completedResponse(Map<String, dynamic> value) {
+  static AppErrorCode? _subscriptionError(Object? error) {
+    if (error is! Map) return null;
+    return switch (error['code']) {
+      'subscription_sharing_usage_limit_exceeded' =>
+        AppErrorCode.chatGptUsageLimit,
+      'subscription_sharing_usage_unavailable' ||
+      'subscription_sharing_user_unavailable' =>
+        AppErrorCode.chatGptUsageUnavailable,
+      'subscription_sharing_invalid_user' ||
+      'chatpass_v2_scope_not_authorized' ||
+      'chatpass_v2_invalid_authorization_context' =>
+        AppErrorCode.modelAuthenticationFailed,
+      _ => null,
+    };
+  }
+
+  static Future<AppErrorCode?> _subscriptionHttpError(
+    Stream<List<int>> body,
+  ) async {
+    final bytes = <int>[];
+    await for (final chunk in body) {
+      if (bytes.length + chunk.length > 16384) return null;
+      bytes.addAll(chunk);
+    }
+    try {
+      final object = jsonDecode(utf8.decode(bytes));
+      return object is Map ? _subscriptionError(object['error']) : null;
+    } on FormatException {
+      return null;
+    }
+  }
+
+  static ModelTurn _completedResponse(
+    Map<String, dynamic> value,
+    Set<String>? subscriptionTools,
+  ) {
     if (value['status'] != 'completed') {
       throw const AppError(AppErrorCode.modelResponseInvalid);
     }
@@ -226,11 +301,20 @@ class ModelHttpTransport {
     final calls = <ModelToolCall>[];
     for (final item in items) {
       if (item['type'] == 'function_call') {
+        if (subscriptionTools != null &&
+            (item['namespace'] != ModelTool.subscriptionNamespace ||
+                !subscriptionTools.contains(item['name']) ||
+                (item['status'] != null && item['status'] != 'completed'))) {
+          throw const AppError(AppErrorCode.modelResponseInvalid);
+        }
         calls.add(
           ModelToolCall(
             item['call_id'] as String,
             item['name'] as String,
             item['arguments'] as String,
+            namespace: subscriptionTools == null
+                ? null
+                : ModelTool.subscriptionNamespace,
           ),
         );
       }
@@ -271,6 +355,7 @@ class ModelHttpTransport {
     ModelProtocol protocol,
     void Function(String) onDelta,
     _IdentityFields? identity,
+    Set<String>? subscriptionTools,
   ) async {
     final output = StringBuffer();
     final reasoning = StringBuffer();
@@ -291,6 +376,14 @@ class ModelHttpTransport {
       if (value['error'] != null ||
           value['type'] == 'error' ||
           value['type'] == 'response.failed') {
+        if (subscriptionTools != null) {
+          final response = value['response'];
+          final error = response is Map
+              ? response['error']
+              : value['error'] ?? value;
+          final code = _subscriptionError(error);
+          if (code != null) throw AppError(code);
+        }
         throw const AppError(AppErrorCode.modelRequestFailed);
       }
       String? delta;
@@ -304,6 +397,7 @@ class ModelHttpTransport {
         if (value['type'] == 'response.completed') {
           complete = _completedResponse(
             value['response'] as Map<String, dynamic>,
+            subscriptionTools,
           );
         }
         if (value['type'] == 'response.incomplete') {
