@@ -7,6 +7,8 @@ import 'package:flark_flutter/flark_flutter_legacy.dart' as live;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
+import 'package:starmd/ai/ai_request_service.dart';
 import 'package:starmd/ai/chat_session.dart';
 import 'package:starmd/ai/model_http_transport.dart';
 import 'package:starmd/editor/live_document_editor.dart';
@@ -72,12 +74,19 @@ void aiUiTests() {
         server.handler = (request) async {
           final response = request.response;
           startModelSse(response);
-          writeChatDelta(response, 'Early answer from SSE');
+          writeChatDelta(response, '## Early answer from SSE\n\n');
+          writeChatDelta(
+            response,
+            '- **Highlighted** action with `git status`\n',
+          );
           await response.flush();
           await finishReply.future;
           writeChatDelta(
             response,
-            '\n\n```starmd-edit\n${jsonEncode({
+            '\n| Step | State |\n| --- | --- |\n| Review | Ready |\n\n'
+            '```sh\ngit status\n```\n\n'
+            '![Diagram placeholder](file:///Z:/unopened.png)\n\n'
+            '```starmd-edit\n${jsonEncode({
               'version': 1,
               'edits': [
                 {'path': 'a.md', 'old_text': '😀 token', 'new_text': '😃 reviewed'},
@@ -219,7 +228,14 @@ void aiUiTests() {
         await io(() async {});
       }
       expect(chat.turns.last.state, ChatTurnState.pending);
-      expect(find.text('Early answer from SSE').hitTestable(), findsOneWidget);
+      final markdown = find.byType(MarkdownBody);
+      expect(markdown, findsOneWidget);
+      final heading = find.descendant(
+        of: markdown,
+        matching: find.text('Early answer from SSE', findRichText: true),
+      );
+      expect(heading.hitTestable(), findsOneWidget);
+      expect(find.text('## Early answer from SSE'), findsNothing);
       expect(find.text('Receiving response…'), findsOneWidget);
       expect(find.text('Review proposed Diff'), findsNothing);
       await capture('live-sse-reply');
@@ -228,7 +244,35 @@ void aiUiTests() {
         await io(() async {});
       }
       expect(chat.turns.last.state, ChatTurnState.complete);
+      expect(
+        find.descendant(of: markdown, matching: find.byType(Table)),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: markdown,
+          matching: find.text('Diagram placeholder'),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: markdown, matching: find.byType(Image)),
+        findsNothing,
+      );
+      expect(
+        find.descendant(
+          of: markdown,
+          matching: find.text('git status', findRichText: true),
+        ),
+        findsOneWidget,
+      );
+      await capture('markdown-reply');
       expect(server.bodies.length, 1);
+      final messages = server.bodies.single['messages'] as List;
+      expect(messages.first, {
+        'role': 'system',
+        'content': AiRequestService.instructions,
+      });
       final sent = jsonEncode(server.bodies.single);
       expect(sent, contains('allow 😀 token'));
       expect(sent, isNot(contains('PRIVATE_OUTSIDE_SELECTION')));
