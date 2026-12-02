@@ -2,6 +2,8 @@ import 'dart:io';
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart'
+    show debugDefaultTargetPlatformOverride;
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -21,6 +23,8 @@ void chatUiTests() {
   testWidgets('formal AI mentions, multi-reference, drafts, cancel and retry', (
     tester,
   ) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
     tester.platformDispatcher.localesTestValue = const [Locale('en')];
     addTearDown(tester.platformDispatcher.clearLocalesTestValue);
     tester.view.physicalSize = const Size(1200, 1000);
@@ -165,13 +169,20 @@ void chatUiTests() {
     await tap('AI');
     expect(identical(chat(), session), true);
     expect(session.draft.value, before);
-    await click(find.byKey(const ValueKey('chatSend')));
+    await click(input);
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+    expect(session.draft.text, contains('\n'));
+    expect(service.requests, isEmpty);
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pump();
     expect(service.requests.single.paths, ['nested/a.md', 'notes/a b.md']);
     expect(service.requests.single.history, isEmpty);
     expect(service.requests.single.paths, isNot(contains('private.md')));
     service.deltas.first('Synthetic partial response');
     await tester.pump();
-    await tap('Cancel request');
+    await click(find.byTooltip('Cancel request'));
     expect(session.turns.single.state, ChatTurnState.cancelled);
     await type(input, 'new draft stays');
     await tap('Retry this request');
@@ -200,6 +211,13 @@ void chatUiTests() {
     );
     await click(find.byKey(const ValueKey('chatModel')));
     await tap('Kimi');
+    final kimi = tester
+        .widget<ChatPage>(find.byType(ChatPage))
+        .models
+        .value
+        .models
+        .last;
+    await click(find.byKey(ValueKey('chatModel:${kimi.id}')));
     expect(session.draft.text, 'new draft stays');
     expect(session.references.length, 2);
     expect(

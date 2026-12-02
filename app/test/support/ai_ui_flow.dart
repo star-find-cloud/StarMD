@@ -216,14 +216,7 @@ void aiUiTests() {
         'Review this selected phrase',
       );
       await click(find.byKey(const ValueKey('chatSend')));
-      expect(find.text('Review request content'), findsOneWidget);
-      expect(server.bodies, isEmpty);
-      await tap('Cancel');
-      expect(chat.turns.last.state, ChatTurnState.cancelled);
-      expect(server.bodies, isEmpty);
-      await tap('Retry this request');
-      await capture('send-review-narrow');
-      await tap('Send this content');
+      expect(find.byType(AlertDialog), findsNothing);
       for (var i = 0; i < 15 && chat.turns.last.response.isEmpty; i++) {
         await io(() async {});
       }

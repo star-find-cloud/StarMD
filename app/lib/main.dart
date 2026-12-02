@@ -219,7 +219,6 @@ class _HomeState extends State<Home> {
       models: models,
       currentStore: () => activeStore,
       document: aiDocument,
-      confirm: reviewAiSend,
       transport: widget.modelTransport,
     );
     WidgetsBinding.instance.addPostFrameCallback((_) {

@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/services.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 
@@ -7,6 +8,7 @@ import '../ai/ai_scope.dart';
 import '../core/errors/app_error.dart';
 import '../l10n/strings.dart';
 import '../models/model_registry.dart';
+import 'chat_model_picker.dart';
 import 'prototype_widgets.dart';
 
 class ChatPage extends StatefulWidget {
@@ -116,6 +118,44 @@ class _ChatPageState extends State<ChatPage> {
   }
 
   KeyEventResult key(FocusNode node, KeyEvent event) {
+    final enter =
+        event.logicalKey == LogicalKeyboardKey.enter ||
+        event.logicalKey == LogicalKeyboardKey.numpadEnter;
+    final keyboard = HardwareKeyboard.instance;
+    final composing = widget.session.draft.value.composing;
+    final desktop = switch (defaultTargetPlatform) {
+      TargetPlatform.windows ||
+      TargetPlatform.macOS ||
+      TargetPlatform.linux => true,
+      _ => false,
+    };
+    if (composing.isValid && !composing.isCollapsed) {
+      return KeyEventResult.ignored;
+    }
+    if (enter &&
+        desktop &&
+        !keyboard.isControlPressed &&
+        !keyboard.isAltPressed &&
+        !keyboard.isMetaPressed) {
+      if (event is KeyUpEvent) return KeyEventResult.ignored;
+      if (keyboard.isShiftPressed) {
+        final draft = widget.session.draft;
+        final selection = draft.selection;
+        final start = selection.isValid ? selection.start : draft.text.length;
+        final end = selection.isValid ? selection.end : start;
+        draft.value = TextEditingValue(
+          text: draft.text.replaceRange(start, end, '\n'),
+          selection: TextSelection.collapsed(offset: start + 1),
+        );
+      } else if (event is KeyDownEvent) {
+        if (mention != null && matches.isNotEmpty) {
+          chooseMention(matches[selected]);
+        } else {
+          submit();
+        }
+      }
+      return KeyEventResult.handled;
+    }
     if (event is! KeyDownEvent || mention == null) {
       return KeyEventResult.ignored;
     }
@@ -124,10 +164,6 @@ class _ChatPageState extends State<ChatPage> {
       return KeyEventResult.handled;
     }
     if (matches.isEmpty) return KeyEventResult.ignored;
-    if (event.logicalKey == LogicalKeyboardKey.enter) {
-      chooseMention(matches[selected]);
-      return KeyEventResult.handled;
-    }
     if ([
       LogicalKeyboardKey.arrowUp,
       LogicalKeyboardKey.arrowDown,
@@ -156,6 +192,25 @@ class _ChatPageState extends State<ChatPage> {
   }
 
   final _optionKeys = <String, GlobalKey>{};
+  bool get canSend {
+    final model = widget.models.selected;
+    final session = widget.session;
+    final composing = session.draft.value.composing;
+    return widget.enabled &&
+        model != null &&
+        widget.models.keyFor(model) != null &&
+        !session.sending &&
+        session.draft.text.trim().isNotEmpty &&
+        session.invalidReferences.isEmpty &&
+        (!composing.isValid || composing.isCollapsed);
+  }
+
+  void submit() {
+    if (canSend) {
+      run(() => widget.session.send(widget.models.selected!, widget.responder));
+    }
+  }
+
   Future<void> run(Future<void> Function() action) async {
     try {
       await action();
@@ -208,27 +263,6 @@ class _ChatPageState extends State<ChatPage> {
       return Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          if (model != null)
-            DropdownButton<String>(
-              key: const ValueKey('chatModel'),
-              isExpanded: true,
-              value: model.id,
-              dropdownColor: Colors.white,
-              items: [
-                for (final m in widget.models.value.models)
-                  DropdownMenuItem(
-                    value: m.id,
-                    child: Text(
-                      m.name,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  ),
-              ],
-              onChanged: (id) {
-                if (id != null) run(() => widget.models.setDefault(id));
-              },
-            ),
           if (model != null)
             Text(
               s.get('model_${widget.models.connection(model).name}'),
@@ -440,6 +474,7 @@ class _ChatPageState extends State<ChatPage> {
                                     key: const ValueKey('chatInput'),
                                     controller: widget.session.draft,
                                     focusNode: inputFocus,
+                                    textInputAction: TextInputAction.newline,
                                     minLines: 2,
                                     maxLines: 4,
                                     decoration: InputDecoration(
@@ -468,42 +503,46 @@ class _ChatPageState extends State<ChatPage> {
                                         widget.session.setIncludeGit(value!),
                                   ),
                                 ),
-                                Wrap(
-                                  alignment: WrapAlignment.spaceBetween,
-                                  spacing: 8,
-                                  crossAxisAlignment: WrapCrossAlignment.center,
+                                Row(
                                   children: [
-                                    TextButton.icon(
-                                      onPressed: () => run(attach),
-                                      icon: const Icon(Icons.attach_file),
-                                      label: Text(s.get('chooseDocument')),
+                                    Expanded(
+                                      child: Align(
+                                        alignment:
+                                            AlignmentDirectional.centerStart,
+                                        child: TextButton.icon(
+                                          onPressed: () => run(attach),
+                                          icon: const Icon(Icons.attach_file),
+                                          label: Text(
+                                            s.get('chooseDocument'),
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                    Flexible(
+                                      child: ChatModelPicker(
+                                        models: widget.models.value.models,
+                                        selected: model,
+                                        onSelect: (id) => run(
+                                          () => widget.models.setDefault(id),
+                                        ),
+                                        configure: widget.configure,
+                                      ),
                                     ),
                                     if (widget.session.sending)
-                                      TextButton(
+                                      IconButton(
+                                        tooltip: s.get('chatCancel'),
                                         onPressed: widget.session.cancel,
-                                        child: Text(s.get('chatCancel')),
+                                        icon: const Icon(
+                                          Icons.stop_circle_outlined,
+                                        ),
                                       )
                                     else
                                       IconButton(
                                         key: const ValueKey('chatSend'),
                                         tooltip: s.get('send'),
-                                        onPressed:
-                                            !widget.enabled ||
-                                                !authorized ||
-                                                widget.session.draft.text
-                                                    .trim()
-                                                    .isEmpty ||
-                                                widget
-                                                    .session
-                                                    .invalidReferences
-                                                    .isNotEmpty
-                                            ? null
-                                            : () => run(
-                                                () => widget.session.send(
-                                                  model,
-                                                  widget.responder,
-                                                ),
-                                              ),
+                                        onPressed: canSend ? submit : null,
                                         style: IconButton.styleFrom(
                                           backgroundColor: Colors.black,
                                           foregroundColor: Colors.white,

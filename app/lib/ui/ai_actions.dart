@@ -5,12 +5,10 @@ extension _AiActions on _HomeState {
     if (!sessions.containsKey(path)) {
       final workspace = activeStore, navigation = navigationRevision;
       final pending = recoverable.where((d) => d.path == path).firstOrNull;
-      final session = pending == null
-          ? await workspace.open(path)
-          : await reviewRecovery(pending);
-      if (session == null) {
-        throw const AppError(AppErrorCode.operationCancelled);
+      if (pending != null) {
+        throw const AppError(AppErrorCode.aiDraftRecoveryRequired);
       }
+      final session = await workspace.open(path);
       await installSession(session, workspace, navigation);
     }
     final controller = liveControllers[path];
@@ -18,18 +16,6 @@ extension _AiActions on _HomeState {
       throw const AppError(AppErrorCode.editorInsertFailed);
     }
     return controller;
-  }
-
-  Future<bool> reviewAiSend(
-    AiRequestReview review,
-    ChatCancellation cancel,
-  ) async {
-    if (!mounted || cancel.cancelled) return false;
-    return await showDialog<bool>(
-          context: context,
-          builder: (_) => AiSendReviewDialog(review: review, cancel: cancel),
-        ) ??
-        false;
   }
 
   Future<void> reviewAiPatch(AiEditProposal proposal, String workspace) async {

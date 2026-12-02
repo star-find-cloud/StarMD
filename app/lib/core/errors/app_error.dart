@@ -55,6 +55,9 @@ enum AppErrorCode {
   /// The endpoint did not return an SSE stream for a streaming request.
   modelStreamingRequired,
 
+  /// An attached document has a pending recovery choice in the editor.
+  aiDraftRecoveryRequired,
+
   /// A selected document, selection, repository or authorization changed.
   aiContextChanged,
 
