@@ -45,14 +45,24 @@ class _ChatModelPickerState extends State<ChatModelPicker> {
     final provider = providers.contains(_provider)
         ? _provider
         : widget.selected?.provider ?? providers.firstOrNull;
+    final metadata = widget.metadata;
+    final subscription = widget.selected?.chatGptSubscription == true;
+    final catalogLevelsOnly =
+        subscription && metadata?.levels.isNotEmpty == true;
+    final effort =
+        subscription &&
+            (metadata?.thinking == false ||
+                (catalogLevelsOnly &&
+                    !metadata!.levels.contains(widget.effort)))
+        ? null
+        : widget.effort;
     final label = [
       widget.selected?.name ?? s.get('chatChooseModel'),
-      ?widget.effort,
+      ?effort,
     ].join(' · ');
     final visibleModels = widget.models
         .where((m) => m.provider == provider)
         .toList();
-    final metadata = widget.metadata;
     return MenuAnchor(
       style: const MenuStyle(
         alignment: AlignmentDirectional.topEnd,
@@ -109,6 +119,7 @@ class _ChatModelPickerState extends State<ChatModelPicker> {
                 ],
                 Expanded(
                   child: CustomScrollView(
+                    primary: false,
                     key: ValueKey(provider),
                     slivers: [
                       SliverList.list(
@@ -127,7 +138,7 @@ class _ChatModelPickerState extends State<ChatModelPicker> {
                               ),
                               menuChildren: [
                                 MenuItemButton(
-                                  trailingIcon: widget.effort == null
+                                  trailingIcon: effort == null
                                       ? const Icon(Icons.check, size: 16)
                                       : null,
                                   onPressed: () => widget.onEffort(null),
@@ -140,19 +151,20 @@ class _ChatModelPickerState extends State<ChatModelPicker> {
                                 ),
                                 for (final level in {
                                   ...metadata.levels,
-                                  ?widget.effort,
+                                  ?effort,
                                 })
                                   MenuItemButton(
                                     onPressed: () => widget.onEffort(level),
-                                    trailingIcon: widget.effort == level
+                                    trailingIcon: effort == level
                                         ? const Icon(Icons.check, size: 16)
                                         : null,
                                     child: Text(level),
                                   ),
-                                MenuItemButton(
-                                  onPressed: widget.onCustom,
-                                  child: Text(s.get('effortCustom')),
-                                ),
+                                if (!catalogLevelsOnly)
+                                  MenuItemButton(
+                                    onPressed: widget.onCustom,
+                                    child: Text(s.get('effortCustom')),
+                                  ),
                               ],
                               child: Text(s.get('effortTitle')),
                             ),

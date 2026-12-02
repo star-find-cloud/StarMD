@@ -88,6 +88,10 @@ Do not wrap the whole reply or a reproduced Markdown document in a code fence un
     if (!models.isAuthorized(model)) {
       throw const AppError(AppErrorCode.credentialMissing);
     }
+    if (request.effort != null &&
+        !models.supportsEffort(model, request.effort)) {
+      throw const AppError(AppErrorCode.modelRequestWithEffortRejected);
+    }
     void checkAuthorization() {
       if (models.resolve(model) == null ||
           !models.isAuthorized(model) ||

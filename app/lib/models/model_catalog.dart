@@ -165,16 +165,37 @@ class ModelCatalogClient {
           : item['name'];
       final effort = item['effort'];
       final caps = item['capabilities'];
-      final levels = effort is Map
+      final legacyLevels = effort is Map
           ? effort['supported_levels']
           : caps is Map
           ? caps['reasoning_effort']
           : null;
-      final defaultLevel = effort is Map
+      final legacyDefault = effort is Map
           ? effort['default_level']
           : caps is Map
           ? caps['default_reasoning_effort']
           : null;
+      final native = subscription ? item['supported_reasoning_levels'] : null;
+      final levels = <String>{};
+      if (native is List) {
+        for (final option in native) {
+          final level = option is Map ? option['effort'] : option;
+          if (level is String && _validEffort(level)) levels.add(level);
+        }
+      }
+      final unsupported = native is List && native.isEmpty;
+      if (!unsupported && levels.isEmpty && legacyLevels is List) {
+        levels.addAll(legacyLevels.whereType<String>().where(_validEffort));
+      }
+      final defaultLevel =
+          [if (subscription) item['default_reasoning_level'], legacyDefault]
+              .whereType<String>()
+              .where(
+                (value) =>
+                    _validEffort(value) &&
+                    (!subscription || levels.isEmpty || levels.contains(value)),
+              )
+              .firstOrNull;
       yield CatalogModel(
         id,
         label is String &&
@@ -183,17 +204,18 @@ class ModelCatalogClient {
                 !RegExp(r'[\x00-\x1f\x7f]').hasMatch(label)
             ? label
             : id,
-        levels: List.unmodifiable(
-          levels is List
-              ? levels
-                    .whereType<String>()
-                    .where((s) => s.isNotEmpty && s.length <= 64)
-                    .toSet()
-              : <String>[],
-        ),
-        defaultLevel: defaultLevel is String ? defaultLevel : null,
-        thinking: item['thinking'] is bool ? item['thinking'] as bool : null,
+        levels: List.unmodifiable(levels),
+        defaultLevel: unsupported ? null : defaultLevel,
+        thinking: unsupported
+            ? false
+            : item['thinking'] is bool
+            ? item['thinking'] as bool
+            : null,
       );
     }
   }
+
+  static bool _validEffort(String value) =>
+      ModelConfig.validEffort(value) &&
+      !RegExp(r'[\u202a-\u202e\u2066-\u2069]').hasMatch(value);
 }

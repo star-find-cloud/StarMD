@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:starmd/core/errors/app_error.dart';
 import 'package:starmd/models/model_catalog.dart';
 import 'package:starmd/models/model_config.dart';
 import 'package:starmd/models/model_registry.dart';
@@ -40,16 +41,66 @@ class _Login extends ChatGptLogin {
 }
 
 class _Catalog extends ModelCatalogClient {
+  List<CatalogModel>? entries;
   @override
   Future<List<CatalogModel>> fetch(ModelConfig model, String key) async {
     expect(key, 'synthetic-access-${model.registration!.clientId}');
-    return [
-      CatalogModel('visible-${model.registration!.clientId}', 'Visible model'),
-    ];
+    return entries ??
+        [
+          CatalogModel(
+            'visible-${model.registration!.clientId}',
+            'Visible model',
+          ),
+        ];
   }
 }
 
 void main() {
+  test(
+    'subscription effort follows the refreshed catalog for the chosen model',
+    () async {
+      final temp = await Directory.systemTemp.createTemp('starmd-oauth-effort');
+      addTearDown(() => temp.delete(recursive: true));
+      final catalog = _Catalog()
+        ..entries = const [
+          CatalogModel(
+            'first',
+            'First',
+            levels: ['low', 'ultra'],
+            defaultLevel: 'low',
+          ),
+          CatalogModel('gpt-6-luna', 'Second'),
+        ];
+      final models = ModelRegistry(
+        PreferencesStore(File('${temp.path}/prefs.json')),
+        login: _Login(),
+        catalogClient: catalog,
+      );
+      addTearDown(models.dispose);
+      await models.load();
+      await models.signInChatGpt(remember: false, openBrowser: (_) async {});
+      final first = models.availableModels.first;
+      final second = models.availableModels.last;
+      expect(models.metadata(second).levels, isEmpty);
+      expect(models.supportsEffort(second, 'future-effort'), isTrue);
+      await models.rememberEffort(first, 'ultra');
+      catalog.entries = const [
+        CatalogModel('first', 'First', levels: ['low']),
+      ];
+      await models.refreshCatalog(first);
+      expect(
+        models.supportsEffort(first, models.value.efforts[first.fingerprint]),
+        isFalse,
+      );
+      await expectLater(
+        models.rememberEffort(first, 'ultra'),
+        throwsA(isA<AppError>()),
+      );
+      expect(models.supportsEffort(first, null), isTrue);
+      expect(models.supportsEffort(first, 'low'), isTrue);
+    },
+  );
+
   test('registrations stay separate across switching and restart; API key preset remains available', () async {
     final temp = await Directory.systemTemp.createTemp('starmd-oauth-registry');
     addTearDown(() => temp.delete(recursive: true));

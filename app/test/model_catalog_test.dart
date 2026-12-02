@@ -10,6 +10,7 @@ import 'package:starmd/models/model_catalog.dart';
 import 'package:starmd/models/model_config.dart';
 import 'package:starmd/models/model_registry.dart';
 import 'package:starmd/models/preferences_store.dart';
+import 'package:starmd/oauth/chatgpt_types.dart';
 import 'package:starmd/ui/models_page.dart';
 
 import 'model_http_transport_test.dart' show RealModelHttpOverrides;
@@ -18,6 +19,96 @@ import 'support/model_server.dart';
 void main() => catalogTests();
 
 void catalogTests() {
+  test('subscription catalog preserves supported reasoning order, default and explicit lack of support', () {
+    final config = ModelConfig(
+      id: ModelConfig.newId(),
+      name: 'fixture',
+      model: 'fixture',
+      endpoint: 'https://api.openai.com/v1',
+      provider: ModelProvider.openai,
+      protocol: ModelProtocol.responses,
+      chatGptSubscription: true,
+      registration: const ChatGptRegistration(
+        issuer: 'https://auth.openai.com',
+        subject: 'fixture',
+        clientId: 'fixture',
+        hostId: 'urn:uuid:00000000-0000-4000-8000-000000000001',
+      ),
+    );
+    CatalogModel parse(Map<String, Object> metadata) =>
+        ModelCatalogClient.parse(config, {
+          'models': [
+            {'slug': 'fixture', 'visibility': 'list', ...metadata},
+          ],
+        }).single;
+    final legacy = {
+      'effort': {
+        'supported_levels': ['low', 'high'],
+        'default_level': 'high',
+      },
+    };
+    final listed = parse({
+      ...legacy,
+      'supported_reasoning_levels': [
+        {'effort': 'high', 'description': 'Do more reasoning'},
+        {'effort': 'future-mode'},
+        {'effort': 'high'},
+        {'effort': ''},
+        {'effort': '\u202eunsafe'},
+        {'effort': 'bad value'},
+        {'description': 'no effort'},
+        {'effort': 'x' * 65},
+        false,
+        null,
+        {'effort': 'low'},
+      ],
+      'default_reasoning_level': 'future-mode',
+    });
+    expect(listed.levels, ['high', 'future-mode', 'low']);
+    expect(listed.defaultLevel, 'future-mode');
+    expect(() => listed.levels.clear(), throwsUnsupportedError);
+
+    final none = parse({
+      ...legacy,
+      'supported_reasoning_levels': [],
+      'default_reasoning_level': 'high',
+      'thinking': true,
+    });
+    expect(none.levels, isEmpty);
+    expect(none.defaultLevel, isNull);
+    expect(none.thinking, false);
+    expect(parse({}).thinking, isNull);
+    expect(
+      parse({
+        'supported_reasoning_levels': [42],
+      }).thinking,
+      isNull,
+    );
+    for (final fields in [
+      legacy,
+      {
+        ...legacy,
+        'supported_reasoning_levels': [{}],
+        'default_reasoning_level': 'not-listed',
+      },
+    ]) {
+      final compatible = parse(fields);
+      expect(compatible.levels, ['low', 'high']);
+      expect(compatible.defaultLevel, 'high');
+    }
+    final unknown = parse({'default_reasoning_level': 'medium'});
+    expect(unknown.defaultLevel, 'medium');
+    expect(unknown.thinking, isNull);
+    final api = ModelCatalogClient.parse(modelPreset(ModelProvider.openai), {
+      'data': [
+        {'id': 'fixture', ...legacy, 'supported_reasoning_levels': []},
+      ],
+    }).single;
+    expect(api.levels, ['low', 'high']);
+    expect(api.defaultLevel, 'high');
+    expect(api.thinking, isNull);
+  });
+
   test(
     'provider metadata preserves wire IDs and distinguishes unknown thinking',
     () {

@@ -217,6 +217,9 @@ class ModelRegistry extends ChangeNotifier {
     final entry = catalogFor(config)
         .where((e) => e.id == config.model)
         .firstOrNull;
+    if (config.chatGptSubscription) {
+      return entry ?? CatalogModel(config.model, config.name);
+    }
     if (entry != null && (entry.levels.isNotEmpty || entry.thinking == false)) {
       return entry;
     }
@@ -246,12 +249,24 @@ class ModelRegistry extends ChangeNotifier {
     );
   }
 
+  /// Whether an explicit choice can still be sent for this model after refresh.
+  bool supportsEffort(ModelConfig model, String? effort) {
+    if (effort == null) return true;
+    final info = metadata(model);
+    return info.thinking != false &&
+        (!model.chatGptSubscription ||
+            info.levels.isEmpty ||
+            info.levels.contains(effort));
+  }
+
   Future<void> rememberEffort(ModelConfig model, String? effort) =>
       _queue.run(() async {
         if (resolve(model) == null) {
           throw const AppError(AppErrorCode.preferencesChanged);
         }
-        if (effort != null && !ModelConfig.validEffort(effort)) {
+        if (effort != null &&
+            (!ModelConfig.validEffort(effort) ||
+                !supportsEffort(model, effort))) {
           throw const AppError(AppErrorCode.invalidInput);
         }
         if (_value.efforts[model.fingerprint] == effort) return;

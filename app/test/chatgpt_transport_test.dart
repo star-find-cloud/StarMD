@@ -128,6 +128,32 @@ void main() {
     ],
   };
 
+  test(
+    'subscription sends the explicit Responses effort and omits the default',
+    () async {
+      server.handler = (request) async =>
+          completed(request.response, [answer('OK')]);
+      for (final effort in ['ultra', null]) {
+        await transport.sendTurn(
+          model: config,
+          key: 'fixture',
+          messages: const [
+            {'role': 'user', 'content': 'OK'},
+          ],
+          cancellation: ChatCancellation(),
+          onDelta: (_) {},
+          effort: effort,
+        );
+        final body = server.bodies.last;
+        if (effort == null) {
+          expect(body.containsKey('reasoning'), isFalse);
+        } else {
+          expect(body['reasoning'], {'effort': effort});
+        }
+      }
+    },
+  );
+
   test('account catalog uses visible slugs and labels in server order and rejects redirects', () async {
     final catalog = ModelCatalogClient(
       clientFactory: () => _LoopbackClient(server),

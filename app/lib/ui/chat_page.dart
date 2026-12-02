@@ -211,11 +211,11 @@ class _ChatPageState extends State<ChatPage> {
   }
 
   String? selectedEffort(ModelConfig model) {
-    if (widget.models.metadata(model).thinking == false) return null;
-    return widget.session.effortFor(
+    final effort = widget.session.effortFor(
       model,
       widget.models.value.efforts[model.fingerprint],
     );
+    return widget.models.supportsEffort(model, effort) ? effort : null;
   }
 
   Future<void> chooseEffort(ModelConfig model, String? value) async {
