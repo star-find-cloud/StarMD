@@ -111,6 +111,9 @@ enum AppErrorCode {
   serverVerificationFailed,
   unsavedDocuments,
   worktreeNotClean,
+
+  /// The checked-out branch or the available choices changed while selecting.
+  branchSelectionChanged,
   missingUpstream,
   branchesDiverged,
   pullRecoveryRequired,

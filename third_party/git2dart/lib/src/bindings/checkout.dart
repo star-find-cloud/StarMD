@@ -12,6 +12,40 @@ typedef CheckoutPerfdata =
 CheckoutProgress? _progress;
 CheckoutPerfdata? _perfdata;
 
+/// Reserve HEAD and the destination before changing the working tree. A
+/// checkout conflict releases the locks without publishing a new HEAD.
+void switchBranch(
+  Pointer<git_repository> repo,
+  String branchRef,
+  void Function() checkout,
+) {
+  using((arena) {
+    final git = libgit2Runtime.bindings;
+    final out = arena<Pointer<git_transaction>>();
+    checkErrorAndThrow(git.git_transaction_new(out, repo));
+    final transaction = out.value;
+    final head = 'HEAD'.toChar(arena);
+    final target = branchRef.toChar(arena);
+    try {
+      checkErrorAndThrow(git.git_transaction_lock_ref(transaction, head));
+      checkErrorAndThrow(git.git_transaction_lock_ref(transaction, target));
+      checkErrorAndThrow(
+        git.git_transaction_set_symbolic_target(
+          transaction,
+          head,
+          target,
+          nullptr,
+          'checkout: moving to $branchRef'.toChar(arena),
+        ),
+      );
+      checkout();
+      checkErrorAndThrow(git.git_transaction_commit(transaction));
+    } finally {
+      git.git_transaction_free(transaction);
+    }
+  });
+}
+
 void _progressCb(
   Pointer<Char> path,
   int completed,

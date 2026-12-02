@@ -139,6 +139,46 @@ extension _RemoteViews on _HomeState {
     await refresh();
   }
 
+  Future<void> chooseBranch(RepositorySnapshot snapshot) async {
+    final workspace = activeStore;
+    final service = git;
+    final branches = await service.listBranches();
+    if (!mounted || workspace != activeStore) return;
+    final selected = await showDialog<RepositoryBranch>(
+      context: context,
+      builder: (context) => SimpleDialog(
+        title: Text(s.get('switchBranch')),
+        children: [
+          if (branches.isEmpty)
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 8),
+              child: Text(s.get('noBranches')),
+            ),
+          for (final branch in branches)
+            SimpleDialogOption(
+              onPressed: branch.current
+                  ? null
+                  : () => Navigator.pop(context, branch),
+              child: Row(
+                children: [
+                  Expanded(child: Text(branch.remoteBranch ?? branch.name)),
+                  if (branch.current) const Icon(Icons.check, size: 18),
+                ],
+              ),
+            ),
+        ],
+      ),
+    );
+    if (selected == null || !mounted || workspace != activeStore) return;
+    await requireSavedDocuments();
+    try {
+      await service.switchBranch(selected, snapshot);
+      if (mounted && workspace == activeStore) releaseSessions();
+    } finally {
+      if (mounted && workspace == activeStore) await refresh();
+    }
+  }
+
   Future<void> pullGit() async {
     await requireSavedDocuments();
     final remote = RemoteRepositoryService(activeStore);

@@ -10,6 +10,7 @@ import 'package:starmd/files/workspace_manager.dart';
 import 'package:starmd/git/remote_access.dart';
 import 'package:starmd/git/remote_repository_service.dart';
 import 'package:starmd/git/remote_cancellation.dart';
+import 'package:starmd/git/repository_service.dart';
 import 'package:starmd/merge/merge_repository.dart';
 import 'package:starmd/merge/merge_session.dart';
 
@@ -228,6 +229,95 @@ void remoteTests({bool native = false}) {
       ).validate(RemoteAddress.parse('http://host/a.git')),
       throwsA(failure(AppErrorCode.insecureCredentials)),
     );
+  });
+  check('switch a cloned remote branch and pull its own upstream', () async {
+    await git(seed.path, ['switch', '-c', 'topic/docs']);
+    final topic = File('${seed.path}/topic.md');
+    await topic.writeAsString('first');
+    await git(seed.path, ['add', 'topic.md']);
+    await git(seed.path, ['commit', '-m', 'topic']);
+    await git(seed.path, ['push', origin.path, 'topic/docs']);
+    final server = await http();
+    addTearDown(() => server.close(force: true));
+    final local = await Directory('${temporary.path}/local').create();
+    final manager = WorkspaceManager(DocumentStore(local, WorkspaceQueue()));
+    await manager.load();
+    final store = await manager.importRepository(
+      'http://127.0.0.1:${server.port}/origin.git',
+      const RemoteAccess(),
+    );
+    final service = RepositoryService(store);
+    final root = store.root.path;
+    final choices = await service.listBranches();
+    expect(choices.map((b) => b.name), ['main', 'topic/docs']);
+    final target = choices.last;
+    expect(target.remoteBranch, 'origin/topic/docs');
+    final from = await service.execute(RepositoryCommand.status);
+    final pending = File('$root/local.txt');
+    await pending.writeAsString('keep');
+    await expectLater(
+      service.switchBranch(target, from),
+      throwsA(failure(AppErrorCode.worktreeNotClean)),
+    );
+    await git(root, ['add', 'local.txt']);
+    await expectLater(
+      service.switchBranch(target, from),
+      throwsA(failure(AppErrorCode.worktreeNotClean)),
+    );
+    expect(await git(root, ['show', ':local.txt']), 'keep');
+    await git(root, ['restore', '--staged', 'local.txt']);
+    await pending.delete();
+    final lock = File('$root/.git/HEAD.lock');
+    await lock.create(exclusive: true);
+    await expectLater(
+      service.switchBranch(target, from),
+      throwsA(isA<AppError>()),
+    );
+    await lock.delete();
+    expect((await git(root, ['branch', '--show-current'])).trim(), 'main');
+    expect(await File('$root/topic.md').exists(), isFalse);
+    expect(await git(root, ['branch', '--list', 'topic/docs']), isEmpty);
+    final ignored = File('$root/topic.md');
+    await File('$root/.git/info/exclude')
+        .writeAsString('\ntopic.md\n', mode: FileMode.append);
+    await ignored.writeAsString('private local copy');
+    await expectLater(
+      service.switchBranch(target, from),
+      throwsA(isA<AppError>()),
+    );
+    expect(await ignored.readAsString(), 'private local copy');
+    expect((await git(root, ['branch', '--show-current'])).trim(), 'main');
+    await ignored.delete();
+    await service.switchBranch(target, from);
+    expect(
+      (await git(root, ['branch', '--show-current'])).trim(),
+      'topic/docs',
+    );
+    expect(
+      (await git(root, ['rev-parse', '--abbrev-ref', '@{u}'])).trim(),
+      'origin/topic/docs',
+    );
+    await topic.writeAsString('second');
+    await git(seed.path, ['commit', '-am', 'advance topic']);
+    await git(seed.path, ['push', origin.path, 'topic/docs']);
+    expect(
+      await RemoteRepositoryService(store).pull(const RemoteAccess()),
+      PullOutcome.fastForwarded,
+    );
+    expect(await File('$root/topic.md').readAsString(), 'second');
+    final main = (await service.listBranches()).singleWhere(
+      (b) => b.name == 'main',
+    );
+    await expectLater(
+      service.switchBranch(main, from),
+      throwsA(failure(AppErrorCode.branchSelectionChanged)),
+    );
+    await service.switchBranch(
+      main,
+      await service.execute(RepositoryCommand.status),
+    );
+    expect(await File('$root/topic.md').exists(), isFalse);
+    expect(await git(root, ['status', '--porcelain']), isEmpty);
   });
   check(
     'HTTP clone, managed workspace restore, safe pull and branch relationships',

@@ -161,7 +161,7 @@ void directoryTreeTests() {
       await File('$root/src/lib/main.dart').writeAsString('void main() {}');
       await Directory('$root/docs/guide').create(recursive: true);
       await File('$root/docs/guide/README.MD').writeAsString('# Guide');
-      await git(['init']);
+      await git(['init', '-b', 'main']);
       await git(['add', '.']);
       await git([
         '-c',
@@ -174,11 +174,42 @@ void directoryTreeTests() {
         '-m',
         'Fixture',
       ]);
+      await git(['branch', 'docs-review']);
       await tester.pumpWidget(StarMdApp(store: fixture.store));
       await Future<void>.delayed(const Duration(milliseconds: 450));
     });
     await tester.pumpAndSettle();
     final project = find.byKey(const ValueKey('workspace-root:repo-example'));
+    final branchMenu = find.byKey(const ValueKey('document-branch'));
+    expect(
+      find.descendant(of: branchMenu, matching: find.text('main')),
+      findsOneWidget,
+    );
+    await tester.tap(branchMenu);
+    await tester.pumpAndSettle();
+    expect(find.text('Update branch'), findsOneWidget);
+    Future<void> choose(Finder item) async {
+      await tester.runAsync(() async {
+        await tester.tap(item);
+        await tester.pump();
+        await Future<void>.delayed(const Duration(milliseconds: 450));
+      });
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+    }
+
+    await choose(find.text('Switch branch'));
+    await choose(find.text('docs-review'));
+    expect(
+      find.descendant(of: branchMenu, matching: find.text('docs-review')),
+      findsOneWidget,
+    );
+    await tester.tap(branchMenu);
+    await tester.pumpAndSettle();
+    await choose(find.text('Update branch'));
+    expect(find.textContaining('no usable upstream'), findsOneWidget);
+    ScaffoldMessenger.of(tester.element(branchMenu)).hideCurrentSnackBar();
+    await tester.pumpAndSettle();
     expect(
       find.descendant(of: project, matching: find.text('Example')),
       findsOneWidget,
@@ -252,10 +283,7 @@ void directoryTreeTests() {
         await Future<void>.delayed(const Duration(milliseconds: 450));
       });
       await settleIo();
-      await click(find.byKey(const ValueKey('document-workspace')));
-      expect(find.text('Open existing folder or repository'), findsOneWidget);
-      await tester.binding.handlePopRoute();
-      await settleIo();
+      expect(find.byKey(const ValueKey('document-branch')), findsNothing);
       await click(find.text('New folder'));
       await tester.pump(const Duration(milliseconds: 350));
       await tester.enterText(find.byType(TextField), 'Notes');

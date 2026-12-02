@@ -7,6 +7,8 @@ import 'package:git2dart/git2dart.dart';
 import '../core/errors/app_error.dart';
 import '../files/document_store.dart';
 
+part 'repository_branches.dart';
+
 enum RepositoryCommand { init, status, stage, unstage, commit }
 
 class RepositorySnapshot {

@@ -360,12 +360,47 @@ extension _HomeViews on _HomeState {
           child: Wrap(
             alignment: WrapAlignment.spaceBetween,
             children: [
-              TextButton.icon(
-                key: const ValueKey('document-workspace'),
-                onPressed: busy ? null : () => run(chooseWorkspace),
-                icon: const Icon(Icons.folder_open_outlined, size: 18),
-                label: Text(workspaceTitle),
-              ),
+              if (repository case final snapshot?)
+                MenuAnchor(
+                  alignmentOffset: const Offset(0, 2),
+                  builder: (context, controller, child) => TextButton.icon(
+                    key: const ValueKey('document-branch'),
+                    onPressed: busy
+                        ? null
+                        : controller.isOpen
+                        ? controller.close
+                        : controller.open,
+                    icon: const Icon(Icons.account_tree_outlined, size: 18),
+                    label: Text(
+                      snapshot.branch,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                  menuChildren: [
+                    MenuItemButton(
+                      leadingIcon: const Icon(Icons.swap_horiz, size: 18),
+                      onPressed: () => run(() => chooseBranch(snapshot)),
+                      child: Text(s.get('switchBranch')),
+                    ),
+                    MenuItemButton(
+                      leadingIcon: const Icon(Icons.sync, size: 18),
+                      onPressed: () => run(pullGit),
+                      child: Text(s.get('updateBranch')),
+                    ),
+                  ],
+                )
+              else
+                Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 10,
+                  ),
+                  child: Text(
+                    workspaceLabel,
+                    style: const TextStyle(color: muted),
+                  ),
+                ),
               TextButton.icon(
                 onPressed: busy ? null : () => addDocumentEntry('newDirectory'),
                 icon: const Icon(Icons.create_new_folder_outlined, size: 18),

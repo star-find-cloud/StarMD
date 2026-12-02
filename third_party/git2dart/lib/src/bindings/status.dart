@@ -32,6 +32,8 @@ Pointer<git_status_list> listNew(Pointer<git_repository> repo) {
       ),
     );
 
+    // Include untracked paths in the preflight for worktree-changing operations.
+    opts.ref.flags |= git_status_opt_t.GIT_STATUS_OPT_INCLUDE_UNTRACKED.value;
     final error = libgit2Runtime.bindings.git_status_list_new(out, repo, opts);
 
     checkErrorAndThrow(error);

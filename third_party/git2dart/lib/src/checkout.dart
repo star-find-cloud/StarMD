@@ -14,6 +14,28 @@ import 'package:git2dart_binaries/git2dart_binaries.dart';
 class Checkout {
   const Checkout._(); // coverage:ignore-line
 
+  /// Check out an existing local branch and attach HEAD after checkout succeeds.
+  static void switchBranch({
+    required Repository repo,
+    required String name,
+    required void Function(Branch) validate,
+  }) {
+    final target = 'refs/heads/$name';
+    bindings.switchBranch(repo.pointer, target, () {
+      final branch = Branch.lookup(repo: repo, name: name);
+      try {
+        validate(branch);
+        reference(
+          repo: repo,
+          name: target,
+          strategy: {GitCheckout.safe, GitCheckout.dontOverwriteIgnored},
+        );
+      } finally {
+        branch.free();
+      }
+    });
+  }
+
   /// Updates files in the index and the working tree to match the content of
   /// the commit pointed at by HEAD.
   ///
