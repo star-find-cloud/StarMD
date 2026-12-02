@@ -71,3 +71,5 @@ flutter analyze --no-pub --no-fatal-infos
 ## Windows 原生选择器复验（2026-12-03）
 
 - W36.1 取消原生文件选择器后首页关联数仍为零。从首页＋点「本地导入」，Windows UI Automation 显示「打开」对话框、文件名框和取消按钮。按 Esc 返回首页，导入按钮恢复可用，点击前后均无「已关联文档」，本地目录仍为原来的三份文档。
+
+- W36.2 工作树外原件直接打开、修改和保存。选中 %TEMP%/StarMD-W36-1203-native/a/W36.md，直接进入含 W36 original A 的编辑器。输入 7，点击保存后，Vim 只读打开同一绝对路径读到 W36 original A7，本地工作树递归查找 W36.md 为 0 个。见 app/build/windows-debug-acceptance/W36/vim-readback.txt 与 original-save.txt。
