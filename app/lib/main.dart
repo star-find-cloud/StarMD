@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart' show kDebugMode;
 import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
+import 'package:path/path.dart' as p;
 
 import 'ui/prototype_widgets.dart';
 
@@ -227,6 +228,8 @@ class _HomeState extends State<Home> {
   Set<String> projectIds = {};
   bool workspaceRootExpanded = true;
   RepositorySnapshot? repository;
+  bool canInitializeRepository = false;
+  String? enclosingRepository;
   late DocumentStore activeStore = widget.store;
   late final workspaces = WorkspaceManager(widget.store);
   late final models = ModelRegistry(
@@ -354,7 +357,7 @@ class _HomeState extends State<Home> {
     }
   }
 
-  Future<void> refresh() async {
+  Future<void> refresh({RepositorySnapshot? inspected}) async {
     final workspace = activeStore;
     final listing = await activeStore.scan();
     final projects = await workspaces.projectIds();
@@ -364,8 +367,17 @@ class _HomeState extends State<Home> {
       nextPreviews[path] = await activeStore.preview(path);
     }
     RepositorySnapshot? snapshot;
-    if (await Directory('${activeStore.root.path}/.git').exists()) {
-      snapshot = await git.execute(RepositoryCommand.status);
+    final external = workspaces.entries.any(
+      (e) => e.id == workspaces.activeId && e.externalPath != null,
+    );
+    final root = await WorkspaceManager.gitRootForDirectory(
+      workspace.root.path,
+      searchParents: external,
+    );
+    if (root != null && p.equals(root, workspace.root.path)) {
+      snapshot =
+          inspected ??
+          await RepositoryService(workspace).execute(RepositoryCommand.status);
     }
     var pending = <DocumentDraft>[];
     AppErrorCode? failure;
@@ -392,6 +404,8 @@ class _HomeState extends State<Home> {
           ..clear()
           ..addAll(nextPreviews);
         repository = snapshot;
+        canInitializeRepository = root == null;
+        enclosingRepository = root != null && snapshot == null ? root : null;
       });
     }
   }

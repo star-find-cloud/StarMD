@@ -28,7 +28,7 @@ extension RepositoryBranches on RepositoryService {
     final oid = head?.target;
     try {
       return BranchCatalog(
-        _branch(repo.workdir, head),
+        _branch(repo, head),
         oid?.sha,
         List.unmodifiable(_branchChoices(repo)),
       );
@@ -56,8 +56,9 @@ extension RepositoryBranches on RepositoryService {
 
 Future<T> _branchWorker<T>(String root, T Function(Repository) operation) =>
     Isolate.run(() {
-      if (FileSystemEntity.typeSync('$root/.git', followLinks: false) !=
-          FileSystemEntityType.directory) {
+      final type = FileSystemEntity.typeSync('$root/.git', followLinks: false);
+      if (type != FileSystemEntityType.directory &&
+          type != FileSystemEntityType.file) {
         throw const AppError(AppErrorCode.invalidPath);
       }
       try {
@@ -189,8 +190,7 @@ void _switchBranch(
   void checkHead(String branchName, String? oid) {
     final head = repo.isBranchUnborn ? null : repo.head;
     try {
-      if (head?.target.sha != oid ||
-          _branch(repo.workdir, head) != branchName) {
+      if (head?.target.sha != oid || _branch(repo, head) != branchName) {
         throw const AppError(AppErrorCode.branchSelectionChanged);
       }
     } finally {

@@ -114,6 +114,8 @@ extension _RemoteViews on _HomeState {
       chat.cancel();
     }
     repository = null;
+    canInitializeRepository = false;
+    enclosingRepository = null;
     recoverable = [];
     navigationRevision++;
   }
@@ -143,7 +145,11 @@ extension _RemoteViews on _HomeState {
     final original = activeStore;
     final initialId = workspaces.activeId;
     final ids = {...projectIds, initialId};
-    if (await Directory('${workspaces.local.root.path}/.git').exists()) {
+    if (await WorkspaceManager.gitRootForDirectory(
+          workspaces.local.root.path,
+          searchParents: false,
+        ) !=
+        null) {
       ids.add('local');
     }
     final projects = <_BranchProject>[];
@@ -348,14 +354,48 @@ extension _RemoteViews on _HomeState {
     await refresh();
   }
 
-  Future<bool> openWorkspaceDirectory() async {
+  Future<bool> openWorkspaceDirectory({bool gitDirectory = false}) async {
     final path = await pickWorkspaceDirectory();
     if (path == null || !mounted) return false;
+    if (gitDirectory) {
+      final root = await WorkspaceManager.gitRootForDirectory(path);
+      if (!mounted) return false;
+      if (root != null && !p.equals(root, path)) {
+        return openEnclosingRepository(root);
+      }
+      await draftBackup.flush();
+      return activateDirectory(root ?? path, inspectRepository: root != null);
+    }
+    return activateDirectory(path);
+  }
+
+  Future<bool> openEnclosingRepository(String root) async {
+    if (!await confirm(
+          s.get('openEnclosingPrompt').replaceAll('{path}', root),
+        ) ||
+        !mounted) {
+      return false;
+    }
+    await draftBackup.flush();
+    return activateDirectory(root, inspectRepository: true);
+  }
+
+  Future<bool> activateDirectory(
+    String path, {
+    bool inspectRepository = false,
+  }) async {
+    // Read the selected checkout before changing the active workspace manifest.
+    final snapshot = inspectRepository
+        ? await RepositoryService(
+            DocumentStore(Directory(path), activeStore.queue),
+          ).execute(RepositoryCommand.status)
+        : null;
+    if (!mounted) return false;
     final opened = await workspaces.openDirectory(path);
     if (!mounted) return false;
     releaseSessions();
     activeStore = opened;
-    await refresh();
+    await refresh(inspected: snapshot);
     return true;
   }
 }

@@ -20,9 +20,9 @@ class PushPlan {
       commit == other.commit;
 }
 
-PushPlan _pushPlan(Repository repo, String root) {
+PushPlan _pushPlan(Repository repo) {
   if (repo.state != GitRepositoryState.none ||
-      File('$root/.git/starmd-pull.json').existsSync()) {
+      File('${repo.path}/starmd-pull.json').existsSync()) {
     throw const AppError(AppErrorCode.repositoryBusy);
   }
   if (repo.isBranchUnborn || repo.isHeadDetached) {
@@ -64,7 +64,7 @@ PushPlan _pushPlan(Repository repo, String root) {
 Future<PushPlan> _preparePushBackground(String root) => Isolate.run(() {
   final repo = _openRemoteRepository(root);
   try {
-    return _pushPlan(repo, root);
+    return _pushPlan(repo);
   } finally {
     repo.free();
   }
@@ -97,7 +97,7 @@ Future<PushOutcome> _pushBackground(
 ) => Isolate.run(() {
   final repo = _openRemoteRepository(root);
   try {
-    if (!plan.matches(_pushPlan(repo, root))) {
+    if (!plan.matches(_pushPlan(repo))) {
       throw const AppError(AppErrorCode.pushPlanChanged);
     }
     final address = RemoteAddress.parse(plan.url);
@@ -120,7 +120,7 @@ Future<PushOutcome> _pushBackground(
       if (_advertisedCommit(remote, transport, plan.targetRef) == plan.commit) {
         return PushOutcome.upToDate;
       }
-      if (!plan.matches(_pushPlan(repo, root))) {
+      if (!plan.matches(_pushPlan(repo))) {
         throw const AppError(AppErrorCode.pushPlanChanged);
       }
       // No '+' and no wildcard: only the confirmed commit and destination ref.

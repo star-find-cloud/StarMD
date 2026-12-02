@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:isolate';
 
 import 'package:git2dart/git2dart.dart';
+import 'package:path/path.dart' as p;
 
 import '../core/errors/app_error.dart';
 import '../files/document_store.dart';
@@ -122,10 +123,13 @@ RepositorySnapshot _execute(
       ? Repository.init(path: root, initialHead: 'main')
       : Repository.open(root);
   try {
+    if (repo.isBare || !p.equals(repo.workdir, root)) {
+      throw const AppError(AppErrorCode.invalidPath);
+    }
     final index = repo.index;
     try {
       if (command != RepositoryCommand.status &&
-          File('$root/.git/starmd-pull.json').existsSync()) {
+          File('${repo.path}/starmd-pull.json').existsSync()) {
         throw const AppError(AppErrorCode.pullRecoveryRequired);
       }
       if (command != RepositoryCommand.status &&
@@ -133,7 +137,7 @@ RepositorySnapshot _execute(
         throw const AppError(AppErrorCode.repositoryBusy);
       }
       if (reviewed != null) {
-        _checkReviewed(repo, index, root, command, reviewed);
+        _checkReviewed(repo, index, command, reviewed);
       }
       if (command == RepositoryCommand.stage) {
         if (File('$root/$path').existsSync()) {
@@ -245,7 +249,7 @@ RepositorySnapshot _execute(
         final ref = repo.isBranchUnborn ? null : repo.head;
         try {
           return RepositorySnapshot(
-            _branch(root, ref),
+            _branch(repo, ref),
             List.unmodifiable(staged),
             List.unmodifiable(unstaged),
             cached.patch,
@@ -304,9 +308,9 @@ List<Object> _stagedEntry(DiffFile file) {
   }
 }
 
-String _branch(String root, Reference? ref) =>
+String _branch(Repository repo, Reference? ref) =>
     ref?.shorthand ??
-    File('$root/.git/HEAD')
+    File('${repo.path}/HEAD')
         .readAsStringSync()
         .trim()
         .replaceFirst('ref: refs/heads/', '');
@@ -324,7 +328,6 @@ Diff _workingDiff(Repository repo, Index index) => Diff.indexToWorkdir(
 void _checkReviewed(
   Repository repo,
   Index index,
-  String root,
   RepositoryCommand command,
   RepositorySnapshot reviewed,
 ) {
@@ -332,7 +335,7 @@ void _checkReviewed(
   final ref = head == null ? null : repo.head;
   final tree = head?.tree;
   try {
-    if (_branch(root, ref) != reviewed.branch ||
+    if (_branch(repo, ref) != reviewed.branch ||
         head?.oid.sha != reviewed.headOid) {
       throw const AppError(AppErrorCode.aiContextChanged);
     }

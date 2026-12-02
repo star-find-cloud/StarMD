@@ -13,6 +13,9 @@ enum AppErrorCode {
   /// Worktree data is untouched but private draft backup could not be written.
   draftStorageFailed,
   gitFailed,
+
+  /// The selected directory is Git metadata without a working tree.
+  gitWorkingTreeRequired,
   repositoryBusy,
   nothingStaged,
   invalidInput,

@@ -232,7 +232,7 @@ Future<PullOutcome> _pullBackground(
   checkRemoteCancellation(cancelPath);
   final repo = _openRemoteRepository(root);
   try {
-    final journal = File('$root/.git/starmd-pull.json');
+    final journal = File('${repo.path}/starmd-pull.json');
     if (journal.existsSync()) {
       final recovered = _recoverPull(repo, journal);
       if (recovered != null) return recovered;

@@ -711,9 +711,49 @@ extension _HomeViews on _HomeState {
   Widget gitPage() => page(
     ListView(
       children: [
-        workspaceHeading(),
+        if (Platform.isWindows)
+          Align(
+            alignment: Alignment.centerLeft,
+            child: Tooltip(
+              message: s.get('gitChooseDirectory'),
+              child: TextButton.icon(
+                key: const ValueKey('git-choose-directory'),
+                icon: const Icon(Icons.folder_open_outlined, size: 18),
+                label: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Flexible(
+                      child: Text(
+                        workspaceTitle,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                    const Icon(Icons.arrow_drop_down, size: 18),
+                  ],
+                ),
+                onPressed: busy
+                    ? null
+                    : () => run(() async {
+                        await openWorkspaceDirectory(gitDirectory: true);
+                      }),
+              ),
+            ),
+          )
+        else
+          workspaceHeading(),
+        if (enclosingRepository case final root?)
+          row(
+            Icons.folder_outlined,
+            s.get('openEnclosingRepository'),
+            onTap: busy
+                ? null
+                : () => run(() async {
+                    await openEnclosingRepository(root);
+                  }),
+          ),
         for (final item in [
-          ('init', Icons.create_new_folder_outlined),
+          if (canInitializeRepository)
+            ('init', Icons.create_new_folder_outlined),
           ('pull', Icons.download_outlined),
           ('add', Icons.playlist_add),
           ('commit', Icons.commit),
@@ -729,11 +769,7 @@ extension _HomeViews on _HomeState {
                   : () {
                       switch (item.$1) {
                         case 'init':
-                          if (repository == null) {
-                            run(() => command(RepositoryCommand.init));
-                          } else {
-                            rebuild(() => detail = 'changes');
-                          }
+                          run(() => command(RepositoryCommand.init));
                         case 'pull':
                           run(pullGit);
                         case 'push':
@@ -805,7 +841,7 @@ extension _HomeViews on _HomeState {
             onTap: () => rebuild(() => detail = 'history'),
           ),
         ],
-        if (repository == null) Text(s.get('noRepo')),
+        if (canInitializeRepository) Text(s.get('noRepo')),
       ],
     ),
   );

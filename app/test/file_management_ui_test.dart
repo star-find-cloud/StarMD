@@ -130,6 +130,120 @@ void main() {
 }
 
 void directoryTreeTests() {
+  testWidgets(
+    'Git directory picker reuses a checkout and its linked worktree',
+    (tester) async {
+      final fixture = (await tester.runAsync(IsolatedWorkspace.create))!;
+      addTearDown(fixture.dispose);
+      tester.platformDispatcher.localesTestValue = const [Locale('en')];
+      addTearDown(tester.platformDispatcher.clearLocalesTestValue);
+      final repo = Directory('${fixture.container.path}/existing');
+      final linked = Directory('${fixture.container.path}/linked');
+      final plain = Directory('${fixture.container.path}/notes');
+      final nested = Directory('${linked.path}/docs');
+      Future<String> git(String path, List<String> args) async {
+        final result = await Process.run('git', [
+          '-C',
+          path,
+          '-c',
+          'user.name=Test',
+          '-c',
+          'user.email=test@example.invalid',
+          '-c',
+          'commit.gpgSign=false',
+          ...args,
+        ]);
+        expect(result.exitCode, 0, reason: result.stderr.toString());
+        return result.stdout.toString().trim();
+      }
+
+      String? selection;
+      var picks = 0;
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        filesChannel,
+        (call) async {
+          if (call.method != 'pickDirectory') throw StateError(call.method);
+          picks++;
+          return selection;
+        },
+      );
+      addTearDown(
+        () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          filesChannel,
+          null,
+        ),
+      );
+      Future<void> click(Finder finder) async {
+        await tester.runAsync(() async {
+          await tester.tap(finder);
+          await tester.pump();
+          await Future<void>.delayed(const Duration(milliseconds: 400));
+        });
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
+      }
+
+      late String head;
+      final captureKey = GlobalKey();
+      await tester.runAsync(() async {
+        await repo.create();
+        await plain.create();
+        await git(repo.path, ['init', '-b', 'main']);
+        await File('${repo.path}/note.md').writeAsString('committed');
+        await git(repo.path, ['add', 'note.md']);
+        await git(repo.path, ['commit', '-m', 'existing history']);
+        head = await git(repo.path, ['rev-parse', 'HEAD']);
+        await git(repo.path, ['worktree', 'add', '-b', 'review', linked.path]);
+        await nested.create();
+        await File('${repo.path}/note.md').writeAsString('local edit');
+        await tester.pumpWidget(
+          RepaintBoundary(
+            key: captureKey,
+            child: StarMdApp(store: fixture.store),
+          ),
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 400));
+      });
+      await tester.pumpAndSettle();
+      await click(find.text('Git'));
+      final picker = find.byKey(const ValueKey('git-choose-directory'));
+      expect(find.text('Init'), findsOneWidget);
+      selection = repo.path;
+      expect(tester.widget<TextButton>(picker).onPressed, isNotNull);
+      await click(picker);
+      expect(picks, 1, reason: 'Git header must open the system picker');
+      expect(find.text('existing · main'), findsOneWidget);
+      expect(find.text('Init'), findsNothing);
+      await captureDirectoryEvidence(tester, captureKey, 'git-directory');
+      await click(find.text('Add'));
+      expect(find.byKey(const ValueKey('unstaged:note.md')), findsOneWidget);
+      await click(find.byTooltip('Back'));
+      selection = null;
+      await click(picker);
+      expect(find.text('existing · main'), findsOneWidget);
+      selection = nested.path;
+      await click(picker);
+      expect(find.textContaining('Open its working tree?'), findsOneWidget);
+      await click(find.text('Cancel'));
+      expect(find.text('existing · main'), findsOneWidget);
+      await click(picker);
+      await click(find.text('Confirm'));
+      expect(find.text('linked · review'), findsOneWidget);
+      expect(find.text('Init'), findsNothing);
+      selection = plain.path;
+      await click(picker);
+      expect(find.text('notes'), findsOneWidget);
+      expect(find.text('Init'), findsOneWidget);
+      await tester.runAsync(() async {
+        expect(await git(repo.path, ['rev-parse', 'HEAD']), head);
+        expect(await File('${repo.path}/note.md').readAsString(), 'local edit');
+        expect(await File('${linked.path}/.git').exists(), isTrue);
+        expect(await Directory('${nested.path}/.git').exists(), isFalse);
+        expect(await Directory('${plain.path}/.git').exists(), isFalse);
+      });
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
   testWidgets('browsing a mixed Git repository only shows Markdown branches', (
     tester,
   ) async {

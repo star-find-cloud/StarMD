@@ -136,6 +136,35 @@ void main() {
     },
   );
 
+  test('selecting a registered clone directory reuses its project and rejects bare metadata', () async {
+    final manager = WorkspaceManager(fixture.store);
+    await manager.managed.create();
+    final root = Directory(p.join(manager.managed.path, 'repo-clone'));
+    await root.create();
+    await manager.metadata.writeAsString(
+      jsonEncode({
+        'version': 2,
+        'active': 'local',
+        'repositories': [
+          {'id': 'repo-clone', 'label': 'Existing'},
+        ],
+      }),
+    );
+    await manager.load();
+    await manager.openDirectory(root.path);
+    expect(manager.activeId, 'repo-clone');
+    expect(manager.entries.length, 2);
+    final bare = Directory(p.join(fixture.container.path, 'bare.git'));
+    expect(
+      (await Process.run('git', ['init', '--bare', bare.path])).exitCode,
+      0,
+    );
+    await expectLater(
+      WorkspaceManager.gitRootForDirectory(bare.path),
+      throwsA(failure(AppErrorCode.gitWorkingTreeRequired)),
+    );
+  });
+
   test(
     'version one metadata migrates on write; future versions stay untouched',
     () async {

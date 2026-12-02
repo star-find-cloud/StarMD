@@ -130,6 +130,42 @@ class WorkspaceManager {
           );
   }
 
+  /// Finds the nearest working tree, including linked worktrees. The caller
+  /// decides whether to expand the selected directory to an enclosing root.
+  static Future<String?> gitRootForDirectory(
+    String path, {
+    bool searchParents = true,
+  }) async {
+    final selected = Directory(p.normalize(path));
+    if (!p.isAbsolute(path) ||
+        p.split(selected.path).any((part) => part.toLowerCase() == '.git') ||
+        !p.equals(await selected.resolveSymbolicLinks(), selected.path)) {
+      throw const AppError(AppErrorCode.invalidPath);
+    }
+    var directory = selected;
+    while (true) {
+      final type = await FileSystemEntity.type(
+        p.join(directory.path, '.git'),
+        followLinks: false,
+      );
+      if (type == FileSystemEntityType.link) {
+        throw const AppError(AppErrorCode.invalidPath);
+      }
+      if (type == FileSystemEntityType.directory ||
+          type == FileSystemEntityType.file) {
+        return directory.path;
+      }
+      if (await File(p.join(directory.path, 'HEAD')).exists() &&
+          await Directory(p.join(directory.path, 'objects')).exists() &&
+          await Directory(p.join(directory.path, 'refs')).exists()) {
+        throw const AppError(AppErrorCode.gitWorkingTreeRequired);
+      }
+      final parent = directory.parent;
+      if (!searchParents || p.equals(parent.path, directory.path)) return null;
+      directory = parent;
+    }
+  }
+
   Future<void> _write(String selected, List<WorkspaceEntry> entries) async {
     // A newer app's manifest must survive even when initial load was rejected.
     if (await metadata.exists()) {
@@ -185,6 +221,19 @@ class WorkspaceManager {
       throw const AppError(AppErrorCode.invalidPath);
     }
     final canonical = await directory.resolveSymbolicLinks();
+    final clone = _entries
+        .where(
+          (entry) =>
+              entry.externalPath == null &&
+              p.equals(p.join(managed.path, entry.id), canonical),
+        )
+        .firstOrNull;
+    if (clone != null && p.equals(directory.path, canonical)) {
+      await _validateSelection(store(clone.id));
+      await _write(clone.id, _entries);
+      activeId = clone.id;
+      return store(clone.id);
+    }
     if (!p.equals(canonical, directory.path) ||
         p.split(canonical).any((s) => s.toLowerCase() == '.git') ||
         p.isWithin(managed.path, canonical) ||
