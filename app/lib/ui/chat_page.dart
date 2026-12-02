@@ -238,36 +238,64 @@ class _ChatPageState extends State<ChatPage> {
               builder: (context, constraints) => Column(
                 children: [
                   Expanded(
-                    child: ListView(
+                    child: CustomScrollView(
                       controller: messages,
-                      padding: const EdgeInsets.symmetric(vertical: 12),
-                      children: [
+                      slivers: [
                         if (widget.session.turns.isEmpty)
-                          Padding(
-                            padding: const EdgeInsets.symmetric(vertical: 24),
-                            child: Column(
+                          SliverFillRemaining(
+                            hasScrollBody: false,
+                            child: Center(
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  vertical: 12,
+                                ),
+                                child: Column(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    const DecoratedBox(
+                                      decoration: BoxDecoration(
+                                        color: navSurface,
+                                        borderRadius: BorderRadius.all(
+                                          Radius.circular(12),
+                                        ),
+                                      ),
+                                      child: Padding(
+                                        padding: EdgeInsets.all(10),
+                                        child: Icon(
+                                          Icons.auto_awesome_outlined,
+                                          size: 22,
+                                        ),
+                                      ),
+                                    ),
+                                    const SizedBox(height: 12),
+                                    Text(
+                                      s.get('chatWelcome'),
+                                      textAlign: TextAlign.center,
+                                      style: const TextStyle(
+                                        fontSize: 24,
+                                        fontWeight: FontWeight.w700,
+                                      ),
+                                    ),
+                                    Text(
+                                      s.get('chatHint'),
+                                      textAlign: TextAlign.center,
+                                      style: const TextStyle(color: muted),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          )
+                        else
+                          SliverPadding(
+                            padding: const EdgeInsets.symmetric(vertical: 12),
+                            sliver: SliverList.list(
                               children: [
-                                const Icon(
-                                  Icons.auto_awesome_outlined,
-                                  size: 32,
-                                ),
-                                Text(
-                                  s.get('chatWelcome'),
-                                  textAlign: TextAlign.center,
-                                  style: const TextStyle(
-                                    fontSize: 24,
-                                    fontWeight: FontWeight.w700,
-                                  ),
-                                ),
-                                Text(
-                                  s.get('chatHint'),
-                                  textAlign: TextAlign.center,
-                                  style: const TextStyle(color: muted),
-                                ),
+                                for (final turn in widget.session.turns)
+                                  _turn(turn),
                               ],
                             ),
                           ),
-                        for (final turn in widget.session.turns) _turn(turn),
                       ],
                     ),
                   ),

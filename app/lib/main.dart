@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:ui' show AppExitResponse;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart' show kDebugMode;
 import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 
@@ -46,7 +47,16 @@ part 'ui/ai_actions.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  final root = await filesChannel.invokeMethod<String>('root');
+  // Explicit Debug-only isolation for a connected preview while another
+  // session owns the user's ordinary workspace. No startup sample data.
+  const previewRoot = String.fromEnvironment('STARMDS_DEBUG_WORKSPACE');
+  final isolated = kDebugMode && Platform.isWindows && previewRoot.isNotEmpty;
+  if (isolated && !Directory(previewRoot).isAbsolute) {
+    throw const AppError(AppErrorCode.invalidPath);
+  }
+  final root = isolated
+      ? previewRoot
+      : await filesChannel.invokeMethod<String>('root');
   final directory = await Directory(root!).create(recursive: true);
   runApp(StarMdApp(store: DocumentStore(directory, WorkspaceQueue())));
 }
@@ -122,6 +132,7 @@ class _StarMdAppState extends State<StarMdApp> {
         primary: Colors.black,
         onPrimary: Colors.white,
         surface: Colors.white,
+        surfaceTint: Colors.transparent,
         secondaryContainer: const Color(0xffe8e8e8),
         onSecondaryContainer: Colors.black,
       ),

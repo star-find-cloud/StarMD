@@ -15,11 +15,12 @@ extension _HomeViews on _HomeState {
       ),
     ),
   );
-  Future<void> unavailable() async {
+  Future<void> experimentsInfo() async {
     await showDialog<void>(
       context: context,
       builder: (context) => AlertDialog(
-        content: Text(s.get('unavailable')),
+        title: Text(s.get('experiments')),
+        content: Text(s.get('experimentsInfo')),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context),
@@ -538,8 +539,6 @@ extension _HomeViews on _HomeState {
                           rebuild(() => detail = 'changes');
                         case 'commit':
                           run(() => command(RepositoryCommand.commit));
-                        default:
-                          unavailable();
                       }
                     },
               child: PrototypePanel(
@@ -733,7 +732,11 @@ extension _HomeViews on _HomeState {
           s.get('models'),
           onTap: () => rebuild(() => detail = 'models'),
         ),
-        row(Icons.science_outlined, s.get('experiments'), onTap: unavailable),
+        row(
+          Icons.science_outlined,
+          s.get('experiments'),
+          onTap: experimentsInfo,
+        ),
       ],
     ),
   );

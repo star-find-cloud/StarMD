@@ -133,7 +133,7 @@ class _AiPatchReviewDialogState extends State<AiPatchReviewDialog> {
                   Padding(
                     padding: const EdgeInsets.symmetric(vertical: 10),
                     child: SelectableText(
-                      '@@ UTF-16 [${edit.start}, ${edit.end}) @@\n${edit.before.split('\n').map((l) => '- $l').join('\n')}\n${edit.after.split('\n').map((l) => '+ $l').join('\n')}',
+                      '${edit.before.split('\n').map((l) => '- $l').join('\n')}\n${edit.after.split('\n').map((l) => '+ $l').join('\n')}',
                     ),
                   ),
                 ExpansionTile(

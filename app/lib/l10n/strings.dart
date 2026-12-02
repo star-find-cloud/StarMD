@@ -299,7 +299,7 @@ class Strings {
     'system': 'System',
     'en': 'English',
     'zh': '简体中文',
-    'unavailable': 'Awaiting implementation and validation',
+    'experimentsInfo': 'Experiments run separately from this workspace. This screen does not create sample documents or repositories. Use the regular editing and Git pages for your documents.',
     'aiWarning':
         'No model connected. Offline editing and local Git are available.',
     'filename': 'Relative Markdown path',
@@ -591,7 +591,7 @@ class Strings {
     'system': '跟随系统',
     'en': 'English',
     'zh': '简体中文',
-    'unavailable': '待实现与验收',
+    'experimentsInfo': '实验与当前工作区独立运行。此页面不会创建示例文档或仓库。处理文档请使用正式编辑和 Git 页面。',
     'aiWarning': '尚未接入模型。离线编辑与本地 Git 可正常使用。',
     'filename': 'Markdown 相对路径',
     'reload': '重新加载磁盘版本',
