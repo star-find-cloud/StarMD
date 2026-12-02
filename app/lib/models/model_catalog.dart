@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import '../core/errors/app_error.dart';
+import '../oauth/chatgpt_http_client.dart';
 import 'model_config.dart';
 
 class CatalogModel {
@@ -47,6 +48,9 @@ class ModelCatalogClient {
   Future<List<CatalogModel>> fetch(ModelConfig config, String key) async {
     final client = clientFactory()
       ..connectionTimeout = const Duration(seconds: 10);
+    if (config.chatGptSubscription && clientFactory == HttpClient.new) {
+      configureChatGptHttpClient(client);
+    }
     try {
       return await _pages(
         client,
@@ -97,6 +101,9 @@ class ModelCatalogClient {
         throw const AppError(AppErrorCode.modelRedirectRejected);
       }
       if (status == 401 || status == 403) {
+        if (config.chatGptSubscription) {
+          throw const AppError(AppErrorCode.chatGptCatalogDenied);
+        }
         throw const AppError(AppErrorCode.modelAuthenticationFailed);
       }
       if (status == 429) throw const AppError(AppErrorCode.modelRateLimited);

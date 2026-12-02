@@ -46,9 +46,7 @@ class _SignInState extends State<ChatGptSignInDialog> {
       if (mounted) {
         setState(() {
           busy = false;
-          error = e is AppError
-              ? e.code
-              : AppErrorCode.modelAuthenticationFailed;
+          error = e is AppError ? e.code : AppErrorCode.chatGptSignInFailed;
         });
       }
     }

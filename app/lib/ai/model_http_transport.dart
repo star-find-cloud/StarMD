@@ -6,6 +6,7 @@ import '../core/errors/app_error.dart';
 import '../credentials/credential_vault.dart';
 import '../models/model_config.dart';
 import '../oauth/chatgpt_evidence.dart';
+import '../oauth/chatgpt_http_client.dart';
 import 'chat_session.dart';
 import 'model_tool_protocol.dart';
 
@@ -153,6 +154,9 @@ class ModelHttpTransport {
     }
     final client = _clientFactory()
       ..connectionTimeout = const Duration(seconds: 15);
+    if (subscription && _clientFactory == HttpClient.new) {
+      configureChatGptHttpClient(client);
+    }
     var finished = false, timedOut = false;
     cancellation.whenCancelled.then((_) {
       if (!finished) client.close(force: true);

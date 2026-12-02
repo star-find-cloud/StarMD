@@ -9,6 +9,7 @@ import '../core/errors/app_error.dart';
 import '../credentials/credential_vault.dart';
 import '../files/document_store.dart';
 import 'chatgpt_types.dart';
+import 'chatgpt_http_client.dart';
 
 typedef ChatGptRefresh = Future<ChatGptTokens> Function(ChatGptTokens tokens);
 typedef ChatGptRevoke = Future<bool> Function(ChatGptTokens tokens);
@@ -304,6 +305,7 @@ Future<_OAuthReply> _request(Uri uri, {Map<String, String>? form}) async {
     throw const AppError(AppErrorCode.credentialScopeChanged);
   }
   final client = HttpClient()..connectionTimeout = const Duration(seconds: 10);
+  configureChatGptHttpClient(client);
   Future<_OAuthReply> run() async {
     final req = await client.openUrl(form == null ? 'GET' : 'POST', uri);
     req.followRedirects = false;

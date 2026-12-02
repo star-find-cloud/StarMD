@@ -169,6 +169,19 @@ void main() {
       ),
     );
     expect(server.paths, ['/v1/models', '/v1/models']);
+    server.handler = (r) async {
+      r.response.statusCode = 403;
+    };
+    await expectLater(
+      catalog.fetch(config, 'fixture'),
+      throwsA(
+        isA<AppError>().having(
+          (e) => e.code,
+          'code',
+          AppErrorCode.chatGptCatalogDenied,
+        ),
+      ),
+    );
   });
 
   final allTools = AiTools([], {}, [], folderPaths: {'fixture.md'}).definitions;

@@ -55,6 +55,15 @@ enum AppErrorCode {
   modelRateLimited,
   chatGptUsageLimit,
   chatGptUsageUnavailable,
+  chatGptListenerFailed,
+  chatGptBrowserFailed,
+  chatGptCallbackInvalid,
+  chatGptExchangeFailed,
+  chatGptExchangeNetworkFailed,
+  chatGptKeysFailed,
+  chatGptIdentityInvalid,
+  chatGptSignInFailed,
+  chatGptCatalogDenied,
   modelTimeout,
 
   /// The complete request exceeds the explicit local transfer limit.

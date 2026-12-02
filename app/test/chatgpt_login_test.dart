@@ -45,6 +45,7 @@ String _sign(Map<String, Object?> claims, {bool corrupt = false}) {
 class _Fixture {
   String? error, scope, forcedClient, invalidClaim;
   bool corrupt = false, wrongState = false, invalidGrantOnce = false;
+  bool chineseBrowser = false;
   late Uri authorize;
   int exchanges = 0;
   final states = <String>[];
@@ -79,7 +80,19 @@ class _Fixture {
           },
         ),
       );
-      await (await request.close()).drain<void>();
+      if (chineseBrowser) {
+        request.headers.set('Accept-Language', 'zh-CN, en;q=0.8');
+      }
+      final response = await request.close();
+      expect(response.statusCode, wrongState ? 400 : 200);
+      expect(
+        await utf8.decoder.bind(response).join(),
+        chineseBrowser
+            ? 'StarMD 已收到登录回调。请返回 StarMD 查看授权结果。'
+            : wrongState
+            ? 'Invalid sign-in callback. Return to StarMD.'
+            : 'Callback received. Return to StarMD.',
+      );
     } finally {
       client.close(force: true);
     }
@@ -161,6 +174,7 @@ void main() {
         Socket.connect(redirect.host, redirect.port),
         throwsA(isA<SocketException>()),
       );
+      fixture.chineseBrowser = true;
       expect(
         (await fixture.signIn(tokens.registration)).registration,
         tokens.registration,
@@ -192,7 +206,7 @@ void main() {
     fixture.wrongState = true;
     await expectLater(
       fixture.signIn(),
-      _error(AppErrorCode.modelAuthenticationFailed),
+      _error(AppErrorCode.chatGptCallbackInvalid),
     );
     expect(fixture.exchanges, 0);
   });
@@ -206,14 +220,14 @@ void main() {
     fixture.corrupt = true;
     await expectLater(
       fixture.signIn(),
-      _error(AppErrorCode.modelAuthenticationFailed),
+      _error(AppErrorCode.chatGptIdentityInvalid),
     );
     fixture.corrupt = false;
     for (final claim in ['iss', 'exp', 'nonce', 'aud']) {
       fixture.invalidClaim = claim;
       await expectLater(
         fixture.signIn(),
-        _error(AppErrorCode.modelAuthenticationFailed),
+        _error(AppErrorCode.chatGptIdentityInvalid),
       );
     }
     fixture.invalidClaim = null;
@@ -230,7 +244,56 @@ void main() {
     fixture.forcedClient = 'other-client';
     await expectLater(
       fixture.signIn(other),
-      _error(AppErrorCode.modelAuthenticationFailed),
+      _error(AppErrorCode.chatGptCallbackInvalid),
+    );
+  });
+  test(
+    'callback receipt survives detached browser launch and exchange failure',
+    () async {
+      final fixture = _Fixture();
+      late Future<void> browserReceipt;
+      final login = ChatGptLogin(
+        request: (_, _) async => {'error': 'synthetic-denial'},
+      );
+      await expectLater(
+        login.signIn(
+          hostId: _host,
+          openBrowser: (url) async {
+            browserReceipt = fixture.browser(url);
+          },
+        ),
+        _error(AppErrorCode.chatGptExchangeFailed),
+      );
+      await browserReceipt;
+    },
+  );
+  test('launch, exchange connectivity and key lookup have separate sanitized errors', () async {
+    final fixture = _Fixture();
+    await expectLater(
+      ChatGptLogin().signIn(
+        hostId: _host,
+        openBrowser: (_) async {
+          throw const ProcessException('synthetic-browser', []);
+        },
+      ),
+      _error(AppErrorCode.chatGptBrowserFailed),
+    );
+    await expectLater(
+      ChatGptLogin(
+        request: (_, _) async {
+          throw const SocketException('synthetic-only');
+        },
+      ).signIn(hostId: _host, openBrowser: fixture.browser),
+      _error(AppErrorCode.chatGptExchangeNetworkFailed),
+    );
+    await expectLater(
+      ChatGptLogin(
+        request: (uri, form) async {
+          if (form == null) throw const SocketException('synthetic-only');
+          return fixture.request(uri, form);
+        },
+      ).signIn(hostId: _host, openBrowser: fixture.browser),
+      _error(AppErrorCode.chatGptKeysFailed),
     );
   });
   test('timeout and cancellation release listener; service reusable', () async {

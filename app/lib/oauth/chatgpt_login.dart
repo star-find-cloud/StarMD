@@ -6,13 +6,16 @@ import 'dart:math';
 import 'package:crypto/crypto.dart';
 
 import '../core/errors/app_error.dart';
+import '../l10n/strings.dart';
 import 'chatgpt_identity.dart';
+import 'chatgpt_http_client.dart';
 import 'chatgpt_types.dart';
 
 const _issuer = 'https://auth.openai.com';
 const _resource = 'https://api.openai.com/v1';
 const _dynamicId = 'dynamic_agent_client';
-const _invalid = AppError(AppErrorCode.modelAuthenticationFailed);
+const _callbackInvalid = AppError(AppErrorCode.chatGptCallbackInvalid);
+const _exchangeFailed = AppError(AppErrorCode.chatGptExchangeFailed);
 
 /// A test transport receives only the fixed issuer URLs used by this flow.
 typedef ChatGptLoginRequest = Future<Map<String, dynamic>> Function(
@@ -58,7 +61,7 @@ class ChatGptLogin {
     } on AppError {
       rethrow;
     } catch (_) {
-      throw _invalid;
+      throw const AppError(AppErrorCode.chatGptSignInFailed);
     } finally {
       timer.cancel();
       attempt.close();
@@ -77,7 +80,12 @@ class ChatGptLogin {
     // A consumed/expired code gets one fresh interactive attempt, reusing
     // the client issued for this registration and new PKCE/state/nonce.
     for (var round = 0; round < 2; round++) {
-      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      final HttpServer server;
+      try {
+        server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      } on SocketException {
+        throw const AppError(AppErrorCode.chatGptListenerFailed);
+      }
       if (attempt.closed) {
         await server.close(force: true);
         throw const AppError(AppErrorCode.operationCancelled);
@@ -86,37 +94,64 @@ class ChatGptLogin {
       final redirect = Uri.http('127.0.0.1:${server.port}', '/auth/callback');
       final state = _random(), nonce = _random(), verifier = _random();
       final callback = Completer<Map<String, String>>();
+      var callbackClaimed = false;
       server.listen(
         (request) async {
           final response = request.response;
           try {
             response.headers.set('Cache-Control', 'no-store');
             response.headers.set('Referrer-Policy', 'no-referrer');
+            response.persistentConnection = false;
             if (request.method != 'GET' ||
                 request.uri.path != redirect.path ||
                 request.headers.value('host') != redirect.authority ||
-                callback.isCompleted) {
+                callbackClaimed) {
               response.statusCode = 404;
-            } else {
-              final fields = request.uri.queryParametersAll;
-              if (fields.values.any((v) => v.length != 1) ||
-                  fields['state']?.single != state) {
-                response.statusCode = 400;
-                callback.completeError(_invalid);
-              } else {
-                response.statusCode = 200;
-                response.headers.contentType = ContentType.text;
-                response.write('StarMD');
+              await response.close();
+              return;
+            }
+            callbackClaimed = true;
+            final fields = request.uri.queryParametersAll;
+            final valid =
+                fields.values.every((v) => v.length == 1) &&
+                fields['state']?.single == state;
+            final language = request.headers['accept-language']?.firstOrNull
+                ?.split(RegExp('[,;]'))
+                .first
+                .trim()
+                .toLowerCase();
+            final strings = Strings(
+              language == 'zh' || (language?.startsWith('zh-') ?? false),
+            );
+            response.headers.contentType = ContentType(
+              'text',
+              'plain',
+              charset: 'utf-8',
+            );
+            response.statusCode = valid ? 200 : 400;
+            response.write(
+              strings.get(
+                valid ? 'chatGptCallbackReceived' : 'chatGptCallbackRejected',
+              ),
+            );
+            await response.close();
+            if (!callback.isCompleted) {
+              if (valid) {
                 callback.complete(request.uri.queryParameters);
+              } else {
+                callback.completeError(_callbackInvalid);
               }
             }
-            await response.close();
           } catch (_) {
-            if (!callback.isCompleted) callback.completeError(_invalid);
+            if (!callback.isCompleted) callback.completeError(_callbackInvalid);
           }
         },
         onError: (Object _) {
-          if (!callback.isCompleted) callback.completeError(_invalid);
+          if (!callback.isCompleted) {
+            callback.completeError(
+              const AppError(AppErrorCode.chatGptListenerFailed),
+            );
+          }
         },
         onDone: () {
           if (!callback.isCompleted) {
@@ -150,7 +185,9 @@ class ChatGptLogin {
       final values =
           (await Future.wait<Object?>([
                 callback.future,
-                Future.sync(() => openBrowser(url)),
+                Future.sync(() => openBrowser(url)).catchError((Object _) {
+                  throw const AppError(AppErrorCode.chatGptBrowserFailed);
+                }),
               ], eagerError: true)).first
               as Map<String, String>;
       await server.close(force: true);
@@ -160,28 +197,39 @@ class ChatGptLogin {
         if (values['error'] == 'access_denied') {
           throw const AppError(AppErrorCode.operationCancelled);
         }
-        throw _invalid;
+        throw _callbackInvalid;
       }
       final issued = values['client_id'] ?? clientId;
       if (issued.isEmpty ||
           issued == _dynamicId ||
           (clientId != _dynamicId && issued != clientId) ||
           (values['code'] ?? '').isEmpty) {
-        throw _invalid;
+        throw _callbackInvalid;
       }
       clientId = issued;
       final send = _request ?? attempt.request;
-      final token = await send(Uri.parse('$_issuer/api/accounts/oauth/token'), {
-        'grant_type': 'authorization_code',
-        'client_id': issued,
-        'code': values['code']!,
-        'code_verifier': verifier,
-        'redirect_uri': redirect.toString(),
-        'resource': _resource,
-      });
+      final Map<String, dynamic> token;
+      try {
+        token = await send(Uri.parse('$_issuer/api/accounts/oauth/token'), {
+          'grant_type': 'authorization_code',
+          'client_id': issued,
+          'code': values['code']!,
+          'code_verifier': verifier,
+          'redirect_uri': redirect.toString(),
+          'resource': _resource,
+        });
+      } on IOException {
+        throw const AppError(AppErrorCode.chatGptExchangeNetworkFailed);
+      } on TimeoutException {
+        throw const AppError(AppErrorCode.chatGptExchangeNetworkFailed);
+      } catch (_) {
+        throw _exchangeFailed;
+      }
       attempt.check();
       if (token['error'] == 'invalid_grant' && round == 0) continue;
-      final scopes = (token['scope'] as String)
+      if (token.containsKey('error')) throw _exchangeFailed;
+      final granted = token['scope'];
+      final scopes = (granted is String ? granted : '')
           .split(' ')
           .where((s) => s.isNotEmpty)
           .toSet();
@@ -190,28 +238,36 @@ class ChatGptLogin {
       }
       String field(String name) {
         final value = token[name];
-        if (value is! String || value.isEmpty) throw _invalid;
+        if (value is! String || value.isEmpty) throw _exchangeFailed;
         return value;
       }
 
       if (field('token_type').toLowerCase() != 'bearer' ||
           token['expires_in'] is! int ||
           (token['expires_in'] as int) <= 0) {
-        throw _invalid;
+        throw _exchangeFailed;
       }
-      final jwks = await send(
-        Uri.parse('$_issuer/.well-known/jwks.json'),
-        null,
-      );
+      final idToken = field('id_token');
+      final accessToken = field('access_token');
+      final refreshToken = field('refresh_token');
+      final List<dynamic> keys;
+      try {
+        final jwks = await send(
+          Uri.parse('$_issuer/.well-known/jwks.json'),
+          null,
+        );
+        keys = jwks['keys'] as List<dynamic>;
+      } catch (_) {
+        throw const AppError(AppErrorCode.chatGptKeysFailed);
+      }
       attempt.check();
       final now = DateTime.now().toUtc();
-      final subject = validateChatGptIdentity(
-        field('id_token'),
-        jwks['keys'] as List,
-        issued,
-        nonce,
-        now,
-      );
+      final String subject;
+      try {
+        subject = validateChatGptIdentity(idToken, keys, issued, nonce, now);
+      } catch (_) {
+        throw const AppError(AppErrorCode.chatGptIdentityInvalid);
+      }
       if (registration != null && registration.subject != subject) {
         throw const AppError(AppErrorCode.credentialScopeChanged);
       }
@@ -222,14 +278,14 @@ class ChatGptLogin {
           clientId: issued,
           hostId: hostId,
         ),
-        accessToken: field('access_token'),
-        refreshToken: field('refresh_token'),
-        idToken: field('id_token'),
+        accessToken: accessToken,
+        refreshToken: refreshToken,
+        idToken: idToken,
         expiresAt: now.add(Duration(seconds: token['expires_in'] as int)),
         scopes: scopes,
       );
     }
-    throw _invalid;
+    throw _exchangeFailed;
   }
 
   String _random() {
@@ -241,6 +297,9 @@ class ChatGptLogin {
 }
 
 class _Attempt {
+  _Attempt() {
+    configureChatGptHttpClient(client);
+  }
   final cancelled = Completer<AppError>();
   final client = HttpClient()..connectionTimeout = const Duration(seconds: 15);
   HttpServer? listener;
@@ -277,16 +336,18 @@ class _Attempt {
     }
     final res = await req.close();
     if (res.statusCode != 200 && !(form != null && res.statusCode == 400)) {
-      throw _invalid;
+      throw const FormatException();
     }
     final bytes = <int>[];
     await for (final chunk in res) {
-      if (bytes.length + chunk.length > 1024 * 1024) throw _invalid;
+      if (bytes.length + chunk.length > 1024 * 1024) {
+        throw const FormatException();
+      }
       bytes.addAll(chunk);
     }
     final data = jsonDecode(utf8.decode(bytes)) as Map<String, dynamic>;
     if (res.statusCode != 200 && data['error'] != 'invalid_grant') {
-      throw _invalid;
+      throw const FormatException();
     }
     return data;
   }
