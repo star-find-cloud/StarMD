@@ -1,8 +1,18 @@
 import 'dart:io';
 
 import 'package:flutter/services.dart';
+import 'package:path/path.dart' as p;
 
 const filesChannel = MethodChannel('dev.starmd/files');
+
+/// Android may expose the private files directory through a system path alias.
+/// Resolve only that trusted parent; the workspace itself still gets checked.
+Future<Directory> platformWorkspaceRoot() async {
+  final root = Directory((await filesChannel.invokeMethod<String>('root'))!);
+  if (!Platform.isAndroid) return root;
+  final parent = await root.parent.resolveSymbolicLinks();
+  return Directory(p.join(parent, p.basename(root.path)));
+}
 
 /// Windows returns only the directory explicitly selected by the user.
 Future<String?> pickWorkspaceDirectory() =>

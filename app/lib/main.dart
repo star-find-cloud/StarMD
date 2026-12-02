@@ -59,9 +59,9 @@ Future<void> main() async {
     throw const AppError(AppErrorCode.invalidPath);
   }
   final root = isolated
-      ? previewRoot
-      : await filesChannel.invokeMethod<String>('root');
-  final directory = await Directory(root!).create(recursive: true);
+      ? Directory(previewRoot)
+      : await platformWorkspaceRoot();
+  final directory = await root.create(recursive: true);
   runApp(StarMdApp(store: DocumentStore(directory, WorkspaceQueue())));
 }
 
