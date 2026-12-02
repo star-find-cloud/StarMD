@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../core/errors/app_error.dart';
+import '../l10n/html_preview_strings.dart';
 import '../l10n/strings.dart';
 import 'insert_block.dart';
 import 'live_document_controller.dart';
@@ -22,6 +23,7 @@ enum _MenuAction {
   table,
   code,
   codeLanguage,
+  previewHtml,
   quote,
   cut,
   copy,
@@ -33,8 +35,15 @@ enum _MenuAction {
 }
 
 class LiveDocumentEditor extends StatefulWidget {
-  const LiveDocumentEditor({super.key, required this.controller});
+  const LiveDocumentEditor({
+    super.key,
+    required this.controller,
+    this.onPreviewHtml,
+  });
   final LiveDocumentController controller;
+
+  /// Opens a read-only preview of the current fence body. Completes on close.
+  final Future<void> Function(String html)? onPreviewHtml;
   @override
   State<LiveDocumentEditor> createState() => _LiveDocumentEditorState();
 }
@@ -200,6 +209,12 @@ class _LiveDocumentEditorState extends State<LiveDocumentEditor> {
     controller.input.finishComposition();
     final revision = controller.engine.revision;
     final selected = controller.input.selectedText;
+    final preview = widget.onPreviewHtml;
+    final info = row == null ? null : controller.engine.document.codeInfo(row);
+    final canPreview =
+        preview != null &&
+        info != null &&
+        codeInfoLanguage(info).toLowerCase() == 'html';
     final material = MaterialLocalizations.of(context);
     final cellLabelStyle = Theme.of(context).textTheme.bodyMedium;
     final overlay =
@@ -228,6 +243,11 @@ class _LiveDocumentEditorState extends State<LiveDocumentEditor> {
                   ),
               ]
             : [
+                if (canPreview)
+                  PopupMenuItem(
+                    value: _MenuAction.previewHtml,
+                    child: Text(s.runHtmlPreview),
+                  ),
                 if (row?.fenced == true)
                   PopupMenuItem(
                     value: _MenuAction.codeLanguage,
@@ -275,6 +295,9 @@ class _LiveDocumentEditorState extends State<LiveDocumentEditor> {
         throw const AppError(AppErrorCode.editorChanged);
       }
       switch (action) {
+        case _MenuAction.previewHtml:
+          // Flark projects only the body, removing fences and container syntax.
+          await preview!(row!.text);
         case _MenuAction.codeLanguage:
           _startLanguage(row!);
           return;
