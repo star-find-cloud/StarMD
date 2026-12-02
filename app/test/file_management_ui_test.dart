@@ -204,7 +204,25 @@ void directoryTreeTests() {
       final picker = find.byKey(const ValueKey('git-workspace-picker'));
       Finder option(String name) =>
           find.widgetWithText(CheckedPopupMenuItem<String>, name);
-      expect(find.text('Init'), findsOneWidget);
+      void expectInitOnly() {
+        expect(find.text('Init'), findsOneWidget);
+        for (final label in [
+          'Pull',
+          'Add',
+          'Commit',
+          'Push',
+          'Merge',
+          'History',
+        ]) {
+          expect(find.text(label), findsNothing);
+        }
+        expect(
+          find.text('This directory has no Git repository.'),
+          findsNothing,
+        );
+      }
+
+      expectInitOnly();
       await click(picker);
       expect(find.text('Projects'), findsOneWidget);
       expect(find.text('Folders'), findsOneWidget);
@@ -236,7 +254,12 @@ void directoryTreeTests() {
       await click(picker);
       await click(option('notes'));
       expect(find.text('notes'), findsOneWidget);
-      expect(find.text('Init'), findsOneWidget);
+      expectInitOnly();
+      await captureDirectoryEvidence(
+        tester,
+        captureKey,
+        'git-folder-init-only',
+      );
       await click(find.text('Init'));
       await tester.enterText(find.byType(TextField), 'invalid-url');
       await click(find.text('Confirm'));
@@ -255,6 +278,7 @@ void directoryTreeTests() {
       await click(find.text('Confirm'));
       expect(find.text('notes · main'), findsOneWidget);
       expect(find.text('Init'), findsNothing);
+      expect(find.text('Commit'), findsOneWidget);
       await tester.runAsync(() async {
         expect(await git(repo.path, ['rev-parse', 'HEAD']), head);
         expect(await File('${repo.path}/note.md').readAsString(), 'local edit');
@@ -277,7 +301,7 @@ void directoryTreeTests() {
         lessThan(tester.getTopLeft(find.text('Folders')).dy),
       );
       await click(option('Local documents'));
-      expect(find.text('Init'), findsOneWidget);
+      expectInitOnly();
       await tester.pumpWidget(const SizedBox());
     },
   );

@@ -795,17 +795,19 @@ extension _HomeViews on _HomeState {
         for (final item in [
           if (canInitializeRepository)
             ('init', Icons.create_new_folder_outlined),
-          ('pull', Icons.download_outlined),
-          ('add', Icons.playlist_add),
-          ('commit', Icons.commit),
-          ('push', Icons.upload_outlined),
-          ('merge', Icons.merge),
+          if (repository != null) ...[
+            ('pull', Icons.download_outlined),
+            ('add', Icons.playlist_add),
+            ('commit', Icons.commit),
+            ('push', Icons.upload_outlined),
+            ('merge', Icons.merge),
+          ],
         ])
           Padding(
             padding: const EdgeInsets.only(bottom: 10),
             child: InkWell(
               borderRadius: BorderRadius.circular(14),
-              onTap: busy || (repository == null && item.$1 != 'init')
+              onTap: busy
                   ? null
                   : () {
                       switch (item.$1) {
@@ -882,7 +884,6 @@ extension _HomeViews on _HomeState {
             onTap: () => rebuild(() => detail = 'history'),
           ),
         ],
-        if (canInitializeRepository) Text(s.get('noRepo')),
       ],
     ),
   );
