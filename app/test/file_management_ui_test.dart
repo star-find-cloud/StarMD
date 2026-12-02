@@ -1,7 +1,9 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:starmd/editor/live_document_editor.dart';
 import 'package:starmd/main.dart';
@@ -122,58 +124,140 @@ void main() {
     },
   );
 
-  testWidgets('create an empty folder then create a document inside it', (
-    tester,
-  ) async {
-    final fixture = (await tester.runAsync(IsolatedWorkspace.create))!;
-    addTearDown(fixture.dispose);
-    tester.platformDispatcher.localesTestValue = const [Locale('en')];
-    addTearDown(tester.platformDispatcher.clearLocalesTestValue);
-    Future<void> settleIo() async {
-      await tester.runAsync(
-        () => Future<void>.delayed(const Duration(milliseconds: 450)),
-      );
-      await tester.pump(const Duration(milliseconds: 350));
-    }
+  directoryTreeTests();
+}
 
-    Future<void> click(Finder finder) async {
+void directoryTreeTests() {
+  testWidgets(
+    'browse, create and move documents in the workspace directory tree',
+    (tester) async {
+      final fixture = (await tester.runAsync(IsolatedWorkspace.create))!;
+      addTearDown(fixture.dispose);
+      if (!tester.testTextInput.isRegistered) {
+        tester.testTextInput.register();
+        addTearDown(tester.testTextInput.unregister);
+      }
+      final captureKey = GlobalKey();
+      tester.platformDispatcher.localesTestValue = const [Locale('en')];
+      addTearDown(tester.platformDispatcher.clearLocalesTestValue);
+      Future<void> settleIo() async {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 450)),
+        );
+        await tester.pump(const Duration(milliseconds: 350));
+      }
+
+      Future<void> click(Finder finder) async {
+        await tester.runAsync(() async {
+          await tester.tap(finder);
+          await Future<void>.delayed(const Duration(milliseconds: 450));
+        });
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 350));
+      }
+
       await tester.runAsync(() async {
-        await tester.tap(finder);
+        await fixture.store.import('0.md', utf8.encode('# root\r\n'));
+        await tester.pumpWidget(
+          RepaintBoundary(
+            key: captureKey,
+            child: StarMdApp(store: fixture.store),
+          ),
+        );
         await Future<void>.delayed(const Duration(milliseconds: 450));
       });
-      await tester.pump();
+      await settleIo();
+      await click(find.byKey(const ValueKey('document-workspace')));
+      expect(find.text('Open existing folder or repository'), findsOneWidget);
+      await tester.binding.handlePopRoute();
+      await settleIo();
+      await click(find.text('New folder'));
       await tester.pump(const Duration(milliseconds: 350));
-    }
-
-    await tester.runAsync(() async {
-      await tester.pumpWidget(StarMdApp(store: fixture.store));
-      await Future<void>.delayed(const Duration(milliseconds: 450));
-    });
-    await settleIo();
-    await click(find.byTooltip('Import document'));
-    await tester.pump(const Duration(milliseconds: 350));
-    await click(find.text('New folder'));
-    await tester.pump(const Duration(milliseconds: 350));
-    await tester.enterText(find.byType(TextField), 'Notes');
-    await click(find.text('Confirm'));
-    await settleIo();
-    expect(find.text('Notes'), findsOneWidget);
-    await click(find.byTooltip('Import document'));
-    await tester.pump(const Duration(milliseconds: 350));
-    await click(find.text('New document'));
-    await tester.pump(const Duration(milliseconds: 350));
-    await click(find.text('Notes').last);
-    await tester.pump(const Duration(milliseconds: 350));
-    expect(
-      tester.widget<TextField>(find.byType(TextField)).controller!.text,
-      'Notes/',
-    );
-    await tester.enterText(find.byType(TextField), 'Notes/new.md');
-    await click(find.text('Confirm'));
-    await settleIo();
-    expect(await tester.runAsync(fixture.store.list), ['Notes/new.md']);
-    expect(find.text('new.md'), findsOneWidget);
-    expect(tester.takeException(), isNull);
-    await tester.pumpWidget(const SizedBox());
-  });
+      await tester.enterText(find.byType(TextField), 'Notes');
+      await click(find.text('Confirm'));
+      await settleIo();
+      expect(find.text('Notes'), findsOneWidget);
+      expect(
+        tester.getTopLeft(find.text('Notes')).dy,
+        lessThan(tester.getTopLeft(find.text('0.md')).dy),
+      );
+      await click(find.byTooltip('Import document'));
+      await tester.pump(const Duration(milliseconds: 350));
+      await click(find.text('New document'));
+      await tester.pump(const Duration(milliseconds: 350));
+      await click(find.text('Notes').last);
+      await tester.pump(const Duration(milliseconds: 350));
+      expect(
+        tester.widget<TextField>(find.byType(TextField)).controller!.text,
+        'Notes/',
+      );
+      await tester.enterText(find.byType(TextField), 'Notes/new.md');
+      await click(find.text('Confirm'));
+      await settleIo();
+      expect(await tester.runAsync(fixture.store.list), [
+        '0.md',
+        'Notes/new.md',
+      ]);
+      expect(find.text('new.md'), findsOneWidget);
+      await click(find.text('New folder'));
+      await click(find.text('Notes').last);
+      await tester.enterText(find.byType(TextField), 'Archive');
+      await click(find.text('Confirm'));
+      await settleIo();
+      await click(find.text('Notes'));
+      expect(find.text('Archive'), findsNothing);
+      await click(find.byKey(const ValueKey('file-menu:0.md')));
+      await click(find.text('Move to folder'));
+      await click(find.text('Notes/Archive'));
+      await settleIo();
+      expect(await tester.runAsync(fixture.store.list), [
+        'Notes/Archive/0.md',
+        'Notes/new.md',
+      ]);
+      expect(
+        await tester.runAsync(
+          () =>
+              File('${fixture.store.root.path}/Notes/Archive/0.md')
+                  .readAsString(),
+        ),
+        '# root\r\n',
+      );
+      expect(
+        find.byKey(const ValueKey('file-menu:Notes/Archive/0.md')),
+        findsOneWidget,
+      );
+      final evidence = Platform.environment['STARMDS_EVIDENCE'];
+      if (evidence != null) {
+        await tester.runAsync(() async {
+          final boundary =
+              captureKey.currentContext!.findRenderObject()!
+                  as RenderRepaintBoundary;
+          final image = await boundary.toImage();
+          final data = await image.toByteData(format: ui.ImageByteFormat.png);
+          await File('$evidence/directory-tree.png')
+              .writeAsBytes(data!.buffer.asUint8List());
+          image.dispose();
+        });
+      }
+      await click(find.text('List'));
+      await settleIo();
+      expect(find.text('0.md'), findsOneWidget);
+      await click(find.text('Notes'));
+      expect(find.text('0.md'), findsNothing);
+      await click(find.text('Notes'));
+      await click(find.text('0.md'));
+      await settleIo();
+      expect(
+        tester
+            .widget<LiveDocumentEditor>(find.byType(LiveDocumentEditor))
+            .controller
+            .source
+            .session
+            .path,
+        'Notes/Archive/0.md',
+      );
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
 }

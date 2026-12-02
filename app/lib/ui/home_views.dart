@@ -323,35 +323,57 @@ extension _HomeViews on _HomeState {
       await run(importGit);
       return;
     }
-    await run(() async {
-      final directory = await chooseTargetDirectory();
-      if (directory == null || !mounted) return;
-      final prefix = directory.isEmpty ? '' : '$directory/';
-      if (choice == 'newDirectory') {
-        final values = await form(['directoryName']);
-        if (values == null) return;
-        await activeStore.createDirectory('$prefix${values.first}');
-      } else if (choice == 'new') {
-        final values = await form(['filename'], initial: [prefix]);
-        if (values == null) return;
-        await activeStore.import(values.first, []);
-      } else {
-        final picked = await pickDocument();
-        if (picked == null) return;
+    await addDocumentEntry(choice);
+  }
+
+  Future<void> addDocumentEntry(String choice) => run(() async {
+    final directory = await chooseTargetDirectory();
+    if (directory == null || !mounted) return;
+    final prefix = directory.isEmpty ? '' : '$directory/';
+    if (choice == 'newDirectory') {
+      final values = await form(['directoryName']);
+      if (values == null) return;
+      await activeStore.createDirectory('$prefix${values.first}');
+      revealParents('$prefix${values.first}');
+    } else if (choice == 'new') {
+      final values = await form(['filename'], initial: [prefix]);
+      if (values == null) return;
+      revealParents(await activeStore.import(values.first, []));
+    } else {
+      final picked = await pickDocument();
+      if (picked == null) return;
+      revealParents(
         await activeStore.import(
           '$prefix${picked['name'] as String}',
           picked['bytes'] as Uint8List,
-        );
-      }
-      if (prefix.isNotEmpty) expanded.add(prefix);
-      await refresh();
-    });
-  }
+        ),
+      );
+    }
+    await refresh();
+  });
 
   Widget documents() => page(
     Column(
       children: [
-        workspaceHeading(),
+        SizedBox(
+          width: double.infinity,
+          child: Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            children: [
+              TextButton.icon(
+                key: const ValueKey('document-workspace'),
+                onPressed: busy ? null : () => run(chooseWorkspace),
+                icon: const Icon(Icons.folder_open_outlined, size: 18),
+                label: Text(workspaceTitle),
+              ),
+              TextButton.icon(
+                onPressed: busy ? null : () => addDocumentEntry('newDirectory'),
+                icon: const Icon(Icons.create_new_folder_outlined, size: 18),
+                label: Text(s.get('newDirectory')),
+              ),
+            ],
+          ),
+        ),
         recoveryNotice(),
         LayoutBuilder(
           builder: (context, constraints) {
@@ -460,6 +482,7 @@ extension _HomeViews on _HomeState {
   Widget tree(String prefix, List<String> files) => LayoutBuilder(
     builder: (context, constraints) {
       final folders = <String>{};
+      final folderRows = <Widget>[];
       final items = <Widget>[];
       final twoColumns = cards && MediaQuery.sizeOf(context).width >= 680;
       final cardWidth = twoColumns
@@ -473,7 +496,7 @@ extension _HomeViews on _HomeState {
           final folder = '$prefix$name/';
           if (!folders.add(folder)) continue;
           final open = expanded.contains(folder) || search.isNotEmpty;
-          items.add(
+          folderRows.add(
             SizedBox(
               width: constraints.maxWidth,
               child: Column(
@@ -596,7 +619,14 @@ extension _HomeViews on _HomeState {
           );
         }
       }
-      return Wrap(spacing: 10, runSpacing: 10, children: items);
+      return SizedBox(
+        width: constraints.maxWidth,
+        child: Wrap(
+          spacing: 10,
+          runSpacing: 10,
+          children: [...folderRows, ...items],
+        ),
+      );
     },
   );
 

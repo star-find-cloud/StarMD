@@ -5,12 +5,14 @@ extension _FileActions on _HomeState {
       ? s.get('localWorkspace')
       : workspaces.entries.firstWhere((e) => e.id == workspaces.activeId).label;
 
+  String get workspaceTitle => repository == null
+      ? workspaceLabel
+      : '$workspaceLabel · ${repository!.branch}';
+
   Widget workspaceHeading() => Padding(
     padding: const EdgeInsets.only(bottom: 12),
     child: Text(
-      repository == null
-          ? workspaceLabel
-          : '$workspaceLabel · ${repository!.branch}',
+      workspaceTitle,
       style: const TextStyle(color: muted, fontSize: 13),
     ),
   );
@@ -33,6 +35,14 @@ extension _FileActions on _HomeState {
   }
 
   Future<void> fileAction(String path, String action) async {
+    String? destination;
+    if (action == 'moveFile') {
+      final directory = await chooseTargetDirectory();
+      if (directory == null || !mounted) return;
+      final name = path.split('/').last;
+      destination = directory.isEmpty ? name : '$directory/$name';
+      if (destination == path) return;
+    }
     final session = sessions[path] ?? await activeStore.open(path);
     final cached = sessions.containsKey(path);
     try {
@@ -42,10 +52,10 @@ extension _FileActions on _HomeState {
       }
       await draftBackup.flush();
       if (!mounted) return;
-      if (action == 'rename') {
-        final values = await form(['filename'], initial: [path]);
-        if (values == null || !mounted) return;
-        final next = values.single;
+      if (action == 'rename' || action == 'moveFile') {
+        final next =
+            destination ?? (await form(['filename'], initial: [path]))?.single;
+        if (next == null || !mounted) return;
         await activeStore.rename(session, next);
         if (!mounted) return;
         if (cached && next != path) {
@@ -59,12 +69,7 @@ extension _FileActions on _HomeState {
         for (final chat in workspaceChats) {
           chat.rename(path, next);
         }
-        final pieces = next.split('/')..removeLast();
-        var prefix = '';
-        for (final part in pieces) {
-          prefix += '$part/';
-          expanded.add(prefix);
-        }
+        revealParents(next);
       } else if (action == 'deleteFile') {
         if (!await confirm(s.fileDeletePrompt(path)) || !mounted) return;
         await activeStore.delete(session);
@@ -82,6 +87,14 @@ extension _FileActions on _HomeState {
     }
   }
 
+  void revealParents(String path) {
+    var slash = path.indexOf('/');
+    while (slash >= 0) {
+      expanded.add(path.substring(0, slash + 1));
+      slash = path.indexOf('/', slash + 1);
+    }
+  }
+
   Widget fileMenu(String path) => PopupMenuButton<String>(
     key: ValueKey('file-menu:$path'),
     tooltip: s.get('fileActions'),
@@ -89,7 +102,11 @@ extension _FileActions on _HomeState {
     icon: const Icon(Icons.more_vert, size: 18),
     onSelected: (action) => run(() => fileAction(path, action)),
     itemBuilder: (_) => [
-      for (final action in ['rename', 'deleteFile'])
+      for (final action in [
+        'rename',
+        if (directories.isNotEmpty) 'moveFile',
+        'deleteFile',
+      ])
         PopupMenuItem(value: action, child: Text(s.get(action))),
     ],
   );
