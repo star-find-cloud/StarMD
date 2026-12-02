@@ -225,6 +225,8 @@ void main() {
       ('application/json', '["$secret"]', 'json', 'jsonOther'),
       ('application/x-synthetic-private', secret, 'other', 'other'),
       ('', '', 'missing', 'empty'),
+      ('', '{"object":"response","output":[]}', 'missing', 'jsonResponse'),
+      ('', '<html>$secret</html>', 'missing', 'html'),
     ]) {
       server.handler = (request) async {
         expect(
@@ -261,6 +263,115 @@ void main() {
     }
   });
 
+  test('missing content type on subscription streams delivers an early split UTF-8 delta and requires a terminal SSE event', () async {
+    final firstDelta = Completer<void>();
+    var sentTerminal = false;
+    const word = '本地📝';
+    final terminal =
+        'data: ${jsonEncode({
+          'type': 'response.completed',
+          'response': {
+            'status': 'completed',
+            'output': [answer(word)],
+          },
+        })}\n\n';
+    server.handler = (r) async {
+      final response = r.response;
+      response.headers.removeAll(HttpHeaders.contentTypeHeader);
+      response.bufferOutput = false;
+      final delta = utf8.encode(
+        'data: ${jsonEncode({'type': 'response.output_text.delta', 'delta': word})}\n\n',
+      );
+      final split = delta.indexOf(0xf0) + 1;
+      for (final chunk in [
+        delta.sublist(0, 2),
+        delta.sublist(2, split),
+        delta.sublist(split),
+      ]) {
+        response.add(chunk);
+        await response.flush();
+      }
+      await Future.any([
+        firstDelta.future,
+        Future<void>.delayed(const Duration(seconds: 3)),
+      ]);
+      sentTerminal = true;
+      response.add(utf8.encode(terminal));
+    };
+    final deltas = <String>[];
+    final text = await transport.send(
+      model: config,
+      key: 'fixture',
+      messages: const [
+        {'role': 'user', 'content': 'test'},
+      ],
+      cancellation: ChatCancellation(),
+      onDelta: (delta) {
+        expect(sentTerminal, isFalse);
+        deltas.add(delta);
+        firstDelta.complete();
+      },
+    );
+    expect(deltas, [word]);
+    expect(text, word);
+
+    server.handler = (r) async {
+      r.response.headers.removeAll(HttpHeaders.contentTypeHeader);
+      r.response.add(
+        utf8.encode(
+          'data: {"type":"response.output_text.delta","delta":"partial"}\n\ndata: [DONE]\n\n',
+        ),
+      );
+    };
+    await expectLater(
+      turn(),
+      throwsA(
+        isA<AppError>().having(
+          (e) => e.code,
+          'code',
+          AppErrorCode.modelResponseInvalid,
+        ),
+      ),
+    );
+  });
+
+  test('only subscription responses with absent MIME may use the SSE body fallback', () async {
+    final apiKeyConfig = modelPreset(ModelProvider.openai);
+    for (final (model, mime) in [
+      (apiKeyConfig, null),
+      (config, ContentType.text),
+    ]) {
+      server.handler = (r) async {
+        if (mime == null) {
+          r.response.headers.removeAll(HttpHeaders.contentTypeHeader);
+        } else {
+          r.response.headers.contentType = mime;
+        }
+        r.response.add(
+          utf8.encode(
+            'data: ${jsonEncode({
+              'type': 'response.completed',
+              'response': {
+                'status': 'completed',
+                'output': [answer('fixture')],
+              },
+            })}\n\n',
+          ),
+        );
+      };
+      await expectLater(
+        transport.verify(model, 'fixture'),
+        throwsA(
+          isA<AppError>().having(
+            (e) => e.code,
+            'code',
+            AppErrorCode.modelStreamingRequired,
+          ),
+        ),
+      );
+    }
+  });
+
   test(
     'non-SSE diagnostics stop after a bounded prefix and honor cancellation',
     () async {
@@ -285,40 +396,47 @@ void main() {
         ),
       );
       release.complete();
-      final entered = Completer<void>(), finish = Completer<void>();
-      addTearDown(() {
-        if (!finish.isCompleted) finish.complete();
-      });
-      server.handler = (r) async {
-        r.response.headers.contentType = ContentType.json;
-        r.response.write('{');
-        await r.response.flush();
-        entered.complete();
-        await finish.future;
-      };
-      final cancel = ChatCancellation();
-      final pending = transport.send(
-        model: config,
-        key: 'fixture',
-        messages: const [
-          {'role': 'user', 'content': '测试'},
-        ],
-        cancellation: cancel,
-        onDelta: (_) {},
-      );
-      await entered.future;
-      cancel.cancel();
-      await expectLater(
-        pending.timeout(const Duration(seconds: 4)),
-        throwsA(
-          isA<AppError>().having(
-            (e) => e.code,
-            'code',
-            AppErrorCode.operationCancelled,
+      for (final missingType in [false, true]) {
+        final entered = Completer<void>(), finish = Completer<void>();
+        addTearDown(() {
+          if (!finish.isCompleted) finish.complete();
+        });
+        server.handler = (r) async {
+          if (missingType) {
+            r.response.headers.removeAll(HttpHeaders.contentTypeHeader);
+            r.response.add(utf8.encode('da'));
+          } else {
+            r.response.headers.contentType = ContentType.json;
+            r.response.write('{');
+          }
+          await r.response.flush();
+          entered.complete();
+          await finish.future;
+        };
+        final cancel = ChatCancellation();
+        final pending = transport.send(
+          model: config,
+          key: 'fixture',
+          messages: const [
+            {'role': 'user', 'content': '测试'},
+          ],
+          cancellation: cancel,
+          onDelta: (_) {},
+        );
+        await entered.future;
+        cancel.cancel();
+        await expectLater(
+          pending.timeout(const Duration(seconds: 4)),
+          throwsA(
+            isA<AppError>().having(
+              (e) => e.code,
+              'code',
+              AppErrorCode.operationCancelled,
+            ),
           ),
-        ),
-      );
-      finish.complete();
+        );
+        finish.complete();
+      }
     },
   );
 

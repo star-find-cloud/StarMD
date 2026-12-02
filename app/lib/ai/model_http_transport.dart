@@ -22,6 +22,7 @@ class ModelHttpTransport {
   final Duration deadline, idleTimeout;
   static const maxRequestBytes = 2 * 1024 * 1024;
   static const maxResponseBytes = 4 * 1024 * 1024;
+  static const _maxDiagnosticBytes = 16384;
 
   Future<String> send({
     required ModelConfig model,
@@ -205,9 +206,12 @@ class ModelHttpTransport {
       final mime = subscription
           ? _subscriptionMime(response.headers)
           : response.headers.contentType?.mimeType;
-      if (mime != 'text/event-stream') {
+      Stream<List<int>> incoming = response.timeout(idleTimeout);
+      if (subscription && mime == null) {
+        incoming = _untypedSubscriptionBody(incoming, response.statusCode);
+      } else if (mime != 'text/event-stream') {
         if (subscription) {
-          final detail = await _subscriptionBody(response.timeout(idleTimeout));
+          final detail = await _subscriptionBody(incoming);
           if (detail.error case final code?) throw AppError(code);
           final media = switch (mime) {
             null => 'missing',
@@ -225,9 +229,8 @@ class ModelHttpTransport {
         }
         throw const AppError(AppErrorCode.modelStreamingRequired);
       }
-      if (subscription) evidence?.accepted(messages);
       var bytes = 0;
-      final body = response.timeout(idleTimeout).map((chunk) {
+      final body = incoming.map((chunk) {
         cancellation.check();
         bytes += chunk.length;
         if (bytes > maxResponseBytes) {
@@ -249,6 +252,7 @@ class ModelHttpTransport {
         throw const AppError(AppErrorCode.modelResponseInvalid);
       }
       if (subscription && evidence != null) {
+        evidence.accepted(messages);
         for (final call in output.calls) {
           if (call.name == 'read_markdown') evidence.received(call.id);
         }
@@ -307,18 +311,70 @@ class ModelHttpTransport {
     return values.single.split(';').first.trim().toLowerCase();
   }
 
+  /// Some subscription responses omit Content-Type. Preserve the first bytes
+  /// for the normal event parser, including a marker split across packets.
+  static Stream<List<int>> _untypedSubscriptionBody(
+    Stream<List<int>> body,
+    int status,
+  ) async* {
+    final prefix = <int>[];
+    var start = 0;
+    var streaming = false;
+    await for (final chunk in body) {
+      if (streaming) {
+        yield chunk;
+        continue;
+      }
+      final room = _maxDiagnosticBytes - prefix.length;
+      prefix.addAll(chunk.take(room));
+      while (start < prefix.length &&
+          (prefix[start] == 10 || prefix[start] == 13)) {
+        start++;
+      }
+      final marker = utf8.decode(
+        prefix.skip(start).take(12).toList(),
+        allowMalformed: true,
+      );
+      if (_startsWithEventField(marker)) {
+        streaming = true;
+        yield prefix;
+        if (chunk.length > room) yield chunk.sublist(room);
+      } else if (prefix.length == _maxDiagnosticBytes) {
+        break;
+      }
+    }
+    if (streaming) return;
+    final detail = _classifySubscriptionBody(prefix);
+    if (detail.error case final code?) throw AppError(code);
+    throw ModelStreamFormatError(
+      status: status,
+      media: 'missing',
+      shape: detail.shape,
+    );
+  }
+
+  static bool _startsWithEventField(String text) =>
+      text.startsWith('data:') ||
+      text.startsWith('event:') ||
+      text.startsWith(':');
+
   /// Only the body category and an allowlisted business error leave this
   /// boundary. No header values, response fields or raw text enter diagnostics.
   static Future<({String shape, AppErrorCode? error})> _subscriptionBody(
     Stream<List<int>> body,
   ) async {
-    const maxPrefix = 16384;
     final bytes = <int>[];
     await for (final chunk in body) {
-      final room = maxPrefix - bytes.length;
+      final room = _maxDiagnosticBytes - bytes.length;
       bytes.addAll(chunk.take(room));
-      if (bytes.length == maxPrefix) break;
+      if (bytes.length == _maxDiagnosticBytes) break;
     }
+    return _classifySubscriptionBody(bytes);
+  }
+
+  static ({String shape, AppErrorCode? error}) _classifySubscriptionBody(
+    List<int> bytes,
+  ) {
     final sample = utf8.decode(bytes, allowMalformed: true).trim();
     if (sample.isEmpty) return (shape: 'empty', error: null);
     if (RegExp(
@@ -327,9 +383,7 @@ class ModelHttpTransport {
     ).hasMatch(sample)) {
       return (shape: 'html', error: null);
     }
-    if (sample.startsWith('data:') ||
-        sample.startsWith('event:') ||
-        sample.startsWith(':')) {
+    if (_startsWithEventField(sample)) {
       return (shape: 'sseLike', error: null);
     }
     try {
