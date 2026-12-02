@@ -136,6 +136,7 @@ void chatUiTests() {
     );
     await tap('Me');
     await tap('LLM model management');
+    await tap('DeepSeek');
     await click(find.text('Authorization').first);
     await type(find.byKey(const ValueKey('modelApiKey')), 'synthetic-chat-ui');
     await tap('Confirm');

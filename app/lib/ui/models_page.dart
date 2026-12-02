@@ -161,17 +161,20 @@ class _ModelsPageState extends State<ModelsPage> {
             key: ValueKey(config.id),
             padding: const EdgeInsets.symmetric(vertical: 8),
             child: PrototypePanel(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
+              padding: EdgeInsets.zero,
+              child: ExpansionTile(
+                key: PageStorageKey(config.id),
+                shape: const Border(),
+                title: Text(
+                  config.provider == ModelProvider.custom
+                      ? s.get('chatCustomProvider')
+                      : config.provider.label,
+                  style: const TextStyle(fontWeight: FontWeight.w600),
+                ),
+                subtitle: Text(_modelName(config)),
+                childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+                expandedCrossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(
-                    config.name,
-                    style: const TextStyle(
-                      fontSize: 18,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                  Text(config.model),
                   if (widget.registry.catalogFor(config).isNotEmpty)
                     DropdownButton<String>(
                       key: ValueKey('catalog:${config.id}'),
@@ -208,6 +211,7 @@ class _ModelsPageState extends State<ModelsPage> {
                     ),
                   SelectableText(
                     config.endpoint,
+                    key: const PageStorageKey('endpoint'),
                     style: const TextStyle(fontSize: 12, color: muted),
                   ),
                   Text(
@@ -273,6 +277,11 @@ class _ModelsPageState extends State<ModelsPage> {
       ],
     ),
   );
+
+  String _modelName(ModelConfig config) {
+    final name = widget.registry.metadata(config).name;
+    return name == config.provider.label ? config.model : name;
+  }
 }
 
 class _ModelForm extends StatefulWidget {

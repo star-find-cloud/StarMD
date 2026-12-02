@@ -198,6 +198,7 @@ void aiUiTests() {
       );
       await tap('Me');
       await tap('LLM model management');
+      await tap('Custom');
       await tap('Authorization');
       await type(
         find.byKey(const ValueKey('modelApiKey')),

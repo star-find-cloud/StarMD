@@ -120,6 +120,11 @@ void catalogTests() {
         ),
       );
       final refresh = find.text('Refresh models');
+      expect(find.text('Custom'), findsOneWidget);
+      expect(find.text('Test account'), findsOneWidget);
+      expect(refresh, findsNothing);
+      await tester.tap(find.text('Test account'));
+      await tester.pumpAndSettle();
       await tester.runAsync(() async {
         await tester.tap(refresh);
         for (
@@ -174,6 +179,12 @@ void catalogTests() {
       });
       expect(server.paths, ['/v1/models', '/v1/models']);
       expect(registry.catalogFor(registry.selected!).single.id, 'new-id');
+      await tester.tap(find.text('Custom'));
+      await tester.pumpAndSettle();
+      expect(find.text('New version'), findsOneWidget);
+      expect(find.textContaining('new-id'), findsNothing);
+      expect(find.text(server.endpoint), findsNothing);
+      expect(refresh, findsNothing);
       await tester.pumpWidget(const SizedBox());
     },
   );

@@ -74,6 +74,21 @@ void modelsUiTests() {
         await tester.pump();
       }
 
+      Future<void> capture(String name) async {
+        final evidence = Platform.environment['STARMDS_EVIDENCE'];
+        if (evidence == null) return;
+        await tester.runAsync(() async {
+          final boundary =
+              captureKey.currentContext!.findRenderObject()!
+                  as RenderRepaintBoundary;
+          final image = await boundary.toImage();
+          final data = await image.toByteData(format: ui.ImageByteFormat.png);
+          await File('$evidence/$name.png')
+              .writeAsBytes(data!.buffer.asUint8List());
+          image.dispose();
+        });
+      }
+
       Future<void> boot() => io(
         () => tester.pumpWidget(
           RepaintBoundary(
@@ -111,6 +126,10 @@ void modelsUiTests() {
       await type('modelEndpoint', 'https://example.invalid/v1');
       await tap('Save');
       expect(find.text('My model'), findsOneWidget);
+      expect(find.text('deepseek-flash'), findsOneWidget);
+      expect(find.text('Custom'), findsOneWidget);
+      expect(find.text('Set as default'), findsNothing);
+      await tap('My model');
       await tap('Set as default');
       await click(find.text('Edit configuration').last);
       await type('modelName', 'Renamed');
@@ -125,7 +144,7 @@ void modelsUiTests() {
       await click(find.text('Edit configuration').last);
       await type('modelEndpoint', 'https://other.invalid/v1');
       await tap('Save');
-      expect(find.text('Needs authorization'), findsNWidgets(2));
+      expect(find.text('Needs authorization'), findsOneWidget);
       await tap('Delete');
       await tap('Cancel');
       expect(find.text('Renamed'), findsOneWidget);
@@ -144,19 +163,7 @@ void modelsUiTests() {
       await tap('手动添加');
       await type('modelName', '大字号');
       expect(tester.takeException(), isNull);
-      final evidence = Platform.environment['STARMDS_EVIDENCE'];
-      if (evidence != null) {
-        await tester.runAsync(() async {
-          final boundary =
-              captureKey.currentContext!.findRenderObject()!
-                  as RenderRepaintBoundary;
-          final image = await boundary.toImage();
-          final data = await image.toByteData(format: ui.ImageByteFormat.png);
-          await File('$evidence/models-zh-2x.png')
-              .writeAsBytes(data!.buffer.asUint8List());
-          image.dispose();
-        });
-      }
+      await capture('models-zh-2x');
       await tap('取消');
       await io(() => tester.pumpWidget(const SizedBox()));
       width.value = 1000;
@@ -165,6 +172,9 @@ void modelsUiTests() {
       await tap('我的');
       await tap('模型管理');
       expect(find.text('DeepSeek'), findsOneWidget);
+      expect(find.text('默认模型'), findsNothing);
+      await capture('models-compact-zh');
+      await tap('DeepSeek');
       expect(find.text('默认模型'), findsOneWidget);
       final prefs = (await tester.runAsync(
         () => PreferencesStore(
