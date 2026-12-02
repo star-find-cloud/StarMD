@@ -150,7 +150,7 @@ void chatUiTests() {
     ChatSession chat() =>
         tester.widget<ChatPage>(find.byType(ChatPage)).session;
     final session = chat();
-    await click(find.byTooltip('Attachments and context'));
+    await click(find.text('Choose a workspace or document'));
     await tap('Choose workspace folder');
     await tap('nested');
     expect(session.index, ['nested/a.md']);
@@ -179,6 +179,15 @@ void chatUiTests() {
     final composer = find.ancestor(
       of: input,
       matching: find.byType(PrototypePanel),
+    );
+    final hint = find.text('选择工作区或文档');
+    final plus = find.descendant(
+      of: find.byKey(const ValueKey('chatContext')),
+      matching: find.byIcon(Icons.add),
+    );
+    expect(
+      tester.getTopLeft(hint).dx,
+      greaterThan(tester.getTopRight(plus).dx),
     );
     await capture('composer', region: tester.getRect(composer).inflate(4));
     width.value = 390;

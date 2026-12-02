@@ -717,16 +717,27 @@ class _ChatPageState extends State<ChatPage> {
           ),
         ),
       ],
-      builder: (_, menu, _) => IconButton(
-        key: const ValueKey('chatContext'),
-        tooltip: s.get(git ? 'chatContextWithGit' : 'chatContext'),
-        onPressed: menu.isOpen ? menu.close : menu.open,
-        icon: Badge(
-          isLabelVisible: git,
-          backgroundColor: ink,
-          textColor: Colors.white,
-          label: const Text('Git'),
-          child: const Icon(Icons.add),
+      builder: (_, menu, _) => Tooltip(
+        message: s.get(git ? 'chatContextWithGit' : 'chatContext'),
+        child: TextButton.icon(
+          key: const ValueKey('chatContext'),
+          onPressed: menu.isOpen ? menu.close : menu.open,
+          style: TextButton.styleFrom(
+            foregroundColor: muted,
+            padding: const EdgeInsets.symmetric(horizontal: 8),
+          ),
+          icon: Badge(
+            isLabelVisible: git,
+            backgroundColor: ink,
+            textColor: Colors.white,
+            label: const Text('Git'),
+            child: const Icon(Icons.add),
+          ),
+          label: Text(
+            s.get('chatContextLabel'),
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+          ),
         ),
       ),
     );
