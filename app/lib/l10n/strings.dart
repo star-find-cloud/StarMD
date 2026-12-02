@@ -15,6 +15,8 @@ class Strings {
   static const _en = {
     'chatHistory': 'Conversation history',
     'chatNew': 'New conversation',
+    'chatContext': 'Attachments and context',
+    'chatContextWithGit': 'Attachments and context · Git enabled',
     'chatDraft': 'Draft',
     'aiSelection': 'Selected text',
     'aiIncludeGit':
@@ -328,6 +330,8 @@ class Strings {
   static const _zh = {
     'chatHistory': '历史会话',
     'chatNew': '新建会话',
+    'chatContext': '附件与上下文',
+    'chatContextWithGit': '附件与上下文 · 已附加 Git',
     'chatDraft': '草稿',
     'aiSelection': '选区',
     'aiIncludeGit': '附加已选全文文件的 Git 状态与差异',

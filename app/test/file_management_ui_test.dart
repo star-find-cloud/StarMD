@@ -43,6 +43,7 @@ void main() {
       });
       await settleIo();
       await click(find.text('AI'));
+      await click(find.byTooltip('Attachments and context'));
       await click(find.text('Choose Markdown document'));
       await click(find.text('a.md').last);
       final chat = tester.widget<ChatPage>(find.byType(ChatPage)).session;

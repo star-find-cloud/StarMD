@@ -10,12 +10,14 @@ class ChatModelPicker extends StatefulWidget {
     super.key,
     required this.models,
     required this.selected,
+    required this.connectionLabel,
     required this.onSelect,
     required this.configure,
   });
 
   final List<ModelConfig> models;
   final ModelConfig? selected;
+  final String? connectionLabel;
   final ValueChanged<String> onSelect;
   final VoidCallback configure;
 
@@ -100,8 +102,14 @@ class _ChatModelPickerState extends State<ChatModelPicker> {
                                 : null,
                             onPressed: () => widget.onSelect(model.id),
                             child: Text(
-                              '${model.name}\n${model.model}',
-                              maxLines: 2,
+                              [
+                                model.name,
+                                model.model,
+                                if (model.id == widget.selected?.id &&
+                                    widget.connectionLabel != null)
+                                  widget.connectionLabel!,
+                              ].join('\n'),
+                              maxLines: 3,
                               overflow: TextOverflow.ellipsis,
                             ),
                           ),
@@ -129,7 +137,6 @@ class _ChatModelPickerState extends State<ChatModelPicker> {
           }
         },
         style: TextButton.styleFrom(
-          backgroundColor: navSurface,
           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
         ),
         child: Tooltip(

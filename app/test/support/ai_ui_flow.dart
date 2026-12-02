@@ -364,9 +364,15 @@ void aiUiTests() {
         }
       };
       await tap('AI');
+      await click(find.byTooltip('Attachments and context'));
       await tap('Choose Markdown document');
       await click(find.widgetWithText(ListTile, 'a.md'));
-      await click(find.byType(CheckboxListTile));
+      await click(find.byTooltip('Attachments and context'));
+      await click(find.byType(CheckboxMenuButton));
+      expect(
+        find.byTooltip('Attachments and context · Git enabled'),
+        findsOneWidget,
+      );
       await type(
         find.byKey(const ValueKey('chatInput')),
         'Stage and commit the saved changes',

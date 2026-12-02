@@ -266,11 +266,6 @@ class _ChatPageState extends State<ChatPage> {
       return Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          if (model != null)
-            Text(
-              s.get('model_${widget.models.connection(model).name}'),
-              style: const TextStyle(fontSize: 12, color: muted),
-            ),
           Expanded(
             child: LayoutBuilder(
               builder: (context, constraints) => Column(
@@ -380,6 +375,7 @@ class _ChatPageState extends State<ChatPage> {
                           const SizedBox(height: 8),
                           PrototypePanel(
                             radius: 20,
+                            padding: const EdgeInsets.fromLTRB(12, 6, 8, 6),
                             child: Column(
                               crossAxisAlignment: CrossAxisAlignment.stretch,
                               children: [
@@ -486,41 +482,13 @@ class _ChatPageState extends State<ChatPage> {
                                     ),
                                   ),
                                 ),
-                                Text(
-                                  s.get('chatScopeNote'),
-                                  style: const TextStyle(
-                                    fontSize: 12,
-                                    color: muted,
-                                  ),
-                                ),
-                                Material(
-                                  color: Colors.transparent,
-                                  child: CheckboxListTile(
-                                    contentPadding: EdgeInsets.zero,
-                                    value: widget.session.includeGit,
-                                    title: Text(
-                                      s.get('aiIncludeGit'),
-                                      style: const TextStyle(fontSize: 12),
-                                    ),
-                                    onChanged: (value) =>
-                                        widget.session.setIncludeGit(value!),
-                                  ),
-                                ),
                                 Row(
                                   children: [
                                     Expanded(
                                       child: Align(
                                         alignment:
                                             AlignmentDirectional.centerStart,
-                                        child: TextButton.icon(
-                                          onPressed: () => run(attach),
-                                          icon: const Icon(Icons.attach_file),
-                                          label: Text(
-                                            s.get('chooseDocument'),
-                                            maxLines: 1,
-                                            overflow: TextOverflow.ellipsis,
-                                          ),
-                                        ),
+                                        child: _contextMenu(),
                                       ),
                                     ),
                                     ConstrainedBox(
@@ -530,6 +498,11 @@ class _ChatPageState extends State<ChatPage> {
                                       child: ChatModelPicker(
                                         models: widget.models.value.models,
                                         selected: model,
+                                        connectionLabel: model == null
+                                            ? null
+                                            : s.get(
+                                                'model_${widget.models.connection(model).name}',
+                                              ),
                                         onSelect: (id) => run(
                                           () => widget.models.setDefault(id),
                                         ),
@@ -572,6 +545,54 @@ class _ChatPageState extends State<ChatPage> {
       );
     },
   );
+
+  Widget _contextMenu() {
+    final git = widget.session.includeGit;
+    return MenuAnchor(
+      style: const MenuStyle(
+        backgroundColor: WidgetStatePropertyAll(Colors.white),
+        surfaceTintColor: WidgetStatePropertyAll(Colors.transparent),
+      ),
+      menuChildren: [
+        MenuItemButton(
+          leadingIcon: const Icon(Icons.attach_file, size: 18),
+          onPressed: () => run(attach),
+          child: Text(s.get('chooseDocument')),
+        ),
+        CheckboxMenuButton(
+          value: git,
+          onChanged: (value) => widget.session.setIncludeGit(value == true),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 216),
+            child: Text(s.get('aiIncludeGit')),
+          ),
+        ),
+        const Divider(height: 1),
+        SizedBox(
+          width: 264,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+            child: Text(
+              s.get('chatScopeNote'),
+              style: const TextStyle(fontSize: 12, color: muted),
+            ),
+          ),
+        ),
+      ],
+      builder: (_, menu, _) => IconButton(
+        key: const ValueKey('chatContext'),
+        tooltip: s.get(git ? 'chatContextWithGit' : 'chatContext'),
+        onPressed: menu.isOpen ? menu.close : menu.open,
+        icon: Badge(
+          isLabelVisible: git,
+          backgroundColor: ink,
+          textColor: Colors.white,
+          label: const Text('Git'),
+          child: const Icon(Icons.add),
+        ),
+      ),
+    );
+  }
 
   Widget _turn(ChatTurn turn) => Padding(
     padding: const EdgeInsets.symmetric(vertical: 8),

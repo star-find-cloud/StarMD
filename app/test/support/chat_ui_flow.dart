@@ -15,6 +15,7 @@ import 'package:starmd/models/model_config.dart';
 import 'package:starmd/models/model_registry.dart';
 import 'package:starmd/models/preferences_store.dart';
 import 'package:starmd/ui/chat_page.dart';
+import 'package:starmd/ui/prototype_widgets.dart';
 
 import '../chat_session_test.dart' show ControlledChatResponder;
 import 'isolated_workspace.dart';
@@ -100,14 +101,16 @@ void chatUiTests() {
       await tester.pump();
     }
 
-    Future<void> capture(String name) async {
+    Future<void> capture(String name, {Rect? region}) async {
       final evidence = Platform.environment['STARMDS_EVIDENCE'];
       if (evidence == null) return;
       await tester.runAsync(() async {
         final boundary =
             captureKey.currentContext!.findRenderObject()!
                 as RenderRepaintBoundary;
-        final image = await boundary.toImage();
+        final image = region == null
+            ? await boundary.toImage()
+            : await (boundary.debugLayer! as OffsetLayer).toImage(region);
         final bytes = await image.toByteData(format: ui.ImageByteFormat.png);
         await File('$evidence/$name.png')
             .writeAsBytes(bytes!.buffer.asUint8List());
@@ -143,6 +146,18 @@ void chatUiTests() {
         tester.widget<ChatPage>(find.byType(ChatPage)).session;
     final session = chat();
     final input = find.byKey(const ValueKey('chatInput'));
+    expect(find.text('Choose Markdown document'), findsNothing);
+    width.value = 1000;
+    tester.platformDispatcher.localesTestValue = const [Locale('zh')];
+    await tester.pumpAndSettle();
+    final composer = find.ancestor(
+      of: input,
+      matching: find.byType(PrototypePanel),
+    );
+    await capture('composer', region: tester.getRect(composer).inflate(4));
+    width.value = 390;
+    tester.platformDispatcher.localesTestValue = const [Locale('en')];
+    await tester.pumpAndSettle();
     await type(input, 'Review @a');
     expect(find.widgetWithText(ListTile, 'nested/a.md'), findsOneWidget);
     await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
@@ -154,6 +169,8 @@ void chatUiTests() {
     await type(input, '${session.draft.text}@notes/ab');
     await click(find.widgetWithText(ListTile, 'notes/a b.md'));
     expect(session.references, ['nested/a.md', 'notes/a b.md']);
+    await click(find.byTooltip('Attachments and context'));
+    expect(find.byType(CheckboxMenuButton), findsOneWidget);
     await tap('Choose Markdown document');
     await tap('nested/a.md');
     expect(session.references.length, 2);
