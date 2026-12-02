@@ -2,9 +2,13 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart' show PlatformException;
 import 'package:path/path.dart' as p;
 
 import '../core/errors/app_error.dart';
+import 'platform_files.dart' show filesChannel;
+
+part 'linked_documents.dart';
 
 /// One queue is shared by file saves and Git mutations for this workspace.
 class WorkspaceQueue {
@@ -18,6 +22,27 @@ class WorkspaceQueue {
 
 class DocumentSession extends ChangeNotifier {
   DocumentSession(this._path, this._text, this._bytes, this.hasBom);
+  factory DocumentSession._decode(String path, Uint8List bytes) {
+    final bom =
+        bytes.length >= 3 &&
+        bytes[0] == 239 &&
+        bytes[1] == 187 &&
+        bytes[2] == 191;
+    try {
+      return DocumentSession(
+        path,
+        utf8.decode(bom ? bytes.sublist(3) : bytes),
+        bytes,
+        bom,
+      );
+    } on FormatException {
+      throw const AppError(AppErrorCode.unsupportedEncoding);
+    }
+  }
+  Uint8List _encode() => Uint8List.fromList([
+    if (hasBom) ...[239, 187, 191],
+    ...utf8.encode(text),
+  ]);
   String _path;
   String get path => _path;
   String _text;
@@ -215,42 +240,41 @@ class DocumentStore {
   Future<DocumentSession> open(String relative) async {
     try {
       final bytes = await (await resolve(relative)).readAsBytes();
-      final bom =
-          bytes.length >= 3 &&
-          bytes[0] == 239 &&
-          bytes[1] == 187 &&
-          bytes[2] == 191;
-      final text = utf8.decode(bom ? bytes.sublist(3) : bytes);
-      return DocumentSession(relative, text, bytes, bom);
+      return DocumentSession._decode(relative, bytes);
     } on AppError {
       rethrow;
-    } on FormatException {
-      throw const AppError(AppErrorCode.unsupportedEncoding);
     } on FileSystemException {
       throw const AppError(AppErrorCode.storageFailed);
     }
   }
 
-  Future<SaveOutcome> save(DocumentSession session) => queue.run(() async {
-    final text = session.text;
+  Future<SaveOutcome> save(DocumentSession session) =>
+      _save(session, session.path);
+
+  Future<SaveOutcome> _save(
+    DocumentSession session,
+    String relative, {
+    int? limitBytes,
+  }) => queue.run(() async {
+    final bytes = session._encode();
+    if (limitBytes != null && bytes.length > limitBytes) {
+      throw const AppError(AppErrorCode.linkedDocumentTooLarge);
+    }
     final revision = session.revision;
+    final dirty = session.dirty;
     File? temporary;
     var cleanupFailed = false;
     try {
-      final file = await resolve(session.path);
+      final file = await resolve(relative);
       if (!listEquals(await file.readAsBytes(), session._bytes)) {
         throw const AppError(AppErrorCode.fileChangedExternally);
       }
-      if (!session.dirty) return const SaveOutcome();
-      final bytes = Uint8List.fromList([
-        if (session.hasBom) ...[239, 187, 191],
-        ...utf8.encode(text),
-      ]);
+      if (!dirty) return const SaveOutcome();
       // Exclusive temporary directory prevents clobbering a pre-existing file.
       final tempDir = await file.parent.createTemp('.starmd-save-');
       temporary = File(p.join(tempDir.path, 'content'));
       await temporary.writeAsBytes(bytes, flush: true);
-      await resolve(session.path);
+      await resolve(relative);
       if (!listEquals(await file.readAsBytes(), session._bytes)) {
         throw const AppError(AppErrorCode.fileChangedExternally);
       }

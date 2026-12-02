@@ -5,6 +5,15 @@ extension _RecoveryViews on _HomeState {
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
 
   Future<DocumentSession?> diskVersion(String path) async {
+    final link = linkedDocuments[path];
+    if (link != null) {
+      try {
+        return await link.open(activeStore.queue);
+      } on AppError catch (e) {
+        if (e.code == AppErrorCode.linkAccessLost) return null;
+        rethrow;
+      }
+    }
     final file = await activeStore.resolve(path);
     return await file.exists() ? activeStore.open(path) : null;
   }
@@ -18,7 +27,7 @@ extension _RecoveryViews on _HomeState {
     final choice = await showDialog<DocumentReviewChoice>(
       context: context,
       builder: (_) => DocumentReviewDialog(
-        path: draft.path,
+        path: displayPath(draft.path),
         draft: draft.text,
         disk: disk?.text,
         stale: !draft.matches(disk),
@@ -103,7 +112,7 @@ extension _RecoveryViews on _HomeState {
     final choice = await showDialog<DocumentReviewChoice>(
       context: context,
       builder: (_) => DocumentReviewDialog(
-        path: session.path,
+        path: displayPath(session.path),
         draft: session.text,
         disk: disk?.text,
         stale: !snapshot.matches(disk),
@@ -140,7 +149,12 @@ extension _RecoveryViews on _HomeState {
 
   Future<void> saveDocument(DocumentSession session) async {
     try {
-      final outcome = await activeStore.save(session);
+      final outcome =
+          await (linkedDocuments[session.path]?.save(
+                session,
+                activeStore.queue,
+              ) ??
+              activeStore.save(session));
       await draftBackup.flush();
       await refresh();
       if (outcome.cleanupFailed && mounted) {
@@ -156,7 +170,10 @@ extension _RecoveryViews on _HomeState {
   }
 
   Future<void> saveDraftCopy(DocumentSession session) async {
-    final values = await form(['filename'], initial: [session.path]);
+    final values = await form(
+      ['filename'],
+      initial: [displayPath(session.path)],
+    );
     if (values == null || !mounted) return;
     final path = await activeStore.import(values.single, [
       if (session.hasBom) ...[239, 187, 191],
@@ -182,7 +199,7 @@ extension _RecoveryViews on _HomeState {
           for (final draft in pending)
             TextButton(
               onPressed: busy ? null : () => run(() => open(draft.path)),
-              child: Text(draft.path),
+              child: Text(displayPath(draft.path)),
             ),
         ],
       ),

@@ -1,6 +1,11 @@
 enum AppErrorCode {
   invalidPath,
 
+  /// The selected original was moved or its document grant was revoked.
+  linkAccessLost,
+  linkReadOnly,
+  linkedDocumentTooLarge,
+
   /// Creating or renaming would replace an existing path.
   pathAlreadyExists,
   unsupportedEncoding,

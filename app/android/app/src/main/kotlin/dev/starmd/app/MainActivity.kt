@@ -49,7 +49,23 @@ class MainActivity : FlutterActivity() {
         MethodChannel(engine.dartExecutor.binaryMessenger, "dev.starmd/files").setMethodCallHandler { call, result ->
             when (call.method) {
                 "root" -> result.success(filesDir.resolve("workspace").also { it.mkdirs() }.absolutePath)
-                "pick" -> {
+                "readLinkedDocument", "writeLinkedDocument" -> {
+                    Thread {
+                        try {
+                            val value = LinkedDocumentAccess(contentResolver).execute(call)
+                            runOnUiThread { result.success(value) }
+                        } catch (failure: DocumentFailure) {
+                            runOnUiThread { result.error(failure.reason, null, null) }
+                        } catch (_: SecurityException) {
+                            runOnUiThread { result.error("access", null, null) }
+                        } catch (_: java.io.FileNotFoundException) {
+                            runOnUiThread { result.error("access", null, null) }
+                        } catch (_: Exception) {
+                            runOnUiThread { result.error("storage", null, null) }
+                        }
+                    }.start()
+                }
+                "pick", "pickLinkedDocument" -> {
                     if (pending != null) { result.error("busy", null, null) }
                     else {
                         pending = result
@@ -57,7 +73,12 @@ class MainActivity : FlutterActivity() {
                             startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
                                 addCategory(Intent.CATEGORY_OPENABLE)
                                 type = "*/*"
-                            }, 41)
+                                if (call.method == "pickLinkedDocument") addFlags(
+                                    Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                                        Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
+                                        Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
+                                )
+                            }, if (call.method == "pick") 41 else 42)
                         } catch (_: Exception) { pending = null; result.error("picker_failed", null, null) }
                     }
                 }
@@ -68,7 +89,7 @@ class MainActivity : FlutterActivity() {
     @Deprecated("Activity result bridge")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode != 41) return
+        if (requestCode != 41 && requestCode != 42) return
         val reply = pending ?: return
         pending = null
         if (resultCode != Activity.RESULT_OK) { reply.success(null); return }
@@ -78,7 +99,17 @@ class MainActivity : FlutterActivity() {
             try {
                 val name = contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
                     if (it.moveToFirst()) it.getString(0) else null
-                } ?: "document.md"
+                } ?: if (requestCode == 41) "document.md" else throw DocumentFailure("invalid")
+                if (requestCode == 42) {
+                    if (uri.scheme != "content" || !listOf(".md", ".markdown").any { name.endsWith(it, true) }) {
+                        throw DocumentFailure("invalid")
+                    }
+                    val modes = data.flags and (Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+                    if (modes and Intent.FLAG_GRANT_READ_URI_PERMISSION == 0) throw DocumentFailure("access")
+                    contentResolver.takePersistableUriPermission(uri, modes)
+                    runOnUiThread { reply.success(mapOf("name" to name, "uri" to uri.toString())) }
+                    return@Thread
+                }
                 val bytes = contentResolver.openInputStream(uri)!!.use { input ->
                     val output = java.io.ByteArrayOutputStream()
                     val buffer = ByteArray(8192)
@@ -91,6 +122,10 @@ class MainActivity : FlutterActivity() {
                     output.toByteArray()
                 }
                 runOnUiThread { reply.success(mapOf("name" to name, "bytes" to bytes)) }
+            } catch (failure: DocumentFailure) {
+                runOnUiThread { reply.error(failure.reason, null, null) }
+            } catch (_: SecurityException) {
+                runOnUiThread { reply.error("access", null, null) }
             } catch (_: Exception) { runOnUiThread { reply.error("read_failed", null, null) } }
         }.start()
     }

@@ -13,6 +13,11 @@ class Strings {
   String fileDeletePrompt(String path) =>
       get('deleteFilePrompt').replaceAll('{path}', path);
   static const _en = {
+    'linkedDocuments': 'Linked documents',
+    'error_linkReadOnly': 'This provider grants read-only access. Save a draft copy to keep your edits.',
+    'error_linkedDocumentTooLarge': 'Linked documents can be up to 16 MiB.',
+    'error_linkAccessLost':
+        'Access to the original file was lost. Select it again to reopen it.',
     'error_modelRequestWithEffortRejected': 'The provider rejected the request. Check the reasoning effort or choose Default, then retry.',
     'effortTitle': 'Reasoning effort',
     'effortDefault': 'Default',
@@ -389,6 +394,10 @@ class Strings {
     'error_invalidInput': 'Enter your name, email and a commit message.',
   };
   static const _zh = {
+    'linkedDocuments': '已关联文档',
+    'error_linkReadOnly': '文件提供方仅允许读取，可另存草稿以保留修改。',
+    'error_linkedDocumentTooLarge': '关联文档最大支持 16 MiB。',
+    'error_linkAccessLost': '无法访问原文件，请重新选择文件以打开。',
     'error_modelRequestWithEffortRejected': '厂商拒绝了本次请求。请检查推理等级，或选择默认后重试。',
     'effortTitle': '推理等级',
     'effortDefault': '默认',

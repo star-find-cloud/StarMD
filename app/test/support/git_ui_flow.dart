@@ -52,14 +52,17 @@ Future<void> gitUiFlow(WidgetTester tester, {String? restartEvidence}) async {
 
   // Inject only the picker contract. Native chooser clicks have separate
   // acceptance; this flow exercises the import/editor/Git application UI.
+  await tester.runAsync(
+    () => fixture.store.import('offline.md', utf8.encode('original\r\n')),
+  );
+  final original = (await tester.runAsync(
+    () => fixture.store.resolve('offline.md'),
+  ))!;
   tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(filesChannel, (
     call,
   ) async {
     if (call.method == 'pick') {
-      return {
-        'name': 'offline.md',
-        'bytes': Uint8List.fromList(utf8.encode('original\r\n')),
-      };
+      return {'name': 'offline.md', 'path': original.path};
     }
     throw MissingPluginException();
   });
@@ -78,7 +81,6 @@ Future<void> gitUiFlow(WidgetTester tester, {String? restartEvidence}) async {
   await io(() => tester.pumpWidget(StarMdApp(store: fixture.store)));
   await click(find.byTooltip('Import document'));
   await click(find.text('Local import'));
-  await click(find.text('offline.md').first);
   final source = tester
       .widget<LiveDocumentEditor>(find.byType(LiveDocumentEditor))
       .controller

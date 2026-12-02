@@ -219,6 +219,12 @@ class _HomeState extends State<Home> {
   String search = '';
   String? selected;
   final sessions = <String, DocumentSession>{};
+  final linkedDocuments = <String, LinkedDocument>{};
+  late final linkedIndex = LinkedDocumentIndex(
+    workspaces.managed,
+    widget.store.queue,
+  );
+  String displayPath(String path) => linkedDocuments[path]?.name ?? path;
   final controllers = <String, TextEditingController>{};
   final liveControllers = <String, LiveDocumentController>{};
   final expanded = <String>{};
@@ -360,6 +366,7 @@ class _HomeState extends State<Home> {
 
   Future<void> refresh({RepositorySnapshot? inspected}) async {
     final workspace = activeStore;
+    final links = await linkedIndex.list(workspaces.activeId);
     final listing = await activeStore.scan();
     final projects = await workspaces.projectIds();
     final list = listing.files;
@@ -390,6 +397,9 @@ class _HomeState extends State<Home> {
     if (mounted && identical(workspace, activeStore)) {
       setState(() {
         recoverable = pending;
+        linkedDocuments
+          ..clear()
+          ..addEntries(links.map((entry) => MapEntry(entry.key, entry)));
         draftLoadFailure = failure;
         paths = list;
         directories = listing.directories;
@@ -411,17 +421,33 @@ class _HomeState extends State<Home> {
     }
   }
 
-  Future<void> open(String path) async {
+  Future<void> open(
+    String path, {
+    bool reread = false,
+    LinkedDocument? register,
+  }) async {
     final navigation = navigationRevision;
     final workspace = activeStore;
-    if (!sessions.containsKey(path)) {
+    final previous = sessions[path];
+    final revision = previous?.revision;
+    final link = register ?? linkedDocuments[path];
+    final workspaceId = workspaces.activeId;
+    if (previous == null || (!previous.dirty && (link != null || reread))) {
       final pending = recoverable.where((d) => d.path == path).firstOrNull;
       DocumentSession? session;
-      if (pending != null) {
+      if (previous == null && pending != null) {
         session = await reviewRecovery(pending);
         if (session == null) return;
       } else {
-        session = await workspace.open(path);
+        session = await (link?.open(workspace.queue) ?? workspace.open(path));
+      }
+      if (register != null) {
+        try {
+          await linkedIndex.remember(workspaceId, register);
+        } catch (_) {
+          session.dispose();
+          rethrow;
+        }
       }
       if (!mounted ||
           navigation != navigationRevision ||
@@ -429,7 +455,14 @@ class _HomeState extends State<Home> {
         session.dispose();
         return;
       }
-      await installSession(session, workspace, navigation);
+      await installSession(
+        session,
+        workspace,
+        navigation,
+        expected: previous,
+        expectedRevision: revision,
+      );
+      if (register != null) linkedDocuments[path] = register;
     }
     if (mounted && navigation == navigationRevision) {
       setState(() {

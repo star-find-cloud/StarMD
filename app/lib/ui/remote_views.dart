@@ -103,6 +103,7 @@ extension _RemoteViews on _HomeState {
       session.dispose();
     }
     sessions.clear();
+    linkedDocuments.clear();
     expanded.clear();
     previews.clear();
     paths = [];

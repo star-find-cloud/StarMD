@@ -36,7 +36,7 @@ extension _HomeViews on _HomeState {
     final nested = selected != null || detail != null;
     final showChatControls = !nested && tab == 2;
     final title =
-        session?.path.split('/').last ??
+        (session == null ? null : displayPath(session.path).split('/').last) ??
         (detail == null
             ? ['StarMD', 'Git', 'AI', s.get('me')][tab]
             : s.get(detail!));
@@ -100,7 +100,9 @@ extension _HomeViews on _HomeState {
                           ),
                         ),
                       ),
-                      if (session != null) fileMenu(session.path),
+                      if (session != null &&
+                          !linkedDocuments.containsKey(session.path))
+                        fileMenu(session.path),
                       if (showChatControls)
                         IconButton(
                           tooltip: s.get('chatNew'),
@@ -335,6 +337,33 @@ extension _HomeViews on _HomeState {
   }
 
   Future<void> addDocumentEntry(String choice) => run(() async {
+    if (choice == 'localImport') {
+      final workspace = activeStore;
+      final picked = await LinkedDocument.pick();
+      if (picked == null || !mounted || workspace != activeStore) return;
+      if (!picked.isContentUri &&
+          p.isWithin(workspace.root.absolute.path, picked.source)) {
+        final relative = p
+            .split(
+              p.relative(picked.source, from: workspace.root.absolute.path),
+            )
+            .join('/');
+        await refresh();
+        if (!mounted || workspace != activeStore) return;
+        revealParents(relative);
+        await open(relative, reread: true);
+        return;
+      }
+      final existing = linkedDocuments.values
+          .where(picked.sameSource)
+          .firstOrNull;
+      if (existing != null) {
+        await open(existing.key);
+      } else {
+        await open(picked.key, register: picked);
+      }
+      return;
+    }
     final directory = await chooseTargetDirectory();
     if (directory == null || !mounted) return;
     final prefix = directory.isEmpty ? '' : '$directory/';
@@ -347,15 +376,6 @@ extension _HomeViews on _HomeState {
       final values = await form(['filename'], initial: [prefix]);
       if (values == null) return;
       revealParents(await activeStore.import(values.first, []));
-    } else {
-      final picked = await pickDocument();
-      if (picked == null) return;
-      revealParents(
-        await activeStore.import(
-          '$prefix${picked['name'] as String}',
-          picked['bytes'] as Uint8List,
-        ),
-      );
     }
     await refresh();
   });
@@ -502,6 +522,20 @@ extension _HomeViews on _HomeState {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
+          if (linkedDocuments.isNotEmpty) ...[
+            heading('linkedDocuments'),
+            for (final link in linkedDocuments.values)
+              ListTile(
+                leading: const Icon(Icons.link),
+                title: Text(link.name),
+                subtitle: Text(
+                  link.source,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                onTap: busy ? null : () => run(() => open(link.key)),
+              ),
+          ],
           for (final (group, entries) in workspaceGroups)
             if (entries.isNotEmpty) ...[
               heading(group),
@@ -559,6 +593,8 @@ extension _HomeViews on _HomeState {
 
   Widget documentTree() {
     if (paths.isEmpty) {
+      if (linkedDocuments.isNotEmpty && directories.isEmpty)
+        return const SizedBox.shrink();
       return Align(
         alignment: Alignment.topCenter,
         child: Padding(
@@ -1144,7 +1180,8 @@ extension _HomeViews on _HomeState {
                   : () => run(() => compareDocument(session)),
               child: Text(s.get('compareDisk')),
             ),
-            if (controllers[session.path]?.selection.isValid == true &&
+            if (!linkedDocuments.containsKey(session.path) &&
+                controllers[session.path]?.selection.isValid == true &&
                 controllers[session.path]?.selection.isCollapsed == false)
               TextButton(
                 onPressed: busy ? null : () => referenceSelection(session),
