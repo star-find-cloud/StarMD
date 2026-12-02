@@ -236,9 +236,23 @@ Do not wrap the whole reply or a reproduced Markdown document in a code fence un
     );
     final replies = <String>[];
     final callIds = <String>{};
+    const maxToolRounds = 4;
+    const maxToolCalls = 16;
+    var executedCalls = 0;
     var key = initialKey ?? '';
     try {
       for (var round = 0; ; round++) {
+        final finalAnswerOnly =
+            round >= maxToolRounds || executedCalls >= maxToolCalls;
+        if (finalAnswerOnly) {
+          messages[0] = {
+            'role': 'system',
+            'content':
+                '$instructions\nThe tool budget is exhausted. Answer the user '
+                'from the results already available. Identify any missing '
+                'information or unfinished actions.',
+          };
+        }
         checkAuthorization();
         key = await models.requestKey(model);
         await validateScope();
@@ -251,7 +265,7 @@ Do not wrap the whole reply or a reproduced Markdown document in a code fence un
           messages: List.unmodifiable(messages),
           cancellation: cancel,
           evidence: evidence,
-          tools: tools.definitions,
+          tools: finalAnswerOnly ? const [] : tools.definitions,
           onDelta: (text) {
             checkAuthorization();
             if (!started && replies.isNotEmpty) onDelta('\n\n');
@@ -263,7 +277,7 @@ Do not wrap the whole reply or a reproduced Markdown document in a code fence un
         checkAuthorization();
         if (response.text.trim().isNotEmpty) replies.add(response.text);
         if (response.calls.isEmpty) break;
-        if (round >= 4 || callIds.length + response.calls.length > 16) {
+        if (finalAnswerOnly) {
           throw const AppError(AppErrorCode.aiToolLimit);
         }
         if (!response.calls.every((call) => callIds.add(call.id))) {
@@ -272,9 +286,14 @@ Do not wrap the whole reply or a reproduced Markdown document in a code fence un
         await validateScope();
         messages.addAll(response.continuation);
         for (final call in response.calls) {
-          messages.add(
-            call.result(request.model.protocol, await tools.execute(call)),
-          );
+          final String output;
+          if (executedCalls < maxToolCalls) {
+            output = await tools.execute(call);
+            executedCalls++;
+          } else {
+            output = '{"status":"tool_budget_exhausted"}';
+          }
+          messages.add(call.result(request.model.protocol, output));
         }
       }
       models.recordResult(model, key, success: true, epoch: epoch);

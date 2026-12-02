@@ -145,7 +145,9 @@ class ModelHttpTransport {
           // Restored conversations do not retain provider reasoning from
           // earlier turns. DeepSeek requires it when thinking and tools mix.
           if (model.officialDeepSeekChat &&
-              (tools.isNotEmpty || effort != null))
+              (tools.isNotEmpty ||
+                  effort != null ||
+                  messages.any((message) => message['role'] == 'tool')))
             'thinking': {
               'type': effort == null || effort == 'none'
                   ? 'disabled'

@@ -23,6 +23,7 @@ import 'support/isolated_workspace.dart';
 class _ModelTransport extends ModelHttpTransport {
   int calls = 0;
   List<Map<String, Object?>> sent = [];
+  List<ModelTool> availableTools = [];
   String? usedEffort;
   String response = 'synthetic answer';
   ModelTurn Function(List<Map<String, Object?>> messages)? next;
@@ -38,6 +39,7 @@ class _ModelTransport extends ModelHttpTransport {
     List<ModelTool> tools = const [],
   }) async {
     calls++;
+    availableTools = tools;
     usedEffort = effort;
     sent = messages;
     cancellation.check();
@@ -218,6 +220,61 @@ void aiRequestTests({bool native = false}) {
     }
     expect(transport.calls, 2);
   });
+
+  for (final batches in [
+    [1, 1, 1, 1],
+    [8, 7, 3],
+  ]) {
+    check('folder analysis finishes after tool batches $batches', () async {
+      await fixture.store.createDirectory('doc');
+      await fixture.store.import('doc/design.md', utf8.encode('Design notes'));
+      transport.next = (messages) {
+        final round = transport.calls - 1;
+        if (round == batches.length) {
+          expect(transport.availableTools, isEmpty);
+          final outputs = messages
+              .where((message) => message['role'] == 'tool')
+              .map((message) => jsonDecode(message['content'] as String));
+          final total = batches.reduce((a, b) => a + b);
+          expect(outputs.length, total);
+          expect(
+            outputs.where((o) => o['status'] == 'ok').length,
+            total.clamp(0, 16),
+          );
+          expect(
+            outputs.last['status'],
+            total > 16 ? 'tool_budget_exhausted' : 'ok',
+          );
+          expect(jsonEncode(messages), contains('Design notes'));
+          return const ModelTurn('Analysis based on the design notes.');
+        }
+        expect(transport.availableTools, isNotEmpty);
+        final calls = [
+          for (var index = 0; index < batches[round]; index++)
+            ModelToolCall(
+              'read-$round-$index',
+              'read_markdown',
+              '{"path":"doc/design.md"}',
+            ),
+        ];
+        return ModelTurn(
+          '',
+          calls: calls,
+          continuation: [
+            {
+              'role': 'assistant',
+              'tool_calls': calls.map((c) => c.chatItem).toList(),
+            },
+          ],
+        );
+      };
+      final reply = await send(
+        request(paths: [], folder: 'doc', files: ['doc/design.md']),
+      );
+      expect(reply.text, 'Analysis based on the design notes.');
+      expect(transport.calls, batches.length + 1);
+    });
+  }
 
   check('only an explicitly selected excerpt leaves the application', () async {
     final start = original.indexOf('allow'), end = original.indexOf('\nsecret');
