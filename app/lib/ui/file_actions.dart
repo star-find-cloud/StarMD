@@ -56,7 +56,9 @@ extension _FileActions on _HomeState {
           if (live != null) liveControllers[next] = live;
         }
         if (selected == path) selected = next;
-        activeChat.rename(path, next);
+        for (final chat in workspaceChats) {
+          chat.rename(path, next);
+        }
         final pieces = next.split('/')..removeLast();
         var prefix = '';
         for (final part in pieces) {

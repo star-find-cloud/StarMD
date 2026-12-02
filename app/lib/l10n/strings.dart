@@ -13,6 +13,9 @@ class Strings {
   String fileDeletePrompt(String path) =>
       get('deleteFilePrompt').replaceAll('{path}', path);
   static const _en = {
+    'chatHistory': 'Conversation history',
+    'chatNew': 'New conversation',
+    'chatDraft': 'Draft',
     'aiSelection': 'Selected text',
     'aiIncludeGit':
         'Include Git status and diffs for attached whole files only',
@@ -323,6 +326,9 @@ class Strings {
     'error_invalidInput': 'Enter your name, email and a commit message.',
   };
   static const _zh = {
+    'chatHistory': '历史会话',
+    'chatNew': '新建会话',
+    'chatDraft': '草稿',
     'aiSelection': '选区',
     'aiIncludeGit': '附加已选全文文件的 Git 状态与差异',
     'aiReviewPatch': '审阅修改 Diff',

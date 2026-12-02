@@ -96,7 +96,7 @@ class ChatTurn {
   ChatReply? get reply => _reply;
 }
 
-/// One in-memory conversation per workspace. Its draft survives page disposal;
+/// One conversation in a workspace. Its draft survives page disposal;
 /// switching models changes future requests, never historical messages.
 class ChatSession extends ChangeNotifier {
   ChatSession(this.workspace) {
@@ -131,6 +131,12 @@ class ChatSession extends ChangeNotifier {
   List<String> get invalidReferences =>
       _references.where((p) => !_index.contains(p)).toList();
   bool get sending => _active != null;
+  bool get isEmpty =>
+      _turns.isEmpty &&
+      draft.text.isEmpty &&
+      _references.isEmpty &&
+      !_includeGit;
+  String get title => _turns.firstOrNull?.request.prompt ?? draft.text.trim();
   void _notify() {
     if (!_disposed) notifyListeners();
   }

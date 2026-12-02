@@ -109,7 +109,9 @@ extension _RemoteViews on _HomeState {
     directories = [];
     search = '';
     selected = null;
-    activeChat.cancel();
+    for (final chat in workspaceChats) {
+      chat.cancel();
+    }
     repository = null;
     recoverable = [];
     navigationRevision++;

@@ -34,6 +34,7 @@ extension _HomeViews on _HomeState {
   Widget buildHome() {
     final session = selected == null ? null : sessions[selected];
     final nested = selected != null || detail != null;
+    final showChatControls = !nested && tab == 2;
     final title =
         session?.path.split('/').last ??
         (detail == null
@@ -45,6 +46,7 @@ extension _HomeViews on _HomeState {
         if (!didPop) back();
       },
       child: Scaffold(
+        drawer: showChatControls ? chatHistoryDrawer() : null,
         appBar: PreferredSize(
           preferredSize: const Size.fromHeight(56),
           child: SafeArea(
@@ -65,6 +67,14 @@ extension _HomeViews on _HomeState {
                                 .backButtonTooltip,
                             onPressed: back,
                             icon: const Icon(Icons.arrow_back, size: 22),
+                          ),
+                        )
+                      else if (showChatControls)
+                        Builder(
+                          builder: (context) => IconButton(
+                            tooltip: s.get('chatHistory'),
+                            icon: const Icon(Icons.menu),
+                            onPressed: () => Scaffold.of(context).openDrawer(),
                           ),
                         )
                       else if (tab == 0) ...[
@@ -91,6 +101,12 @@ extension _HomeViews on _HomeState {
                         ),
                       ),
                       if (session != null) fileMenu(session.path),
+                      if (showChatControls)
+                        IconButton(
+                          tooltip: s.get('chatNew'),
+                          icon: const Icon(Icons.add_comment_outlined),
+                          onPressed: busy ? null : newChat,
+                        ),
                       if (!nested && tab < 2)
                         PopupMenuButton<String>(
                           tooltip: s.get('more'),
@@ -166,6 +182,87 @@ extension _HomeViews on _HomeState {
                   detail = null;
                 }),
               ),
+      ),
+    );
+  }
+
+  Widget chatHistoryDrawer() {
+    final chats = workspaceChats.toList();
+    return Drawer(
+      backgroundColor: Colors.white,
+      semanticLabel: s.get('chatHistory'),
+      child: SafeArea(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 12, 8, 12),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      s.get('chatHistory'),
+                      style: Theme.of(context).textTheme.titleLarge,
+                    ),
+                  ),
+                  Builder(
+                    builder: (context) => CloseButton(
+                      onPressed: () => Scaffold.of(context).closeDrawer(),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const Divider(height: 1),
+            Expanded(
+              child: ListView.builder(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+                itemCount: chats.length,
+                itemBuilder: (context, index) {
+                  final chat = chats[index];
+                  final current = identical(chat, activeChat);
+                  return ListenableBuilder(
+                    key: ObjectKey(chat),
+                    listenable: chat,
+                    builder: (_, _) {
+                      final last = chat.turns.lastOrNull;
+                      final title = chat.title;
+                      return ListTile(
+                        selected: current,
+                        selectedColor: ink,
+                        selectedTileColor: navSurface,
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                        title: Text(
+                          title.isEmpty ? s.get('chatNew') : title,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        subtitle: last != null
+                            ? Text(
+                                last.request.model.name,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              )
+                            : chat.isEmpty
+                            ? null
+                            : Text(s.get('chatDraft')),
+                        trailing: current
+                            ? const Icon(Icons.check, size: 18)
+                            : null,
+                        onTap: () {
+                          Scaffold.of(context).closeDrawer();
+                          selectChat(chat);
+                        },
+                      );
+                    },
+                  );
+                },
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }

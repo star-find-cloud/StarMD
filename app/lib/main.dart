@@ -179,7 +179,35 @@ class _HomeState extends State<Home> {
   String languageChoice = 'system';
   bool searchVisible = false;
   final conversations = <String, ChatSession>{};
+  final inactiveChats = <ChatSession>[];
   late ChatSession activeChat;
+  Iterable<ChatSession> get workspaceChats sync* {
+    yield activeChat;
+    yield* inactiveChats.where(
+      (chat) => chat.workspace == activeChat.workspace,
+    );
+  }
+
+  void selectChat(ChatSession chat) {
+    if (identical(chat, activeChat) || chat.workspace != activeChat.workspace) {
+      return;
+    }
+    setState(() {
+      inactiveChats.remove(chat);
+      inactiveChats.insert(0, activeChat);
+      activeChat = chat;
+      conversations[chat.workspace] = chat;
+    });
+  }
+
+  void newChat() {
+    if (activeChat.isEmpty) return;
+    final empty = workspaceChats.where((chat) => chat.isEmpty).firstOrNull;
+    selectChat(
+      empty ?? (ChatSession(activeChat.workspace)..updateIndex(paths)),
+    );
+  }
+
   late final AiRequestService aiService;
   bool cards = true;
   bool busy = false;
@@ -257,7 +285,7 @@ class _HomeState extends State<Home> {
   void dispose() {
     models.removeListener(applyPreferences);
     models.dispose();
-    for (final chat in conversations.values) {
+    for (final chat in [...conversations.values, ...inactiveChats]) {
       chat.dispose();
     }
     lifecycle.dispose();
@@ -351,7 +379,9 @@ class _HomeState extends State<Home> {
           workspace.root.absolute.path,
           () => ChatSession(workspace.root.absolute.path),
         );
-        activeChat.updateIndex(list);
+        for (final chat in workspaceChats) {
+          chat.updateIndex(list);
+        }
         previews
           ..clear()
           ..addAll(nextPreviews);

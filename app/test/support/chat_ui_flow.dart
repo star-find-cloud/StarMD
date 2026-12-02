@@ -235,6 +235,47 @@ void chatUiTests() {
       find.text('Synthetic verified UI response').hitTestable(),
       findsOneWidget,
     );
+    final newConversation = find.byTooltip('New conversation');
+    final history = find.byTooltip('Conversation history');
+    expect(
+      tester.getCenter(history).dx,
+      lessThan(tester.getCenter(newConversation).dx),
+    );
+    session.setIncludeGit(true);
+    await click(newConversation);
+    final second = chat();
+    expect(second, isNot(same(session)));
+    expect(second.isEmpty, isTrue);
+    expect(second.references, isEmpty);
+    expect(second.includeGit, isFalse);
+    expect(second.index, contains('nested/a.md'));
+    await click(newConversation);
+    expect(chat(), same(second));
+    await type(input, 'Independent question');
+    await click(find.byKey(const ValueKey('chatSend')));
+    expect(service.requests.last.history, isEmpty);
+    expect(service.requests.last.paths, isEmpty);
+    await click(history);
+    await capture('conversation-history');
+    await click(find.widgetWithText(ListTile, session.title));
+    expect(chat(), same(session));
+    await io(() async {
+      service.responses.last.complete(const ChatReply('Independent answer'));
+    });
+    expect(session.draft.text, 'new draft stays');
+    expect(session.references, ['nested/a.md', 'notes/a b.md']);
+    expect(session.turns.last.response, 'Synthetic verified UI response');
+    expect(second.turns.single.response, 'Independent answer');
+    await type(input, 'Continue original conversation');
+    await click(find.byKey(const ValueKey('chatSend')));
+    expect(service.requests.last.history.map((m) => m.text), [
+      session.title,
+      'Synthetic verified UI response',
+    ]);
+    await io(() async {
+      service.responses.last.complete(const ChatReply('Follow-up answer'));
+    });
+    await type(input, 'new draft stays');
     await click(find.byKey(const ValueKey('chatModel')));
     final modelButton = tester.getRect(find.byKey(const ValueKey('chatModel')));
     final sendButton = tester.getRect(find.byKey(const ValueKey('chatSend')));
