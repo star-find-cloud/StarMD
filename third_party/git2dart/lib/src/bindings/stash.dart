@@ -226,7 +226,7 @@ int _stashCb(
     Stash(
       index: index,
       message: message.toDartString(),
-      oid: Oid.fromRaw(oid.ref),
+      oid: Oid.fromBorrowed(oid),
     ),
   );
   return 0;

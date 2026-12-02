@@ -106,11 +106,11 @@ void _switchBranch(
   } finally {
     index.free();
   }
-  void checkHead() {
+  void checkHead(String branchName, String? oid) {
     final head = repo.isBranchUnborn ? null : repo.head;
     try {
-      if (head?.target.sha != expectedOid ||
-          _branch(repo.workdir, head) != expectedBranch) {
+      if (head?.target.sha != oid ||
+          _branch(repo.workdir, head) != branchName) {
         throw const AppError(AppErrorCode.branchSelectionChanged);
       }
     } finally {
@@ -118,16 +118,15 @@ void _switchBranch(
     }
   }
 
-  checkHead();
+  void checkOriginal() => checkHead(expectedBranch, expectedOid);
+  checkOriginal();
   if (!_branchChoices(repo).contains(target)) {
     throw const AppError(AppErrorCode.branchSelectionChanged);
   }
   if (target.current) return;
-  if (repo.status.isNotEmpty) {
-    throw const AppError(AppErrorCode.worktreeNotClean);
-  }
   final tracking = target.remoteBranch;
   Branch? created;
+
   try {
     if (tracking != null) {
       final remote = Branch.lookup(
@@ -151,14 +150,32 @@ void _switchBranch(
         remote.free();
       }
     }
-    Checkout.switchBranch(
-      repo: repo,
-      name: target.name,
-      validate: (branch) {
-        checkHead();
-        if (branch.isCheckedOut) {
-          throw const AppError(AppErrorCode.repositoryBusy);
-        }
+    late String destinationOid;
+    withStashedChanges(
+      repo,
+      description: 'StarMD: $expectedBranch -> ${target.name}',
+      verifyOriginal: checkOriginal,
+      verifyDestination: () => checkHead(target.name, destinationOid),
+      change: () {
+        Checkout.switchBranch(
+          repo: repo,
+          name: target.name,
+          validate: (branch) {
+            checkOriginal();
+            if (branch.isCheckedOut) {
+              throw const AppError(AppErrorCode.repositoryBusy);
+            }
+            if (repo.status.isNotEmpty) {
+              throw const AppError(AppErrorCode.worktreeNotClean);
+            }
+            final oid = branch.target;
+            try {
+              destinationOid = oid.sha;
+            } finally {
+              oid.free();
+            }
+          },
+        );
       },
     );
   } catch (_) {

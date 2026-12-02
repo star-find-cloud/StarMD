@@ -170,17 +170,44 @@ extension _RemoteViews on _HomeState {
       ),
     );
     if (selected == null || !mounted || workspace != activeStore) return;
-    await requireSavedDocuments();
+    // Drafts have their own durable baseline outside the working tree.
+    await draftBackup.flush();
+    BranchStashRecovery? recovery;
     try {
       await service.switchBranch(selected, snapshot);
-      if (mounted && workspace == activeStore) releaseSessions();
-    } finally {
+    } on BranchStashRecovery catch (error) {
+      recovery = error;
+    } catch (_) {
       if (mounted && workspace == activeStore) await refresh();
+      rethrow;
+    }
+    if (!mounted || workspace != activeStore) return;
+    releaseSessions();
+    await refresh();
+    if (recovery != null && mounted && workspace == activeStore) {
+      await showBranchStashRecovery(recovery);
     }
   }
 
+  Future<void> showBranchStashRecovery(BranchStashRecovery recovery) =>
+      showDialog<void>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: Text(s.error(recovery.code)),
+          content: SelectableText(
+            s.get('branchStashRecovery').replaceAll('{oid}', recovery.oid),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: Text(s.get('confirm')),
+            ),
+          ],
+        ),
+      );
+
   Future<void> pullGit() async {
-    await requireSavedDocuments();
+    await draftBackup.flush();
     final remote = RemoteRepositoryService(activeStore);
     final url = await remote.upstreamUrl();
     if (!mounted) return;
@@ -194,6 +221,12 @@ extension _RemoteViews on _HomeState {
       outcome = await withRemoteCancellation(
         (token) => remote.pull(request.access, cancellation: token),
       );
+    } on BranchStashRecovery catch (error) {
+      if (!mounted) return;
+      releaseSessions();
+      await refresh();
+      if (mounted) await showBranchStashRecovery(error);
+      return;
     } on AppError catch (e) {
       if (e.code != AppErrorCode.branchesDiverged) rethrow;
       await mergeGit();
@@ -218,7 +251,7 @@ extension _RemoteViews on _HomeState {
   }
 
   Future<void> mergeGit() async {
-    await requireSavedDocuments();
+    await draftBackup.flush();
     final merge = MergeRepository(
       activeStore,
       MergeDraftStore(File('${workspaces.managed.path}/merges.json')),

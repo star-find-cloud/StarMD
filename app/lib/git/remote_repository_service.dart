@@ -10,6 +10,7 @@ import '../files/document_store.dart';
 import 'remote_access.dart';
 import 'remote_cancellation.dart';
 import 'http_transport.dart';
+import 'branch_stash.dart';
 
 part 'remote_push.dart';
 
@@ -81,7 +82,7 @@ class RemoteRepositoryService {
     return _urlBackground(store.root.path);
   });
 
-  /// Caller must hold all document buffers stable and resolve unsaved drafts.
+  /// Caller must keep edit buffers stable and back them up before updating.
   Future<PullOutcome> pull(
     RemoteAccess access, {
     RemoteCancellation? cancellation,
@@ -239,9 +240,6 @@ Future<PullOutcome> _pullBackground(
     if (repo.state != GitRepositoryState.none) {
       throw const AppError(AppErrorCode.repositoryBusy);
     }
-    if (repo.status.isNotEmpty) {
-      throw const AppError(AppErrorCode.worktreeNotClean);
-    }
     final address = RemoteAddress.parse(_upstreamUrl(repo));
     if (address.url != expectedUrl) {
       throw const AppError(AppErrorCode.credentialScopeChanged);
@@ -275,54 +273,80 @@ Future<PullOutcome> _pullBackground(
         }
         if (counts[0] != 0) throw const AppError(AppErrorCode.branchesDiverged);
         // Fetch does not authorize overwriting changes made by an external client.
-        final current = repo.head;
-        try {
-          if (current.name != head.name ||
-              current.target.sha != oldId.sha ||
-              repo.status.isNotEmpty) {
-            throw const AppError(AppErrorCode.worktreeNotClean);
-          }
-        } finally {
-          current.free();
-        }
-        final target = Commit.lookup(repo: repo, oid: newId);
-        try {
-          // Retain a recovery record across the two distinct filesystem/ref writes.
-          journal.writeAsStringSync(
-            jsonEncode({
-              'version': 1,
-              'reference': head.name,
-              'before': oldId.sha,
-              'after': newId.sha,
-            }),
-            flush: true,
-          );
-          Checkout.commit(
-            repo: repo,
-            commit: target,
-            strategy: {GitCheckout.safe, GitCheckout.recreateMissing},
-          );
-          Reference.setTarget(
-            repo: repo,
-            name: head.name,
-            target: newId,
-            logMessage: 'StarMD fast-forward pull',
-          );
-          final verified = repo.head;
+        void checkHead(Oid expected) {
+          final current = repo.head;
           try {
-            if (verified.target.sha != newId.sha || repo.status.isNotEmpty) {
-              throw const AppError(AppErrorCode.pullRecoveryRequired);
+            if (current.name != head.name ||
+                current.target.sha != expected.sha ||
+                repo.state != GitRepositoryState.none) {
+              throw const AppError(AppErrorCode.branchSelectionChanged);
             }
           } finally {
-            verified.free();
+            current.free();
           }
-          journal.deleteSync();
-          return PullOutcome.fastForwarded;
-        } catch (_) {
-          throw const AppError(AppErrorCode.pullRecoveryRequired);
-        } finally {
-          target.free();
         }
+
+        checkHead(oldId);
+        withStashedChanges(
+          repo,
+          description: 'StarMD: update ${head.shorthand}',
+          verifyOriginal: () {
+            if (journal.existsSync()) {
+              throw const AppError(AppErrorCode.pullRecoveryRequired);
+            }
+            checkHead(oldId);
+          },
+          verifyDestination: () => checkHead(newId),
+          change: () {
+            checkHead(oldId);
+            if (repo.status.isNotEmpty) {
+              throw const AppError(AppErrorCode.worktreeNotClean);
+            }
+            final target = Commit.lookup(repo: repo, oid: newId);
+            try {
+              // Retain a recovery record across the two distinct filesystem/ref writes.
+              journal.writeAsStringSync(
+                jsonEncode({
+                  'version': 1,
+                  'reference': head.name,
+                  'before': oldId.sha,
+                  'after': newId.sha,
+                }),
+                flush: true,
+              );
+              Checkout.commit(
+                repo: repo,
+                commit: target,
+                strategy: {
+                  GitCheckout.safe,
+                  GitCheckout.recreateMissing,
+                  GitCheckout.dontOverwriteIgnored,
+                },
+              );
+              Reference.setTarget(
+                repo: repo,
+                name: head.name,
+                target: newId,
+                logMessage: 'StarMD fast-forward pull',
+              );
+              final verified = repo.head;
+              try {
+                if (verified.target.sha != newId.sha ||
+                    repo.status.isNotEmpty) {
+                  throw const AppError(AppErrorCode.pullRecoveryRequired);
+                }
+              } finally {
+                verified.free();
+              }
+              journal.deleteSync();
+            } catch (_) {
+              throw const AppError(AppErrorCode.pullRecoveryRequired);
+            } finally {
+              target.free();
+            }
+          },
+        );
+        return PullOutcome.fastForwarded;
       } finally {
         newId.free();
         upstream.free();

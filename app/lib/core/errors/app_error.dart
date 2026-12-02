@@ -114,6 +114,9 @@ enum AppErrorCode {
 
   /// The checked-out branch or the available choices changed while selecting.
   branchSelectionChanged,
+
+  /// A branch switch left a named stash available for manual recovery.
+  branchStashRetained,
   missingUpstream,
   branchesDiverged,
   pullRecoveryRequired,

@@ -263,6 +263,8 @@ class Strings {
     "workspace": "Workspace",
     "localWorkspace": "Local documents",
     "switchBranch": "Switch branch",
+    "error_branchStashRetained": "Review stashed changes",
+    "branchStashRecovery": "Git could not finish restoring your changes. The original stash is retained. Check the current files and index before retrying.\n\nStash commit\n{oid}",
     "updateBranch": "Update branch",
     "noBranches": "No branches to switch to yet.",
     "error_branchSelectionChanged":
@@ -278,7 +280,7 @@ class Strings {
     "error_remoteFailed": "Could not connect or authenticate. Check the repository address, connection and credentials.",
     "error_serverVerificationFailed": "Server identity verification failed. Check TLS or the SSH host fingerprint.",
     "error_unsavedDocuments":
-        "Save your drafts before switching workspaces or changing branches.",
+        "Save or resolve the outstanding drafts before continuing.",
     "error_worktreeNotClean": "The worktree or index has local changes. Commit or move them before continuing.",
     "error_missingUpstream": "The current branch has no usable upstream. Import a repository or configure its upstream first.",
     "error_branchesDiverged": "Local and remote branches have diverged. Fetch completed; merge resolution is required.",
@@ -602,6 +604,9 @@ class Strings {
     "workspace": "工作区",
     "localWorkspace": "本地文档",
     "switchBranch": "切换分支",
+    "error_branchStashRetained": "需要处理贮藏的改动",
+    "branchStashRecovery":
+        "Git 未能完整恢复改动，原始补丁仍保存在贮藏中。请检查当前文件和暂存区，处理冲突后再决定是否重新应用。\n\n贮藏提交\n{oid}",
     "updateBranch": "更新分支",
     "noBranches": "目前没有可切换的分支。",
     "error_branchSelectionChanged": "分支列表或当前提交已变化，请重新选择分支。",
@@ -614,7 +619,7 @@ class Strings {
     "error_insecureCredentials": "密码和令牌必须使用 HTTPS；HTTP 只允许匿名访问。",
     "error_remoteFailed": "连接或认证失败，请检查仓库地址、网络和凭据后重试。",
     "error_serverVerificationFailed": "服务器身份校验失败，请检查 TLS 证书或 SSH 主机指纹。",
-    "error_unsavedDocuments": "请先保存草稿，再切换工作区、切换或更新分支。",
+    "error_unsavedDocuments": "请先保存或处理待恢复的草稿，再继续此操作。",
     "error_worktreeNotClean": "工作树或暂存区有本地修改，请先提交或移走相关改动。",
     "error_missingUpstream": "当前分支没有可用上游，请先导入仓库或配置上游。",
     "error_branchesDiverged": "本地与远端已分叉。Fetch 已完成，需要进入合并流程处理。",

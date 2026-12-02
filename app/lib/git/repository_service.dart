@@ -6,6 +6,8 @@ import 'package:git2dart/git2dart.dart';
 
 import '../core/errors/app_error.dart';
 import '../files/document_store.dart';
+import 'branch_stash.dart';
+export 'branch_stash.dart' show BranchStashRecovery;
 
 part 'repository_branches.dart';
 

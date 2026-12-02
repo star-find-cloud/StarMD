@@ -254,19 +254,13 @@ void remoteTests({bool native = false}) {
     expect(target.remoteBranch, 'origin/topic/docs');
     final from = await service.execute(RepositoryCommand.status);
     final pending = File('$root/local.txt');
-    await pending.writeAsString('keep');
-    await expectLater(
-      service.switchBranch(target, from),
-      throwsA(failure(AppErrorCode.worktreeNotClean)),
-    );
-    await git(root, ['add', 'local.txt']);
-    await expectLater(
-      service.switchBranch(target, from),
-      throwsA(failure(AppErrorCode.worktreeNotClean)),
-    );
-    expect(await git(root, ['show', ':local.txt']), 'keep');
-    await git(root, ['restore', '--staged', 'local.txt']);
-    await pending.delete();
+    await File('$root/a.md').writeAsString('older change');
+    await git(root, ['stash', 'push', '-m', 'preexisting stash']);
+    final older = await git(root, ['rev-parse', 'refs/stash']);
+    await File('$root/a.md').writeAsString('index');
+    await git(root, ['add', 'a.md']);
+    await File('$root/a.md').writeAsString('working');
+    await pending.writeAsBytes([0, 255, 37]);
     final lock = File('$root/.git/HEAD.lock');
     await lock.create(exclusive: true);
     await expectLater(
@@ -276,6 +270,10 @@ void remoteTests({bool native = false}) {
     await lock.delete();
     expect((await git(root, ['branch', '--show-current'])).trim(), 'main');
     expect(await File('$root/topic.md').exists(), isFalse);
+    expect(await git(root, ['show', ':a.md']), 'index');
+    expect(await File('$root/a.md').readAsString(), 'working');
+    expect(await pending.readAsBytes(), [0, 255, 37]);
+    expect(await git(root, ['rev-parse', 'refs/stash']), older);
     expect(await git(root, ['branch', '--list', 'topic/docs']), isEmpty);
     final ignored = File('$root/topic.md');
     await File('$root/.git/info/exclude')
@@ -289,6 +287,18 @@ void remoteTests({bool native = false}) {
     expect((await git(root, ['branch', '--show-current'])).trim(), 'main');
     await ignored.delete();
     await service.switchBranch(target, from);
+    expect(await git(root, ['show', ':a.md']), 'index');
+    expect(await File('$root/a.md').readAsString(), 'working');
+    expect(await pending.readAsBytes(), [0, 255, 37]);
+    expect(await git(root, ['rev-parse', 'refs/stash']), older);
+    await git(root, [
+      'restore',
+      '--source=HEAD',
+      '--staged',
+      '--worktree',
+      'a.md',
+    ]);
+    await pending.delete();
     expect(
       (await git(root, ['branch', '--show-current'])).trim(),
       'topic/docs',
@@ -300,10 +310,14 @@ void remoteTests({bool native = false}) {
     await topic.writeAsString('second');
     await git(seed.path, ['commit', '-am', 'advance topic']);
     await git(seed.path, ['push', origin.path, 'topic/docs']);
+    await File('$root/a.md').writeAsString('local during pull');
     expect(
       await RemoteRepositoryService(store).pull(const RemoteAccess()),
       PullOutcome.fastForwarded,
     );
+    expect(await File('$root/a.md').readAsString(), 'local during pull');
+    expect(await git(root, ['rev-parse', 'refs/stash']), older);
+    await git(root, ['restore', 'a.md']);
     expect(await File('$root/topic.md').readAsString(), 'second');
     final main = (await service.listBranches()).singleWhere(
       (b) => b.name == 'main',
@@ -319,6 +333,75 @@ void remoteTests({bool native = false}) {
     expect(await File('$root/topic.md').exists(), isFalse);
     expect(await git(root, ['status', '--porcelain']), isEmpty);
   });
+  check(
+    'branch patch preserves a destination edit in the same document',
+    () async {
+      final lines = List.generate(24, (i) => 'line $i');
+      final base = lines.join('\n');
+      final file = File('${seed.path}/a.md');
+      await file.writeAsString(base);
+      await git(seed.path, ['commit', '-am', 'shared baseline']);
+      await git(seed.path, ['switch', '-c', 'other']);
+      final destination = base.replaceFirst('line 0', 'destination edit');
+      await file.writeAsString(destination);
+      await git(seed.path, ['commit', '-am', 'first line']);
+      await git(seed.path, ['switch', 'main']);
+      final edited = base.replaceFirst('line 23', 'working edit');
+      await file.writeAsString(edited);
+      final service = RepositoryService(DocumentStore(seed, WorkspaceQueue()));
+      final branch = (await service.listBranches()).singleWhere(
+        (b) => b.name == 'other',
+      );
+      await service.switchBranch(
+        branch,
+        await service.execute(RepositoryCommand.status),
+      );
+      expect(await git(seed.path, ['show', ':a.md']), destination);
+      expect(
+        await file.readAsString(),
+        destination.replaceFirst('line 23', 'working edit'),
+      );
+      expect(await git(seed.path, ['stash', 'list']), isEmpty);
+    },
+  );
+  for (final untracked in [false, true]) {
+    check(
+      'branch patch conflict preserves the ${untracked ? "untracked" : "tracked"} version in the identified stash',
+      () async {
+        final filename = untracked ? 'new.txt' : 'a.md';
+        final file = File('${seed.path}/$filename');
+        await git(seed.path, ['switch', '-c', 'other']);
+        await file.writeAsString('destination');
+        await git(seed.path, ['add', filename]);
+        await git(seed.path, ['commit', '-m', 'destination']);
+        await git(seed.path, ['switch', 'main']);
+        await file.writeAsString('local copy');
+        final service = RepositoryService(
+          DocumentStore(seed, WorkspaceQueue()),
+        );
+        final other = (await service.listBranches()).singleWhere(
+          (branch) => branch.name == 'other',
+        );
+        final snapshot = await service.execute(RepositoryCommand.status);
+        await expectLater(
+          service.switchBranch(other, snapshot),
+          throwsA(isA<BranchStashRecovery>()),
+        );
+        expect(
+          (await git(seed.path, ['branch', '--show-current'])).trim(),
+          'other',
+        );
+        expect(await git(seed.path, ['show', 'HEAD:$filename']), 'destination');
+        expect(
+          await git(seed.path, [
+            'show',
+            '${untracked ? "refs/stash^3" : "refs/stash"}:$filename',
+          ]),
+          'local copy',
+        );
+      },
+    );
+  }
   check(
     'HTTP clone, managed workspace restore, safe pull and branch relationships',
     () async {
@@ -370,10 +453,7 @@ void remoteTests({bool native = false}) {
         isEmpty,
       );
       await File('${restored.root.path}/a.md').writeAsString('draft\n');
-      await expectLater(
-        remote.pull(const RemoteAccess()),
-        throwsA(failure(AppErrorCode.worktreeNotClean)),
-      );
+      expect(await remote.pull(const RemoteAccess()), PullOutcome.upToDate);
       expect(
         await File('${restored.root.path}/a.md').readAsString(),
         'draft\n',

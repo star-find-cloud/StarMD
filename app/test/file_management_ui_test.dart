@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:starmd/editor/live_document_editor.dart';
+import 'package:starmd/files/document_drafts.dart';
 import 'package:starmd/files/workspace_manager.dart';
 import 'package:starmd/main.dart';
 import 'package:starmd/ui/chat_page.dart';
@@ -175,6 +176,12 @@ void directoryTreeTests() {
         'Fixture',
       ]);
       await git(['branch', 'docs-review']);
+      final projectStore = await manager.load();
+      final session = await projectStore.open('docs/guide/README.MD');
+      session.edit('# Unsaved draft');
+      await DraftStore(File('${manager.managed.path}/document-drafts.json'))
+          .put(DocumentDraft.capture(projectStore, session));
+      session.dispose();
       await tester.pumpWidget(StarMdApp(store: fixture.store));
       await Future<void>.delayed(const Duration(milliseconds: 450));
     });
@@ -204,6 +211,13 @@ void directoryTreeTests() {
       find.descendant(of: branchMenu, matching: find.text('docs-review')),
       findsOneWidget,
     );
+    expect(find.text('Drafts available to recover'), findsOneWidget);
+    await choose(find.text('docs/guide/README.MD'));
+    expect(find.text('# Unsaved draft'), findsOneWidget);
+    expect(find.text('# Guide'), findsWidgets);
+    await choose(find.text('Discard draft and use disk'));
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
     await tester.tap(branchMenu);
     await tester.pumpAndSettle();
     await choose(find.text('Update branch'));
