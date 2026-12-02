@@ -1,3 +1,4 @@
+import 'package:flark_flutter/flark_flutter_legacy.dart' as live;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
@@ -26,6 +27,51 @@ void main() {
     }
     await tester.pumpAndSettle();
   }
+
+  testWidgets('right-click changes only the fence language and supports undo', (
+    tester,
+  ) async {
+    const original = '~~~~go title=demo\r\nprint(1)\n~~~~\r\n\n```go\nx\n```';
+    final session = DocumentSession('a.md', original, Uint8List(0), false);
+    final source = SourceTextController(session);
+    final controller = (await tester.runAsync(
+      () => LiveDocumentController.create(source),
+    ))!;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(body: LiveDocumentEditor(controller: controller)),
+      ),
+    );
+    await tester.pumpAndSettle();
+    Future<void> picker() async {
+      await openMenu(tester, true);
+      await tester.tap(find.text('Code block language'));
+      await tester.pumpAndSettle();
+    }
+
+    await picker();
+    expect(
+      tester.widget<TextFormField>(find.byType(TextFormField)).initialValue,
+      'go',
+    );
+    await tester.enterText(find.byType(TextFormField), 'py');
+    await tester.tap(find.text('Python'));
+    await tester.pumpAndSettle();
+    expect(session.text, original.replaceFirst('go', 'python'));
+    await picker();
+    await tester.enterText(find.byType(TextFormField), 'my-lang');
+    await tester.tap(find.text('OK'));
+    await tester.pumpAndSettle();
+    expect(session.text, original.replaceFirst('go', 'my-lang'));
+    controller.input.command(const live.Undo());
+    expect(session.text, original.replaceFirst('go', 'python'));
+    controller.input.command(const live.Undo());
+    expect(session.text, original);
+    await tester.pumpWidget(const SizedBox());
+    controller.dispose();
+    source.dispose();
+    session.dispose();
+  });
 
   for (final mouse in [false, true]) {
     testWidgets(

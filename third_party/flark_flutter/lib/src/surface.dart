@@ -237,6 +237,12 @@ class _RowLayout {
   final TextPainter painter;
   double width;
   final String codeInfo;
+  TextPainter? languageLabel;
+
+  void dispose() {
+    painter.dispose();
+    languageLabel?.dispose();
+  }
 
   /// The row style the painter was shaped with. Reuse requires the same style
   /// inputs, so a reused row does not merge its text styles again.
@@ -448,7 +454,7 @@ class RenderFlarkSurface extends RenderBox
   void _clearRows() {
     _layoutContent = null;
     for (final row in [..._rows, ..._otherRows]) {
-      row.painter.dispose();
+      row.dispose();
     }
     for (final painter in _markers.values) {
       painter.dispose();
@@ -850,6 +856,7 @@ class RenderFlarkSurface extends RenderBox
           // TextPainter can reflow its existing paragraph at a new width;
           // rebuilding all spans and shaping again makes a resize expensive.
           layout.painter.layout(maxWidth: width);
+          layout.languageLabel?.layout(maxWidth: width);
           layout.width = width;
         }
       } else {
@@ -893,8 +900,22 @@ class RenderFlarkSurface extends RenderBox
           codeInfo,
           base,
         );
+        final language = codeInfoLanguage(codeInfo);
+        if (language.isNotEmpty) {
+          layout.languageLabel = TextPainter(
+            text: TextSpan(
+              text: language,
+              style: base.copyWith(fontSize: 12, fontWeight: FontWeight.w600),
+            ),
+            textDirection: TextDirection.ltr,
+            textScaler: textScaler,
+            maxLines: 1,
+            ellipsis: '…',
+          )..layout(maxWidth: width);
+        }
       }
       final base = layout.base;
+      final labelHeight = layout.languageLabel?.height ?? 0;
       final height = math.max(
         textScaler.scale(base.fontSize!) * (base.height ?? 1.4),
         layout.painter.height,
@@ -926,6 +947,7 @@ class RenderFlarkSurface extends RenderBox
             : FlarkMetric.rowSpacing,
       );
       final totalHeight =
+          labelHeight +
           height +
           spacing +
           2 * codePadding +
@@ -936,7 +958,10 @@ class RenderFlarkSurface extends RenderBox
       layout.containers = containers;
       layout.origin = Offset(
         x,
-        top + math.min(metric(FlarkMetric.rowInset), spacing / 2) + codePadding,
+        top +
+            math.min(metric(FlarkMetric.rowInset), spacing / 2) +
+            codePadding +
+            labelHeight,
       );
       layout.rect = Rect.fromLTWH(
         x - (row?.kind == RowKind.tableCell ? tablePadding : codePadding),
@@ -950,7 +975,7 @@ class RenderFlarkSurface extends RenderBox
               layout.rect.left,
               top + math.min(metric(FlarkMetric.rowInset), spacing / 2),
               layout.rect.width,
-              height + 2 * codePadding,
+              labelHeight + height + 2 * codePadding,
             )
           : layout.rect;
       if (row?.kind == RowKind.tableCell) {
@@ -962,7 +987,7 @@ class RenderFlarkSurface extends RenderBox
       sourceOffset += (sourceLines?[i].length ?? 0) + 1;
     }
     for (var i = 0; i < old.length; i++) {
-      if (!kept[i]) old[i].painter.dispose();
+      if (!kept[i]) old[i].dispose();
     }
     // A table row shares one height across its independently wrapped cells.
     for (var start = 0; start < next.length;) {
@@ -1102,15 +1127,10 @@ class RenderFlarkSurface extends RenderBox
 
   int sourceAt(Offset position) => hitAt(position).source;
 
-  ProjectedRow? tableCellAt(Offset position) {
+  ProjectedRow? projectedRowAt(Offset position) {
     _prepareRows();
     final layout = _rowAt(position);
-    final row = layout.row;
-    return layout.rect.contains(position) &&
-            row?.kind == RowKind.tableCell &&
-            row!.tableRowBlock >= 0
-        ? row
-        : null;
+    return layout.rect.contains(position) ? layout.row : null;
   }
 
   /// The source offset a pointer at [position] selects, and whether it lies
@@ -1544,6 +1564,10 @@ class RenderFlarkSurface extends RenderBox
           ),
           Paint()..color = color(FlarkColorRole.codeBackground),
         );
+        final label = layout.languageLabel;
+        if (label != null) {
+          label.paint(canvas, offset + layout.origin - Offset(0, label.height));
+        }
       }
       if (row?.kind == RowKind.tableCell) {
         if (row!.header) {

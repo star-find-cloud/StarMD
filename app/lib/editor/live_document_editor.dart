@@ -1,3 +1,4 @@
+import 'package:flark/code.dart' show codeAutoLanguage, codeInfoLanguage;
 import 'package:flark_flutter/code.dart';
 import 'package:flark_flutter/flark_flutter_legacy.dart' as live;
 import 'package:flutter/material.dart';
@@ -18,6 +19,7 @@ enum _MenuAction {
   deleteColumn(TableAction.deleteColumn),
   table,
   code,
+  codeLanguage,
   quote,
   cut,
   copy,
@@ -205,7 +207,7 @@ class _LiveDocumentEditorState extends State<LiveDocumentEditor> {
           Rect.fromLTWH(position.dx, position.dy, 1, 1),
           Offset.zero & overlay.size,
         ),
-        items: row != null
+        items: row?.kind == live.RowKind.tableCell
             ? [
                 for (final action in _MenuAction.values.where(
                   (a) => a.tableAction != null,
@@ -219,6 +221,11 @@ class _LiveDocumentEditorState extends State<LiveDocumentEditor> {
                   ),
               ]
             : [
+                if (row?.fenced == true)
+                  PopupMenuItem(
+                    value: _MenuAction.codeLanguage,
+                    child: Text(s.get('fenceLanguage')),
+                  ),
                 PopupMenuItem(
                   value: _MenuAction.table,
                   child: Text(s.get('insertTable')),
@@ -261,6 +268,31 @@ class _LiveDocumentEditorState extends State<LiveDocumentEditor> {
         throw const AppError(AppErrorCode.editorChanged);
       }
       switch (action) {
+        case _MenuAction.codeLanguage:
+          final engine = controller.engine;
+          final info = engine.document.codeInfo(row!)!;
+          final current = codeInfoLanguage(info);
+          final language = await _pickLanguage(current);
+          if (language == null ||
+              language == current ||
+              (language.isEmpty &&
+                  current == codeAutoLanguage &&
+                  info != current) ||
+              !mounted ||
+              !identical(widget.controller, controller)) {
+            return;
+          }
+          if (engine.revision != revision ||
+              !engine.canSetCodeLanguage() ||
+              engine.document.caretRow.index != row.index) {
+            throw const AppError(AppErrorCode.editorChanged);
+          }
+          if (!controller.input.command(
+            live.SetCodeLanguage(language),
+            expectedRevision: revision,
+          )) {
+            throw const AppError(AppErrorCode.editorInsertFailed);
+          }
         case _MenuAction.rowAbove:
         case _MenuAction.rowBelow:
         case _MenuAction.columnLeft:
@@ -327,6 +359,75 @@ class _LiveDocumentEditorState extends State<LiveDocumentEditor> {
     }
   }
 
+  Future<String?> _pickLanguage(String current) {
+    var value = current;
+    var filtered = _languages('');
+    final strings = s;
+    return showDialog<String>(
+      context: context,
+      builder: (context) => StatefulBuilder(
+        builder: (context, refresh) {
+          final choices = filtered;
+          final valid =
+              value.isEmpty ||
+              RegExp(r'^[a-zA-Z0-9_+.#-]{1,40}$').hasMatch(value);
+          final material = MaterialLocalizations.of(context);
+          return AlertDialog(
+            title: Text(strings.get('fenceLanguage')),
+            content: SizedBox(
+              width: 320,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  TextFormField(
+                    initialValue: current,
+                    autofocus: true,
+                    decoration: InputDecoration(
+                      labelText: strings.get('languageName'),
+                      errorText: valid
+                          ? null
+                          : strings.get('invalidLanguageName'),
+                    ),
+                    onChanged: (text) => refresh(() {
+                      value = text.trim();
+                      if (mounted) filtered = _languages(value);
+                    }),
+                    onFieldSubmitted: (_) {
+                      if (valid) Navigator.pop(context, value);
+                    },
+                  ),
+                  Flexible(
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(maxHeight: 200),
+                      child: ListView.builder(
+                        shrinkWrap: true,
+                        itemCount: choices.length,
+                        itemBuilder: (context, i) => ListTile(
+                          title: Text(choices[i].label),
+                          onTap: () => Navigator.pop(context, choices[i].name),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(context),
+                child: Text(material.cancelButtonLabel),
+              ),
+              TextButton(
+                onPressed: valid ? () => Navigator.pop(context, value) : null,
+                child: Text(material.okButtonLabel),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: widget.controller.input,
@@ -358,6 +459,7 @@ class _LiveDocumentEditorState extends State<LiveDocumentEditor> {
           focusNode: focus,
           onContextMenuRequested: menu,
           onTableCellContextMenuRequested: menu,
+          onCodeBlockContextMenuRequested: menu,
           showSourceModeNotice: false,
           sourcePageLabel: s.sourcePage,
           previousSourcePageLabel: s.get('previousSourcePage'),

@@ -46,6 +46,7 @@ class FlarkEditorWidget extends StatefulWidget {
     this.onOpenLink,
     this.onContextMenuRequested,
     this.onTableCellContextMenuRequested,
+    this.onCodeBlockContextMenuRequested,
     this.showSourceModeNotice = true,
     this.sourcePageLabel,
     this.previousSourcePageLabel = 'Previous source page',
@@ -78,6 +79,7 @@ class FlarkEditorWidget extends StatefulWidget {
 
   /// The cell actually under the pointer, including an unwritten GFM cell.
   final void Function(Offset, ProjectedRow)? onTableCellContextMenuRequested;
+  final void Function(Offset, ProjectedRow)? onCodeBlockContextMenuRequested;
 
   /// Hosts with a single editing surface can hide the source projection label.
   final bool showSourceModeNotice;
@@ -679,7 +681,8 @@ class _FlarkEditorWidgetState extends State<FlarkEditorWidget> {
     _longPressWord = null;
     _touchSelection?.hideMagnifier();
     if (widget.onContextMenuRequested != null ||
-        widget.onTableCellContextMenuRequested != null) {
+        widget.onTableCellContextMenuRequested != null ||
+        widget.onCodeBlockContextMenuRequested != null) {
       _hideTouchSelection();
       _requestMenu(details.globalPosition);
     } else {
@@ -698,10 +701,15 @@ class _FlarkEditorWidgetState extends State<FlarkEditorWidget> {
 
   void _requestMenu(Offset position) {
     final surface = _surface;
-    final cell = surface?.tableCellAt(surface.globalToLocal(position));
+    final row = surface?.projectedRowAt(surface.globalToLocal(position));
     final cellMenu = widget.onTableCellContextMenuRequested;
-    if (cell != null && cellMenu != null) {
-      cellMenu(position, cell);
+    final codeMenu = widget.onCodeBlockContextMenuRequested;
+    if (row?.kind == RowKind.tableCell &&
+        row!.tableRowBlock >= 0 &&
+        cellMenu != null) {
+      cellMenu(position, row);
+    } else if (row != null && row.fenced && codeMenu != null) {
+      codeMenu(position, row);
     } else {
       widget.onContextMenuRequested?.call(position);
     }
@@ -1765,6 +1773,8 @@ class _FlarkEditorWidgetState extends State<FlarkEditorWidget> {
                           widget.readOnly ||
                               (widget.onContextMenuRequested == null &&
                                   widget.onTableCellContextMenuRequested ==
+                                      null &&
+                                  widget.onCodeBlockContextMenuRequested ==
                                       null)
                           ? null
                           : _secondaryMenu,

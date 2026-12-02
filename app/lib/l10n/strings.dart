@@ -249,6 +249,8 @@ class Strings {
     'error_pathAlreadyExists':
         'A file or folder with that name already exists. Choose another name.',
     'fenceLanguage': 'Code block language',
+    'languageName': 'Language name',
+    'invalidLanguageName': 'Use up to 40 letters (A–Z), digits, or _ + . # -',
     "insertTable": "Table",
     "rowAbove": "Insert row above",
     "rowBelow": "Insert row below",
@@ -619,6 +621,8 @@ class Strings {
     'noSearchResults': '没有匹配的文档或文件夹。',
     'error_pathAlreadyExists': '已存在同名文件或文件夹，请使用其他名称。',
     'fenceLanguage': '代码块语言',
+    'languageName': '语言名称',
+    'invalidLanguageName': '最多 40 个字符，可用英文字母、数字或 _ + . # -',
     "insertTable": "表格",
     "rowAbove": "向上添加一行",
     "rowBelow": "向下添加一行",
