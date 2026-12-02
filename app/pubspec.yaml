@@ -17,6 +17,7 @@ dependencies:
   ffi: ^2.2.0
   diff_match_patch: 0.4.1
   flutter_markdown_plus: 1.0.12
+  flutter_inappwebview: 6.1.5
   flark_flutter:
     path: ../third_party/flark_flutter
   flark: 0.5.1

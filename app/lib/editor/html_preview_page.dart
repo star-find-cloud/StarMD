@@ -3,11 +3,12 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 
 import '../l10n/html_preview_strings.dart';
 import '../l10n/strings.dart';
 
-/// Displays an immutable snapshot in the local Windows Debug WebView2 host.
+/// Displays an immutable snapshot in the platform's Debug preview host.
 class HtmlPreviewPage extends StatefulWidget {
   const HtmlPreviewPage({
     super.key,
@@ -24,6 +25,13 @@ class HtmlPreviewPage extends StatefulWidget {
 }
 
 class _HtmlPreviewPageState extends State<HtmlPreviewPage> {
+  // loadDataWithBaseURL receives only this memory snapshot. It has no file base.
+  static const _inlinePolicy =
+      '<!doctype html><meta charset="utf-8">'
+      '<meta name="viewport" content="width=device-width,initial-scale=1">'
+      '<meta http-equiv="Content-Security-Policy" content="'
+      "default-src 'none'; base-uri 'none'; form-action 'none'; "
+      "script-src 'unsafe-inline'; style-src 'unsafe-inline'\">";
   Process? _host;
   bool _failed = false;
 
@@ -39,6 +47,7 @@ class _HtmlPreviewPageState extends State<HtmlPreviewPage> {
   }
 
   Future<void> _open() async {
+    if (kDebugMode && Platform.isAndroid) return;
     if (kDebugMode && Platform.isWindows) {
       try {
         final executable = File(Platform.resolvedExecutable).parent.uri
@@ -80,10 +89,46 @@ class _HtmlPreviewPageState extends State<HtmlPreviewPage> {
   @override
   Widget build(BuildContext context) => Scaffold(
     appBar: AppBar(title: Text(_strings.htmlPreviewTitle)),
-    body: Center(
-      child: _failed
-          ? Text(_strings.htmlPreviewUnavailable)
-          : const CircularProgressIndicator(),
-    ),
+    body: kDebugMode && Platform.isAndroid && !_failed
+        ? InAppWebView(
+            initialData: InAppWebViewInitialData(
+              data: _inlinePolicy + widget.html,
+              baseUrl: WebUri('about:blank'),
+            ),
+            initialSettings: InAppWebViewSettings(
+              javaScriptEnabled: true,
+              allowFileAccess: false,
+              allowContentAccess: false,
+              allowFileAccessFromFileURLs: false,
+              allowUniversalAccessFromFileURLs: false,
+              blockNetworkLoads: true,
+              domStorageEnabled: false,
+              databaseEnabled: false,
+              geolocationEnabled: false,
+              javaScriptCanOpenWindowsAutomatically: false,
+              supportMultipleWindows: true,
+              useShouldOverrideUrlLoading: true,
+              safeBrowsingEnabled: true,
+            ),
+            shouldOverrideUrlLoading: (_, _) async =>
+                NavigationActionPolicy.CANCEL,
+            onCreateWindow: (_, _) async => false,
+            onPermissionRequest: (_, _) async =>
+                PermissionResponse(action: PermissionResponseAction.DENY),
+            onReceivedError: (_, request, _) {
+              if (mounted && request.isForMainFrame == true) {
+                setState(() => _failed = true);
+              }
+            },
+          )
+        : Center(
+            child: _failed
+                ? Text(
+                    Platform.isAndroid
+                        ? _strings.androidHtmlPreviewUnavailable
+                        : _strings.htmlPreviewUnavailable,
+                  )
+                : const CircularProgressIndicator(),
+          ),
   );
 }
