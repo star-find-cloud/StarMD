@@ -6,7 +6,7 @@
 
 ## 从哪里继续
 
-下一项独立技术验证为 [HTML 代码块交互预览](HTML_PREVIEW_HANDOFF.md)。该交接包含 Windows Debug 验收清单、subAgent 分工及证据要求，当前状态为待验证。
+[HTML 代码块交互预览](HTML_PREVIEW_HANDOFF.md)已在 Windows Debug 验证未保存正文、双块切换、CSS Grid、JavaScript 点击与原件字节。有条件采用独立预览窗口。正式插件构建和桌面撤销待验，详见交接中的 W37 执行记录。
 
 正式 Flutter 工程在 `app/`。从[实施任务清单](docs/IMPLEMENTATION_TASKS.md)进入，按[开发进度](docs/IMPLEMENTATION_STATUS.md)查每项在哪个平台验过。手机界面对照 [HTML 原型](docs/ui/starmd-mobile.html)，保留黑白浅色主题、系统字体、小熊猫图标和 MD、Git、AI、我的四项导航。代码修改前按 [AGENTS.md](AGENTS.md) 读取对应规则。
 

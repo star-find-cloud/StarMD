@@ -1,6 +1,6 @@
 # HTML 代码块交互预览 · 技术验证交接
 
-2026-12-03，工作区 `E:\starMD`。当前交付为评估与实验清单。插件尚未加入 StarMD，下面各项均待验证。
+2026-12-03，工作区 `E:\starMD`。原始交接清单保留如下。实测结果、证据位置与恢复条件见文末 W37 执行记录。
 
 ## 要回答的问题
 
@@ -27,7 +27,7 @@
 
 主 Agent 负责文件分工、整合、task list 和提交。共享工作区内为每个文件指定一位写入者。Windows 构建、同一桌面窗口的操作、Git 暂存和提交由主 Agent 串行协调。
 
-## Task list 与验收
+## 原始交接 Task list 与验收
 
 - [ ] **核对依赖并构建。** 记录 Flutter/Dart、插件锁定版本、NuGet 和 Runtime 探测结果。解析依赖后在 Windows Debug 运行，实际从字符串加载一个页面。缺环境时保留具体错误、恢复条件，继续不依赖 WebView 的工作。
 - [ ] **验证编辑器入口。** 在同一文档放两个标识不同的 HTML 块和一个 Dart 块。分别预览两个 HTML 块，确认显示命中块。修改一处文字但先不保存，预览应读到新值。检查普通段落、其他语言和从 HTML 改成 Dart 后的菜单。
@@ -44,5 +44,15 @@
 - [x] T3 编辑器当前修订与菜单命中，主机测试 6/6
 - [x] T4 双 HTML 样例及字节正负对照
 - [x] T5 Windows Debug 草稿、双块、宽窄 Grid、按钮、返回状态及字节验证
-- [ ] T6 回归与采用建议
+- [x] T6 回归与采用建议，详见下文
 - [ ] T5 尾项：Windows 桌面 Ctrl+Z 未还原；同窗口无预览对照也未还原。Widget 键盘事件通过。恢复条件为在可确认修饰键投递的输入路径下核对编辑器焦点、IME 和历史并复测。
+
+### 采用结论
+
+**有条件采用应用内的独立预览窗口。** 实验使用拥有者为 StarMD 的 Windows WebView2 窗口，右键只传入当前围栏的内存正文。Windows Debug 中观察到未保存的 ALPHA-7、宽窗双列与窄窗单列、两次点击从 Count 0 增至 Count 2，同文档下一块只显示 BRAVO。关闭后光标回到命中处，草稿状态和原件字节保留。桌面 Ctrl+Z 结果见上方尾项。
+
+候选 flutter_inappwebview 6.1.5 未在本机 Pub 缓存中，NuGet CLI 未在 PATH 中。当前验证使用 Visual Studio 自带的 WPF SDK，不作为发行依赖。可分发宿主和放开外部资源的范围留待决定。恢复插件验证需准备离线依赖并重跑本清单。
+
+在仓库根执行 `./app/windows/runner/html_preview/build.ps1`，再进入 app/ 执行 `flutter run -d windows --debug --no-pub`。仅在 Windows Debug 的实际编辑面上，对显式 HTML 围栏右键选择「运行预览」。从干净的构建目录复现时，应重新编译助手。
+
+证据位于 `app/build/windows-debug-acceptance/html-preview/`。05、07、08 号截图分别记录宽窗初始、宽窗第二次点击、窄窗第二次点击；10 号为第二块；09、11、15 号记录返回后的状态。14 号显示三个合成图片均不可见，loopback-access.log 仅含前后两次探活。workspace-before.json 和 workspace-after.json 比对实际打开的原件，均为 691 字节，Git diff 返回 0。regression-test.log 记录 25/25，host-failure-tests.log 为其中两项受控失败结果，editor-ctrl-z.log 为独立键盘回归。
