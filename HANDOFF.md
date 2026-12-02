@@ -73,3 +73,5 @@ flutter analyze --no-pub --no-fatal-infos
 - W36.1 取消原生文件选择器后首页关联数仍为零。从首页＋点「本地导入」，Windows UI Automation 显示「打开」对话框、文件名框和取消按钮。按 Esc 返回首页，导入按钮恢复可用，点击前后均无「已关联文档」，本地目录仍为原来的三份文档。
 
 - W36.2 工作树外原件直接打开、修改和保存。选中 %TEMP%/StarMD-W36-1203-native/a/W36.md，直接进入含 W36 original A 的编辑器。输入 7，点击保存后，Vim 只读打开同一绝对路径读到 W36 original A7，本地工作树递归查找 W36.md 为 0 个。见 app/build/windows-debug-acceptance/W36/vim-readback.txt 与 original-save.txt。
+
+- W36.3 冷启动重读、重复选择去重和同名原件区分。退出测试进程 PID 24864 后把 a/W36.md 从外部改为 W36 cold external A，重新执行 flutter run，从已关联文档读到新正文。系统选择器重选 A 后首页只有 A 一条；选择 b/W36.md 后直接显示 W36 independent B，返回可见 A、B 两条独立绝对路径。
