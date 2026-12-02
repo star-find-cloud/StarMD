@@ -112,6 +112,8 @@ class ChatTurn {
   ChatTurnState _state = ChatTurnState.pending;
   String _response = '';
   AppErrorCode? _error;
+  ModelStreamFormatError? _streamFormat;
+  ModelStreamFormatError? get streamFormat => _streamFormat;
   ChatReply? _reply;
   ChatTurnState get state => _state;
   String get response => _response;
@@ -343,6 +345,7 @@ class ChatSession extends ChangeNotifier {
       if (_disposed) return;
       final code = e is AppError ? e.code : AppErrorCode.modelRequestFailed;
       turn._error = code;
+      turn._streamFormat = e is ModelStreamFormatError ? e : null;
       turn._state = code == AppErrorCode.operationCancelled
           ? ChatTurnState.cancelled
           : ChatTurnState.failed;

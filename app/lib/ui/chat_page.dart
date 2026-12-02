@@ -806,7 +806,8 @@ class _ChatPageState extends State<ChatPage> {
           ],
           if (turn.state == ChatTurnState.cancelled)
             Text(s.get('chatCancelled')),
-          if (turn.state == ChatTurnState.failed) Text(s.error(turn.error!)),
+          if (turn.state == ChatTurnState.failed)
+            Text(s.replyError(turn.error!, turn.streamFormat)),
           if (turn.reply?.proposalError != null)
             Text(s.error(turn.reply!.proposalError!)),
           for (final proposal in turn.reply?.proposals ?? <AiEditProposal>[])

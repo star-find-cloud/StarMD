@@ -170,3 +170,14 @@ class AppError implements Exception {
   @override
   String toString() => 'AppError(${code.name}, nativeClass=$nativeErrorClass)';
 }
+
+/// Only locally classified media and payload labels may cross into the UI.
+class ModelStreamFormatError extends AppError {
+  const ModelStreamFormatError({
+    required this.status,
+    required this.media,
+    required this.shape,
+  }) : super(AppErrorCode.modelStreamingRequired);
+  final int status;
+  final String media, shape;
+}

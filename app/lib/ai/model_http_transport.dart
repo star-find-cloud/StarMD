@@ -60,6 +60,9 @@ class ModelHttpTransport {
   /// Checks one completed inference without sending conversation or tool data.
   Future<ModelIdentity> verify(ModelConfig model, String key) async {
     final identity = _IdentityFields();
+    final sink = model.chatGptSubscription ? ChatGptEvidence.debugSink : null;
+    final evidence = sink == null ? null : ChatGptEvidence(sink);
+    evidence?.beginRound();
     await _request(
       model: model,
       key: key,
@@ -69,6 +72,7 @@ class ModelHttpTransport {
       cancellation: ChatCancellation(),
       onDelta: (_) {},
       identity: identity,
+      evidence: evidence,
     );
     return (model: identity.model, fingerprint: identity.fingerprint);
   }
@@ -172,6 +176,7 @@ class ModelHttpTransport {
       request.headers.contentType = ContentType.json;
       request.headers.set(HttpHeaders.authorizationHeader, 'Bearer $key');
       request.headers.set(HttpHeaders.acceptHeader, 'text/event-stream');
+      if (subscription) request.contentLength = payload.length;
       request.add(payload);
       final response = await request.close().timeout(idleTimeout);
       cancellation.check();
@@ -179,10 +184,8 @@ class ModelHttpTransport {
         throw const AppError(AppErrorCode.modelRedirectRejected);
       }
       if (subscription && response.statusCode >= 400) {
-        final code = await _subscriptionHttpError(
-          response.timeout(idleTimeout),
-        );
-        if (code != null) throw AppError(code);
+        final detail = await _subscriptionBody(response.timeout(idleTimeout));
+        if (detail.error case final code?) throw AppError(code);
       }
       if ([401, 403].contains(response.statusCode)) {
         throw const AppError(AppErrorCode.modelAuthenticationFailed);
@@ -199,7 +202,27 @@ class ModelHttpTransport {
       if (response.statusCode < 200 || response.statusCode >= 300) {
         throw const AppError(AppErrorCode.modelRequestFailed);
       }
-      if (response.headers.contentType?.mimeType != 'text/event-stream') {
+      final mime = subscription
+          ? _subscriptionMime(response.headers)
+          : response.headers.contentType?.mimeType;
+      if (mime != 'text/event-stream') {
+        if (subscription) {
+          final detail = await _subscriptionBody(response.timeout(idleTimeout));
+          if (detail.error case final code?) throw AppError(code);
+          final media = switch (mime) {
+            null => 'missing',
+            'text/html' => 'html',
+            'text/plain' => 'plain',
+            'application/json' => 'json',
+            final String value when value.endsWith('+json') => 'json',
+            _ => 'other',
+          };
+          throw ModelStreamFormatError(
+            status: response.statusCode,
+            media: media,
+            shape: detail.shape,
+          );
+        }
         throw const AppError(AppErrorCode.modelStreamingRequired);
       }
       if (subscription) evidence?.accepted(messages);
@@ -277,19 +300,59 @@ class ModelHttpTransport {
     };
   }
 
-  static Future<AppErrorCode?> _subscriptionHttpError(
+  static String? _subscriptionMime(HttpHeaders headers) {
+    final values = headers[HttpHeaders.contentTypeHeader];
+    if (values == null) return null;
+    if (values.length != 1) return 'other';
+    return values.single.split(';').first.trim().toLowerCase();
+  }
+
+  /// Only the body category and an allowlisted business error leave this
+  /// boundary. No header values, response fields or raw text enter diagnostics.
+  static Future<({String shape, AppErrorCode? error})> _subscriptionBody(
     Stream<List<int>> body,
   ) async {
+    const maxPrefix = 16384;
     final bytes = <int>[];
     await for (final chunk in body) {
-      if (bytes.length + chunk.length > 16384) return null;
-      bytes.addAll(chunk);
+      final room = maxPrefix - bytes.length;
+      bytes.addAll(chunk.take(room));
+      if (bytes.length == maxPrefix) break;
+    }
+    final sample = utf8.decode(bytes, allowMalformed: true).trim();
+    if (sample.isEmpty) return (shape: 'empty', error: null);
+    if (RegExp(
+      r'^<(?:!doctype\s+html\b|html\b|head\b|body\b)',
+      caseSensitive: false,
+    ).hasMatch(sample)) {
+      return (shape: 'html', error: null);
+    }
+    if (sample.startsWith('data:') ||
+        sample.startsWith('event:') ||
+        sample.startsWith(':')) {
+      return (shape: 'sseLike', error: null);
     }
     try {
-      final object = jsonDecode(utf8.decode(bytes));
-      return object is Map ? _subscriptionError(object['error']) : null;
+      final object = jsonDecode(sample);
+      if (object is Map) {
+        final nested = object['response'];
+        final error =
+            object['error'] ?? (nested is Map ? nested['error'] : null);
+        if (error != null ||
+            object['detail'] != null ||
+            object['type'] == 'error') {
+          return (
+            shape: 'jsonError',
+            error: _subscriptionError(error ?? object),
+          );
+        }
+        if (object['object'] == 'response' || object['output'] is List) {
+          return (shape: 'jsonResponse', error: null);
+        }
+      }
+      return (shape: 'jsonOther', error: null);
     } on FormatException {
-      return null;
+      return (shape: 'other', error: null);
     }
   }
 

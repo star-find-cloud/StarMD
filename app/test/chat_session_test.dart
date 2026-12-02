@@ -211,16 +211,19 @@ void main() {
       service.deltas.first('late leak');
       service.responses.first.complete(const ChatReply('late'));
       service.responses.last.completeError(
-        const AppError(AppErrorCode.modelRequestFailed),
+        const ModelStreamFormatError(status: 200, media: 'html', shape: 'html'),
       );
       await retry;
       expect(chat.turns.first.response, isEmpty);
       expect(chat.turns.last.state, ChatTurnState.failed);
+      expect(chat.turns.last.error, AppErrorCode.modelStreamingRequired);
+      expect(chat.turns.last.streamFormat?.shape, 'html');
       expect(chat.draft.text, 'new draft');
       final finalTry = chat.retry(chat.turns.last, service);
       service.responses.last.complete(const ChatReply('recovered'));
       await finalTry;
       expect(chat.turns.last.response, 'recovered');
+      expect(chat.turns.last.streamFormat, isNull);
       expect(chat.draft.text, 'new draft');
     },
   );

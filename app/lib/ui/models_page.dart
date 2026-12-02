@@ -361,7 +361,9 @@ class _ModelsPageState extends State<ModelsPage> {
       return s.get('model_${widget.registry.connection(config).name}');
     }
     if (check.pending) return s.get('modelVerifying');
-    if (check.error case final error?) return s.error(error);
+    if (check.error case final error?) {
+      return s.replyError(error, check.streamFormat);
+    }
     final identity = check.identity!;
     final id = identity.model;
     if (id == null) return s.get('modelIdMissing');

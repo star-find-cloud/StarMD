@@ -6,6 +6,13 @@ class Strings {
   final bool zh;
   String get(String key) => (zh ? _zh : _en)[key] ?? _en[key]!;
   String error(AppErrorCode code) => get('error_${code.name}');
+  String replyError(AppErrorCode code, ModelStreamFormatError? detail) {
+    if (detail == null) return error(code);
+    return get('chatGptStreamFormat')
+        .replaceAll('{status}', detail.status.toString())
+        .replaceAll('{media}', detail.media)
+        .replaceAll('{shape}', detail.shape);
+  }
   String sourcePage(int page, int count) =>
       get('sourcePage')
           .replaceAll('{page}', '$page')
@@ -13,6 +20,7 @@ class Strings {
   String fileDeletePrompt(String path) =>
       get('deleteFilePrompt').replaceAll('{path}', path);
   static const _en = {
+    'chatGptStreamFormat': 'ChatGPT subscription returned HTTP {status}. Media type: {media}. Body format: {shape}. A completed event stream is required.',
     'chatGptContinue': 'Continue with ChatGPT',
     'chatGptSubscription': 'ChatGPT subscription',
     'chatGptSignOut': 'Sign out',
@@ -414,6 +422,7 @@ class Strings {
     'error_invalidInput': 'Enter your name, email and a commit message.',
   };
   static const _zh = {
+    'chatGptStreamFormat': '订阅接口返回 HTTP {status}。媒体类型为 {media}，正文格式为 {shape}。本次未收到完整事件流。',
     'chatGptContinue': '使用 ChatGPT 继续',
     'chatGptSubscription': 'ChatGPT 订阅',
     'chatGptSignOut': '退出此账号',

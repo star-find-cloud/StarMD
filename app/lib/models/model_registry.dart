@@ -16,6 +16,8 @@ class ModelVerification {
   final String? previousFingerprint;
   ModelIdentity? _identity;
   AppErrorCode? _error;
+  ModelStreamFormatError? _streamFormat;
+  ModelStreamFormatError? get streamFormat => _streamFormat;
   ModelIdentity? get identity => _identity;
   AppErrorCode? get error => _error;
   bool get pending => _identity == null && _error == null;
@@ -340,6 +342,7 @@ class ModelRegistry extends ChangeNotifier {
     } on AppError catch (e) {
       if (_disposed || _probes[scope] != probe) return;
       probe._error = e.code;
+      if (e is ModelStreamFormatError) probe._streamFormat = e;
       recordResult(config, key, success: false, epoch: epoch);
     }
   }

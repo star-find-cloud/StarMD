@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -198,6 +199,129 @@ void main() {
     );
   }
 
+  test('subscription non-SSE 2xx failures show only allowlisted HTTP and body categories', () async {
+    const secret = 'SYNTHETIC-PRIVATE';
+    for (final (mime, body, media, shape) in [
+      (
+        'application/json',
+        '{"error":{"message":"$secret"}}',
+        'json',
+        'jsonError',
+      ),
+      ('application/problem+json', '{"detail":"$secret"}', 'json', 'jsonError'),
+      (
+        'application/json',
+        '{"object":"response","output":[]}',
+        'json',
+        'jsonResponse',
+      ),
+      ('text/html', '<!DOCTYPE html><html>$secret</html>', 'html', 'html'),
+      (
+        'text/plain',
+        'event: response.completed\n\ndata: {}\n',
+        'plain',
+        'sseLike',
+      ),
+      ('application/json', '["$secret"]', 'json', 'jsonOther'),
+      ('application/x-synthetic-private', secret, 'other', 'other'),
+      ('', '', 'missing', 'empty'),
+    ]) {
+      server.handler = (request) async {
+        expect(
+          request.contentLength,
+          utf8.encode(jsonEncode(server.bodies.last)).length,
+        );
+        request.response.statusCode = 202;
+        if (mime.isNotEmpty) {
+          request.response.headers.set(HttpHeaders.contentTypeHeader, mime);
+        } else {
+          request.response.headers.removeAll(HttpHeaders.contentTypeHeader);
+        }
+        request.response.add(utf8.encode(body));
+      };
+      await expectLater(
+        transport.verify(config, 'fixture'),
+        throwsA(
+          isA<ModelStreamFormatError>()
+              .having((e) => e.status, 'status', 202)
+              .having((e) => e.media, 'safe media', media)
+              .having((e) => e.shape, 'safe body shape', shape)
+              .having(
+                (e) => e.code,
+                'code',
+                AppErrorCode.modelStreamingRequired,
+              )
+              .having(
+                (e) => e.toString(),
+                'diagnostic',
+                isNot(contains(secret)),
+              ),
+        ),
+      );
+    }
+  });
+
+  test(
+    'non-SSE diagnostics stop after a bounded prefix and honor cancellation',
+    () async {
+      final release = Completer<void>();
+      addTearDown(() {
+        if (!release.isCompleted) release.complete();
+      });
+      server.handler = (r) async {
+        r.response.headers.contentType = ContentType.html;
+        r.response.write('<html>${'x' * 18000}');
+        await r.response.flush();
+        await release.future;
+      };
+      await expectLater(
+        turn().timeout(const Duration(seconds: 4)),
+        throwsA(
+          isA<ModelStreamFormatError>().having(
+            (e) => e.shape,
+            'bounded body classification',
+            'html',
+          ),
+        ),
+      );
+      release.complete();
+      final entered = Completer<void>(), finish = Completer<void>();
+      addTearDown(() {
+        if (!finish.isCompleted) finish.complete();
+      });
+      server.handler = (r) async {
+        r.response.headers.contentType = ContentType.json;
+        r.response.write('{');
+        await r.response.flush();
+        entered.complete();
+        await finish.future;
+      };
+      final cancel = ChatCancellation();
+      final pending = transport.send(
+        model: config,
+        key: 'fixture',
+        messages: const [
+          {'role': 'user', 'content': '测试'},
+        ],
+        cancellation: cancel,
+        onDelta: (_) {},
+      );
+      await entered.future;
+      cancel.cancel();
+      await expectLater(
+        pending.timeout(const Duration(seconds: 4)),
+        throwsA(
+          isA<AppError>().having(
+            (e) => e.code,
+            'code',
+            AppErrorCode.operationCancelled,
+          ),
+        ),
+      );
+      finish.complete();
+    },
+  );
+
   test('all six tools declared and wrong namespace, undeclared tool, duplicate call ID rejected', () async {
     for (final items in [
       [call('a', 'read_markdown', {}, namespace: 'other')],
@@ -255,9 +379,9 @@ void main() {
       ),
     ]) {
       final error = {'code': code};
-      for (final streaming in [false, true]) {
+      for (final status in [429, 200, null]) {
         server.handler = (r) async {
-          if (streaming) {
+          if (status == null) {
             startModelSse(r.response);
             r.response.write(
               'data: ${jsonEncode({
@@ -266,7 +390,7 @@ void main() {
               })}\n\n',
             );
           } else {
-            r.response.statusCode = 429;
+            r.response.statusCode = status;
             r.response.write(jsonEncode({'error': error}));
           }
         };
