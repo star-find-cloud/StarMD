@@ -31,6 +31,29 @@ class WorkspaceManager {
   String activeId = 'local';
   List<WorkspaceEntry> get entries =>
       List.unmodifiable([const WorkspaceEntry('local', ''), ..._entries]);
+
+  /// Managed clones are projects. A registered external folder can also be
+  /// a Git checkout, including a linked worktree with a .git file.
+  Future<Set<String>> projectIds() async {
+    final projects = <String>{};
+    for (final entry in _entries) {
+      final external = entry.externalPath;
+      if (external == null) {
+        projects.add(entry.id);
+      } else {
+        final type = await FileSystemEntity.type(
+          p.join(external, '.git'),
+          followLinks: false,
+        );
+        if (type == FileSystemEntityType.directory ||
+            type == FileSystemEntityType.file) {
+          projects.add(entry.id);
+        }
+      }
+    }
+    return projects;
+  }
+
   Future<DocumentStore> load() async {
     if (await metadata.exists()) {
       try {

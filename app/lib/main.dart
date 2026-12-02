@@ -223,6 +223,8 @@ class _HomeState extends State<Home> {
   int navigationRevision = 0;
   List<String> paths = [];
   List<String> directories = [];
+  Set<String> projectIds = {};
+  bool workspaceRootExpanded = true;
   RepositorySnapshot? repository;
   late DocumentStore activeStore = widget.store;
   late final workspaces = WorkspaceManager(widget.store);
@@ -354,6 +356,7 @@ class _HomeState extends State<Home> {
   Future<void> refresh() async {
     final workspace = activeStore;
     final listing = await activeStore.scan();
+    final projects = await workspaces.projectIds();
     final list = listing.files;
     final nextPreviews = <String, String>{};
     for (final path in list) {
@@ -376,6 +379,7 @@ class _HomeState extends State<Home> {
         draftLoadFailure = failure;
         paths = list;
         directories = listing.directories;
+        projectIds = projects;
         activeChat = conversations.putIfAbsent(
           workspace.root.absolute.path,
           () => ChatSession(workspace.root.absolute.path),

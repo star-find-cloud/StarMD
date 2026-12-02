@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:starmd/editor/live_document_editor.dart';
+import 'package:starmd/files/workspace_manager.dart';
 import 'package:starmd/main.dart';
 import 'package:starmd/ui/chat_page.dart';
 
@@ -128,6 +129,90 @@ void main() {
 }
 
 void directoryTreeTests() {
+  testWidgets('browsing a mixed Git repository only shows Markdown branches', (
+    tester,
+  ) async {
+    final fixture = (await tester.runAsync(IsolatedWorkspace.create))!;
+    addTearDown(fixture.dispose);
+    tester.platformDispatcher.localesTestValue = const [Locale('en')];
+    addTearDown(tester.platformDispatcher.clearLocalesTestValue);
+    final manager = WorkspaceManager(fixture.store);
+    const id = 'repo-example';
+    final root = '${manager.managed.path}/$id';
+    Future<String> git(List<String> arguments) async {
+      final result = await Process.run('git', ['-C', root, ...arguments]);
+      expect(result.exitCode, 0, reason: result.stderr.toString());
+      return result.stdout as String;
+    }
+
+    await tester.runAsync(() async {
+      await fixture.store.createDirectory('personal');
+      await fixture.store.import('personal/note.md', utf8.encode('# Note'));
+      await Directory('$root/src/lib').create(recursive: true);
+      await manager.metadata.writeAsString(
+        jsonEncode({
+          'version': 2,
+          'active': id,
+          'repositories': [
+            {'id': id, 'label': 'Example'},
+          ],
+        }),
+      );
+      await File('$root/src/lib/main.dart').writeAsString('void main() {}');
+      await Directory('$root/docs/guide').create(recursive: true);
+      await File('$root/docs/guide/README.MD').writeAsString('# Guide');
+      await git(['init']);
+      await git(['add', '.']);
+      await git([
+        '-c',
+        'user.name=Test',
+        '-c',
+        'user.email=test@example.invalid',
+        '-c',
+        'commit.gpgSign=false',
+        'commit',
+        '-m',
+        'Fixture',
+      ]);
+      await tester.pumpWidget(StarMdApp(store: fixture.store));
+      await Future<void>.delayed(const Duration(milliseconds: 450));
+    });
+    await tester.pumpAndSettle();
+    final project = find.byKey(const ValueKey('workspace-root:repo-example'));
+    expect(
+      find.descendant(of: project, matching: find.text('Example')),
+      findsOneWidget,
+    );
+    expect(find.text('Projects'), findsOneWidget);
+    expect(find.text('Folders'), findsOneWidget);
+    await tester.tap(project);
+    await tester.pumpAndSettle();
+    expect(find.text('docs'), findsNothing);
+    await tester.tap(project);
+    await tester.pumpAndSettle();
+    expect(find.text('src'), findsNothing);
+    await tester.tap(find.text('docs'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('guide'));
+    await tester.pumpAndSettle();
+    expect(find.text('README.MD'), findsOneWidget);
+    final local = find.byKey(const ValueKey('workspace-root:local'));
+    await tester.ensureVisible(local);
+    await tester.runAsync(() async {
+      await tester.tap(local);
+      await Future<void>.delayed(const Duration(milliseconds: 450));
+    });
+    await tester.pumpAndSettle();
+    expect(find.text('personal'), findsOneWidget);
+    expect(project, findsOneWidget);
+    expect(find.text('docs'), findsNothing);
+    expect(
+      await tester.runAsync(() => git(['status', '--porcelain'])),
+      isEmpty,
+    );
+    await tester.pumpWidget(const SizedBox());
+  });
+
   testWidgets(
     'browse, create and move documents in the workspace directory tree',
     (tester) async {
@@ -176,11 +261,7 @@ void directoryTreeTests() {
       await tester.enterText(find.byType(TextField), 'Notes');
       await click(find.text('Confirm'));
       await settleIo();
-      expect(find.text('Notes'), findsOneWidget);
-      expect(
-        tester.getTopLeft(find.text('Notes')).dy,
-        lessThan(tester.getTopLeft(find.text('0.md')).dy),
-      );
+      expect(find.text('Notes'), findsNothing);
       await click(find.byTooltip('Import document'));
       await tester.pump(const Duration(milliseconds: 350));
       await click(find.text('New document'));
@@ -199,6 +280,10 @@ void directoryTreeTests() {
         'Notes/new.md',
       ]);
       expect(find.text('new.md'), findsOneWidget);
+      expect(
+        tester.getTopLeft(find.text('Notes')).dy,
+        lessThan(tester.getTopLeft(find.text('0.md')).dy),
+      );
       await click(find.text('New folder'));
       await click(find.text('Notes').last);
       await tester.enterText(find.byType(TextField), 'Archive');

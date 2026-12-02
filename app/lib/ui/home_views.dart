@@ -441,43 +441,95 @@ extension _HomeViews on _HomeState {
               onChanged: (value) => rebuild(() => search = value),
             ),
           ),
-        Expanded(
-          child: paths.isEmpty && directories.isEmpty
-              ? Align(
-                  alignment: Alignment.topCenter,
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 40),
-                    child: Text(
-                      s.get('empty'),
-                      textAlign: TextAlign.center,
-                      style: const TextStyle(color: muted),
-                    ),
-                  ),
-                )
-              : search.isNotEmpty &&
-                    !paths.any(
-                      (p) => p.toLowerCase().contains(search.toLowerCase()),
-                    ) &&
-                    !directories.any(
-                      (p) => p.toLowerCase().contains(search.toLowerCase()),
-                    )
-              ? Text(s.get('noSearchResults'))
-              : SingleChildScrollView(
-                  child: tree(
-                    '',
-                    [...paths, ...directories.map((d) => '$d/')]
-                        .where(
-                          (path) =>
-                              path.toLowerCase().contains(search.toLowerCase()),
-                        )
-                        .toList()
-                      ..sort(),
-                  ),
-                ),
-        ),
+        Expanded(child: workspaceTree()),
       ],
     ),
   );
+
+  Widget workspaceTree() {
+    final entries = workspaces.entries;
+    Widget heading(String key) => Padding(
+      padding: const EdgeInsets.symmetric(vertical: 8),
+      child: Text(s.get(key), style: Theme.of(context).textTheme.titleSmall),
+    );
+    return SingleChildScrollView(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (projectIds.isNotEmpty) heading('documentProjects'),
+          for (final entry in entries.where((e) => projectIds.contains(e.id)))
+            workspaceRoot(entry),
+          heading('documentDirectories'),
+          for (final entry in entries.where((e) => !projectIds.contains(e.id)))
+            if (entry.id == 'local' && workspaces.activeId == 'local')
+              documentTree()
+            else
+              workspaceRoot(entry),
+        ],
+      ),
+    );
+  }
+
+  Widget workspaceRoot(WorkspaceEntry entry) {
+    final active = entry.id == workspaces.activeId;
+    final open = active && workspaceRootExpanded;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        ListTile(
+          key: ValueKey('workspace-root:${entry.id}'),
+          leading: Icon(
+            open ? Icons.folder_open_outlined : Icons.folder_outlined,
+          ),
+          title: Text(
+            entry.id == 'local' ? s.get('localWorkspace') : entry.label,
+          ),
+          trailing: Icon(open ? Icons.expand_more : Icons.chevron_right),
+          onTap: busy
+              ? null
+              : () {
+                  if (active) {
+                    rebuild(
+                      () => workspaceRootExpanded = !workspaceRootExpanded,
+                    );
+                  } else {
+                    run(() async {
+                      await requireSavedDocuments();
+                      if (mounted) await selectWorkspace(entry.id);
+                    });
+                  }
+                },
+        ),
+        if (open)
+          Padding(
+            padding: const EdgeInsetsDirectional.only(start: 16),
+            child: documentTree(),
+          ),
+      ],
+    );
+  }
+
+  Widget documentTree() {
+    if (paths.isEmpty) {
+      return Align(
+        alignment: Alignment.topCenter,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 40),
+          child: Text(
+            s.get('empty'),
+            textAlign: TextAlign.center,
+            style: const TextStyle(color: muted),
+          ),
+        ),
+      );
+    }
+    final query = search.toLowerCase();
+    final matches = query.isEmpty
+        ? paths
+        : paths.where((path) => path.toLowerCase().contains(query)).toList();
+    if (matches.isEmpty) return Text(s.get('noSearchResults'));
+    return tree('', matches);
+  }
 
   Widget tree(String prefix, List<String> files) => LayoutBuilder(
     builder: (context, constraints) {

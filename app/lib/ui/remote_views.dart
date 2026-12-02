@@ -107,6 +107,7 @@ extension _RemoteViews on _HomeState {
     previews.clear();
     paths = [];
     directories = [];
+    workspaceRootExpanded = true;
     search = '';
     selected = null;
     for (final chat in workspaceChats) {
@@ -242,6 +243,10 @@ extension _RemoteViews on _HomeState {
       await openWorkspaceDirectory();
       return;
     }
+    await selectWorkspace(id);
+  }
+
+  Future<void> selectWorkspace(String id) async {
     final selected = await workspaces.select(id);
     if (!mounted) return;
     releaseSessions();

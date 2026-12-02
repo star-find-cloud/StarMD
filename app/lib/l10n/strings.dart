@@ -262,6 +262,8 @@ class Strings {
     "clone": "Clone and open",
     "workspace": "Workspace",
     "localWorkspace": "Local documents",
+    "documentProjects": "Projects",
+    "documentDirectories": "Folders",
     "pullUpToDate": "Already up to date.",
     "pullLocalAhead":
         "Local branch is ahead; there are no remote updates to apply.",
@@ -594,6 +596,8 @@ class Strings {
     "clone": "克隆并打开",
     "workspace": "工作区",
     "localWorkspace": "本地文档",
+    "documentProjects": "项目",
+    "documentDirectories": "目录",
     "pullUpToDate": "当前分支已是最新。",
     "pullLocalAhead": "本地分支领先，没有需要拉取的远端更新。",
     "pullFastForwarded": "远端更新已拉取。",
