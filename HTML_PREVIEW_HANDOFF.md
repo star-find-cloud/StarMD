@@ -51,8 +51,20 @@
 
 **有条件采用应用内的独立预览窗口。** 实验使用拥有者为 StarMD 的 Windows WebView2 窗口，右键只传入当前围栏的内存正文。Windows Debug 中观察到未保存的 ALPHA-7、宽窗双列与窄窗单列、两次点击从 Count 0 增至 Count 2，同文档下一块只显示 BRAVO。关闭后光标回到命中处，草稿状态和原件字节保留。桌面 Ctrl+Z 结果见上方尾项。
 
-候选 flutter_inappwebview 6.1.5 未在本机 Pub 缓存中，NuGet CLI 未在 PATH 中。当前验证使用 Visual Studio 自带的 WPF SDK，不作为发行依赖。可分发宿主和放开外部资源的范围留待决定。恢复插件验证需准备离线依赖并重跑本清单。
+首次 Windows 验证时，本机还缺候选插件及 NuGet 依赖。上述桌面交互证据来自 Visual Studio 自带 WPF SDK 的 WebView2 宿主。发行宿主及外部资源策略仍待决定。
+
+2026-12-03 已在提交 `770b963` 补齐原选 flutter_inappwebview 6.1.5 的依赖。Android 平台实现为 1.1.3，已通过在线及离线 ARM64 Debug 构建。Windows 候选插件也已完成独立 Debug runner 链接。现有 Windows 编辑器仍调用已测的 WPF WebView2 宿主。构建凭据见 [Windows 插件复建记录](app/build/windows-debug-acceptance/html-preview/candidate-windows-reproduction.md) 和 [Android 离线日志](app/build/android-ui-acceptance/html-preview/inappwebview-build-offline.log)。
 
 在仓库根执行 `./app/windows/runner/html_preview/build.ps1`，再进入 app/ 执行 `flutter run -d windows --debug --no-pub`。仅在 Windows Debug 的实际编辑面上，对显式 HTML 围栏右键选择「运行预览」。从干净的构建目录复现时，应重新编译助手。
 
 证据位于 `app/build/windows-debug-acceptance/html-preview/`。05、07、08 号截图分别记录宽窗初始、宽窗第二次点击、窄窗第二次点击；10 号为第二块；09、11、15 号记录返回后的状态。14 号显示三个合成图片均不可见，loopback-access.log 仅含前后两次探活。workspace-before.json 和 workspace-after.json 比对实际打开的原件，均为 691 字节，Git diff 返回 0。regression-test.log 记录 25/25，host-failure-tests.log 为其中两项受控失败结果，editor-ctrl-z.log 为独立键盘回归。
+
+### Android 真机结果（2026-12-03）
+
+建议采用 flutter_inappwebview 加载所选 HTML 围栏的内存快照。OPPO PGFM10，Android 16，系统 WebView 157.0.8103.50。使用隔离的 Debug 应用 ID、正式编辑器入口和合成文档。长按首块后显示未保存的 DRAFT-ALPHA。354 CSS 像素宽的视口上，Left 和 Right 并排。宿主从 DOM 读取按钮位置后通过 ADB 投递两次系统触摸，实际计数从 0 到 1 再到 2。返回编辑器并长按同文档第二块，页面仅显示 BRAVO。
+
+两次返回时选区分别为 9..11 和 282..284，均与打开前一致。修订号均为 1，dirty 为 true。编辑器 Undo 命令恢复原文。每次返回及撤销后逐字节核对带 BOM 和 CRLF 的 304 字节原件。Android 验收覆盖应用内预览和编辑器撤销命令。Windows 键盘 Ctrl+Z 尾项仍单列。
+
+[首次触摸前](app/build/android-ui-acceptance/html-preview/first-count0.png) · [第一次触摸](app/build/android-ui-acceptance/html-preview/first-count1.png) · [第二次触摸](app/build/android-ui-acceptance/html-preview/first-count2.png) · [第二块](app/build/android-ui-acceptance/html-preview/second-bravo.png) · [设备与编辑器断言](app/build/android-ui-acceptance/html-preview/oppo-final-drive.log) · [触摸与截图日志](app/build/android-ui-acceptance/html-preview/oppo-observer.log)
+
+复验时使用 `app/integration_test/html_preview_android_test.dart` 作为隔离 Android Debug 包入口。设置 Dart define `HTML_PREVIEW_OBSERVE_SECONDS=150`，在 Flutter drive 输出新一轮首块标记前启动 `app/tool/html_preview/check_android_screen.ps1`，传入 adb 路径、设备序列号、drive 日志和截图目录。主机读取 DOM 几何并发送真实触摸，测试读取点击后的页面状态。首次配置 Gradle 后可离线构建，磁盘空间有限时应将临时目录及 JVM 的 java.io.tmpdir 指向有空间的卷。
