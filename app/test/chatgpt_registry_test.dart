@@ -111,10 +111,7 @@ void main() {
       expect(find.text('ChatGPT API'), findsOneWidget);
       expect(find.text('ChatGPT subscription'), findsOneWidget);
       expect(find.byType(TextField), findsNothing);
-      expect(
-        tester.widget<CheckboxListTile>(find.byType(CheckboxListTile)).value,
-        isFalse,
-      );
+      expect(find.byType(CheckboxListTile), findsNothing);
       await tester.tap(find.text('Cancel'));
       await tester.pumpAndSettle();
       expect(find.text('ChatGPT subscription'), findsNothing);

@@ -114,8 +114,12 @@ void modelsUiTests() {
       expect(find.text('Cancelled'), findsNothing);
       await tap('Connect');
       await tap('DeepSeek');
+      expect(find.byKey(const ValueKey('modelApiKey')), findsOneWidget);
+      await tap('Cancel');
       await tap('Connect');
       await tap('DeepSeek');
+      expect(find.byKey(const ValueKey('modelApiKey')), findsOneWidget);
+      await tap('Cancel');
       expect(find.text('DeepSeek'), findsOneWidget);
       await tap('Manual add');
       await type('modelName', 'My model');

@@ -11,9 +11,15 @@ import 'package:starmd/models/model_registry.dart';
 import 'package:starmd/models/preferences_store.dart';
 import 'package:starmd/ui/models_page.dart';
 
-class _RecordingRegistry extends ModelRegistry {
-  _RecordingRegistry() : super(PreferencesStore(File('unused')));
+class _MemoryPreferences extends PreferencesStore {
+  _MemoryPreferences() : super(File('unused'));
 
+  @override
+  Future<void> save(Preferences value) async {}
+}
+
+class _RecordingRegistry extends ModelRegistry {
+  _RecordingRegistry() : super(_MemoryPreferences());
   final presets = <ModelProvider>[];
   final rememberChoices = <bool>[];
   Completer<void>? pending;
@@ -22,7 +28,7 @@ class _RecordingRegistry extends ModelRegistry {
   @override
   Future<String> addPreset(ModelProvider provider) async {
     presets.add(provider);
-    return 'test-preset';
+    return super.addPreset(provider);
   }
 
   @override
@@ -61,6 +67,28 @@ void main() {
     await tester.pump(const Duration(milliseconds: 350));
     expect(find.text('ChatGPT API'), findsOneWidget);
     expect(find.text(strings.get('chatGptSubscription')), findsOneWidget);
+    expect(find.byType(CheckboxListTile), findsNothing);
+    expect(find.byType(TextField), findsNothing);
+    final entries = tester
+        .widgetList<ListTile>(
+          find.descendant(
+            of: find.byType(AlertDialog),
+            matching: find.byType(ListTile),
+          ),
+        )
+        .toList();
+    final labels = entries.map((entry) => (entry.title! as Text).data).toList();
+    expect(
+      labels,
+      containsAll(['ChatGPT API', strings.get('chatGptSubscription')]),
+    );
+    expect(
+      (labels.indexOf('ChatGPT API') -
+              labels.indexOf(strings.get('chatGptSubscription')))
+          .abs(),
+      1,
+    );
+    expect(entries.every((entry) => entry.subtitle == null), isTrue);
   }
 
   Future<void> boot(WidgetTester tester) async {
@@ -86,27 +114,59 @@ void main() {
     await openMenu(tester);
   }
 
-  // The progress indicator animates while sign-in is pending.
-  Future<void> startSignIn(WidgetTester tester) async {
+  Future<void> openSubscription(WidgetTester tester) async {
+    final launched = launches.length;
     await tester.tap(find.text(strings.get('chatGptSubscription')));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 350));
     await tester.pump();
+    expect(find.text(strings.get('chatGptOpenBrowser')), findsOneWidget);
+    expect(find.byType(TextField), findsNothing);
+    expect(
+      tester.widget<CheckboxListTile>(find.byType(CheckboxListTile)).value,
+      isFalse,
+    );
+    expect(launches.length, launched);
   }
 
-  testWidgets('ChatGPT API keeps the API key preset path', (tester) async {
-    await boot(tester);
-    await tester.tap(find.text('ChatGPT API'));
-    await tester.pumpAndSettle();
-    expect(registry.presets, [ModelProvider.openai]);
-    expect(registry.rememberChoices, isEmpty);
-    expect(launches, isEmpty);
-  }, skip: !Platform.isWindows);
+  Future<void> startSignIn(WidgetTester tester) async {
+    await tester.tap(find.text(strings.get('chatGptOpenBrowser')));
+    await tester.pump();
+  }
+
+  for (final provider in [ModelProvider.openai, ModelProvider.deepseek]) {
+    testWidgets('${provider.wire} preset opens its scoped API key form', (
+      tester,
+    ) async {
+      await boot(tester);
+      final choice = find.text(
+        provider == ModelProvider.openai ? 'ChatGPT API' : provider.label,
+      );
+      await tester.ensureVisible(choice);
+      await tester.tap(choice);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+      final dialog = tester.widget<ModelAuthorizationDialog>(
+        find.byType(ModelAuthorizationDialog),
+      );
+      expect(dialog.config.provider, provider);
+      final field = find.byKey(const ValueKey('modelApiKey'));
+      expect(tester.widget<TextField>(field).obscureText, isTrue);
+      await tester.enterText(field, 'synthetic-provider-key');
+      await tester.tap(find.text(strings.get('confirm')));
+      await tester.pumpAndSettle();
+      expect(registry.keyFor(dialog.config), 'synthetic-provider-key');
+      expect(registry.presets, [provider]);
+      expect(registry.rememberChoices, isEmpty);
+      expect(launches, isEmpty);
+    }, skip: !Platform.isWindows);
+  }
 
   testWidgets(
-    'one subscription tap opens the browser; cancellation allows a new attempt',
+    'subscription opens a dedicated form; browser authorization can be cancelled and restarted',
     (tester) async {
       await boot(tester);
+      await openSubscription(tester);
       await startSignIn(tester);
       expect(registry.rememberChoices, [false]);
       expect(launches, hasLength(1));
@@ -115,6 +175,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(registry.cancellations, 1);
       await openMenu(tester);
+      await openSubscription(tester);
       await startSignIn(tester);
       expect(registry.rememberChoices, [false, false]);
       expect(launches, hasLength(2));
@@ -129,6 +190,7 @@ void main() {
     tester,
   ) async {
     await boot(tester);
+    await openSubscription(tester);
     await tester.tap(find.text(strings.get('rememberCredential')));
     await tester.pump();
     await startSignIn(tester);

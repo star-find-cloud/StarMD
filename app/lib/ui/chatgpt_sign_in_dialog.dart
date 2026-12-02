@@ -7,31 +7,17 @@ import '../models/model_config.dart';
 import '../models/model_registry.dart';
 
 class ChatGptSignInDialog extends StatefulWidget {
-  const ChatGptSignInDialog({
-    super.key,
-    required this.registry,
-    this.config,
-    this.remember = false,
-  });
+  const ChatGptSignInDialog({super.key, required this.registry, this.config});
   final ModelRegistry registry;
   final ModelConfig? config;
-  final bool remember;
   @override
   State<ChatGptSignInDialog> createState() => _SignInState();
 }
 
 class _SignInState extends State<ChatGptSignInDialog> {
-  late bool remember;
-  bool busy = false, canCancel = true;
+  bool remember = false, busy = false, canCancel = true;
   AppErrorCode? error;
   static const browser = MethodChannel('starmd/credentials');
-
-  @override
-  void initState() {
-    super.initState();
-    remember = widget.remember;
-    if (widget.config == null) run();
-  }
 
   Future<void> run({bool restore = false}) async {
     setState(() {
@@ -72,22 +58,29 @@ class _SignInState extends State<ChatGptSignInDialog> {
     return PopScope(
       canPop: !busy,
       child: AlertDialog(
+        backgroundColor: Colors.white,
+        surfaceTintColor: Colors.transparent,
         title: Text(s.get('chatGptSubscription')),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Text(s.get('chatGptBrowserNote')),
-            if (widget.config != null)
-              CheckboxListTile(
-                value: remember,
-                title: Text(s.get('rememberCredential')),
-                onChanged: busy
-                    ? null
-                    : (v) => setState(() => remember = v == true),
-              ),
-            if (busy) const LinearProgressIndicator(),
-            if (error != null) Text(s.error(error!)),
-          ],
+        content: SizedBox(
+          width: 480,
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(s.get('chatGptBrowserNote')),
+                CheckboxListTile(
+                  contentPadding: EdgeInsets.zero,
+                  value: remember,
+                  title: Text(s.get('rememberCredential')),
+                  onChanged: busy
+                      ? null
+                      : (v) => setState(() => remember = v == true),
+                ),
+                if (busy) const LinearProgressIndicator(),
+                if (error != null) Text(s.error(error!)),
+              ],
+            ),
+          ),
         ),
         actions: [
           TextButton(
@@ -108,7 +101,7 @@ class _SignInState extends State<ChatGptSignInDialog> {
             FilledButton(
               onPressed: () => run(),
               child: Text(
-                s.get(error == null ? 'modelAuthorize' : 'chatGptRetry'),
+                s.get(error == null ? 'chatGptOpenBrowser' : 'chatGptRetry'),
               ),
             ),
         ],

@@ -23,8 +23,7 @@ class Strings {
   static const _en = {
     'chatGptStreamFormat': 'ChatGPT subscription returned HTTP {status}. Media type: {media}. Body format: {shape}. A completed event stream is required.',
     'chatGptApi': 'ChatGPT API',
-    'chatGptQuickConnectNote':
-        'Sign in with your browser to use your ChatGPT plan.',
+    'chatGptOpenBrowser': 'Open browser to authorize',
     'chatGptRetry': 'Retry sign-in',
     'chatGptSubscription': 'ChatGPT subscription',
     'chatGptSignOut': 'Sign out',
@@ -128,7 +127,6 @@ class Strings {
     'modelEndpointNote': 'Enter the HTTPS base URL, without a key, query or completion suffix. Changing the address removes its previous authorization.',
     'modelDeletePrompt':
         'Delete {name} and its local credential? Remote keys are not revoked.',
-    'modelPresetNote': 'API presets add editable configurations. Access and billing depend on the provider and region.',
     'provider_openai': 'Use an OpenAI API key',
     'provider_gemini': 'Gemini API · OpenAI compatible',
     'provider_deepseek': 'Standard DeepSeek API',
@@ -431,7 +429,7 @@ class Strings {
     'chatGptStreamFormat':
         '订阅接口返回 HTTP {status}。媒体类型为 {media}，正文格式为 {shape}。本次未收到完整事件流。',
     'chatGptApi': 'ChatGPT API',
-    'chatGptQuickConnectNote': '通过浏览器登录，使用 ChatGPT 套餐额度。',
+    'chatGptOpenBrowser': '打开浏览器授权',
     'chatGptRetry': '重新登录',
     'chatGptSubscription': 'ChatGPT 订阅',
     'chatGptSignOut': '退出此账号',
@@ -532,7 +530,6 @@ class Strings {
     'modelSavedCredential': '已保存凭据引用；读取后才授权本次会话。',
     'modelEndpointNote': '填写 HTTPS 基础地址，不含密钥、查询参数或请求路径后缀。修改地址后需重新授权。',
     'modelDeletePrompt': '删除 {name} 及其本机凭据？此操作不会撤销远端密钥。',
-    'modelPresetNote': 'API 预设会添加可编辑配置。权限和计费取决于服务商及区域。',
     'provider_openai': '使用 OpenAI API 密钥',
     'provider_gemini': 'Gemini API · OpenAI 兼容接口',
     'provider_deepseek': 'DeepSeek 标准 API',

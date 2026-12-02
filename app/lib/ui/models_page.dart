@@ -51,7 +51,6 @@ class _ModelsPageState extends State<ModelsPage> {
   }
 
   Future<void> presets() async {
-    var rememberSubscription = false;
     final connect = await showDialog<Future<void> Function()>(
       context: context,
       barrierDismissible: false,
@@ -65,27 +64,11 @@ class _ModelsPageState extends State<ModelsPage> {
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                if (Platform.isWindows) ...[
+                if (Platform.isWindows)
                   ListTile(
                     title: Text(s.get('chatGptSubscription')),
-                    subtitle: Text(s.get('chatGptQuickConnectNote')),
-                    onTap: () => Navigator.pop(
-                      context,
-                      () => signIn(remember: rememberSubscription),
-                    ),
+                    onTap: () => Navigator.pop(context, () => signIn()),
                   ),
-                  StatefulBuilder(
-                    builder: (_, update) => CheckboxListTile(
-                      dense: true,
-                      value: rememberSubscription,
-                      title: Text(s.get('rememberCredential')),
-                      onChanged: (value) =>
-                          update(() => rememberSubscription = value == true),
-                    ),
-                  ),
-                  const Divider(),
-                ],
-                Text(s.get('modelPresetNote')),
                 for (final p in ModelProvider.values.where(
                   (p) => p != ModelProvider.custom,
                 ))
@@ -93,10 +76,7 @@ class _ModelsPageState extends State<ModelsPage> {
                     title: Text(
                       p == ModelProvider.openai ? s.get('chatGptApi') : p.label,
                     ),
-                    subtitle: Text(s.get('provider_${p.wire}')),
-                    onTap: () => Navigator.pop(context, () async {
-                      await widget.registry.addPreset(p);
-                    }),
+                    onTap: () => Navigator.pop(context, () => connectPreset(p)),
                   ),
               ],
             ),
@@ -111,6 +91,13 @@ class _ModelsPageState extends State<ModelsPage> {
       ),
     );
     if (mounted) await connect?.call();
+  }
+
+  Future<void> connectPreset(ModelProvider provider) async {
+    final id = await widget.registry.addPreset(provider);
+    if (!mounted) return;
+    final config = widget.registry.value.models.firstWhere((m) => m.id == id);
+    await authorize(config);
   }
 
   Future<void> remove(ModelConfig config) async {
@@ -148,16 +135,12 @@ class _ModelsPageState extends State<ModelsPage> {
           ),
         );
 
-  Future<void> signIn({ModelConfig? config, bool remember = false}) =>
-      showDialog<void>(
-        context: context,
-        barrierDismissible: false,
-        builder: (_) => ChatGptSignInDialog(
-          registry: widget.registry,
-          config: config,
-          remember: remember,
-        ),
-      );
+  Future<void> signIn({ModelConfig? config}) => showDialog<void>(
+    context: context,
+    barrierDismissible: false,
+    builder: (_) =>
+        ChatGptSignInDialog(registry: widget.registry, config: config),
+  );
 
   Future<bool> ensureAuthorized(ModelConfig config) async {
     if (!widget.registry.isAuthorized(config)) {
@@ -609,11 +592,18 @@ class _ModelAuthorizationDialogState extends State<ModelAuthorizationDialog> {
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                Text(widget.config.name),
+                Text(
+                  widget.config.provider == ModelProvider.openai
+                      ? s.get('chatGptApi')
+                      : widget.config.name,
+                ),
                 SelectableText(widget.config.endpoint),
+                if (widget.config.provider != ModelProvider.custom)
+                  Text(s.get('provider_${widget.config.provider.wire}')),
                 Text(s.get('modelPersonalKey')),
                 TextField(
                   key: const ValueKey('modelApiKey'),
+                  autofocus: true,
                   controller: keyInput,
                   enabled: !busy,
                   obscureText: true,
