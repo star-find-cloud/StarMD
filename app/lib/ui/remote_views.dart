@@ -145,13 +145,6 @@ extension _RemoteViews on _HomeState {
     final original = activeStore;
     final initialId = workspaces.activeId;
     final ids = {...projectIds, initialId};
-    if (await WorkspaceManager.gitRootForDirectory(
-          workspaces.local.root.path,
-          searchParents: false,
-        ) !=
-        null) {
-      ids.add('local');
-    }
     final projects = <_BranchProject>[];
     for (final entry in workspaces.entries.where((e) => ids.contains(e.id))) {
       final service = RepositoryService(workspaces.store(entry.id));
@@ -354,18 +347,9 @@ extension _RemoteViews on _HomeState {
     await refresh();
   }
 
-  Future<bool> openWorkspaceDirectory({bool gitDirectory = false}) async {
+  Future<bool> openWorkspaceDirectory() async {
     final path = await pickWorkspaceDirectory();
     if (path == null || !mounted) return false;
-    if (gitDirectory) {
-      final root = await WorkspaceManager.gitRootForDirectory(path);
-      if (!mounted) return false;
-      if (root != null && !p.equals(root, path)) {
-        return openEnclosingRepository(root);
-      }
-      await draftBackup.flush();
-      return activateDirectory(root ?? path, inspectRepository: root != null);
-    }
     return activateDirectory(path);
   }
 

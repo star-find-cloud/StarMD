@@ -7,6 +7,7 @@ class FieldsDialog extends StatefulWidget {
     required this.labels,
     required this.cancel,
     required this.confirm,
+    this.prompt,
     this.initial,
     this.validate,
   });
@@ -14,6 +15,7 @@ class FieldsDialog extends StatefulWidget {
   final List<String>? initial;
   final String cancel;
   final String confirm;
+  final String? prompt;
   final String? Function(List<String>)? validate;
 
   @override
@@ -38,10 +40,16 @@ class _FieldsDialogState extends State<FieldsDialog> {
 
   @override
   Widget build(BuildContext context) => AlertDialog(
+    backgroundColor: Theme.of(context).scaffoldBackgroundColor,
     content: SingleChildScrollView(
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
+          if (widget.prompt case final prompt?)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 12),
+              child: Text(prompt),
+            ),
           for (var i = 0; i < fields.length; i++)
             TextField(
               controller: fields[i],

@@ -22,6 +22,7 @@ import 'editor/live_document_editor.dart';
 
 import 'files/workspace_manager.dart';
 import 'git/repository_service.dart';
+import 'git/remote_access.dart';
 import 'git/remote_repository_service.dart';
 import 'git/remote_cancellation.dart';
 import 'ui/remote_access_dialog.dart';
@@ -462,12 +463,14 @@ class _HomeState extends State<Home> {
       false;
   Future<List<String>?> form(
     List<String> keys, {
+    String? prompt,
     List<String>? initial,
     String? Function(List<String>)? validate,
   }) async {
     return showDialog<List<String>>(
       context: context,
       builder: (context) => FieldsDialog(
+        prompt: prompt,
         labels: keys.map(s.get).toList(),
         initial: initial,
         cancel: s.get('cancel'),
@@ -478,10 +481,29 @@ class _HomeState extends State<Home> {
   }
 
   Future<void> command(RepositoryCommand command, {String? path}) async {
-    if (command == RepositoryCommand.init &&
-        !await confirm(
-          s.get('initTargetPrompt').replaceAll('{path}', activeStore.root.path),
-        )) {
+    if (command == RepositoryCommand.init) {
+      final values = await form(
+        ['initRemoteUrl'],
+        prompt: s
+            .get('initTargetPrompt')
+            .replaceAll('{path}', activeStore.root.path),
+        validate: (values) {
+          if (values.single.trim().isEmpty) return null;
+          try {
+            RemoteAddress.parse(values.single);
+            return null;
+          } on AppError catch (error) {
+            return s.error(error.code);
+          }
+        },
+      );
+      if (values == null || !mounted) return;
+      RepositorySnapshot? snapshot;
+      try {
+        snapshot = await git.execute(command, originUrl: values.single);
+      } finally {
+        if (mounted) await refresh(inspected: snapshot);
+      }
       return;
     }
     if (!mounted) return;

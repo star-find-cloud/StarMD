@@ -131,7 +131,7 @@ void main() {
 
 void directoryTreeTests() {
   testWidgets(
-    'Git directory picker reuses a checkout and its linked worktree',
+    'Git switches between home projects and folders and configures origin inside Init',
     (tester) async {
       final fixture = (await tester.runAsync(IsolatedWorkspace.create))!;
       addTearDown(fixture.dispose);
@@ -157,22 +157,10 @@ void directoryTreeTests() {
         return result.stdout.toString().trim();
       }
 
-      String? selection;
-      var picks = 0;
-      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
-        filesChannel,
-        (call) async {
-          if (call.method != 'pickDirectory') throw StateError(call.method);
-          picks++;
-          return selection;
-        },
-      );
-      addTearDown(
-        () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
-          filesChannel,
-          null,
-        ),
-      );
+      if (!tester.testTextInput.isRegistered) {
+        tester.testTextInput.register();
+        addTearDown(tester.testTextInput.unregister);
+      }
       Future<void> click(Finder finder) async {
         await tester.runAsync(() async {
           await tester.tap(finder);
@@ -180,7 +168,9 @@ void directoryTreeTests() {
           await Future<void>.delayed(const Duration(milliseconds: 400));
         });
         await tester.pump();
-        await tester.pump(const Duration(milliseconds: 300));
+        await tester.pump(const Duration(milliseconds: 350));
+        await tester.pump(const Duration(milliseconds: 350));
+        await tester.pump();
       }
 
       late String head;
@@ -195,6 +185,11 @@ void directoryTreeTests() {
         head = await git(repo.path, ['rev-parse', 'HEAD']);
         await git(repo.path, ['worktree', 'add', '-b', 'review', linked.path]);
         await nested.create();
+        final manager = WorkspaceManager(fixture.store);
+        for (final dir in [repo, linked, plain, nested]) {
+          await manager.openDirectory(dir.path);
+        }
+        await manager.select('local');
         await File('${repo.path}/note.md').writeAsString('local edit');
         await tester.pumpWidget(
           RepaintBoundary(
@@ -206,41 +201,83 @@ void directoryTreeTests() {
       });
       await tester.pumpAndSettle();
       await click(find.text('Git'));
-      final picker = find.byKey(const ValueKey('git-choose-directory'));
+      final picker = find.byKey(const ValueKey('git-workspace-picker'));
+      Finder option(String name) =>
+          find.widgetWithText(CheckedPopupMenuItem<String>, name);
       expect(find.text('Init'), findsOneWidget);
-      selection = repo.path;
-      expect(tester.widget<TextButton>(picker).onPressed, isNotNull);
       await click(picker);
-      expect(picks, 1, reason: 'Git header must open the system picker');
+      expect(find.text('Projects'), findsOneWidget);
+      expect(find.text('Folders'), findsOneWidget);
+      expect(
+        tester
+            .widget<CheckedPopupMenuItem<String>>(option('Local documents'))
+            .checked,
+        isTrue,
+      );
+      expect(option('notes'), findsOneWidget);
+      await captureDirectoryEvidence(tester, captureKey, 'git-workspace-menu');
+      await click(option('existing'));
       expect(find.text('existing · main'), findsOneWidget);
       expect(find.text('Init'), findsNothing);
       await captureDirectoryEvidence(tester, captureKey, 'git-directory');
       await click(find.text('Add'));
       expect(find.byKey(const ValueKey('unstaged:note.md')), findsOneWidget);
       await click(find.byTooltip('Back'));
-      selection = null;
       await click(picker);
-      expect(find.text('existing · main'), findsOneWidget);
-      selection = nested.path;
-      await click(picker);
-      expect(find.textContaining('Open its working tree?'), findsOneWidget);
+      await click(option('docs'));
+      expect(find.text('Init'), findsNothing);
+      await click(find.text('Open enclosing repository'));
       await click(find.text('Cancel'));
-      expect(find.text('existing · main'), findsOneWidget);
-      await click(picker);
+      expect(find.text('Open enclosing repository'), findsOneWidget);
+      await click(find.text('Open enclosing repository'));
       await click(find.text('Confirm'));
       expect(find.text('linked · review'), findsOneWidget);
       expect(find.text('Init'), findsNothing);
-      selection = plain.path;
       await click(picker);
+      await click(option('notes'));
       expect(find.text('notes'), findsOneWidget);
       expect(find.text('Init'), findsOneWidget);
+      await click(find.text('Init'));
+      await tester.enterText(find.byType(TextField), 'invalid-url');
+      await click(find.text('Confirm'));
+      expect(find.byType(AlertDialog), findsOneWidget);
+      await click(find.text('Cancel'));
+      expect(
+        await tester.runAsync(() => Directory('${plain.path}/.git').exists()),
+        isFalse,
+      );
+      await click(find.text('Init'));
+      const url = 'https://example.invalid/team/notes.git';
+      await tester.enterText(find.byType(TextField), url);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+      await captureDirectoryEvidence(tester, captureKey, 'git-init-origin');
+      await click(find.text('Confirm'));
+      expect(find.text('notes · main'), findsOneWidget);
+      expect(find.text('Init'), findsNothing);
       await tester.runAsync(() async {
         expect(await git(repo.path, ['rev-parse', 'HEAD']), head);
         expect(await File('${repo.path}/note.md').readAsString(), 'local edit');
         expect(await File('${linked.path}/.git').exists(), isTrue);
         expect(await Directory('${nested.path}/.git').exists(), isFalse);
-        expect(await Directory('${plain.path}/.git').exists(), isFalse);
+        expect(await git(plain.path, ['remote', 'get-url', 'origin']), url);
+        expect(
+          await git(plain.path, ['config', 'branch.main.remote']),
+          'origin',
+        );
+        expect(
+          await git(plain.path, ['config', 'branch.main.merge']),
+          'refs/heads/main',
+        );
+        expect(await git(repo.path, ['remote']), isEmpty);
       });
+      await click(picker);
+      expect(
+        tester.getTopLeft(option('notes')).dy,
+        lessThan(tester.getTopLeft(find.text('Folders')).dy),
+      );
+      await click(option('Local documents'));
+      expect(find.text('Init'), findsOneWidget);
       await tester.pumpWidget(const SizedBox());
     },
   );

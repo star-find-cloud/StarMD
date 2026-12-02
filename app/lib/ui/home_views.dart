@@ -472,8 +472,20 @@ extension _HomeViews on _HomeState {
     ),
   );
 
-  Widget workspaceTree() {
+  List<(String, List<WorkspaceEntry>)> get workspaceGroups {
     final entries = workspaces.entries;
+    return [
+      for (final projects in [true, false])
+        (
+          projects ? 'documentProjects' : 'documentDirectories',
+          entries
+              .where((entry) => projectIds.contains(entry.id) == projects)
+              .toList(),
+        ),
+    ];
+  }
+
+  Widget workspaceTree() {
     Widget heading(String key) => Padding(
       padding: const EdgeInsets.symmetric(vertical: 8),
       child: Text(s.get(key), style: Theme.of(context).textTheme.titleSmall),
@@ -482,15 +494,17 @@ extension _HomeViews on _HomeState {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          if (projectIds.isNotEmpty) heading('documentProjects'),
-          for (final entry in entries.where((e) => projectIds.contains(e.id)))
-            workspaceRoot(entry),
-          heading('documentDirectories'),
-          for (final entry in entries.where((e) => !projectIds.contains(e.id)))
-            if (entry.id == 'local' && workspaces.activeId == 'local')
-              documentTree()
-            else
-              workspaceRoot(entry),
+          for (final (group, entries) in workspaceGroups)
+            if (entries.isNotEmpty) ...[
+              heading(group),
+              for (final entry in entries)
+                if (entry.id == 'local' &&
+                    workspaces.activeId == 'local' &&
+                    !projectIds.contains(entry.id))
+                  documentTree()
+                else
+                  workspaceRoot(entry),
+            ],
         ],
       ),
     );
@@ -711,36 +725,63 @@ extension _HomeViews on _HomeState {
   Widget gitPage() => page(
     ListView(
       children: [
-        if (Platform.isWindows)
-          Align(
-            alignment: Alignment.centerLeft,
-            child: Tooltip(
-              message: s.get('gitChooseDirectory'),
-              child: TextButton.icon(
-                key: const ValueKey('git-choose-directory'),
-                icon: const Icon(Icons.folder_open_outlined, size: 18),
-                label: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Flexible(
+        Align(
+          alignment: AlignmentDirectional.centerStart,
+          child: PopupMenuButton<String>(
+            key: const ValueKey('git-workspace-picker'),
+            color: Theme.of(context).scaffoldBackgroundColor,
+            tooltip: s.get('gitWorkspacePicker'),
+            enabled: !busy,
+            position: PopupMenuPosition.under,
+            onSelected: (id) {
+              if (id == workspaces.activeId) return;
+              run(() async {
+                await draftBackup.flush();
+                if (mounted) await selectWorkspace(id);
+              });
+            },
+            itemBuilder: (_) => [
+              for (final (group, entries) in workspaceGroups)
+                if (entries.isNotEmpty) ...[
+                  PopupMenuItem<String>(
+                    enabled: false,
+                    height: 32,
+                    child: Text(
+                      s.get(group),
+                      style: const TextStyle(color: muted),
+                    ),
+                  ),
+                  for (final entry in entries)
+                    CheckedPopupMenuItem<String>(
+                      value: entry.id,
+                      checked: entry.id == workspaces.activeId,
                       child: Text(
-                        workspaceTitle,
-                        overflow: TextOverflow.ellipsis,
+                        entry.id == 'local'
+                            ? s.get('localWorkspace')
+                            : entry.label,
                       ),
                     ),
-                    const Icon(Icons.arrow_drop_down, size: 18),
-                  ],
-                ),
-                onPressed: busy
-                    ? null
-                    : () => run(() async {
-                        await openWorkspaceDirectory(gitDirectory: true);
-                      }),
+                ],
+            ],
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Icon(Icons.folder_open_outlined, size: 18),
+                  const SizedBox(width: 8),
+                  Flexible(
+                    child: Text(
+                      workspaceTitle,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                  const Icon(Icons.arrow_drop_down, size: 18),
+                ],
               ),
             ),
-          )
-        else
-          workspaceHeading(),
+          ),
+        ),
         if (enclosingRepository case final root?)
           row(
             Icons.folder_outlined,

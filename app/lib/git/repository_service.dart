@@ -8,6 +8,7 @@ import 'package:path/path.dart' as p;
 import '../core/errors/app_error.dart';
 import '../files/document_store.dart';
 import 'branch_stash.dart';
+import 'remote_access.dart';
 export 'branch_stash.dart' show BranchStashRecovery;
 
 part 'repository_branches.dart';
@@ -59,6 +60,7 @@ class RepositoryService {
     String? name,
     String? email,
     String? message,
+    String? originUrl,
     RepositorySnapshot? reviewed,
   }) => store.queue.run(() async {
     await store.resolveDirectory('');
@@ -79,6 +81,7 @@ class RepositoryService {
         email,
         message,
         reviewed,
+        originUrl,
       );
     } on AppError {
       rethrow;
@@ -97,8 +100,10 @@ Future<RepositorySnapshot> _background(
   String? email,
   String? message,
   RepositorySnapshot? reviewed,
+  String? originUrl,
 ) => Isolate.run(
-  () => _execute(root, command, path, name, email, message, reviewed),
+  () =>
+      _execute(root, command, path, name, email, message, reviewed, originUrl),
 );
 
 RepositorySnapshot _execute(
@@ -109,6 +114,7 @@ RepositorySnapshot _execute(
   String? email,
   String? message,
   RepositorySnapshot? reviewed,
+  String? originUrl,
 ) {
   final metadataType = FileSystemEntity.typeSync(
     '$root/.git',
@@ -117,14 +123,34 @@ RepositorySnapshot _execute(
   if (metadataType == FileSystemEntityType.link) {
     throw const AppError(AppErrorCode.invalidPath);
   }
-  final repo =
-      command == RepositoryCommand.init &&
-          metadataType == FileSystemEntityType.notFound
-      ? Repository.init(path: root, initialHead: 'main')
+  final init = command == RepositoryCommand.init;
+  final origin = init && originUrl != null && originUrl.trim().isNotEmpty
+      ? RemoteAddress.parse(originUrl).url
+      : null;
+  final create = init && metadataType == FileSystemEntityType.notFound;
+  if (origin != null && !create) {
+    throw const AppError(AppErrorCode.repositoryBusy);
+  }
+  final repo = create
+      ? Repository.init(
+          path: root,
+          initialHead: 'main',
+          originUrl: origin,
+          flags: const {GitRepositoryInit.noReinit},
+        )
       : Repository.open(root);
   try {
     if (repo.isBare || !p.equals(repo.workdir, root)) {
       throw const AppError(AppErrorCode.invalidPath);
+    }
+    if (origin != null) {
+      final config = repo.config;
+      try {
+        config['branch.main.remote'] = 'origin';
+        config['branch.main.merge'] = 'refs/heads/main';
+      } finally {
+        config.free();
+      }
     }
     final index = repo.index;
     try {

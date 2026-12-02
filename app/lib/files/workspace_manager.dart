@@ -36,8 +36,10 @@ class WorkspaceManager {
   /// a Git checkout, including a linked worktree with a .git file.
   Future<Set<String>> projectIds() async {
     final projects = <String>{};
-    for (final entry in _entries) {
-      final external = entry.externalPath;
+    for (final entry in entries) {
+      final external = entry.id == 'local'
+          ? local.root.path
+          : entry.externalPath;
       if (external == null) {
         projects.add(entry.id);
       } else {
