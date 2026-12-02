@@ -40,7 +40,7 @@
 ## W37 执行记录（2026-12-03）
 
 - [x] T1 已核对两份交接、规则与工作区。起点 master 8661f26，仅 LICENSE-Apache-2.0.txt 已暂存；完整基线在 app/build/windows-debug-acceptance/html-preview/baseline.log。HTML 与 OAuth 实验分别维护本地化、测试和实现文件。
-- [ ] T2 Windows 宿主
+- [x] T2 本机 Windows Debug WebView2 宿主成功加载内存正文
 - [x] T3 编辑器当前修订与菜单命中，主机测试 6/6
 - [x] T4 双 HTML 样例及字节正负对照
 - [ ] T5 Windows Debug 桌面与磁盘验收
