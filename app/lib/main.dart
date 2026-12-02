@@ -19,6 +19,7 @@ import 'editor/source_text_controller.dart';
 import 'editor/live_document_controller.dart';
 
 import 'editor/live_document_editor.dart';
+import 'editor/html_preview_page.dart';
 
 import 'files/workspace_manager.dart';
 import 'git/repository_service.dart';

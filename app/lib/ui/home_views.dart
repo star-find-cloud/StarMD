@@ -1152,6 +1152,13 @@ extension _HomeViews on _HomeState {
               : LiveDocumentEditor(
                   key: ObjectKey(liveControllers[session.path]),
                   controller: liveControllers[session.path]!,
+                  onPreviewHtml: kDebugMode && Platform.isWindows
+                      ? (html) => Navigator.of(context).push<void>(
+                          MaterialPageRoute(
+                            builder: (_) => HtmlPreviewPage(html: html),
+                          ),
+                        )
+                      : null,
                 ),
         ),
         const SizedBox(height: 8),

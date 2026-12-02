@@ -91,7 +91,10 @@ void main() {
     await tester.pumpAndSettle();
     await checkPreview('draft-', '<div>draft-A</div>');
     await checkPreview('<p>', '<p>B</p>');
-    controller.input.command(const live.Undo());
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyZ);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    await tester.pumpAndSettle();
     expect(session.text, raw);
     for (final token in ['Intro', 'print']) {
       await menu(token);

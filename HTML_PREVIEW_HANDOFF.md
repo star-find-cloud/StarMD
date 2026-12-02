@@ -43,5 +43,6 @@
 - [x] T2 本机 Windows Debug WebView2 宿主成功加载内存正文
 - [x] T3 编辑器当前修订与菜单命中，主机测试 6/6
 - [x] T4 双 HTML 样例及字节正负对照
-- [ ] T5 Windows Debug 桌面与磁盘验收
+- [x] T5 Windows Debug 草稿、双块、宽窄 Grid、按钮、返回状态及字节验证
 - [ ] T6 回归与采用建议
+- [ ] T5 尾项：Windows 桌面 Ctrl+Z 未还原；同窗口无预览对照也未还原。Widget 键盘事件通过。恢复条件为在可确认修饰键投递的输入路径下核对编辑器焦点、IME 和历史并复测。
