@@ -152,6 +152,10 @@ extension _AiActions on _HomeState {
             !source.value.composing.isCollapsed)) {
       return;
     }
+    if (!ChatSession.inside(session.path, activeChat.folder)) {
+      showMessage(s.get('chatOutsideFolder'));
+      return;
+    }
     activeChat.attachSelection(
       session.path,
       AiSelection(

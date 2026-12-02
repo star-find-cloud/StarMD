@@ -239,13 +239,7 @@ extension _RemoteViews on _HomeState {
     );
     if (id == null || !mounted) return;
     if (id == 'openDirectory') {
-      final path = await pickWorkspaceDirectory();
-      if (path == null || !mounted) return;
-      final opened = await workspaces.openDirectory(path);
-      if (!mounted) return;
-      releaseSessions();
-      activeStore = opened;
-      await refresh();
+      await openWorkspaceDirectory();
       return;
     }
     final selected = await workspaces.select(id);
@@ -253,5 +247,16 @@ extension _RemoteViews on _HomeState {
     releaseSessions();
     activeStore = selected;
     await refresh();
+  }
+
+  Future<bool> openWorkspaceDirectory() async {
+    final path = await pickWorkspaceDirectory();
+    if (path == null || !mounted) return false;
+    final opened = await workspaces.openDirectory(path);
+    if (!mounted) return false;
+    releaseSessions();
+    activeStore = opened;
+    await refresh();
+    return true;
   }
 }

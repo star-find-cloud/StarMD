@@ -150,6 +150,14 @@ void chatUiTests() {
     ChatSession chat() =>
         tester.widget<ChatPage>(find.byType(ChatPage)).session;
     final session = chat();
+    await click(find.byTooltip('Attachments and context'));
+    await tap('Choose workspace folder');
+    await tap('nested');
+    expect(session.index, ['nested/a.md']);
+    expect(find.widgetWithText(InputChip, 'nested'), findsOneWidget);
+    await capture('chat-workspace-folder');
+    await click(find.byTooltip('Remove workspace folder'));
+    expect(session.index, contains('private.md'));
     await click(find.byKey(const ValueKey('chatModel')));
     expect(find.text('DeepSeek\ndeepseek-flash'), findsOneWidget);
     expect(find.textContaining('not verified'), findsNothing);
@@ -371,6 +379,44 @@ void chatUiTests() {
       ),
       'synthetic nested/a.md',
     );
+    final external = (await tester.runAsync(IsolatedWorkspace.create))!;
+    addTearDown(external.dispose);
+    await tester.runAsync(() => external.store.import('external.md', []));
+    final messenger = tester.binding.defaultBinaryMessenger;
+    String? picked;
+    var pickerCalls = 0;
+    messenger.setMockMethodCallHandler(filesChannel, (call) async {
+      if (call.method != 'pickDirectory') throw MissingPluginException();
+      pickerCalls++;
+      return picked;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(filesChannel, null));
+    tester.platformDispatcher.textScaleFactorTestValue = 1;
+    await tester.pump();
+    Future<void> browse() async {
+      final before = pickerCalls;
+      await click(find.byKey(const ValueKey('chatContext')));
+      await tap('选择工作区文件夹');
+      await tap('打开已有文件夹或仓库');
+      for (var i = 0; i < 12; i++) {
+        await io(() async {});
+        if (pickerCalls > before &&
+            tester.widget<ChatPage>(find.byType(ChatPage)).enabled) {
+          break;
+        }
+      }
+      expect(pickerCalls, before + 1);
+    }
+
+    await browse();
+    expect(chat(), same(session));
+    picked = external.store.root.path;
+    await browse();
+    expect(chat().workspace, external.store.root.absolute.path);
+    expect(chat().folder, '');
+    expect(chat().index, ['external.md']);
+    expect(chat().turns, isEmpty);
+    expect(session.draft.text, 'new draft stays');
     await io(() => tester.pumpWidget(const SizedBox()));
   });
 }

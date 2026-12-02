@@ -24,6 +24,7 @@ class _ModelTransport extends ModelHttpTransport {
   List<Map<String, Object?>> sent = [];
   String? usedEffort;
   String response = 'synthetic answer';
+  ModelTurn Function(List<Map<String, Object?>> messages)? next;
   @override
   Future<ModelTurn> sendTurn({
     String? effort,
@@ -38,7 +39,7 @@ class _ModelTransport extends ModelHttpTransport {
     usedEffort = effort;
     sent = messages;
     cancellation.check();
-    return ModelTurn(response);
+    return next?.call(messages) ?? ModelTurn(response);
   }
 }
 
@@ -73,11 +74,15 @@ void aiRequestTests({bool native = false}) {
     Map<String, AiSelection> selections = const {},
     bool git = false,
     List<String> paths = const ['a.md'],
+    String? folder,
+    List<String> files = const [],
   }) => ChatRequest(
     workspace: fixture.store.root.absolute.path,
     model: models.selected!,
     prompt: 'synthetic request',
     paths: paths,
+    folder: folder,
+    folderPaths: files,
     selections: selections,
     includeGit: git,
   );
@@ -146,6 +151,70 @@ void aiRequestTests({bool native = false}) {
     }
     models.dispose();
     await fixture.dispose();
+  });
+
+  check('folder manifest authorizes lazy Markdown reads and reviewed edits only below that folder', () async {
+    await fixture.store.createDirectory('notes');
+    await fixture.store.import('notes/a.md', utf8.encode('FOLDER_TEXT'));
+    await fixture.store.import('notes/b.md', utf8.encode('UNREAD_TEXT'));
+    final scoped = request(
+      paths: [],
+      folder: 'notes',
+      files: ['notes/a.md', 'notes/b.md'],
+    );
+    transport.next = (messages) {
+      final wire = jsonEncode(messages);
+      expect(wire, isNot(contains('UNREAD_TEXT')));
+      expect(wire, isNot(contains('UNAUTHORIZED_PRIVATE_SENTINEL')));
+      if (transport.calls == 1) {
+        expect(wire, contains('notes/b.md'));
+        expect(wire, isNot(contains('FOLDER_TEXT')));
+        expect(controllers, isEmpty);
+        return ModelTurn(
+          '',
+          calls: [
+            ModelToolCall(
+              'read',
+              'read_markdown',
+              jsonEncode({'path': 'notes/a.md'}),
+            ),
+            ModelToolCall(
+              'deny',
+              'read_markdown',
+              jsonEncode({'path': 'private.md'}),
+            ),
+            ModelToolCall(
+              'edit',
+              'propose_markdown_edit',
+              jsonEncode({
+                'path': 'notes/a.md',
+                'edits': [
+                  {'old_text': 'FOLDER_TEXT', 'new_text': 'updated'},
+                ],
+              }),
+            ),
+          ],
+        );
+      }
+      expect(wire, contains('path_not_authorized'));
+      expect(wire, contains('FOLDER_TEXT'));
+      return const ModelTurn('Reviewed.');
+    };
+    final result = await send(scoped);
+    expect(controllers.keys, ['notes/a.md']);
+    expect(result.proposals.single.result, 'updated');
+    expect((await fixture.store.open('notes/a.md')).text, 'FOLDER_TEXT');
+    for (final outside in [
+      'notes-old/x.md',
+      'notes/../private.md',
+      'notes/.git/config.md',
+    ]) {
+      await expectLater(
+        send(request(paths: [], folder: 'notes', files: [outside])),
+        throwsA(failure(AppErrorCode.chatReferenceInvalid)),
+      );
+    }
+    expect(transport.calls, 2);
   });
 
   check('only an explicitly selected excerpt leaves the application', () async {

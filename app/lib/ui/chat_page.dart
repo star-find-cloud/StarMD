@@ -25,6 +25,9 @@ class ChatPage extends StatefulWidget {
     this.reviewPatch,
     this.reviewGit,
     this.openGit,
+    this.directories = const [],
+    this.workspaceName,
+    this.openWorkspace,
   });
   final ChatSession session;
   final ModelRegistry models;
@@ -34,6 +37,9 @@ class ChatPage extends StatefulWidget {
   final Future<void> Function(AiEditProposal)? reviewPatch;
   final Future<void> Function(AiGitProposal)? reviewGit;
   final VoidCallback? openGit;
+  final List<String> directories;
+  final String? workspaceName;
+  final Future<void> Function()? openWorkspace;
   @override
   State<ChatPage> createState() => _ChatPageState();
 }
@@ -51,6 +57,8 @@ class _ChatPageState extends State<ChatPage> {
   int selected = 0;
   Strings get s =>
       Strings(Localizations.localeOf(context).languageCode == 'zh');
+  String folderName(String folder) =>
+      folder.isEmpty ? widget.workspaceName ?? s.get('workspaceRoot') : folder;
   @override
   void initState() {
     super.initState();
@@ -307,6 +315,40 @@ class _ChatPageState extends State<ChatPage> {
     if (path != null && mounted) widget.session.attach(path);
   }
 
+  Future<void> chooseFolder() async {
+    final folders = ['', ...widget.directories];
+    var external = false;
+    final picked = await showDialog<String>(
+      context: context,
+      builder: (context) => SimpleDialog(
+        title: Text(s.get('chatFolder')),
+        children: [
+          ListTile(subtitle: Text(s.get('chatFolderNote'))),
+          for (final folder in folders)
+            SimpleDialogOption(
+              onPressed: () => Navigator.pop(context, folder),
+              child: Text(folder.isEmpty ? s.get('workspaceRoot') : folder),
+            ),
+          if (widget.openWorkspace != null)
+            SimpleDialogOption(
+              onPressed: () {
+                external = true;
+                Navigator.pop(context);
+              },
+              child: Text(s.get('openWorkspace')),
+            ),
+        ],
+      ),
+    );
+    if (!mounted) return;
+    if (external) {
+      await widget.openWorkspace!();
+    } else if (picked != null) {
+      widget.session.chooseFolder(picked);
+      updateMention();
+    }
+  }
+
   @override
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: Listenable.merge([widget.session, widget.models]),
@@ -360,7 +402,11 @@ class _ChatPageState extends State<ChatPage> {
                                       ),
                                     ),
                                     Text(
-                                      s.get('chatHint'),
+                                      s.get(
+                                        widget.session.folder == null
+                                            ? 'chatHint'
+                                            : 'chatFolderHint',
+                                      ),
                                       textAlign: TextAlign.center,
                                       style: const TextStyle(color: muted),
                                     ),
@@ -429,10 +475,37 @@ class _ChatPageState extends State<ChatPage> {
                             child: Column(
                               crossAxisAlignment: CrossAxisAlignment.stretch,
                               children: [
-                                if (widget.session.references.isNotEmpty)
+                                if (widget.session.references.isNotEmpty ||
+                                    widget.session.folder != null)
                                   Wrap(
                                     spacing: 4,
                                     children: [
+                                      if (widget.session.folder
+                                          case final folder?)
+                                        InputChip(
+                                          avatar: const Icon(
+                                            Icons.folder_outlined,
+                                            size: 16,
+                                          ),
+                                          label: Text(
+                                            folderName(folder),
+                                            overflow: TextOverflow.ellipsis,
+                                          ),
+                                          onPressed: widget.session.sending
+                                              ? null
+                                              : () => run(chooseFolder),
+                                          deleteButtonTooltipMessage: s.get(
+                                            'chatRemoveFolder',
+                                          ),
+                                          onDeleted: widget.session.sending
+                                              ? null
+                                              : () {
+                                                  widget.session.chooseFolder(
+                                                    null,
+                                                  );
+                                                  updateMention();
+                                                },
+                                        ),
                                       for (final path
                                           in widget.session.references)
                                         InputChip(
@@ -613,6 +686,13 @@ class _ChatPageState extends State<ChatPage> {
       ),
       menuChildren: [
         MenuItemButton(
+          leadingIcon: const Icon(Icons.folder_open_outlined, size: 18),
+          onPressed: !widget.enabled || widget.session.sending
+              ? null
+              : () => run(chooseFolder),
+          child: Text(s.get('chatFolder')),
+        ),
+        MenuItemButton(
           leadingIcon: const Icon(Icons.attach_file, size: 18),
           onPressed: () => run(attach),
           child: Text(s.get('chooseDocument')),
@@ -666,6 +746,11 @@ class _ChatPageState extends State<ChatPage> {
             turn.request.prompt,
             style: const TextStyle(fontWeight: FontWeight.w600),
           ),
+          if (turn.request.folder case final folder?)
+            Text(
+              folderName(folder),
+              style: const TextStyle(fontSize: 12, color: muted),
+            ),
           if (turn.request.paths.isNotEmpty)
             Text(
               turn.request.paths.join('\n'),
@@ -720,7 +805,8 @@ class _ChatPageState extends State<ChatPage> {
               onPressed:
                   !widget.enabled ||
                       proposal.applied ||
-                      widget.reviewPatch == null
+                      widget.reviewPatch == null ||
+                      !widget.session.allowsFolderRequest(turn.request)
                   ? null
                   : () => run(() => widget.reviewPatch!(proposal)),
               child: Text(
@@ -736,7 +822,8 @@ class _ChatPageState extends State<ChatPage> {
               onPressed:
                   !widget.enabled ||
                       proposal.applied ||
-                      widget.reviewGit == null
+                      widget.reviewGit == null ||
+                      !widget.session.allowsFolderRequest(turn.request)
                   ? null
                   : () => run(() => widget.reviewGit!(proposal)),
               child: Text(
@@ -762,7 +849,10 @@ class _ChatPageState extends State<ChatPage> {
             ChatTurnState.cancelled,
           ].contains(turn.state))
             TextButton(
-              onPressed: !widget.enabled || widget.session.sending
+              onPressed:
+                  !widget.enabled ||
+                      widget.session.sending ||
+                      !widget.session.allowsFolderRequest(turn.request)
                   ? null
                   : () =>
                         run(() => widget.session.retry(turn, widget.responder)),

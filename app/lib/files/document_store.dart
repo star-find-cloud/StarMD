@@ -106,37 +106,43 @@ class DocumentStore {
     }
   }
 
+  /// Lexical validation shared by the workspace index and file resolution.
+  static bool validRelativePath(String relative, {bool markdownOnly = false}) =>
+      !(p.isAbsolute(relative) ||
+          relative.contains('\\') ||
+          relative
+              .split('/')
+              .any(
+                (s) =>
+                    s.isEmpty ||
+                    s == '.' ||
+                    s == '..' ||
+                    s.toLowerCase() == '.git' ||
+                    s.toLowerCase().startsWith('.starmd-') ||
+                    s.endsWith('.') ||
+                    s.endsWith(' ') ||
+                    RegExp(r'[<>:"|?*\x00-\x1f]').hasMatch(s) ||
+                    RegExp(
+                      r'^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)',
+                      caseSensitive: false,
+                    ).hasMatch(s),
+              ) ||
+          (markdownOnly &&
+              ![
+                '.md',
+                '.markdown',
+              ].contains(p.extension(relative).toLowerCase())));
+
   Future<String> _resolve(
     String relative, {
     bool markdownOnly = false,
     bool directory = false,
     bool allowMissingParents = false,
   }) async {
-    final parts = relative.split('/');
-    if (p.isAbsolute(relative) ||
-        relative.contains('\\') ||
-        parts.any(
-          (s) =>
-              s.isEmpty ||
-              s == '.' ||
-              s == '..' ||
-              s.toLowerCase() == '.git' ||
-              s.startsWith('.starmd-') ||
-              s.endsWith('.') ||
-              s.endsWith(' ') ||
-              RegExp(r'[<>:"|?*\x00-\x1f]').hasMatch(s) ||
-              RegExp(
-                r'^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)',
-                caseSensitive: false,
-              ).hasMatch(s),
-        ) ||
-        (markdownOnly &&
-            ![
-              '.md',
-              '.markdown',
-            ].contains(p.extension(relative).toLowerCase()))) {
+    if (!validRelativePath(relative, markdownOnly: markdownOnly)) {
       throw const AppError(AppErrorCode.invalidPath);
     }
+    final parts = relative.split('/');
     var current = root.absolute.path;
     await _validateRoot();
     for (var i = 0; i < parts.length; i++) {
@@ -277,7 +283,7 @@ class DocumentStore {
     Future<void> visit(Directory dir, String prefix) async {
       await for (final entry in dir.list(followLinks: false)) {
         final name = p.basename(entry.path);
-        if (name == '.git' || name.startsWith('.starmd-save-')) continue;
+        if (!validRelativePath(name)) continue;
         final relative = '$prefix$name';
         if (entry is Directory) {
           directories.add(relative);

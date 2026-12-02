@@ -28,6 +28,40 @@ class ControlledChatResponder implements ChatResponder {
 }
 
 void main() {
+  test('switching or removing a chat folder isolates references, history and retries', () async {
+    final chat = ChatSession('workspace')..updateIndex(['a/x.md', 'ab/y.md']);
+    addTearDown(chat.dispose);
+    final responder = ControlledChatResponder();
+    final model = modelPreset(ModelProvider.deepseek);
+    chat.attach('ab/y.md');
+    chat.chooseFolder('a');
+    expect(chat.references, isEmpty);
+    expect(chat.index, ['a/x.md']);
+    chat.draft.text = 'first';
+    var sent = chat.send(model, responder);
+    expect(responder.requests.last.folderPaths, ['a/x.md']);
+    responder.responses.last.complete(const ChatReply('folder A'));
+    await sent;
+    chat.draft.text = 'failed';
+    sent = chat.send(model, responder);
+    expect(responder.requests.last.history, hasLength(2));
+    responder.responses.last.completeError(
+      const AppError(AppErrorCode.modelRequestFailed),
+    );
+    await sent;
+    final failed = chat.turns.last;
+    chat.chooseFolder('ab');
+    await expectLater(chat.retry(failed, responder), throwsA(isA<AppError>()));
+    chat.draft.text = 'next';
+    sent = chat.send(model, responder);
+    expect(responder.requests.last.folderPaths, ['ab/y.md']);
+    expect(responder.requests.last.history, isEmpty);
+    responder.responses.last.complete(const ChatReply('folder B'));
+    await sent;
+    chat.chooseFolder(null);
+    expect(chat.index, hasLength(2));
+    expect(chat.allowsFolderRequest(failed.request), false);
+  });
   test('narrowing a reference or revoking Git scope removes older context from history', () async {
     final chat = ChatSession('workspace');
     addTearDown(chat.dispose);

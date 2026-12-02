@@ -38,11 +38,14 @@ class ChatRequest {
     required this.model,
     required this.prompt,
     required List<String> paths,
+    this.folder,
+    List<String> folderPaths = const [],
     List<ChatMessage> history = const [],
     Map<String, AiSelection> selections = const {},
     this.includeGit = false,
     this.effort,
   }) : paths = List.unmodifiable(paths),
+       _folderPaths = List.unmodifiable(folderPaths),
        selections = Map.unmodifiable(selections),
        history = List.unmodifiable(history);
   final String workspace, prompt;
@@ -50,6 +53,11 @@ class ChatRequest {
 
   /// Only explicitly attached paths, never an implicit workspace scan.
   final List<String> paths;
+
+  /// Null means attachments only. An empty string selects the workspace root.
+  final String? folder;
+  final List<String>? _folderPaths;
+  List<String> get folderPaths => _folderPaths ?? const [];
   final List<ChatMessage> history;
   final Map<String, AiSelection> selections;
   final bool includeGit;
@@ -60,6 +68,8 @@ class ChatRequest {
     model: model,
     prompt: prompt,
     paths: paths,
+    folder: folder,
+    folderPaths: folderPaths,
     history: history,
     selections: selections,
     includeGit: includeGit,
@@ -131,6 +141,19 @@ class ChatSession extends ChangeNotifier {
 
   final draft = TextEditingController();
   List<String> _index = [];
+  String? _folder;
+  String? get folder => _folder;
+  static bool inside(String path, String? folder) =>
+      folder == null || folder.isEmpty || path.startsWith('$folder/');
+
+  void chooseFolder(String? value) {
+    if (sending || value == _folder) return;
+    _folder = value;
+    _references.removeWhere((p) => !inside(p, value));
+    _selections.removeWhere((p, _) => !inside(p, value));
+    _notify();
+  }
+
   final _references = <String>[];
   final _selections = <String, AiSelection>{};
   bool _includeGit = false;
@@ -151,16 +174,19 @@ class ChatSession extends ChangeNotifier {
   ChatCancellation? _active;
   ChatTurn? _pending;
   bool _disposed = false;
-  List<String> get index => List.unmodifiable(_index);
+  List<String> get index =>
+      List.unmodifiable(_index.where((p) => inside(p, folder)));
   List<String> get references => List.unmodifiable(_references);
   List<ChatTurn> get turns => List.unmodifiable(_turns);
-  List<String> get invalidReferences =>
-      _references.where((p) => !_index.contains(p)).toList();
+  List<String> get invalidReferences => _references
+      .where((p) => !_index.contains(p) || !inside(p, folder))
+      .toList();
   bool get sending => _active != null;
   bool get isEmpty =>
       _turns.isEmpty &&
       draft.text.isEmpty &&
       _references.isEmpty &&
+      folder == null &&
       _pickedModel == null &&
       !_includeGit;
   String get title => _turns.firstOrNull?.request.prompt ?? draft.text.trim();
@@ -174,7 +200,7 @@ class ChatSession extends ChangeNotifier {
   }
 
   void attach(String path) {
-    if (!_index.contains(path)) {
+    if (!_index.contains(path) || !inside(path, folder)) {
       throw const AppError(AppErrorCode.chatReferenceInvalid);
     }
     final hadSelection = _selections.remove(path) != null;
@@ -223,6 +249,8 @@ class ChatSession extends ChangeNotifier {
       effort: effort,
       prompt: prompt,
       paths: _references,
+      folder: folder,
+      folderPaths: folder == null ? const [] : index,
       selections: _selections,
       includeGit: _includeGit,
       // Do not carry content to another model or resurrect detached references.
@@ -232,6 +260,7 @@ class ChatSession extends ChangeNotifier {
                 .where(
                   (t) =>
                       t.state == ChatTurnState.complete &&
+                      allowsFolderRequest(t.request) &&
                       (!t.request.includeGit || _includeGit) &&
                       t.request.model.fingerprint == model.fingerprint &&
                       t.request.paths.every(
@@ -257,13 +286,26 @@ class ChatSession extends ChangeNotifier {
     await _run(ChatTurn(request), responder);
   }
 
+  bool allowsFolderRequest(ChatRequest request) {
+    if (request.folder != folder) return false;
+    if (request.folderPaths.isEmpty) return true;
+    final files = _index.toSet();
+    return request.folderPaths.every(
+      (p) =>
+          files.contains(p) &&
+          (_selections[p] == null ||
+              _selections[p]!.same(request.selections[p])),
+    );
+  }
+
   Future<void> retry(ChatTurn turn, ChatResponder responder) async {
     if (sending ||
         !_turns.contains(turn) ||
         ![ChatTurnState.failed, ChatTurnState.cancelled].contains(turn.state)) {
       return;
     }
-    if (turn.request.paths.any((p) => !_index.contains(p))) {
+    if (!allowsFolderRequest(turn.request) ||
+        turn.request.paths.any((p) => !_index.contains(p))) {
       throw const AppError(AppErrorCode.chatReferenceInvalid);
     }
     final request = turn.request;

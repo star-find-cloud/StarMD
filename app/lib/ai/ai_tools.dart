@@ -25,22 +25,30 @@ class AiGitProposal {
 }
 
 class AiTools {
-  AiTools(this.documents, this.git, this.gitPaths);
+  AiTools(
+    this.documents,
+    this.git,
+    this.gitPaths, {
+    this.folderPaths = const {},
+    this.load,
+  });
   final List<AiDocumentSnapshot> documents;
   final Map<String, Object>? git;
   final List<String> gitPaths;
+  final Set<String> folderPaths;
+  final Future<AiDocumentSnapshot> Function(String path)? load;
   final edits = <AiEditProposal>[];
   final gitProposals = <AiGitProposal>[];
 
   static const _string = {'type': 'string'};
   static const _read = ModelTool(
     'read_markdown',
-    'Read a Markdown attachment in its authorized range and revision.',
+    'Read an attached Markdown range or a Markdown path listed in workspace_folder.files.',
     {'path': _string},
   );
   static const _edit = ModelTool(
     'propose_markdown_edit',
-    'Queue exact replacements in one Markdown attachment for review. Does not save or modify it immediately.',
+    'Queue exact replacements in an authorized Markdown file or range for review. Does not save or modify it immediately.',
     {
       'path': _string,
       'edits': {
@@ -78,12 +86,12 @@ class AiTools {
   );
 
   List<ModelTool> get definitions => [
-    if (documents.isNotEmpty) ...[_read, _edit],
+    if (documents.isNotEmpty || folderPaths.isNotEmpty) ...[_read, _edit],
     if (git != null) ...[_status, _diff, _stage, _commit],
   ];
 
-  /// Tool results use only snapshots captured for this request. No shell or IO.
-  String execute(ModelToolCall call) {
+  /// Folder files are captured on first use, then shared with edit review.
+  Future<String> execute(ModelToolCall call) async {
     String result(String status, [Map<String, Object> value = const {}]) =>
         jsonEncode({'status': status, ...value});
     final tool = definitions
@@ -100,7 +108,11 @@ class AiTools {
         case 'read_markdown':
         case 'propose_markdown_edit':
           final path = args['path'] as String;
-          final doc = documents.where((doc) => doc.path == path).firstOrNull;
+          var doc = documents.where((doc) => doc.path == path).firstOrNull;
+          if (doc == null && folderPaths.contains(path)) {
+            doc = await load!(path);
+            documents.add(doc);
+          }
           if (doc == null) return result('path_not_authorized');
           if (call.name == 'read_markdown') {
             return result('ok', doc.toContext());
@@ -167,7 +179,8 @@ class AiTools {
         default:
           return result('tool_not_authorized');
       }
-    } on AppError {
+    } on AppError catch (e) {
+      if (e.code != AppErrorCode.aiProposalInvalid) rethrow;
       return result('invalid_proposal');
     } on FormatException {
       return result('invalid_arguments');

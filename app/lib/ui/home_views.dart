@@ -873,6 +873,18 @@ extension _HomeViews on _HomeState {
     ChatPage(
       key: ObjectKey(activeChat),
       session: activeChat,
+      directories: directories,
+      workspaceName: workspaceLabel,
+      openWorkspace: Platform.isWindows
+          ? () => run(() async {
+              await requireSavedDocuments();
+              if (!mounted) return;
+              if (await openWorkspaceDirectory() && mounted) {
+                newChat();
+                activeChat.chooseFolder('');
+              }
+            })
+          : null,
       models: models,
       enabled: !busy,
       responder: widget.chatResponder ?? aiService,
