@@ -1,6 +1,7 @@
 #include "credential_bridge.h"
 #include <windows.h>
 #include <wincred.h>
+#include <shellapi.h>
 #include <flutter/standard_method_codec.h>
 #include <algorithm>
 #include <string>
@@ -12,6 +13,21 @@ CreateCredentialChannel(flutter::BinaryMessenger* messenger) {
       messenger, "starmd/credentials", &flutter::StandardMethodCodec::GetInstance());
   channel->SetMethodCallHandler([](const auto& call, auto result) {
     using flutter::EncodableValue;
+    if (call.method_name() == "openChatGptAuthorization") {
+      const auto* url = std::get_if<std::string>(call.arguments());
+      if (!url || url->rfind("https://auth.openai.com/api/accounts/authorize?", 0) != 0 ||
+          !std::all_of(url->begin(), url->end(), [](unsigned char c) {
+            return c > 32 && c < 127 && c != '"' && c != '\\';
+          })) {
+        result->Error("invalid");
+        return;
+      }
+      const std::wstring target(url->begin(), url->end());
+      const auto status = ShellExecuteW(nullptr, L"open", target.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+      if (reinterpret_cast<INT_PTR>(status) <= 32) result->Error("unavailable");
+      else result->Success();
+      return;
+    }
     const auto* args = std::get_if<flutter::EncodableMap>(call.arguments());
     if (!args) { result->Error("invalid"); return; }
     const auto it = args->find(EncodableValue("key"));

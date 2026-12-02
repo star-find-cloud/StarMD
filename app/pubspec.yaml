@@ -13,6 +13,8 @@ dependencies:
     path: ../third_party/git2dart
   git2dart_binaries: 1.14.1
   path: ^1.9.1
+  crypto: ^3.0.8
+  ffi: ^2.2.0
   diff_match_patch: 0.4.1
   flutter_markdown_plus: 1.0.12
   flark_flutter:
