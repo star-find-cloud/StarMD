@@ -13,6 +13,10 @@ class Strings {
   String fileDeletePrompt(String path) =>
       get('deleteFilePrompt').replaceAll('{path}', path);
   static const _en = {
+    'provider_grok': 'xAI API key',
+    'catalogConnect': 'Connect and list models',
+    'catalogRefresh': 'Refresh models',
+    'catalogEmpty': 'The endpoint returned no selectable models.',
     'chatHistory': 'Conversation history',
     'chatNew': 'New conversation',
     'chatContext': 'Attachments and context',
@@ -328,6 +332,10 @@ class Strings {
     'error_invalidInput': 'Enter your name, email and a commit message.',
   };
   static const _zh = {
+    'provider_grok': 'xAI API 密钥',
+    'catalogConnect': '连接并获取模型',
+    'catalogRefresh': '刷新模型',
+    'catalogEmpty': '该端点未返回可选模型。',
     'chatHistory': '历史会话',
     'chatNew': '新建会话',
     'chatContext': '附件与上下文',

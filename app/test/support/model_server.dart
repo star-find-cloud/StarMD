@@ -49,10 +49,12 @@ class ModelServer {
         fixture.authorizations.add(
           request.headers.value(HttpHeaders.authorizationHeader),
         );
-        fixture.bodies.add(
-          jsonDecode(await utf8.decoder.bind(request).join())
-              as Map<String, dynamic>,
-        );
+        if (request.method != 'GET') {
+          fixture.bodies.add(
+            jsonDecode(await utf8.decoder.bind(request).join())
+                as Map<String, dynamic>,
+          );
+        }
         if (fixture.handler != null) {
           await fixture.handler!(request);
         } else {

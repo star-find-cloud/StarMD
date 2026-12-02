@@ -4,12 +4,40 @@ import '../core/errors/app_error.dart';
 import '../credentials/credential_vault.dart';
 import '../files/document_store.dart';
 import 'model_config.dart';
+import 'model_catalog.dart';
 import 'preferences_store.dart';
 
 /// Owns preferences and session-only keys. UI owns neither secret persistence
 /// nor connection truth. Every mutation is serialized and persisted first.
 class ModelRegistry extends ChangeNotifier {
-  ModelRegistry(this.store, {this.vault = const CredentialVault()});
+  ModelRegistry(
+    this.store, {
+    this.vault = const CredentialVault(),
+    this.catalogClient = const ModelCatalogClient(),
+  });
+  final ModelCatalogClient catalogClient;
+  final _catalogs = <String, List<CatalogModel>>{};
+  List<CatalogModel> catalogFor(ModelConfig config) =>
+      _catalogs[config.id] ?? const [];
+
+  Future<List<CatalogModel>> refreshCatalog(ModelConfig expected) async {
+    final config = _current(expected.id);
+    if (config.fingerprint != expected.fingerprint) {
+      throw const AppError(AppErrorCode.preferencesChanged);
+    }
+    final key = keyFor(config);
+    if (key == null) throw const AppError(AppErrorCode.credentialMissing);
+    final entries = await catalogClient.fetch(config, key);
+    if (_disposed ||
+        _current(config.id).fingerprint != config.fingerprint ||
+        keyFor(config) != key) {
+      throw const AppError(AppErrorCode.credentialScopeChanged);
+    }
+    _catalogs[config.id] = entries;
+    _notify();
+    return entries;
+  }
+
   final PreferencesStore store;
   final CredentialVault vault;
   final _queue = WorkspaceQueue();
@@ -87,6 +115,9 @@ class ModelRegistry extends ChangeNotifier {
       ]),
     );
     if (!sameScope) _keys.remove(config.id);
+    if (!sameScope || old?.provider != config.provider) {
+      _catalogs.remove(config.id);
+    }
     if (old?.fingerprint != config.fingerprint) _verified.remove(config.id);
     _notify();
   });
@@ -99,6 +130,7 @@ class ModelRegistry extends ChangeNotifier {
     if (config.credentialReference != null) await vault.forget(config.scope);
     await _save(_models(_value.models.where((m) => m.id != id).toList()));
     _keys.remove(id);
+    _catalogs.remove(id);
     _verified.remove(id);
     _notify();
   });
@@ -135,6 +167,7 @@ class ModelRegistry extends ChangeNotifier {
         ]),
       );
     }
+    _catalogs.remove(config.id);
     _keys[config.id] = (config.scope.reference, key);
     _verified.remove(config.id);
     _notify();
@@ -148,6 +181,7 @@ class ModelRegistry extends ChangeNotifier {
     if (data == null) throw const AppError(AppErrorCode.credentialMissing);
     final key = data['apiKey'] ?? '';
     _validateKey(key);
+    _catalogs.remove(config.id);
     _keys[config.id] = (config.scope.reference, key);
     _verified.remove(config.id);
     _notify();
@@ -158,6 +192,7 @@ class ModelRegistry extends ChangeNotifier {
       throw const AppError(AppErrorCode.credentialScopeChanged);
     }
     await vault.forget(config.scope);
+    _catalogs.remove(config.id);
     _keys.remove(config.id);
     _verified.remove(config.id);
     _notify();

@@ -1,0 +1,174 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:starmd/core/errors/app_error.dart';
+import 'package:starmd/models/model_catalog.dart';
+import 'package:starmd/models/model_config.dart';
+import 'package:starmd/models/model_registry.dart';
+import 'package:starmd/models/preferences_store.dart';
+import 'package:starmd/ui/models_page.dart';
+
+import 'model_http_transport_test.dart' show RealModelHttpOverrides;
+import 'support/model_server.dart';
+
+void main() => catalogTests();
+
+void catalogTests() {
+  test(
+    'provider metadata preserves wire IDs and distinguishes unknown thinking',
+    () {
+      final google = modelPreset(ModelProvider.gemini);
+      expect(ModelCatalogClient.endpoint(google).path, '/v1beta/models');
+      final gemini = ModelCatalogClient.parse(google, {
+        'models': [
+          {
+            'name': 'models/fresh',
+            'displayName': 'Fresh 2',
+            'thinking': true,
+            'supportedGenerationMethods': ['generateContent'],
+          },
+          {
+            'name': 'models/embedding',
+            'supportedGenerationMethods': ['embedContent'],
+          },
+        ],
+      }).single;
+      expect(
+        [gemini.id, gemini.name, gemini.thinking],
+        ['fresh', 'Fresh 2', true],
+      );
+      for (final provider in [ModelProvider.grok, ModelProvider.deepseek]) {
+        final c = modelPreset(provider);
+        final xai = provider == ModelProvider.grok;
+        expect(
+          ModelCatalogClient.endpoint(c).path,
+          xai ? '/v1/language-models' : '/models',
+        );
+        final entry = ModelCatalogClient.parse(c, {
+          (xai ? 'models' : 'data'): [
+            {
+              'id': 'fresh',
+              if (xai)
+                'capabilities': {
+                  'reasoning_effort': ['low', 'high'],
+                  'default_reasoning_effort': 'high',
+                }
+              else
+                'effort': {
+                  'supported_levels': ['low', 'high'],
+                  'default_level': 'high',
+                },
+            },
+          ],
+        }).single;
+        expect(entry.levels, ['low', 'high']);
+        expect(entry.defaultLevel, 'high');
+      }
+      final openai = modelPreset(ModelProvider.openai);
+      expect(
+        ModelCatalogClient.parse(openai, {
+          'data': [
+            {'id': 'new-id'},
+          ],
+        }).single.levels,
+        isEmpty,
+      );
+    },
+  );
+
+  testWidgets(
+    'management fetches a TLS catalog, selects the API ID and preserves choices on failed refresh',
+    (tester) async {
+      final previous = HttpOverrides.current;
+      HttpOverrides.global = RealModelHttpOverrides();
+      addTearDown(() => HttpOverrides.global = previous);
+      final server = (await tester.runAsync(ModelServer.create))!;
+      addTearDown(server.close);
+      final registry = (await tester.runAsync(() async {
+        final r = ModelRegistry(
+          PreferencesStore(File('${server.directory.path}/prefs.json')),
+          catalogClient: ModelCatalogClient(clientFactory: server.client),
+        );
+        await r.load();
+        final c = ModelConfig(
+          id: ModelConfig.newId(),
+          provider: ModelProvider.custom,
+          name: 'Test account',
+          model: 'original',
+          endpoint: server.endpoint,
+          protocol: ModelProtocol.chatCompletions,
+        );
+        await r.put(c);
+        await r.authorize(c, 'fixture-catalog-key', remember: false);
+        return r;
+      }))!;
+      addTearDown(registry.dispose);
+      server.handler = (r) async {
+        r.response.write(
+          jsonEncode({
+            'data': [
+              {'id': 'new-id', 'name': 'New version'},
+            ],
+          }),
+        );
+      };
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(body: ModelsPage(registry: registry)),
+        ),
+      );
+      final refresh = find.text('Refresh models');
+      await tester.runAsync(() async {
+        await tester.tap(refresh);
+        for (
+          var i = 0;
+          i < 100 && registry.catalogFor(registry.selected!).isEmpty;
+          i++
+        ) {
+          await Future<void>.delayed(const Duration(milliseconds: 20));
+        }
+      });
+      await tester.pumpAndSettle();
+      expect(server.paths, ['/v1/models']);
+      expect(server.authorizations, ['Bearer fixture-catalog-key']);
+      await tester.runAsync(
+        () => tester.tap(find.byType(DropdownButton<String>)),
+      );
+      await tester.pumpAndSettle();
+      await tester.runAsync(() async {
+        await tester.tap(find.text('New version · new-id').last);
+        await tester.pump();
+        for (var i = 0; i < 100 && registry.selected!.model != 'new-id'; i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 20));
+        }
+      });
+      await tester.pumpAndSettle();
+      expect(registry.selected!.model, 'new-id');
+      expect(
+        registry.connection(registry.selected!),
+        ModelConnection.needsVerification,
+      );
+      server.handler = (r) async {
+        r.response.statusCode = 302;
+        r.response.headers.set('location', '/redirect-target');
+      };
+      await tester.runAsync(() async {
+        await expectLater(
+          registry.refreshCatalog(registry.selected!),
+          throwsA(
+            isA<AppError>().having(
+              (e) => e.code,
+              'code',
+              AppErrorCode.modelRedirectRejected,
+            ),
+          ),
+        );
+      });
+      expect(server.paths, ['/v1/models', '/v1/models']);
+      expect(registry.catalogFor(registry.selected!).single.id, 'new-id');
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+}

@@ -41,35 +41,32 @@ void main() {
     await root.delete(recursive: true);
   });
 
-  test(
-    'seven presets are idempotent and default/language/layout survive reload',
-    () async {
-      expect(await file.exists(), false);
-      for (final provider in ModelProvider.values.where(
-        (p) => p != ModelProvider.custom,
-      )) {
-        final id = await registry.addPreset(provider);
-        expect(await registry.addPreset(provider), id);
-      }
-      expect(registry.value.models.length, 7);
-      await registry.setDefault(registry.value.models.last.id);
-      await registry.setDisplay(language: 'zh', cards: false);
-      final restored = ModelRegistry(PreferencesStore(file));
-      addTearDown(restored.dispose);
-      await restored.load();
-      expect(restored.selected!.provider, ModelProvider.hunyuan);
-      expect(restored.value.language, 'zh');
-      expect(restored.value.cards, false);
-      expect(
-        restored.value.models.every(
-          (m) => restored.connection(m) == ModelConnection.needsAuthorization,
-        ),
-        true,
-      );
-      await registry.remove(registry.selected!.id);
-      expect(registry.selected!.provider, ModelProvider.openai);
-    },
-  );
+  test('provider presets are idempotent and default/language/layout survive reload', () async {
+    expect(await file.exists(), false);
+    for (final provider in ModelProvider.values.where(
+      (p) => p != ModelProvider.custom,
+    )) {
+      final id = await registry.addPreset(provider);
+      expect(await registry.addPreset(provider), id);
+    }
+    expect(registry.value.models.length, 8);
+    await registry.setDefault(registry.value.models.last.id);
+    await registry.setDisplay(language: 'zh', cards: false);
+    final restored = ModelRegistry(PreferencesStore(file));
+    addTearDown(restored.dispose);
+    await restored.load();
+    expect(restored.selected!.provider, ModelProvider.hunyuan);
+    expect(restored.value.language, 'zh');
+    expect(restored.value.cards, false);
+    expect(
+      restored.value.models.every(
+        (m) => restored.connection(m) == ModelConnection.needsAuthorization,
+      ),
+      true,
+    );
+    await registry.remove(registry.selected!.id);
+    expect(registry.selected!.provider, ModelProvider.openai);
+  });
 
   test('authorization, verification, invalidation and stored references are distinct', () async {
     await registry.addPreset(ModelProvider.deepseek);

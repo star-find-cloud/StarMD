@@ -7,6 +7,7 @@ enum ModelProvider {
   openai('openai', 'ChatGPT'),
   gemini('gemini', 'Gemini'),
   deepseek('deepseek', 'DeepSeek'),
+  grok('grok', 'Grok'),
   qwen('qwen', 'Qwen'),
   glm('glm', 'GLM'),
   kimi('kimi', 'Kimi'),
@@ -91,6 +92,15 @@ class ModelConfig {
     protocol: protocol,
     credentialReference: remembered ? scope.reference : null,
   );
+  ModelConfig withModel(String apiId, String label) => ModelConfig(
+    id: id,
+    provider: provider,
+    name: label.length <= 120 ? label : name,
+    model: apiId,
+    endpoint: endpoint,
+    protocol: protocol,
+    credentialReference: credentialReference,
+  );
   Map<String, Object?> toJson() => {
     'id': id,
     'provider': provider.wire,
@@ -124,6 +134,7 @@ ModelConfig modelPreset(ModelProvider provider) {
       'https://generativelanguage.googleapis.com/v1beta/openai',
     ),
     ModelProvider.deepseek => ('deepseek-flash', 'https://api.deepseek.com/'),
+    ModelProvider.grok => ('grok-4.7', 'https://api.x.ai/v1'),
     ModelProvider.qwen => (
       'qwen4-max',
       'https://dashscope.aliyuncs.com/compatible-mode/v1',
@@ -142,7 +153,7 @@ ModelConfig modelPreset(ModelProvider provider) {
     name: provider.label,
     model: model,
     endpoint: endpoint,
-    protocol: provider == ModelProvider.openai
+    protocol: provider == ModelProvider.openai || provider == ModelProvider.grok
         ? ModelProtocol.responses
         : ModelProtocol.chatCompletions,
   );

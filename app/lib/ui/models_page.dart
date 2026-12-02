@@ -109,6 +109,25 @@ class _ModelsPageState extends State<ModelsPage> {
     if (confirmed == true) await widget.registry.remove(config.id);
   }
 
+  Future<void> authorize(ModelConfig config) => showDialog<void>(
+    context: context,
+    barrierDismissible: false,
+    builder: (_) =>
+        ModelAuthorizationDialog(registry: widget.registry, config: config),
+  );
+
+  Future<void> refreshCatalog(ModelConfig config) async {
+    if (widget.registry.keyFor(config) == null) {
+      await authorize(config);
+      if (!mounted || widget.registry.keyFor(config) == null) return;
+    }
+    final entries = await widget.registry.refreshCatalog(config);
+    if (mounted && entries.isEmpty) {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(s.get('catalogEmpty'))));
+    }
+  }
+
   @override
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: widget.registry,
@@ -153,6 +172,40 @@ class _ModelsPageState extends State<ModelsPage> {
                     ),
                   ),
                   Text(config.model),
+                  if (widget.registry.catalogFor(config).isNotEmpty)
+                    DropdownButton<String>(
+                      key: ValueKey('catalog:${config.id}'),
+                      hint: Text(s.get('chatChooseModel')),
+                      isExpanded: true,
+                      value:
+                          widget.registry
+                              .catalogFor(config)
+                              .any((e) => e.id == config.model)
+                          ? config.model
+                          : null,
+                      items: [
+                        for (final entry in widget.registry.catalogFor(config))
+                          DropdownMenuItem(
+                            value: entry.id,
+                            child: Text(
+                              entry.name == entry.id
+                                  ? entry.id
+                                  : '${entry.name} · ${entry.id}',
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                      ],
+                      onChanged: busy
+                          ? null
+                          : (id) => run(() {
+                              final entry = widget.registry
+                                  .catalogFor(config)
+                                  .firstWhere((e) => e.id == id);
+                              return widget.registry.put(
+                                config.withModel(entry.id, entry.name),
+                              );
+                            }),
+                    ),
                   SelectableText(
                     config.endpoint,
                     style: const TextStyle(fontSize: 12, color: muted),
@@ -192,14 +245,17 @@ class _ModelsPageState extends State<ModelsPage> {
                       TextButton(
                         onPressed: busy
                             ? null
-                            : () => showDialog<void>(
-                                context: context,
-                                barrierDismissible: false,
-                                builder: (_) => ModelAuthorizationDialog(
-                                  registry: widget.registry,
-                                  config: config,
-                                ),
-                              ),
+                            : () => run(() => refreshCatalog(config)),
+                        child: Text(
+                          s.get(
+                            widget.registry.keyFor(config) == null
+                                ? 'catalogConnect'
+                                : 'catalogRefresh',
+                          ),
+                        ),
+                      ),
+                      TextButton(
+                        onPressed: busy ? null : () => authorize(config),
                         child: Text(s.get('modelAuthorize')),
                       ),
                       TextButton(
