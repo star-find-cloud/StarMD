@@ -45,6 +45,9 @@ class _LoopbackClient extends Fake implements HttpClient {
 
 /// Rotation changes the bearer every round; switching also changes the epoch.
 class _Accounts extends Fake implements ModelRegistry {
+  @override
+  CatalogModel metadata(ModelConfig config) =>
+      CatalogModel(config.model, config.name);
   int epoch = 7;
   int requests = 0;
   @override
@@ -561,6 +564,61 @@ void main() {
       ),
     );
   });
+
+  test(
+    'Responses sends only the authorized page, including its final marker',
+    () async {
+      final workspace = await IsolatedWorkspace.create();
+      addTearDown(workspace.dispose);
+      await workspace.store.import(
+        'paged.md',
+        utf8.encode('x' * 2048 + 'LAST_PAGE'),
+      );
+      final source = SourceTextController(
+        await workspace.store.open('paged.md'),
+      );
+      final controller = await LiveDocumentController.create(source);
+      addTearDown(() {
+        controller.dispose();
+        source.dispose();
+        source.session.dispose();
+      });
+      final service = AiRequestService(
+        models: _Accounts(),
+        currentStore: () => workspace.store,
+        document: (_) async => controller,
+        transport: transport,
+      );
+      server.handler = (r) async {
+        final body = server.bodies.last;
+        if (server.bodies.length == 1) {
+          expect(jsonEncode(body), isNot(contains('LAST_PAGE')));
+          completed(r.response, [
+            call('page', 'read_markdown', {'path': 'paged.md', 'offset': 2048}),
+          ]);
+        } else {
+          final items = body['input'] as List;
+          final output = items.singleWhere(
+            (i) => i['type'] == 'function_call_output',
+          );
+          expect(output['call_id'], 'page');
+          expect(
+            jsonDecode(output['output'] as String)['content'],
+            'LAST_PAGE',
+          );
+          completed(r.response, [answer('done')]);
+        }
+      };
+      final chat = ChatSession(workspace.store.root.absolute.path)
+        ..updateIndex(['paged.md'])
+        ..attach('paged.md');
+      addTearDown(chat.dispose);
+      chat.draft.text = 'read last page';
+      await chat.send(config, service);
+      expect(chat.turns.single.response, 'done');
+      expect(server.bodies.length, 2);
+    },
+  );
 
   for (final switchAccount in [false, true]) {
     test(switchAccount ? 'account switch blocks a pending tool call' : 'scoped read crosses the wire with matching call ID after rotation; edits await review', () async {

@@ -7,6 +7,7 @@ import 'package:starmd/ai/ai_git_context.dart';
 import 'package:starmd/ai/ai_request_service.dart';
 import 'package:starmd/ai/ai_scope.dart';
 import 'package:starmd/ai/chat_session.dart';
+import 'package:starmd/ai/context_budget.dart';
 import 'package:starmd/ai/model_http_transport.dart';
 import 'package:starmd/ai/model_tool_protocol.dart';
 import 'package:starmd/core/errors/app_error.dart';
@@ -156,6 +157,133 @@ void aiRequestTests({bool native = false}) {
     models.dispose();
     await fixture.dispose();
   });
+
+  check('twelve sends keep the first agreement; compressed context stays within its wire budget', () async {
+    final chat = ChatSession(fixture.store.root.absolute.path);
+    addTearDown(chat.dispose);
+    final model = models.selected!;
+    for (var i = 0; i < 12; i++) {
+      chat.draft.text = i == 0 ? 'FIRST_AGREEMENT' : 'question $i';
+      await chat.send(model, service);
+      expect(chat.turns.last.state, ChatTurnState.complete);
+    }
+    expect(jsonEncode(transport.sent), contains('FIRST_AGREEMENT'));
+    final small = AiRequestService(
+      models: models,
+      currentStore: service.currentStore,
+      document: service.document,
+      transport: transport,
+      budget: const ContextBudget(8400),
+    );
+    for (var i = 0; i < 6; i++) {
+      chat.draft.text = "long $i ${'x' * 750}";
+      await chat.send(model, small);
+      expect(chat.turns.last.state, ChatTurnState.complete);
+    }
+    final wire = ModelHttpTransport.wirePayload(
+      model,
+      transport.sent,
+      transport.availableTools,
+      null,
+    );
+    expect(jsonEncode(wire), contains('FIRST_AGREEMENT'));
+    expect(jsonEncode(wire), contains('earlier_turns'));
+    expect(const ContextBudget(8400).estimate(wire), lessThanOrEqualTo(4304));
+    await models.authorize(model, 'rotated', remember: false);
+    chat.draft.text = 'fresh scope';
+    await chat.send(model, small);
+    expect(jsonEncode(transport.sent), isNot(contains('FIRST_AGREEMENT')));
+  });
+
+  check('cancel during compression prevents dispatch; revoked summary sources cannot enter retry', () async {
+    final small = AiRequestService(
+      models: models,
+      currentStore: service.currentStore,
+      document: service.document,
+      transport: transport,
+      budget: const ContextBudget(8400),
+    );
+    final model = models.selected!;
+    final history = [
+      for (var i = 0; i < 8; i++) ...[
+        ChatMessage(ChatRole.user, "SENSITIVE_GOAL $i ${'x' * 500}"),
+        const ChatMessage(ChatRole.assistant, 'pending review'),
+      ],
+    ];
+    late ChatCancellation token;
+    token = ChatCancellation(onCompressed: () => token.cancel());
+    await expectLater(
+      small.respond(
+        ChatRequest(
+          workspace: fixture.store.root.absolute.path,
+          model: model,
+          paths: [],
+          prompt: 'continue',
+          history: history,
+        ),
+        token,
+        (_) {},
+      ),
+      throwsA(failure(AppErrorCode.operationCancelled)),
+    );
+    expect(transport.calls, 0);
+    final chat = ChatSession(fixture.store.root.absolute.path)
+      ..updateIndex(['a.md'])
+      ..attach('a.md');
+    addTearDown(chat.dispose);
+    for (var i = 0; i < 8; i++) {
+      chat.draft.text = "SENSITIVE_GOAL $i ${'x' * 500}";
+      await chat.send(model, small);
+    }
+    expect(chat.turns.last.compressed, true);
+    transport.next = (_) =>
+        throw const AppError(AppErrorCode.modelRequestFailed);
+    chat.draft.text = 'retry probe';
+    await chat.send(model, small);
+    final failed = chat.turns.last;
+    chat.detach('a.md');
+    await expectLater(
+      chat.retry(failed, small),
+      throwsA(failure(AppErrorCode.chatReferenceInvalid)),
+    );
+    expect(chat.recall(failed), true);
+    transport.next = null;
+    chat.draft.text = 'clean';
+    await chat.send(model, small);
+    expect(jsonEncode(transport.sent), isNot(contains('SENSITIVE_GOAL')));
+  });
+
+  check(
+    'large explicit Markdown starts with a manifest and reads its final page',
+    () async {
+      await fixture.store.import(
+        'large.md',
+        utf8.encode('x' * 2048 + 'END_MARKER'),
+      );
+      transport.next = (messages) {
+        if (transport.calls <= 2) {
+          expect(jsonEncode(messages), isNot(contains('END_MARKER')));
+          return ModelTurn(
+            '',
+            calls: [
+              ModelToolCall(
+                'read-${transport.calls}',
+                'read_markdown',
+                jsonEncode({
+                  'path': 'large.md',
+                  'offset': transport.calls == 1 ? 0 : 2048,
+                }),
+              ),
+            ],
+          );
+        }
+        expect(jsonEncode(messages), contains('END_MARKER'));
+        return const ModelTurn('done');
+      };
+      await send(request(paths: ['large.md']));
+      expect(transport.calls, 3);
+    },
+  );
 
   check('folder manifest authorizes lazy Markdown reads and reviewed edits only below that folder', () async {
     await fixture.store.createDirectory('notes');
@@ -438,6 +566,57 @@ void aiRequestTests({bool native = false}) {
     expect(reply.proposalError, AppErrorCode.aiProposalInvalid);
   });
 
+  check(
+    'large Git diff stays out of first packet and reaches EOF by cursor',
+    () async {
+      final git = RepositoryService(fixture.store);
+      await git.execute(RepositoryCommand.init);
+      await (await fixture.store.resolve('a.md'))
+          .writeAsString('x' * 3600 + 'GIT_TAIL');
+      var offset = 0;
+      transport.next = (messages) {
+        if (transport.calls == 1) {
+          expect(jsonEncode(messages), isNot(contains('GIT_TAIL')));
+        } else {
+          final output = jsonDecode(
+            messages.last['content'] as String,
+          )['worktree'];
+          offset = output['next_offset_utf16'] as int;
+          if (offset == -1) {
+            expect(output['diff'], contains('GIT_TAIL'));
+            return const ModelTurn('done');
+          }
+        }
+        return ModelTurn(
+          '',
+          calls: [
+            ModelToolCall(
+              'd${transport.calls}',
+              'git_diff',
+              jsonEncode({'section': 'worktree', 'offset': offset}),
+            ),
+          ],
+        );
+      };
+      await send(request(git: true));
+      expect(offset, -1);
+    },
+  );
+
+  check(
+    'oversized question fails before dispatch and can be recalled',
+    () async {
+      final chat = ChatSession(fixture.store.root.absolute.path);
+      addTearDown(chat.dispose);
+      final prompt = 'question' * 6000;
+      chat.draft.text = prompt;
+      await chat.send(models.selected!, service);
+      expect(chat.turns.last.error, AppErrorCode.modelContextTooLarge);
+      expect(transport.calls, 0);
+      expect(chat.recall(chat.turns.last), true);
+      expect(chat.draft.text, prompt);
+    },
+  );
   check('read-only Git projection excludes unselected paths and requires reconfirmation on change', () async {
     final git = RepositoryService(fixture.store);
     await git.execute(RepositoryCommand.init);

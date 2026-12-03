@@ -1,3 +1,5 @@
+import 'context_budget.dart';
+
 import 'dart:convert';
 
 import '../core/errors/app_error.dart';
@@ -46,7 +48,11 @@ class AiTools {
   static const _read = ModelTool(
     'read_markdown',
     'Read an attached Markdown range or a Markdown path listed in workspace_folder.files.',
-    {'path': _string},
+    {
+      'path': _string,
+      'offset': {'type': 'integer', 'minimum': 0},
+    },
+    optional: {'offset'},
   );
   static const _edit = ModelTool(
     'propose_markdown_edit',
@@ -73,8 +79,15 @@ class AiTools {
   );
   static const _diff = ModelTool(
     'git_diff',
-    'Read staged and unstaged diffs for authorized whole-file attachments.',
-    {},
+    'Read staged and unstaged diffs. Continue from next_offset_utf16 in the same section.',
+    {
+      'section': {
+        'type': 'string',
+        'enum': ['index', 'worktree'],
+      },
+      'offset': {'type': 'integer', 'minimum': 0},
+    },
+    optional: {'section', 'offset'},
   );
   static const _stage = ModelTool(
     'git_stage',
@@ -102,7 +115,9 @@ class AiTools {
     if (tool == null) return result('tool_not_authorized');
     try {
       final args = jsonDecode(call.arguments) as Map<String, dynamic>;
-      if (args.length != tool.properties.length ||
+      if (!tool.properties.keys
+              .where((k) => !tool.optional.contains(k))
+              .every(args.containsKey) ||
           !args.keys.every(tool.properties.containsKey)) {
         return result('invalid_arguments');
       }
@@ -117,7 +132,10 @@ class AiTools {
           }
           if (doc == null) return result('path_not_authorized');
           if (call.name == 'read_markdown') {
-            final output = result('ok', doc.toContext());
+            final output = result('ok', {
+              ...doc.toContext(),
+              ...contextPage(doc.content, args['offset'] as int? ?? 0),
+            });
             onMarkdownRead?.call(call.id);
             return output;
           }
@@ -150,7 +168,19 @@ class AiTools {
             'unstaged': (git!['worktree'] as Map)['paths'] as List,
           });
         case 'git_diff':
-          return result('ok', git!);
+          final section = args['section'];
+          if (section != null && !git!.containsKey(section) ||
+              section == null && args.containsKey('offset')) {
+            return result('invalid_arguments');
+          }
+          return result('ok', {
+            for (final entry in git!.entries)
+              if (section == null || entry.key == section)
+                entry.key: diffPage(
+                  entry.value as Map,
+                  args['offset'] as int? ?? 0,
+                ),
+          });
         case 'git_stage':
           final path = args['path'] as String;
           if (!gitPaths.contains(path)) return result('path_not_authorized');
@@ -192,4 +222,10 @@ class AiTools {
       return result('invalid_arguments');
     }
   }
+}
+
+Map<String, Object> diffPage(Map section, int offset, {int limit = 2048}) {
+  final page = contextPage(section['diff'] as String, offset, limit: limit);
+  final diff = page.remove('content')!;
+  return {'paths': section['paths'] as List, ...page, 'diff': diff};
 }

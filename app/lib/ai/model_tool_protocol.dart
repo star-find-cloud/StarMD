@@ -3,7 +3,13 @@ import '../models/model_config.dart';
 
 class ModelTool {
   static const subscriptionNamespace = 'starmd';
-  const ModelTool(this.name, this.description, this.properties);
+  const ModelTool(
+    this.name,
+    this.description,
+    this.properties, {
+    this.optional = const {},
+  });
+  final Set<String> optional;
   final String name, description;
   final Map<String, Object> properties;
 
@@ -14,7 +20,9 @@ class ModelTool {
       'parameters': {
         'type': 'object',
         'properties': properties,
-        'required': properties.keys.toList(),
+        'required': properties.keys
+            .where((key) => !optional.contains(key))
+            .toList(),
         'additionalProperties': false,
       },
     };
@@ -75,7 +83,9 @@ class ModelTurn {
     this.text, {
     this.calls = const [],
     this.continuation = const [],
+    this.inputTokens,
   });
+  final int? inputTokens;
   final String text;
   final List<ModelToolCall> calls;
   final List<Map<String, Object?>> continuation;

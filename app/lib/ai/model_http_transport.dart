@@ -78,6 +78,62 @@ class ModelHttpTransport {
     return (model: identity.model, fingerprint: identity.fingerprint);
   }
 
+  static Map<String, Object?> wirePayload(
+    ModelConfig model,
+    List<Map<String, Object?>> messages,
+    List<ModelTool> tools,
+    String? effort, {
+    int outputReserve = 4096,
+  }) {
+    final subscription = model.chatGptSubscription;
+    final definitions = [
+      for (final tool in tools) tool.definition(model.protocol),
+    ];
+    return {
+      'model': model.model,
+      'stream': true,
+      if (tools.isNotEmpty)
+        'tools': subscription
+            ? [
+                {
+                  'type': 'namespace',
+                  'name': ModelTool.subscriptionNamespace,
+                  'description':
+                      'Authorized local Markdown and Git operations.',
+                  'tools': definitions,
+                },
+              ]
+            : definitions,
+      if (model.protocol == ModelProtocol.responses) ...{
+        if (effort != null) 'reasoning': {'effort': effort},
+        'input': [
+          for (final message in messages)
+            if (subscription && message['role'] == 'system')
+              {...message, 'role': 'developer'}
+            else
+              message,
+        ],
+        'store': false,
+        if (!subscription) 'max_output_tokens': outputReserve,
+        if (tools.isNotEmpty) 'include': ['reasoning.encrypted_content'],
+      } else ...{
+        if (effort != null && !(model.officialDeepSeekChat && effort == 'none'))
+          'reasoning_effort': effort,
+        'messages': messages,
+        'max_tokens': outputReserve,
+        // Restored conversations do not retain provider reasoning from
+        // earlier turns. DeepSeek requires it when thinking and tools mix.
+        if (model.officialDeepSeekChat &&
+            (tools.isNotEmpty ||
+                effort != null ||
+                messages.any((message) => message['role'] == 'tool')))
+          'thinking': {
+            'type': effort == null || effort == 'none' ? 'disabled' : 'enabled',
+          },
+      },
+    };
+  }
+
   Future<ModelTurn> _request({
     required ModelConfig model,
     required String key,
@@ -105,56 +161,16 @@ class ModelHttpTransport {
             path:
                 '${base.path.replaceFirst(RegExp(r'/+$'), '')}/${model.protocol == ModelProtocol.responses ? 'responses' : 'chat/completions'}',
           );
-    final definitions = [
-      for (final tool in tools) tool.definition(model.protocol),
-    ];
     final payload = utf8.encode(
-      jsonEncode({
-        'model': model.model,
-        'stream': true,
-        if (tools.isNotEmpty)
-          'tools': subscription
-              ? [
-                  {
-                    'type': 'namespace',
-                    'name': ModelTool.subscriptionNamespace,
-                    'description':
-                        'Authorized local Markdown and Git operations.',
-                    'tools': definitions,
-                  },
-                ]
-              : definitions,
-        if (model.protocol == ModelProtocol.responses) ...{
-          if (effort != null) 'reasoning': {'effort': effort},
-          'input': [
-            for (final message in messages)
-              if (subscription && message['role'] == 'system')
-                {...message, 'role': 'developer'}
-              else
-                message,
-          ],
-          'store': false,
-          if (!subscription) 'max_output_tokens': identity == null ? 4096 : 256,
-          if (tools.isNotEmpty) 'include': ['reasoning.encrypted_content'],
-        } else ...{
-          if (effort != null &&
-              !(model.officialDeepSeekChat && effort == 'none'))
-            'reasoning_effort': effort,
-          'messages': messages,
-          'max_tokens': identity == null ? 4096 : 256,
-          // Restored conversations do not retain provider reasoning from
-          // earlier turns. DeepSeek requires it when thinking and tools mix.
-          if (model.officialDeepSeekChat &&
-              (tools.isNotEmpty ||
-                  effort != null ||
-                  messages.any((message) => message['role'] == 'tool')))
-            'thinking': {
-              'type': effort == null || effort == 'none'
-                  ? 'disabled'
-                  : 'enabled',
-            },
-        },
-      }),
+      jsonEncode(
+        wirePayload(
+          model,
+          messages,
+          tools,
+          effort,
+          outputReserve: identity == null ? 4096 : 256,
+        ),
+      ),
     );
     if (payload.length > maxRequestBytes) {
       throw const AppError(AppErrorCode.modelContextTooLarge);
@@ -187,9 +203,13 @@ class ModelHttpTransport {
       if (response.statusCode >= 300 && response.statusCode < 400) {
         throw const AppError(AppErrorCode.modelRedirectRejected);
       }
-      if (subscription && response.statusCode >= 400) {
+      if (subscription && response.statusCode >= 400 ||
+          !subscription && [400, 422].contains(response.statusCode)) {
         final detail = await _subscriptionBody(response.timeout(idleTimeout));
-        if (detail.error case final code?) throw AppError(code);
+        if (detail.error case final code?
+            when subscription || code == AppErrorCode.modelContextTooLarge) {
+          throw AppError(code);
+        }
       }
       if ([401, 403].contains(response.statusCode)) {
         throw const AppError(AppErrorCode.modelAuthenticationFailed);
@@ -199,6 +219,9 @@ class ModelHttpTransport {
       }
       if ([408, 504].contains(response.statusCode)) {
         throw const AppError(AppErrorCode.modelTimeout);
+      }
+      if (response.statusCode == 413) {
+        throw const AppError(AppErrorCode.modelContextTooLarge);
       }
       if (effort != null && [400, 422].contains(response.statusCode)) {
         throw const AppError(AppErrorCode.modelRequestWithEffortRejected);
@@ -294,6 +317,8 @@ class ModelHttpTransport {
   static AppErrorCode? _subscriptionError(Object? error) {
     if (error is! Map) return null;
     return switch (error['code']) {
+      'context_length_exceeded' ||
+      'input_too_long' => AppErrorCode.modelContextTooLarge,
       'subscription_sharing_usage_limit_exceeded' =>
         AppErrorCode.chatGptUsageLimit,
       'subscription_sharing_usage_unavailable' ||
@@ -449,6 +474,7 @@ class ModelHttpTransport {
     }
     return ModelTurn(
       text.toString(),
+      inputTokens: (value['usage'] as Map?)?['input_tokens'] as int?,
       calls: _checkedCalls(calls),
       continuation: [
         for (final item in items)
@@ -487,6 +513,7 @@ class ModelHttpTransport {
     final data = <String>[];
     var done = false;
     String? finishReason;
+    int? inputTokens;
     ModelTurn? complete;
     void event() {
       if (data.isEmpty) return;
@@ -529,6 +556,8 @@ class ModelHttpTransport {
         }
       } else {
         identity?.read(value);
+        inputTokens =
+            (value['usage'] as Map?)?['prompt_tokens'] as int? ?? inputTokens;
         final choices = value['choices'] as List;
         if (choices.isEmpty) {
           return; // Usage-only events are legal for compatible providers.
@@ -577,6 +606,7 @@ class ModelHttpTransport {
     final text = output.toString();
     return ModelTurn(
       text,
+      inputTokens: inputTokens,
       calls: calls,
       continuation: [
         if (calls.isNotEmpty)

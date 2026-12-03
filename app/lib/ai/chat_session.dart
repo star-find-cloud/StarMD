@@ -14,13 +14,17 @@ enum ChatTurnState { pending, complete, failed, cancelled }
 enum ChatRole { user, assistant }
 
 class ChatMessage {
-  const ChatMessage(this.role, this.text);
+  const ChatMessage(this.role, this.text, {this.review = 'none'});
+  final String review;
   final ChatRole role;
   final String text;
 }
 
 /// Cooperative cancellation also prevents late UI updates from old attempts.
 class ChatCancellation {
+  ChatCancellation({this.onCompressed});
+  final VoidCallback? onCompressed;
+
   final _cancelled = Completer<void>();
   bool get cancelled => _cancelled.isCompleted;
   Future<void> get whenCancelled => _cancelled.future;
@@ -44,6 +48,7 @@ class ChatRequest {
     List<ChatMessage> history = const [],
     Map<String, AiSelection> selections = const {},
     this.includeGit = false,
+    this.authorizationEpoch,
     this.effort,
   }) : paths = List.unmodifiable(paths),
        _folderPaths = List.unmodifiable(folderPaths),
@@ -62,20 +67,23 @@ class ChatRequest {
   final List<ChatMessage> history;
   final Map<String, AiSelection> selections;
   final bool includeGit;
+  final int? authorizationEpoch;
   final String? effort;
 
-  ChatRequest withEffort(String? value) => ChatRequest(
-    workspace: workspace,
-    model: model,
-    prompt: prompt,
-    paths: paths,
-    folder: folder,
-    folderPaths: folderPaths,
-    history: history,
-    selections: selections,
-    includeGit: includeGit,
-    effort: value,
-  );
+  ChatRequest withEffort(String? value, {bool retainHistory = true}) =>
+      ChatRequest(
+        workspace: workspace,
+        model: model,
+        prompt: prompt,
+        paths: paths,
+        folder: folder,
+        folderPaths: folderPaths,
+        history: retainHistory ? history : const [],
+        selections: selections,
+        includeGit: includeGit,
+        authorizationEpoch: authorizationEpoch,
+        effort: value,
+      );
 }
 
 class ChatReply {
@@ -84,6 +92,10 @@ class ChatReply {
   List<AiEditProposal> get proposals => const [];
   List<AiGitProposal> get gitProposals => const [];
   AppErrorCode? get proposalError => null;
+}
+
+abstract interface class ChatAuthorization {
+  int epochFor(ModelConfig model);
 }
 
 abstract interface class ChatResponder {
@@ -108,9 +120,11 @@ class UnconfiguredChatResponder implements ChatResponder {
 }
 
 class ChatTurn {
-  ChatTurn(this.request) : startedAt = DateTime.now();
+  ChatTurn(this._request) : startedAt = DateTime.now();
   final DateTime? startedAt;
-  final ChatRequest request;
+  ChatRequest _request;
+  ChatRequest get request => _request;
+  bool compressed = false;
   ChatTurnState _state = ChatTurnState.pending;
   String _response = '';
   AppErrorCode? _error;
@@ -222,6 +236,14 @@ class ChatSession extends ChangeNotifier {
       !_includeGit;
   String get title => _turns.firstOrNull?.request.prompt ?? draft.text.trim();
   void _notify() {
+    final request = _pending?.request;
+    if (_active != null &&
+        request != null &&
+        (!_allowsContext(request) ||
+            _pickedModel?.fingerprint != request.model.fingerprint)) {
+      cancel();
+      return;
+    }
     if (!_disposed) notifyListeners();
   }
 
@@ -274,6 +296,9 @@ class ChatSession extends ChangeNotifier {
     if (invalidReferences.isNotEmpty) {
       throw const AppError(AppErrorCode.chatReferenceInvalid);
     }
+    final epoch = responder is ChatAuthorization
+        ? (responder as ChatAuthorization).epochFor(model)
+        : null;
     final request = ChatRequest(
       workspace: workspace,
       model: model,
@@ -284,31 +309,27 @@ class ChatSession extends ChangeNotifier {
       folderPaths: folder == null ? const [] : index,
       selections: _selections,
       includeGit: _includeGit,
+      authorizationEpoch: epoch,
       // Do not carry content to another model or resurrect detached references.
       history: [
-        for (final turn
-            in _turns.reversed
-                .where(
-                  (t) =>
-                      t.state == ChatTurnState.complete &&
-                      allowsFolderRequest(t.request) &&
-                      (!t.request.includeGit || _includeGit) &&
-                      t.request.model.fingerprint == model.fingerprint &&
-                      t.request.paths.every(
-                        (p) =>
-                            _references.contains(p) &&
-                            (t.request.selections[p] == null
-                                ? _selections[p] == null
-                                : t.request.selections[p]!.same(
-                                    _selections[p],
-                                  )),
-                      ),
-                )
-                .take(8)
-                .toList()
-                .reversed) ...[
+        for (final turn in _turns.where(
+          (t) =>
+              t.state == ChatTurnState.complete &&
+              t.request.authorizationEpoch == epoch &&
+              t.request.model.fingerprint == model.fingerprint &&
+              _allowsContext(t.request),
+        )) ...[
           ChatMessage(ChatRole.user, turn.request.prompt),
-          ChatMessage(ChatRole.assistant, turn.response),
+          ChatMessage(
+            ChatRole.assistant,
+            turn.response,
+            review: [
+              for (final edit in turn.reply?.proposals ?? <AiEditProposal>[])
+                edit.applied ? 'edit executed' : 'edit proposed',
+              for (final git in turn.reply?.gitProposals ?? <AiGitProposal>[])
+                git.applied ? 'git executed' : 'git proposed',
+            ].join(', '),
+          ),
         ],
       ],
     );
@@ -316,6 +337,17 @@ class ChatSession extends ChangeNotifier {
     draft.clear();
     await _run(ChatTurn(request), responder);
   }
+
+  bool _allowsContext(ChatRequest request) =>
+      allowsFolderRequest(request) &&
+      (!request.includeGit || _includeGit) &&
+      request.paths.every(
+        (p) =>
+            _index.contains(p) &&
+            _references.contains(p) &&
+            (request.selections[p]?.same(_selections[p]) ??
+                (_selections[p] == null)),
+      );
 
   bool allowsFolderRequest(ChatRequest request) {
     if (request.folder != folder) return false;
@@ -335,8 +367,12 @@ class ChatSession extends ChangeNotifier {
         ![ChatTurnState.failed, ChatTurnState.cancelled].contains(turn.state)) {
       return;
     }
-    if (!allowsFolderRequest(turn.request) ||
-        turn.request.paths.any((p) => !_index.contains(p))) {
+    if (!_allowsContext(turn.request) ||
+        (_pickedModel != null &&
+            _pickedModel!.fingerprint != turn.request.model.fingerprint) ||
+        responder is ChatAuthorization &&
+            (responder as ChatAuthorization).epochFor(turn.request.model) !=
+                turn.request.authorizationEpoch) {
       throw const AppError(AppErrorCode.chatReferenceInvalid);
     }
     final request = turn.request;
@@ -348,7 +384,14 @@ class ChatSession extends ChangeNotifier {
   }
 
   Future<void> _run(ChatTurn turn, ChatResponder responder) async {
-    final token = ChatCancellation();
+    final token = ChatCancellation(
+      onCompressed: () {
+        if (identical(_pending, turn) && !turn.compressed) {
+          turn.compressed = true;
+          _notify();
+        }
+      },
+    );
     _active = token;
     _pending = turn;
     _turns.add(turn);
@@ -367,6 +410,12 @@ class ChatSession extends ChangeNotifier {
       ]);
       token.check();
       if (_disposed || !identical(_active, token)) return;
+      if (turn.request.history.isNotEmpty) {
+        turn._request = turn.request.withEffort(
+          turn.request.effort,
+          retainHistory: false,
+        );
+      }
       turn._reply = reply;
       turn._response = reply.text;
       turn._state = ChatTurnState.complete;

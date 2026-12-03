@@ -44,7 +44,11 @@ class ModelRegistry extends ChangeNotifier {
     login.cancel();
   }
 
-  int authorizationEpoch(String configId) => _accountEpoch;
+  final _credentialEpochs = <String, int>{};
+  int authorizationEpoch(String configId) =>
+      _value.models.any((m) => m.id == configId && m.chatGptSubscription)
+      ? _accountEpoch
+      : (_credentialEpochs[configId] ?? 0);
 
   Future<String> requestKey(ModelConfig config) async {
     if (config.chatGptSubscription) {
@@ -262,6 +266,7 @@ class ModelRegistry extends ChangeNotifier {
           : const [],
       defaultLevel: entry?.defaultLevel,
       thinking: entry?.thinking,
+      contextTokens: entry?.contextTokens,
     );
   }
 
@@ -546,6 +551,7 @@ class ModelRegistry extends ChangeNotifier {
       );
     }
     _catalogs.remove(config.id);
+    _credentialEpochs[config.id] = (_credentialEpochs[config.id] ?? 0) + 1;
     _keys[config.id] = (config.scope.reference, key);
     _clearVerification(config.id);
     _notify();
@@ -561,6 +567,7 @@ class ModelRegistry extends ChangeNotifier {
     final key = data['apiKey'] ?? '';
     _validateKey(key);
     _catalogs.remove(config.id);
+    _credentialEpochs[config.id] = (_credentialEpochs[config.id] ?? 0) + 1;
     _keys[config.id] = (config.scope.reference, key);
     _clearVerification(config.id);
     _notify();
@@ -573,6 +580,7 @@ class ModelRegistry extends ChangeNotifier {
     }
     await vault.forget(config.scope);
     _catalogs.remove(config.id);
+    _credentialEpochs[config.id] = (_credentialEpochs[config.id] ?? 0) + 1;
     _keys.remove(config.id);
     _clearVerification(config.id);
     _notify();

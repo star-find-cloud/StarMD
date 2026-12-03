@@ -13,11 +13,13 @@ class CatalogModel {
     this.levels = const [],
     this.defaultLevel,
     this.thinking,
+    this.contextTokens,
   });
   final String id, name;
   final List<String> levels;
   final String? defaultLevel;
   final bool? thinking;
+  final int? contextTokens;
 }
 
 class ModelCatalogClient {
@@ -196,6 +198,10 @@ class ModelCatalogClient {
                     (!subscription || levels.isEmpty || levels.contains(value)),
               )
               .firstOrNull;
+      final window =
+          item['context_window'] ??
+          item['context_length'] ??
+          item['inputTokenLimit'];
       yield CatalogModel(
         id,
         label is String &&
@@ -204,6 +210,7 @@ class ModelCatalogClient {
                 !RegExp(r'[\x00-\x1f\x7f]').hasMatch(label)
             ? label
             : id,
+        contextTokens: window is int && window > 0 ? window : null,
         levels: List.unmodifiable(levels),
         defaultLevel: unsupported ? null : defaultLevel,
         thinking: unsupported

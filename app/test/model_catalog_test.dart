@@ -48,6 +48,7 @@ void catalogTests() {
       },
     };
     final listed = parse({
+      'context_window': 48000,
       ...legacy,
       'supported_reasoning_levels': [
         {'effort': 'high', 'description': 'Do more reasoning'},
@@ -64,6 +65,7 @@ void catalogTests() {
       ],
       'default_reasoning_level': 'future-mode',
     });
+    expect(listed.contextTokens, 48000);
     expect(listed.levels, ['high', 'future-mode', 'low']);
     expect(listed.defaultLevel, 'future-mode');
     expect(() => listed.levels.clear(), throwsUnsupportedError);
