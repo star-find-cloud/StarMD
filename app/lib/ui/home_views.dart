@@ -226,24 +226,52 @@ extension _HomeViews on _HomeState {
     Iterable<ChatSession> chats, {
     bool archived = false,
   }) {
+    final query = archived ? '' : historyQuery?.trim().toLowerCase() ?? '';
     final folders = <(String, String), List<ChatSession>>{};
     for (final chat in chats.where((chat) => chat.hasHistory)) {
+      if (query.isNotEmpty &&
+          !historyFolderName(chat).toLowerCase().contains(query) &&
+          !chat.title.toLowerCase().contains(query)) {
+        continue;
+      }
       (folders[(chat.workspace, chat.folder ?? '')] ??= []).add(chat);
+    }
+    for (final group in folders.values) {
+      if (historyByName == true) {
+        group.sort(
+          (a, b) => a.title.toLowerCase().compareTo(b.title.toLowerCase()),
+        );
+      } else {
+        group.sort(
+          (a, b) => (b.lastMessageAt?.microsecondsSinceEpoch ?? 0).compareTo(
+            a.lastMessageAt?.microsecondsSinceEpoch ?? 0,
+          ),
+        );
+      }
     }
     return [
       for (final group in folders.entries)
         ExpansionTile(
-          key: ValueKey(group.key),
+          key: ValueKey((group.key, query.isNotEmpty)),
           initiallyExpanded:
-              !archived &&
-              group.key == (activeChat.workspace, activeChat.folder ?? ''),
+              query.isNotEmpty ||
+              (!archived &&
+                  group.key == (activeChat.workspace, activeChat.folder ?? '')),
           dense: true,
-          leading: const Icon(Icons.folder_outlined),
+          showTrailingIcon: false,
+          shape: const Border(),
+          collapsedShape: const Border(),
+          tilePadding: const EdgeInsets.symmetric(horizontal: 10),
+          leading: const Icon(
+            Icons.folder_open_outlined,
+            color: Color(0xff4382ff),
+            size: 20,
+          ),
           title: Tooltip(
             message: p.join(group.key.$1, group.key.$2),
             child: Text(historyFolderName(group.value.first)),
           ),
-          childrenPadding: const EdgeInsetsDirectional.only(start: 28),
+          childrenPadding: EdgeInsets.zero,
           children: [
             for (final chat in group.value)
               if (archived)
@@ -272,7 +300,22 @@ extension _HomeViews on _HomeState {
                     dense: true,
                     selected: identical(chat, activeChat),
                     selectedColor: ink,
-                    selectedTileColor: navSurface,
+                    selectedTileColor: const Color(0xffeceef0),
+                    contentPadding: const EdgeInsetsDirectional.only(
+                      start: 34,
+                      end: 10,
+                    ),
+                    trailing: chat.lastMessageAt == null
+                        ? null
+                        : Text(
+                            s.chatAge(
+                              DateTime.now().difference(chat.lastMessageAt!),
+                            ),
+                            style: const TextStyle(
+                              color: Color(0xff727882),
+                              fontSize: 11,
+                            ),
+                          ),
                     shape: RoundedRectangleBorder(
                       borderRadius: BorderRadius.circular(12),
                     ),
@@ -380,29 +423,89 @@ extension _HomeViews on _HomeState {
       ...conversations.values,
       ...inactiveChats,
     }.where((chat) => chat.available);
+    Widget action(String label, IconData icon, VoidCallback onPressed) =>
+        OutlinedButton.icon(
+          style: OutlinedButton.styleFrom(
+            backgroundColor: Colors.white,
+            foregroundColor: ink,
+            minimumSize: const Size.fromHeight(44),
+            side: const BorderSide(color: line),
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(12),
+            ),
+          ),
+          icon: Icon(icon, size: 18),
+          label: Text(s.get(label)),
+          onPressed: busy ? null : onPressed,
+        );
     return Drawer(
-      backgroundColor: Colors.white,
+      backgroundColor: const Color(0xfff8f9fa),
       semanticLabel: s.get('chatHistory'),
       child: SafeArea(
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             Padding(
-              padding: const EdgeInsets.fromLTRB(20, 12, 8, 12),
+              padding: const EdgeInsets.fromLTRB(8, 16, 8, 8),
+              child: Builder(
+                builder: (context) => Column(
+                  children: [
+                    action('chatNew', Icons.add_comment_outlined, () {
+                      Scaffold.of(context).closeDrawer();
+                      newChat();
+                    }),
+                    const SizedBox(height: 6),
+                    action(
+                      'chatNewWorkspace',
+                      Icons.create_new_folder_outlined,
+                      () {
+                        Scaffold.of(context).closeDrawer();
+                        run(newHistoryWorkspace);
+                      },
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsetsDirectional.only(start: 12, end: 4),
               child: Row(
                 children: [
                   Expanded(
                     child: Text(
-                      s.get('chatHistory'),
-                      style: Theme.of(context).textTheme.titleLarge,
+                      s.get('workspace'),
+                      style: const TextStyle(color: muted),
                     ),
+                  ),
+                  IconButton(
+                    tooltip: s.get('chatSearch'),
+                    icon: const Icon(Icons.search, size: 18),
+                    onPressed: () => rebuild(
+                      () => historyQuery = historyQuery == null ? '' : null,
+                    ),
+                  ),
+                  PopupMenuButton<bool>(
+                    tooltip: s.get('chatSort'),
+                    icon: const Icon(Icons.tune, size: 18),
+                    initialValue: historyByName == true,
+                    onSelected: (value) => rebuild(() => historyByName = value),
+                    itemBuilder: (_) => [
+                      PopupMenuItem(
+                        value: false,
+                        child: Text(s.get('chatRecent')),
+                      ),
+                      PopupMenuItem(
+                        value: true,
+                        child: Text(s.get('chatName')),
+                      ),
+                    ],
                   ),
                   if (inactiveChats.any(
                     (chat) => chat.archived && chat.hasHistory,
                   ))
                     IconButton(
                       tooltip: s.get('chatArchived'),
-                      icon: const Icon(Icons.archive_outlined),
+                      icon: const Icon(Icons.archive_outlined, size: 18),
                       onPressed: showArchivedChats,
                     ),
                   Builder(
@@ -413,41 +516,19 @@ extension _HomeViews on _HomeState {
                 ],
               ),
             ),
-            Builder(
-              builder: (context) => Padding(
-                padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
-                child: Wrap(
-                  spacing: 6,
-                  runSpacing: 4,
-                  children: [
-                    TextButton.icon(
-                      icon: const Icon(Icons.edit_square, size: 18),
-                      label: Text(s.get('chatNew')),
-                      onPressed: busy
-                          ? null
-                          : () {
-                              Scaffold.of(context).closeDrawer();
-                              newChat();
-                            },
-                    ),
-                    TextButton.icon(
-                      icon: const Icon(
-                        Icons.create_new_folder_outlined,
-                        size: 18,
-                      ),
-                      label: Text(s.get('chatNewWorkspace')),
-                      onPressed: busy
-                          ? null
-                          : () {
-                              Scaffold.of(context).closeDrawer();
-                              run(newHistoryWorkspace);
-                            },
-                    ),
-                  ],
+            if (historyQuery != null)
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 8),
+                child: TextFormField(
+                  initialValue: historyQuery,
+                  autofocus: true,
+                  decoration: InputDecoration(
+                    hintText: s.get('chatSearch'),
+                    isDense: true,
+                  ),
+                  onChanged: (value) => rebuild(() => historyQuery = value),
                 ),
               ),
-            ),
-            const Divider(height: 1),
             Expanded(
               child: ListenableBuilder(
                 listenable: activeChat,

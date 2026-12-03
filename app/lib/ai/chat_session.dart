@@ -108,7 +108,8 @@ class UnconfiguredChatResponder implements ChatResponder {
 }
 
 class ChatTurn {
-  ChatTurn(this.request);
+  ChatTurn(this.request) : startedAt = DateTime.now();
+  final DateTime? startedAt;
   final ChatRequest request;
   ChatTurnState _state = ChatTurnState.pending;
   String _response = '';
@@ -211,6 +212,7 @@ class ChatSession extends ChangeNotifier {
       .where((p) => !_index.contains(p) || !inside(p, folder))
       .toList();
   bool get sending => _active != null;
+  DateTime? get lastMessageAt => _turns.lastOrNull?.startedAt;
   bool get hasHistory => _turns.isNotEmpty;
   bool get isEmpty =>
       _turns.isEmpty &&

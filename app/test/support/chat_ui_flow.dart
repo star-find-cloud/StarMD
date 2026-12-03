@@ -154,6 +154,18 @@ void chatUiTests() {
         tester.widget<ChatPage>(find.byType(ChatPage)).session;
     final session = chat();
     await click(find.byTooltip('Conversation history'));
+    final newChatButton = find.widgetWithText(
+      OutlinedButton,
+      'New conversation',
+    );
+    final newWorkspaceButton = find.widgetWithText(
+      OutlinedButton,
+      'New workspace',
+    );
+    final firstButton = tester.getRect(newChatButton);
+    final secondButton = tester.getRect(newWorkspaceButton);
+    expect(firstButton.width, secondButton.width);
+    expect(secondButton.top, greaterThan(firstButton.bottom));
     await tap('New workspace');
     await tap('New folder');
     await tap('notes');
@@ -442,6 +454,25 @@ void chatUiTests() {
       ),
       findsNothing,
     );
+    await click(find.byTooltip('Sort conversations'));
+    await tap('By title');
+    await click(find.byTooltip('Search workspaces and conversations'));
+    await type(
+      find.descendant(of: drawer, matching: find.byType(TextFormField)),
+      'Independent question',
+    );
+    expect(
+      find.descendant(of: drawer, matching: find.text(session.title)),
+      findsNothing,
+    );
+    expect(
+      find.descendant(
+        of: drawer,
+        matching: find.widgetWithText(ListTile, 'Independent question'),
+      ),
+      findsOneWidget,
+    );
+    await click(find.byTooltip('Search workspaces and conversations'));
     await capture('conversation-history');
     await click(find.widgetWithText(ListTile, session.title));
     expect(chat(), same(session));

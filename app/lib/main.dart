@@ -188,6 +188,8 @@ class _HomeState extends State<Home> {
   String? detail;
   String languageChoice = 'system';
   bool searchVisible = false;
+  String? historyQuery;
+  bool? historyByName;
   final conversations = <String, ChatSession>{};
   final inactiveChats = <ChatSession>[];
   late ChatSession activeChat;

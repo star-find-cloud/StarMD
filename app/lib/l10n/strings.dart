@@ -14,6 +14,19 @@ class Strings {
         .replaceAll('{shape}', detail.shape);
   }
 
+  String chatAge(Duration elapsed) {
+    if (elapsed.inDays > 0) {
+      return zh ? '${elapsed.inDays}天' : '${elapsed.inDays}d';
+    }
+    if (elapsed.inHours > 0) {
+      return zh ? '${elapsed.inHours}小时' : '${elapsed.inHours}h';
+    }
+    if (elapsed.inMinutes > 0) {
+      return zh ? '${elapsed.inMinutes}分钟' : '${elapsed.inMinutes}m';
+    }
+    return zh ? '刚刚' : 'Now';
+  }
+
   String sourcePage(int page, int count) =>
       get('sourcePage')
           .replaceAll('{page}', '$page')
@@ -82,6 +95,10 @@ class Strings {
     'catalogEmpty': 'The endpoint returned no selectable models.',
     'chatArchived': 'Archived conversations',
     'chatHistory': 'Conversation history',
+    'chatSearch': 'Search workspaces and conversations',
+    'chatSort': 'Sort conversations',
+    'chatRecent': 'Most recent',
+    'chatName': 'By title',
     'chatNew': 'New conversation',
     'chatNewWorkspace': 'New workspace',
     'chatExistingWorkspace': 'Choose an existing project or folder',
@@ -518,7 +535,11 @@ class Strings {
     'catalogEmpty': '该端点未返回可选模型。',
     'chatArchived': '已归档会话',
     'chatHistory': '历史会话',
-    'chatNew': '新建会话',
+    'chatSearch': '搜索工作区和会话',
+    'chatSort': '会话排序',
+    'chatRecent': '最近会话优先',
+    'chatName': '按标题排序',
+    'chatNew': '新会话',
     'chatNewWorkspace': '新建工作区',
     'chatExistingWorkspace': '选择现有项目或目录',
     'chatParentFolder': '选择上级目录',
