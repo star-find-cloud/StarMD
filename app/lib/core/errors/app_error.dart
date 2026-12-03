@@ -19,6 +19,9 @@ enum AppErrorCode {
   draftStorageFailed,
   gitFailed,
 
+  /// Existing Git metadata could not be opened as a repository.
+  gitRepositoryUnavailable,
+
   /// The selected directory is Git metadata without a working tree.
   gitWorkingTreeRequired,
   repositoryBusy,

@@ -826,6 +826,17 @@ extension _HomeViews on _HomeState {
             ),
           ),
         ),
+        if (repositoryReadError case final error?) ...[
+          Text(s.error(error)),
+          Align(
+            alignment: AlignmentDirectional.centerStart,
+            child: TextButton.icon(
+              onPressed: busy ? null : () => run(refresh),
+              icon: const Icon(Icons.refresh),
+              label: Text(s.get('refresh')),
+            ),
+          ),
+        ],
         if (enclosingRepository case final root?)
           row(
             Icons.folder_outlined,
@@ -973,48 +984,53 @@ extension _HomeViews on _HomeState {
             label: Text(s.get('refresh')),
           ),
         ),
-        if (repository == null) Text(s.get('noRepo')),
-        for (final staged in [false, true]) ...[
-          Text(
-            s.get(staged ? 'staged' : 'unstaged'),
-            style: const TextStyle(fontSize: 19, fontWeight: FontWeight.w700),
-          ),
-          if (((staged ? repository?.staged : repository?.unstaged) ??
-                  <String>[])
-              .isEmpty)
-            Padding(
-              padding: const EdgeInsets.symmetric(vertical: 12),
-              child: Text(
-                s.get(staged ? 'noStagedChanges' : 'noWorktreeChanges'),
-              ),
+        if (repositoryReadError case final error?)
+          Text(s.error(error))
+        else if (repository == null)
+          Text(s.get('noRepo')),
+        if (repositoryReadError == null)
+          for (final staged in [false, true]) ...[
+            Text(
+              s.get(staged ? 'staged' : 'unstaged'),
+              style: const TextStyle(fontSize: 19, fontWeight: FontWeight.w700),
             ),
-          for (final path
-              in (staged ? repository?.staged : repository?.unstaged) ??
-                  <String>[])
-            ListTile(
-              key: ValueKey('${staged ? 'staged' : 'unstaged'}:$path'),
-              contentPadding: EdgeInsets.zero,
-              title: Text(path),
-              trailing: TextButton(
-                onPressed: busy
-                    ? null
-                    : () => run(
-                        () => command(
-                          staged
-                              ? RepositoryCommand.unstage
-                              : RepositoryCommand.stage,
-                          path: path,
+            if (((staged ? repository?.staged : repository?.unstaged) ??
+                    <String>[])
+                .isEmpty)
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 12),
+                child: Text(
+                  s.get(staged ? 'noStagedChanges' : 'noWorktreeChanges'),
+                ),
+              ),
+            for (final path
+                in (staged ? repository?.staged : repository?.unstaged) ??
+                    <String>[])
+              ListTile(
+                key: ValueKey('${staged ? 'staged' : 'unstaged'}:$path'),
+                contentPadding: EdgeInsets.zero,
+                title: Text(path),
+                trailing: TextButton(
+                  onPressed: busy
+                      ? null
+                      : () => run(
+                          () => command(
+                            staged
+                                ? RepositoryCommand.unstage
+                                : RepositoryCommand.stage,
+                            path: path,
+                          ),
                         ),
-                      ),
-                child: Text(s.get(staged ? 'unstage' : 'add')),
+                  child: Text(s.get(staged ? 'unstage' : 'add')),
+                ),
               ),
+            SelectableText(
+              (staged ? repository?.stagedDiff : repository?.worktreeDiff) ??
+                  '',
+              style: const TextStyle(fontFamily: 'monospace', fontSize: 13),
             ),
-          SelectableText(
-            (staged ? repository?.stagedDiff : repository?.worktreeDiff) ?? '',
-            style: const TextStyle(fontFamily: 'monospace', fontSize: 13),
-          ),
-          const SizedBox(height: 16),
-        ],
+            const SizedBox(height: 16),
+          ],
       ],
     ),
   );
@@ -1030,7 +1046,10 @@ extension _HomeViews on _HomeState {
             label: Text(s.get('refresh')),
           ),
         ),
-        if (repository?.history.isEmpty ?? true) Text(s.get('noHistory')),
+        if (repositoryReadError case final error?)
+          Text(s.error(error))
+        else if (repository?.history.isEmpty ?? true)
+          Text(s.get('noHistory')),
         for (final entry in repository?.history ?? <String>[])
           row(Icons.commit, entry),
       ],

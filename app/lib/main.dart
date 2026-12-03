@@ -236,6 +236,7 @@ class _HomeState extends State<Home> {
   Set<String> projectIds = {};
   bool workspaceRootExpanded = true;
   RepositorySnapshot? repository;
+  AppErrorCode? repositoryReadError;
   bool canInitializeRepository = false;
   String? enclosingRepository;
   late DocumentStore activeStore = widget.store;
@@ -376,6 +377,7 @@ class _HomeState extends State<Home> {
       nextPreviews[path] = await activeStore.preview(path);
     }
     RepositorySnapshot? snapshot;
+    AppErrorCode? readError;
     final external = workspaces.entries.any(
       (e) => e.id == workspaces.activeId && e.externalPath != null,
     );
@@ -384,9 +386,15 @@ class _HomeState extends State<Home> {
       searchParents: external,
     );
     if (root != null && p.equals(root, workspace.root.path)) {
-      snapshot =
-          inspected ??
-          await RepositoryService(workspace).execute(RepositoryCommand.status);
+      try {
+        snapshot =
+            inspected ??
+            await RepositoryService(workspace)
+                .execute(RepositoryCommand.status);
+      } on AppError catch (error) {
+        if (error.code != AppErrorCode.gitRepositoryUnavailable) rethrow;
+        readError = error.code;
+      }
     }
     var pending = <DocumentDraft>[];
     AppErrorCode? failure;
@@ -416,8 +424,10 @@ class _HomeState extends State<Home> {
           ..clear()
           ..addAll(nextPreviews);
         repository = snapshot;
+        repositoryReadError = readError;
         canInitializeRepository = root == null;
-        enclosingRepository = root != null && snapshot == null ? root : null;
+        enclosingRepository =
+            root != null && !p.equals(root, workspace.root.path) ? root : null;
       });
     }
   }

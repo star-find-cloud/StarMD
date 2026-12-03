@@ -16,6 +16,65 @@ import 'support/isolated_workspace.dart';
 void main() {
   WidgetController.hitTestWarningShouldBeFatal = true;
   testWidgets(
+    'incomplete Git metadata leaves documents and project switching available',
+    (tester) async {
+      final fixture = (await tester.runAsync(IsolatedWorkspace.create))!;
+      addTearDown(fixture.dispose);
+      tester.platformDispatcher.localesTestValue = const [Locale('en')];
+      addTearDown(tester.platformDispatcher.clearLocalesTestValue);
+      final manager = WorkspaceManager(fixture.store);
+      final brokenRoot = Directory('${manager.managed.path}/repo-broken');
+      await tester.runAsync(() async {
+        await Directory('${brokenRoot.path}/.git/objects')
+            .create(recursive: true);
+        await File('${brokenRoot.path}/notes.md')
+            .writeAsString('# Still readable');
+        await manager.metadata.writeAsString(
+          jsonEncode({
+            'version': 2,
+            'active': 'repo-broken',
+            'repositories': [
+              {'id': 'repo-broken', 'label': 'Broken'},
+            ],
+          }),
+        );
+        await fixture.store.import('local.md', utf8.encode('# Local'));
+        await tester.pumpWidget(StarMdApp(store: fixture.store));
+        await Future<void>.delayed(const Duration(milliseconds: 450));
+      });
+      await tester.pumpAndSettle();
+      expect(find.text('notes.md'), findsWidgets);
+      await tester.tap(find.text('Git'));
+      await tester.pumpAndSettle();
+      final problem = find.textContaining('Cannot open this Git repository');
+      expect(problem, findsOneWidget);
+      await tester.runAsync(() async {
+        await tester.tap(find.text('Refresh'));
+        await Future<void>.delayed(const Duration(milliseconds: 450));
+      });
+      await tester.pumpAndSettle();
+      expect(problem, findsOneWidget);
+      await tester.tap(find.text('MD'));
+      await tester.pumpAndSettle();
+      await tester.runAsync(() async {
+        await tester.tap(find.byKey(const ValueKey('workspace-root:local')));
+        await Future<void>.delayed(const Duration(milliseconds: 450));
+      });
+      await tester.pumpAndSettle();
+      expect(find.text('local.md'), findsWidgets);
+      await tester.tap(find.text('Git'));
+      await tester.pumpAndSettle();
+      expect(problem, findsNothing);
+      expect(
+        await tester.runAsync(
+          () => File('${brokenRoot.path}/.git/HEAD').exists(),
+        ),
+        isFalse,
+      );
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+  testWidgets(
     'rename an open document, keep its controller, cancel and confirm deletion',
     (tester) async {
       final fixture = (await tester.runAsync(IsolatedWorkspace.create))!;

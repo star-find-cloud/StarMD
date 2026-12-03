@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:isolate';
 
 import 'package:git2dart/git2dart.dart';
+import 'package:git2dart_binaries/git2dart_binaries.dart' show LibGit2Error;
 import 'package:path/path.dart' as p;
 
 import '../core/errors/app_error.dart';
@@ -131,14 +132,21 @@ RepositorySnapshot _execute(
   if (origin != null && !create) {
     throw const AppError(AppErrorCode.repositoryBusy);
   }
-  final repo = create
-      ? Repository.init(
-          path: root,
-          initialHead: 'main',
-          originUrl: origin,
-          flags: const {GitRepositoryInit.noReinit},
-        )
-      : Repository.open(root);
+  final Repository repo;
+  if (create) {
+    repo = Repository.init(
+      path: root,
+      initialHead: 'main',
+      originUrl: origin,
+      flags: const {GitRepositoryInit.noReinit},
+    );
+  } else {
+    try {
+      repo = Repository.open(root);
+    } on LibGit2Error {
+      throw const AppError(AppErrorCode.gitRepositoryUnavailable);
+    }
+  }
   try {
     if (repo.isBare || !p.equals(repo.workdir, root)) {
       throw const AppError(AppErrorCode.invalidPath);

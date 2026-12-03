@@ -115,6 +115,7 @@ extension _RemoteViews on _HomeState {
       chat.cancel();
     }
     repository = null;
+    repositoryReadError = null;
     canInitializeRepository = false;
     enclosingRepository = null;
     recoverable = [];

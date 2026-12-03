@@ -421,6 +421,7 @@ class Strings {
         'This file is not valid UTF-8. Its bytes were preserved.',
     'error_fileChangedExternally': 'The disk file changed. Your draft is preserved. Compare before reloading.',
     'error_storageFailed': 'File operation failed. Your draft is preserved. Check storage and retry.',
+    'error_gitRepositoryUnavailable': 'Cannot open this Git repository. Check that its .git metadata is intact, or select another project.',
     'error_gitFailed':
         'Git operation failed. Refresh the repository and retry.',
     'error_repositoryBusy':
@@ -809,6 +810,7 @@ class Strings {
     'error_unsupportedEncoding': '文件不是有效的 UTF-8，原始字节已保留。',
     'error_fileChangedExternally': '磁盘文件已变化，草稿已保留。请比较后再重新加载。',
     'error_storageFailed': '文件操作失败，草稿已保留。请检查存储后重试。',
+    'error_gitRepositoryUnavailable': '无法打开此 Git 仓库。请检查 .git 元数据是否完整，或切换到其他项目。',
     'error_gitFailed': 'Git 操作失败，请刷新仓库后重试。',
     'error_repositoryBusy': '仓库有尚未完成的操作，需要先处理。',
     'error_nothingStaged': '没有可提交的暂存更改。',
