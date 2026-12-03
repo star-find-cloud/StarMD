@@ -47,16 +47,25 @@ class ChatGptSession {
   String _reference(ChatGptRegistration identity) =>
       'v1.chatgpt.${sha256.convert(utf8.encode(jsonEncode(identity.toJson())))}';
 
+  Future<Directory> _defaultLockDirectory() async {
+    if (Platform.isAndroid) {
+      return Directory(
+        await WindowsCredentialStore.androidOAuthLockDirectory(),
+      );
+    }
+    final base = Platform.environment['LOCALAPPDATA'];
+    if (base == null || base.isEmpty) {
+      throw const AppError(AppErrorCode.credentialStorageUnavailable);
+    }
+    return Directory('$base/StarMD/oauth-locks');
+  }
+
   Future<T> _locked<T>(
     ChatGptRegistration identity,
     Future<T> Function(String) action,
   ) => _vaultQueue.run(() async {
     final reference = _reference(identity);
-    final base = Platform.environment['LOCALAPPDATA'];
-    if (lockDirectory == null && (base == null || base.isEmpty)) {
-      throw const AppError(AppErrorCode.credentialStorageUnavailable);
-    }
-    final directory = lockDirectory ?? Directory('$base/StarMD/oauth-locks');
+    final directory = lockDirectory ?? await _defaultLockDirectory();
     RandomAccessFile? lock;
     try {
       await directory.create(recursive: true);
@@ -103,7 +112,8 @@ class ChatGptSession {
         }),
       ),
     );
-    if (bytes.length > 2560) {
+    // Android stores a bounded encrypted file. Windows uses a credential blob.
+    if (bytes.length > (Platform.isAndroid ? 256 * 1024 : 2560)) {
       throw const AppError(AppErrorCode.credentialTooLarge);
     }
     await store.write(reference, bytes);

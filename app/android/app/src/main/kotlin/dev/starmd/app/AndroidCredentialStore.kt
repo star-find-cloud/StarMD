@@ -23,28 +23,37 @@ internal class AndroidCredentialStore(private val context: Context) : MethodChan
         private const val IV_BYTES = 12
         private const val TAG_BITS = 128
         private const val MAX_BYTES = 2560
+        private const val MAX_SUBSCRIPTION_BYTES = 256 * 1024
         private val referencePattern = Regex("v1\\.[A-Za-z0-9._-]+")
         private val lock = Any()
     }
 
     override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
-        if (call.method !in setOf("read", "write", "delete")) {
-            result.notImplemented()
-            return
-        }
         try {
+            when (call.method) {
+                "oauthLockDirectory" -> {
+                    result.success(File(context.noBackupFilesDir, "oauth-locks").absolutePath)
+                    return
+                }
+                "read", "write", "delete" -> Unit
+                else -> {
+                    result.notImplemented()
+                    return
+                }
+            }
             val reference = call.argument<String>("key")
             require(reference != null && reference.length <= 4096 && referencePattern.matches(reference))
             val scope = reference.toByteArray(Charsets.UTF_8)
+            val maxBytes = if (reference.startsWith("v1.chatgpt.")) MAX_SUBSCRIPTION_BYTES else MAX_BYTES
             val digest = MessageDigest.getInstance("SHA-256").digest(scope)
             val name = Base64.encodeToString(digest, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
             val file = File(context.noBackupFilesDir, "credential-v1-$name")
             val reply = synchronized(lock) {
                 when (call.method) {
-                    "read" -> if (file.exists()) decrypt(file, scope) else null
+                    "read" -> if (file.exists()) decrypt(file, scope, maxBytes) else null
                     "write" -> {
                         val bytes = requireNotNull(call.argument<ByteArray>("value"))
-                        if (bytes.size > MAX_BYTES) {
+                        if (bytes.size > maxBytes) {
                             result.error("too_large", null, null)
                             return
                         }
@@ -103,9 +112,9 @@ internal class AndroidCredentialStore(private val context: Context) : MethodChan
 
     private fun stagingFile(file: File) = File(file.parentFile, file.name + ".tmp")
 
-    private fun decrypt(file: File, scope: ByteArray): ByteArray {
+    private fun decrypt(file: File, scope: ByteArray, maxBytes: Int): ByteArray {
         val overhead = IV_BYTES + TAG_BITS / 8
-        check(file.length() in overhead.toLong()..(overhead + MAX_BYTES).toLong())
+        check(file.length() in overhead.toLong()..(overhead + maxBytes).toLong())
         val record = file.readBytes()
         val cipher = Cipher.getInstance(CIPHER)
         cipher.init(Cipher.DECRYPT_MODE, key(create = false), GCMParameterSpec(TAG_BITS, record, 0, IV_BYTES))

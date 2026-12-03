@@ -110,14 +110,22 @@ class WindowsCredentialStore implements SecureCredentialStore {
   const WindowsCredentialStore();
   static const channel = MethodChannel('starmd/credentials');
 
-  Future<T?> _call<T>(
+  static Future<String> androidOAuthLockDirectory() async {
+    final path = await _call<String>('oauthLockDirectory', null);
+    if (path == null || !path.startsWith('/')) {
+      throw const AppError(AppErrorCode.credentialStorageUnavailable);
+    }
+    return path;
+  }
+
+  static Future<T?> _call<T>(
     String method,
-    String reference, [
+    String? reference, [
     Uint8List? value,
   ]) async {
     try {
       return await channel.invokeMethod<T>(method, {
-        'key': reference,
+        'key': ?reference,
         'value': ?value,
       });
     } on PlatformException catch (error) {
