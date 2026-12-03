@@ -11,7 +11,7 @@ class Preferences {
   Preferences({
     this.language = 'system',
     this.cards = true,
-    this.foldersFirst = false,
+    bool this._foldersFirst = false,
     this.chatGptHostId,
     List<ModelConfig> models = const [],
     this.defaultModel,
@@ -27,7 +27,9 @@ class Preferences {
   }
   final String language;
   final bool cards;
-  final bool foldersFirst;
+  // Hot reload retains preference objects constructed before this field existed.
+  final bool? _foldersFirst;
+  bool get foldersFirst => _foldersFirst ?? false;
   final String? chatGptHostId;
   final List<ModelConfig> models;
   final Map<String, String>? _efforts;
