@@ -8,11 +8,15 @@ class ChatFolderDialog extends StatefulWidget {
     required this.directories,
     required this.selected,
     this.onBrowse,
+    this.parentPicker = false,
+    this.rootLabel,
   });
 
   final List<String> directories;
   final String? selected;
   final VoidCallback? onBrowse;
+  final bool parentPicker;
+  final String? rootLabel;
 
   @override
   State<ChatFolderDialog> createState() => _ChatFolderDialogState();
@@ -53,22 +57,24 @@ class _ChatFolderDialogState extends State<ChatFolderDialog> {
     return AlertDialog(
       backgroundColor: Colors.white,
       surfaceTintColor: Colors.transparent,
-      title: Text(s.get('chatFolder')),
+      title: Text(
+        s.get(widget.parentPicker ? 'chatParentFolder' : 'chatFolder'),
+      ),
       content: SizedBox(
         width: 480,
         child: ListView.builder(
           shrinkWrap: true,
-          itemCount: rows.length + 1,
+          itemCount: rows.length + (widget.parentPicker ? 0 : 1),
           itemBuilder: (context, index) {
-            if (index == 0) {
+            if (!widget.parentPicker && index == 0) {
               return Padding(
                 padding: const EdgeInsets.only(bottom: 8),
                 child: Text(s.get('chatFolderNote')),
               );
             }
-            final (path, depth) = rows[index - 1];
+            final (path, depth) = rows[widget.parentPicker ? index : index - 1];
             final name = path.isEmpty
-                ? s.get('workspaceRoot')
+                ? widget.rootLabel ?? s.get('workspaceRoot')
                 : path.split('/').last;
             final open = expanded.contains(path);
             return Padding(

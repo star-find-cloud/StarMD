@@ -304,35 +304,7 @@ extension _RemoteViews on _HomeState {
   Future<void> chooseWorkspace() async {
     await requireSavedDocuments();
     if (!mounted) return;
-    final id = await showDialog<String>(
-      context: context,
-      builder: (context) => SimpleDialog(
-        title: Text(s.get('workspace')),
-        children: [
-          if (Platform.isWindows)
-            SimpleDialogOption(
-              onPressed: () => Navigator.pop(context, 'openDirectory'),
-              child: Text(s.get('openWorkspace')),
-            ),
-          for (final entry in workspaces.entries)
-            SimpleDialogOption(
-              onPressed: () => Navigator.pop(context, entry.id),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                      entry.id == 'local'
-                          ? s.get('localWorkspace')
-                          : entry.label,
-                    ),
-                  ),
-                  if (entry.id == workspaces.activeId) const Icon(Icons.check),
-                ],
-              ),
-            ),
-        ],
-      ),
-    );
+    final id = await pickWorkspace();
     if (id == null || !mounted) return;
     if (id == 'openDirectory') {
       await openWorkspaceDirectory();
@@ -340,6 +312,34 @@ extension _RemoteViews on _HomeState {
     }
     await selectWorkspace(id);
   }
+
+  Future<String?> pickWorkspace() => showDialog<String>(
+    context: context,
+    builder: (context) => SimpleDialog(
+      title: Text(s.get('workspace')),
+      children: [
+        if (Platform.isWindows)
+          SimpleDialogOption(
+            onPressed: () => Navigator.pop(context, 'openDirectory'),
+            child: Text(s.get('openWorkspace')),
+          ),
+        for (final entry in workspaces.entries)
+          SimpleDialogOption(
+            onPressed: () => Navigator.pop(context, entry.id),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    entry.id == 'local' ? s.get('localWorkspace') : entry.label,
+                  ),
+                ),
+                if (entry.id == workspaces.activeId) const Icon(Icons.check),
+              ],
+            ),
+          ),
+      ],
+    ),
+  );
 
   Future<void> selectWorkspace(String id) async {
     final selected = await workspaces.select(id);

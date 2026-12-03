@@ -227,14 +227,16 @@ extension _HomeViews on _HomeState {
     bool archived = false,
   }) {
     final folders = <(String, String), List<ChatSession>>{};
-    for (final chat in chats) {
+    for (final chat in chats.where((chat) => chat.hasHistory)) {
       (folders[(chat.workspace, chat.folder ?? '')] ??= []).add(chat);
     }
     return [
       for (final group in folders.entries)
         ExpansionTile(
           key: ValueKey(group.key),
-          initiallyExpanded: group.value.contains(activeChat),
+          initiallyExpanded:
+              !archived &&
+              group.key == (activeChat.workspace, activeChat.folder ?? ''),
           dense: true,
           leading: const Icon(Icons.folder_outlined),
           title: Tooltip(
@@ -305,6 +307,73 @@ extension _HomeViews on _HomeState {
     );
   }
 
+  Future<void> newHistoryWorkspace() async {
+    final create = await showDialog<bool>(
+      context: context,
+      builder: (context) => SimpleDialog(
+        title: Text(s.get('chatNewWorkspace')),
+        children: [
+          for (final (value, label) in [
+            (false, 'chatExistingWorkspace'),
+            (true, 'newDirectory'),
+          ])
+            SimpleDialogOption(
+              onPressed: () => Navigator.pop(context, value),
+              child: Text(s.get(label)),
+            ),
+        ],
+      ),
+    );
+    if (create == null || !mounted) return;
+    final id = create ? workspaces.activeId : await pickWorkspace();
+    if (id == null || !mounted) return;
+    if (id == 'openDirectory') {
+      await requireSavedDocuments();
+      if (mounted) await openWorkspaceDirectory(authorizeRoot: true);
+      return;
+    }
+    final current = id == workspaces.activeId;
+    final store = current ? activeStore : workspaces.store(id);
+    final folders = current
+        ? directories
+        : (await store.scan(excludeDirectory: workspaces.isHidden)).directories;
+    if (!mounted) return;
+    final entry = workspaces.entryForRoot(store.root.absolute.path)!;
+    final folder = await showDialog<String>(
+      context: context,
+      builder: (_) => ChatFolderDialog(
+        directories: folders,
+        selected: current ? activeChat.folder : null,
+        rootLabel: entry.id == 'local' ? s.get('localWorkspace') : entry.label,
+        parentPicker: create,
+      ),
+    );
+    if (folder == null || !mounted) return;
+    var target = folder;
+    if (create) {
+      final name = await form(
+        ['directoryName'],
+        validate: (values) =>
+            DocumentStore.validRelativePath(values.first) &&
+                !values.first.contains('/')
+            ? null
+            : s.error(AppErrorCode.invalidPath),
+      );
+      if (name == null || !mounted) return;
+      target = folder.isEmpty ? name.first : '$folder/${name.first}';
+      if (workspaces.isHidden(p.join(store.root.path, target))) {
+        throw const AppError(AppErrorCode.invalidPath);
+      }
+      await store.createDirectory(target);
+      await refresh();
+    } else if (!current) {
+      await requireSavedDocuments();
+      if (!mounted) return;
+      await selectWorkspace(id);
+    }
+    if (mounted) switchChatFolder(target);
+  }
+
   Widget chatHistoryDrawer() {
     final chats = {
       activeChat,
@@ -328,7 +397,9 @@ extension _HomeViews on _HomeState {
                       style: Theme.of(context).textTheme.titleLarge,
                     ),
                   ),
-                  if (inactiveChats.any((chat) => chat.archived))
+                  if (inactiveChats.any(
+                    (chat) => chat.archived && chat.hasHistory,
+                  ))
                     IconButton(
                       tooltip: s.get('chatArchived'),
                       icon: const Icon(Icons.archive_outlined),
@@ -342,11 +413,51 @@ extension _HomeViews on _HomeState {
                 ],
               ),
             ),
+            Builder(
+              builder: (context) => Padding(
+                padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+                child: Wrap(
+                  spacing: 6,
+                  runSpacing: 4,
+                  children: [
+                    TextButton.icon(
+                      icon: const Icon(Icons.edit_square, size: 18),
+                      label: Text(s.get('chatNew')),
+                      onPressed: busy
+                          ? null
+                          : () {
+                              Scaffold.of(context).closeDrawer();
+                              newChat();
+                            },
+                    ),
+                    TextButton.icon(
+                      icon: const Icon(
+                        Icons.create_new_folder_outlined,
+                        size: 18,
+                      ),
+                      label: Text(s.get('chatNewWorkspace')),
+                      onPressed: busy
+                          ? null
+                          : () {
+                              Scaffold.of(context).closeDrawer();
+                              run(newHistoryWorkspace);
+                            },
+                    ),
+                  ],
+                ),
+              ),
+            ),
             const Divider(height: 1),
             Expanded(
-              child: ListView(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
-                children: chatHistoryFolders(chats),
+              child: ListenableBuilder(
+                listenable: activeChat,
+                builder: (_, _) => ListView(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 8,
+                  ),
+                  children: chatHistoryFolders(chats),
+                ),
               ),
             ),
           ],

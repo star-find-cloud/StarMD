@@ -211,6 +211,7 @@ class ChatSession extends ChangeNotifier {
       .where((p) => !_index.contains(p) || !inside(p, folder))
       .toList();
   bool get sending => _active != null;
+  bool get hasHistory => _turns.isNotEmpty;
   bool get isEmpty =>
       _turns.isEmpty &&
       draft.text.isEmpty &&

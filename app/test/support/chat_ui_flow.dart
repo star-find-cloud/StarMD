@@ -153,6 +153,29 @@ void chatUiTests() {
     ChatSession chat() =>
         tester.widget<ChatPage>(find.byType(ChatPage)).session;
     final session = chat();
+    await click(find.byTooltip('Conversation history'));
+    await tap('New workspace');
+    await tap('New folder');
+    await tap('notes');
+    await type(find.byType(TextField).last, 'fresh');
+    await tap('Confirm');
+    await io(() async {});
+    expect(chat().folder, 'notes/fresh');
+    expect(
+      await tester.runAsync(
+        () => Directory('${f.store.root.path}/notes/fresh').exists(),
+      ),
+      isTrue,
+    );
+    await click(find.byTooltip('Conversation history'));
+    expect(find.text('Local documents / notes/fresh'), findsNothing);
+    await tap('New workspace');
+    await tap('Choose an existing project or folder');
+    await tap('Local documents');
+    await tap('nested');
+    expect(chat().folder, 'nested');
+    await click(find.byTooltip('Remove workspace folder'));
+
     await click(find.text('Choose a workspace or document'));
     await tap('Choose workspace folder');
     expect(find.text('child'), findsNothing);
@@ -163,7 +186,30 @@ void chatUiTests() {
     await click(find.byTooltip('Expand nested'));
     await tap('child');
     expect(chat().folder, 'nested/child');
-    final childChat = chat()..draft.text = 'Archived child draft';
+    final childChat = chat()..draft.text = 'Archived child question';
+    await click(find.byTooltip('Conversation history'));
+    expect(
+      find.descendant(
+        of: find.byType(Drawer),
+        matching: find.byType(ExpansionTile),
+      ),
+      findsNothing,
+    );
+    await click(find.byType(CloseButton));
+    final childResponder = ControlledChatResponder();
+    final childReply = childChat.send(
+      modelPreset(ModelProvider.deepseek),
+      childResponder,
+    );
+    childResponder.responses.single.complete(const ChatReply('Child answer'));
+    await childReply;
+    await click(find.byTooltip('Conversation history'));
+    expect(find.text('Local documents / nested/child'), findsOneWidget);
+    expect(
+      find.widgetWithText(ListTile, 'Archived child question'),
+      findsOneWidget,
+    );
+    await click(find.byType(CloseButton));
     await click(find.widgetWithText(InputChip, 'nested/child'));
     expect(find.text('child'), findsOneWidget);
     await tap('nested');
@@ -224,7 +270,7 @@ void chatUiTests() {
     await click(find.byTooltip('Conversation history'));
     await click(find.byTooltip('Archived conversations'));
     await tap('Local documents / nested/child');
-    expect(find.text('Archived child draft'), findsOneWidget);
+    expect(find.text('Archived child question'), findsOneWidget);
     await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
     await click(find.byType(CloseButton));
@@ -369,7 +415,8 @@ void chatUiTests() {
       lessThan(tester.getCenter(newConversation).dx),
     );
     session.setIncludeGit(true);
-    await click(newConversation);
+    await click(history);
+    await tap('New conversation');
     final second = chat();
     expect(second, isNot(same(session)));
     expect(second.isEmpty, isTrue);
@@ -512,6 +559,7 @@ void chatUiTests() {
     final historyDrawer = find.byType(Drawer);
     Finder inHistory(String text) =>
         find.descendant(of: historyDrawer, matching: find.text(text));
+    expect(inHistory('workspace'), findsNothing);
     expect(inHistory(session.title), findsNothing);
     await click(inHistory('本地文档'));
     await click(inHistory(session.title));
