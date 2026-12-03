@@ -634,6 +634,15 @@ extension _HomeViews on _HomeState {
     );
   });
 
+  void openBranchPicker(
+    BuildContext buttonContext, {
+    bool currentProjectOnly = false,
+  }) {
+    final box = buttonContext.findRenderObject() as RenderBox;
+    final anchor = box.localToGlobal(Offset.zero) & box.size;
+    run(() => chooseBranch(anchor, currentProjectOnly: currentProjectOnly));
+  }
+
   Widget documents() => page(
     Column(
       children: [
@@ -645,13 +654,7 @@ extension _HomeViews on _HomeState {
                     key: const ValueKey('document-branch'),
                     onPressed: busy
                         ? null
-                        : () {
-                            final box =
-                                buttonContext.findRenderObject() as RenderBox;
-                            final anchor =
-                                box.localToGlobal(Offset.zero) & box.size;
-                            run(() => chooseBranch(anchor));
-                          },
+                        : () => openBranchPicker(buttonContext),
                     icon: const Icon(Icons.account_tree_outlined, size: 18),
                     label: Text(
                       workspaceTitle,
@@ -1109,6 +1112,29 @@ extension _HomeViews on _HomeState {
             ),
           ),
         ),
+        if (repository != null)
+          Wrap(
+            spacing: 8,
+            children: [
+              Builder(
+                builder: (buttonContext) => TextButton.icon(
+                  onPressed: busy
+                      ? null
+                      : () => openBranchPicker(
+                          buttonContext,
+                          currentProjectOnly: true,
+                        ),
+                  icon: const Icon(Icons.account_tree_outlined),
+                  label: Text(s.get('switchBranch')),
+                ),
+              ),
+              TextButton.icon(
+                onPressed: busy ? null : () => run(createGitBranch),
+                icon: const Icon(Icons.add),
+                label: Text(s.get('newBranch')),
+              ),
+            ],
+          ),
         if (repositoryReadError case final error?) ...[
           Text(s.error(error)),
           Align(

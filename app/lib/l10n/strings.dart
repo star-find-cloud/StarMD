@@ -378,6 +378,15 @@ class Strings {
     "workspace": "Workspace",
     "localWorkspace": "Local documents",
     "switchBranch": "Switch branch",
+    "newBranch": "New branch",
+    "branchName": "Branch name",
+    "branchCreatePrompt":
+        "Create a local branch from {branch} and switch to it.",
+    "error_invalidBranchName": "Enter a valid Git branch name.",
+    "error_branchNameTaken":
+        "That name conflicts with an existing local branch.",
+    "error_branchNeedsCommit":
+        "Make the first commit before creating a branch.",
     "branchSearch": "Search projects, branches or actions",
     "branchLocalGroup": "Local branches in {project}",
     "branchRemoteGroup": "Remote branches in {project}",
@@ -809,6 +818,12 @@ class Strings {
     "workspace": "工作区",
     "localWorkspace": "本地文档",
     "switchBranch": "切换分支",
+    "newBranch": "新建分支",
+    "branchName": "分支名称",
+    "branchCreatePrompt": "从 {branch} 创建本地分支并切换到新分支。",
+    "error_invalidBranchName": "请输入有效的 Git 分支名称。",
+    "error_branchNameTaken": "该名称与已有本地分支冲突，请换一个名称。",
+    "error_branchNeedsCommit": "请先完成首次提交，再新建分支。",
     "branchSearch": "搜索项目、分支或操作",
     "branchLocalGroup": "{project} 的本地分支",
     "branchRemoteGroup": "{project} 的远程分支",

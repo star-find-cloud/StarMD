@@ -152,6 +152,15 @@ enum AppErrorCode {
   /// The checked-out branch or the available choices changed while selecting.
   branchSelectionChanged,
 
+  /// A new local branch needs a valid Git branch name.
+  invalidBranchName,
+
+  /// The requested local reference collides with an existing branch.
+  branchNameTaken,
+
+  /// No commit exists yet to use as the new branch's starting point.
+  branchNeedsCommit,
+
   /// A branch switch left a named stash available for manual recovery.
   branchStashRetained,
   missingUpstream,

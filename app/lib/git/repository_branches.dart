@@ -42,7 +42,16 @@ extension RepositoryBranches on RepositoryService {
     final branch = from.branch;
     final headOid = from.headOid;
     return _withBranches(
-      (repo) => _switchBranch(repo, target, branch, headOid),
+      (repo) => _switchBranch(repo, branch, headOid, selected: target),
+    );
+  }
+
+  /// Creates a local branch at the reviewed HEAD and checks it out.
+  Future<void> createAndSwitchBranch(String name, RepositoryHead from) {
+    final branch = from.branch;
+    final headOid = from.headOid;
+    return _withBranches(
+      (repo) => _switchBranch(repo, branch, headOid, newName: name),
     );
   }
 
@@ -146,20 +155,21 @@ List<RepositoryBranch> _branchChoices(Repository repo) {
   return choices;
 }
 
+bool _branchNamesConflict(String a, String b) {
+  final left = a.toLowerCase();
+  final right = b.toLowerCase();
+  return left == right ||
+      left.startsWith('$right/') ||
+      right.startsWith('$left/');
+}
+
 String _availableBranchName(
   String name,
   String tracking,
   Iterable<String> local,
 ) {
-  bool occupied(String candidate) {
-    final key = candidate.toLowerCase();
-    return local.any((branch) {
-      final other = branch.toLowerCase();
-      return other == key ||
-          other.startsWith('$key/') ||
-          key.startsWith('$other/');
-    });
-  }
+  bool occupied(String candidate) =>
+      local.any((branch) => _branchNamesConflict(branch, candidate));
 
   if (!occupied(name)) return name;
   final base = tracking.replaceAll('/', '-');
@@ -172,10 +182,11 @@ String _availableBranchName(
 
 void _switchBranch(
   Repository repo,
-  RepositoryBranch target,
   String expectedBranch,
-  String? expectedOid,
-) {
+  String? expectedOid, {
+  RepositoryBranch? selected,
+  String? newName,
+}) {
   if (File('${repo.path}/starmd-pull.json').existsSync()) {
     throw const AppError(AppErrorCode.pullRecoveryRequired);
   }
@@ -200,15 +211,43 @@ void _switchBranch(
 
   void checkOriginal() => checkHead(expectedBranch, expectedOid);
   checkOriginal();
-  if (!_branchChoices(repo).contains(target)) {
+  final choices = _branchChoices(repo);
+  if (selected != null && !choices.contains(selected)) {
     throw const AppError(AppErrorCode.branchSelectionChanged);
   }
-  if (target.current) return;
-  final tracking = target.remoteBranch;
+  if (selected?.current == true) return;
+  final name = newName ?? selected!.name;
+  final tracking = selected?.remoteBranch;
   Branch? created;
 
   try {
-    if (tracking != null && target.createLocal) {
+    if (newName != null) {
+      if (expectedOid == null) {
+        throw const AppError(AppErrorCode.branchNeedsCommit);
+      }
+      if (name.startsWith('-') ||
+          name.toUpperCase() == 'HEAD' ||
+          !Reference.isValidName('refs/heads/$name') ||
+          !Branch.isNameValid(name)) {
+        throw const AppError(AppErrorCode.invalidBranchName);
+      }
+      if (choices.any(
+        (b) => b.remote == null && _branchNamesConflict(b.name, name),
+      )) {
+        throw const AppError(AppErrorCode.branchNameTaken);
+      }
+      final oid = Oid.fromSHAParse(expectedOid);
+      try {
+        final commit = Commit.lookup(repo: repo, oid: oid);
+        try {
+          created = Branch.create(repo: repo, name: name, target: commit);
+        } finally {
+          commit.free();
+        }
+      } finally {
+        oid.free();
+      }
+    } else if (tracking != null && selected!.createLocal) {
       final remote = Branch.lookup(
         repo: repo,
         name: tracking,
@@ -217,11 +256,7 @@ void _switchBranch(
       try {
         final commit = Commit.lookup(repo: repo, oid: remote.target);
         try {
-          created = Branch.create(
-            repo: repo,
-            name: target.name,
-            target: commit,
-          );
+          created = Branch.create(repo: repo, name: name, target: commit);
           created.setUpstream(tracking);
         } finally {
           commit.free();
@@ -233,15 +268,18 @@ void _switchBranch(
     late String destinationOid;
     withStashedChanges(
       repo,
-      description: 'StarMD: $expectedBranch -> ${target.name}',
+      description: 'StarMD: $expectedBranch -> $name',
       verifyOriginal: checkOriginal,
-      verifyDestination: () => checkHead(target.name, destinationOid),
+      verifyDestination: () => checkHead(name, destinationOid),
       change: () {
         Checkout.switchBranch(
           repo: repo,
-          name: target.name,
+          name: name,
           validate: (branch) {
             checkOriginal();
+            if (newName != null && branch.target.sha != expectedOid) {
+              throw const AppError(AppErrorCode.branchSelectionChanged);
+            }
             if (branch.isCheckedOut) {
               throw const AppError(AppErrorCode.repositoryBusy);
             }
@@ -260,10 +298,10 @@ void _switchBranch(
     );
   } catch (_) {
     if (created != null && !created.isCheckedOut) {
-      final fresh = Branch.lookup(repo: repo, name: target.name);
+      final fresh = Branch.lookup(repo: repo, name: name);
       try {
         if (fresh.target.sha == created.target.sha) {
-          Branch.delete(repo: repo, name: target.name);
+          Branch.delete(repo: repo, name: name);
         }
       } finally {
         fresh.free();

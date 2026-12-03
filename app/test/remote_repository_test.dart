@@ -268,6 +268,47 @@ void remoteTests({bool native = false}) {
       'main',
     );
   });
+  check('create local branch validates names and keeps the reviewed commit and changes', () async {
+    final service = RepositoryService(DocumentStore(seed, WorkspaceQueue()));
+    final snapshot = await service.branchCatalog();
+    for (final (name, error) in [
+      ('', AppErrorCode.invalidBranchName),
+      ('bad..name', AppErrorCode.invalidBranchName),
+      ('-topic', AppErrorCode.invalidBranchName),
+      ('MAIN', AppErrorCode.branchNameTaken),
+      ('main/topic', AppErrorCode.branchNameTaken),
+    ]) {
+      await expectLater(
+        service.createAndSwitchBranch(name, snapshot),
+        throwsA(failure(error)),
+      );
+    }
+    final file = File('${seed.path}/a.md');
+    await file.writeAsString('staged');
+    await git(seed.path, ['add', 'a.md']);
+    await file.writeAsString('working');
+    final extra = File('${seed.path}/extra.txt');
+    await extra.writeAsString('untracked');
+    await service.createAndSwitchBranch('feature/notes', snapshot);
+    final current = await service.branchCatalog();
+    expect(current.branch, 'feature/notes');
+    expect(current.headOid, snapshot.headOid);
+    expect(await git(seed.path, ['show', ':a.md']), 'staged');
+    expect(await file.readAsString(), 'working');
+    expect(await extra.readAsString(), 'untracked');
+    await expectLater(
+      service.createAndSwitchBranch('stale', snapshot),
+      throwsA(failure(AppErrorCode.branchSelectionChanged)),
+    );
+    expect(await git(seed.path, ['branch', '--list', 'stale']), isEmpty);
+    final empty = await Directory('${temporary.path}/empty').create();
+    await git(empty.path, ['init', '-b', 'main']);
+    final unborn = RepositoryService(DocumentStore(empty, WorkspaceQueue()));
+    await expectLater(
+      unborn.createAndSwitchBranch('topic', await unborn.branchCatalog()),
+      throwsA(failure(AppErrorCode.branchNeedsCommit)),
+    );
+  });
   check('switch a cloned remote branch and pull its own upstream', () async {
     await git(seed.path, ['switch', '-c', 'topic/docs']);
     final topic = File('${seed.path}/topic.md');

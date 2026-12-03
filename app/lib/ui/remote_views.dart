@@ -144,10 +144,36 @@ extension _RemoteViews on _HomeState {
     await refresh();
   }
 
-  Future<void> chooseBranch(Rect anchor) async {
+  Future<void> createGitBranch() async {
+    final workspace = activeStore;
+    final snapshot = repository;
+    if (snapshot?.headOid == null) {
+      throw const AppError(AppErrorCode.branchNeedsCommit);
+    }
+    final values = await form(
+      ['branchName'],
+      prompt: s
+          .get('branchCreatePrompt')
+          .replaceAll('{branch}', snapshot!.branch),
+      validate: (v) => v.single.trim().isEmpty
+          ? s.error(AppErrorCode.invalidBranchName)
+          : null,
+    );
+    if (values == null || !mounted || activeStore != workspace) return;
+    await draftBackup.flush();
+    if (!mounted || activeStore != workspace) return;
+    await completeBranchSwitch(
+      () => git.createAndSwitchBranch(values.single, snapshot),
+    );
+  }
+
+  Future<void> chooseBranch(
+    Rect anchor, {
+    bool currentProjectOnly = false,
+  }) async {
     final original = activeStore;
     final initialId = workspaces.activeId;
-    final ids = {...projectIds, initialId};
+    final ids = {if (!currentProjectOnly) ...projectIds, initialId};
     final projects = <_BranchProject>[];
     for (final entry in workspaces.entries.where((e) => ids.contains(e.id))) {
       final service = RepositoryService(workspaces.store(entry.id));
@@ -182,7 +208,6 @@ extension _RemoteViews on _HomeState {
       await selectWorkspace(choice.project.id);
       if (!mounted) return;
     }
-    final workspace = activeStore;
     final catalog = choice.project.catalog!;
     final target = choice.branch;
     if (target == null) {
@@ -195,9 +220,14 @@ extension _RemoteViews on _HomeState {
       await pullGit();
       return;
     }
+    await completeBranchSwitch(() => git.switchBranch(target, catalog));
+  }
+
+  Future<void> completeBranchSwitch(Future<void> Function() action) async {
+    final workspace = activeStore;
     BranchStashRecovery? recovery;
     try {
-      await git.switchBranch(target, catalog);
+      await action();
     } on BranchStashRecovery catch (error) {
       recovery = error;
     } catch (_) {

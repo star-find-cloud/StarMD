@@ -283,6 +283,8 @@ void directoryTreeTests() {
           'Push',
           'Merge',
           'History',
+          'New branch',
+          'Switch branch',
         ]) {
           expect(find.text(label), findsNothing);
         }
@@ -316,6 +318,28 @@ void directoryTreeTests() {
       await click(option('existing'));
       expect(find.text('existing · main'), findsOneWidget);
       expect(find.text('Init'), findsNothing);
+      await click(find.text('New branch'));
+      await tester.enterText(find.byType(TextField), 'discarded');
+      await click(find.text('Cancel'));
+      await click(find.text('New branch'));
+      await tester.enterText(find.byType(TextField), 'feature/notes');
+      await click(find.text('Confirm'));
+      expect(find.text('existing · feature/notes'), findsOneWidget);
+      await tester.runAsync(() async {
+        expect(
+          await git(repo.path, ['branch', '--show-current']),
+          'feature/notes',
+        );
+        expect(await git(repo.path, ['rev-parse', 'HEAD']), head);
+        expect(
+          await git(repo.path, ['branch', '--list', 'discarded']),
+          isEmpty,
+        );
+        expect(await File('${repo.path}/note.md').readAsString(), 'local edit');
+      });
+      await click(find.text('Switch branch'));
+      await click(find.byKey(const ValueKey('branch-ref:heads/main')));
+      expect(find.text('existing · main'), findsOneWidget);
       await captureDirectoryEvidence(tester, captureKey, 'git-directory');
       await click(find.byTooltip('Git tutorial'));
       await tester.scrollUntilVisible(find.text('Sync with a remote'), 100);
