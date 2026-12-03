@@ -213,6 +213,32 @@ class ModelRegistry extends ChangeNotifier {
     return entry == null ? null : base.withModel(entry.id, entry.name);
   }
 
+  static const _deepSeekLevels = ['none', 'low', 'high', 'max'];
+  static const _geminiLevels = ['low', 'medium', 'high'];
+  static const _geminiExtendedLevels = [..._geminiLevels, 'xhigh'];
+  static const _builtInLevels = {
+    (ModelProvider.deepseek, 'deepseek-flash'): _deepSeekLevels,
+    (ModelProvider.deepseek, 'deepseek-v4-flash'): _deepSeekLevels,
+    (ModelProvider.deepseek, 'deepseek-v4-flash-vision-exp'): _deepSeekLevels,
+    (ModelProvider.deepseek, 'deepseek-v4-pro'): _deepSeekLevels,
+    (ModelProvider.openai, 'gpt-6-luna'): [
+      'none',
+      'low',
+      'medium',
+      'high',
+      'xhigh',
+      'max',
+    ],
+    (ModelProvider.gemini, 'gemini-4-hydrogen'): _geminiExtendedLevels,
+    (ModelProvider.gemini, 'gemini-4-neon'): _geminiExtendedLevels,
+    (ModelProvider.gemini, 'gemini-4-carbon'): _geminiLevels,
+    (ModelProvider.gemini, 'gemini-4-argon'): _geminiLevels,
+  };
+
+  @visibleForTesting
+  static Iterable<(ModelProvider, String)> get builtInEffortModels =>
+      _builtInLevels.keys;
+
   CatalogModel metadata(ModelConfig config) {
     final entry = catalogFor(config)
         .where((e) => e.id == config.model)
@@ -223,36 +249,17 @@ class ModelRegistry extends ChangeNotifier {
     if (entry != null && (entry.levels.isNotEmpty || entry.thinking == false)) {
       return entry;
     }
-    final levels = switch ((config.provider, config.model)) {
-      (
-        ModelProvider.deepseek,
-        'deepseek-flash' ||
-            'deepseek-v4-flash' ||
-            'deepseek-v4-flash-vision-exp' ||
-            'deepseek-v4-pro',
-      )
-          when config.officialDeepSeekChat =>
-        ['none', 'low', 'high', 'max'],
-      (ModelProvider.openai, 'gpt-6-luna')
-          when config.protocol == ModelProtocol.responses =>
-        ['none', 'low', 'medium', 'high', 'xhigh', 'max'],
-      (ModelProvider.gemini, 'gemini-4-hydrogen' || 'gemini-4-neon') => [
-        'low',
-        'medium',
-        'high',
-        'xhigh',
-      ],
-      (ModelProvider.gemini, 'gemini-4-carbon' || 'gemini-4-argon') => [
-        'low',
-        'medium',
-        'high',
-      ],
-      _ => <String>[],
+    final eligible = switch (config.provider) {
+      ModelProvider.deepseek => config.officialDeepSeekChat,
+      ModelProvider.openai => config.protocol == ModelProtocol.responses,
+      _ => true,
     };
     return CatalogModel(
       config.model,
       entry?.name ?? config.name,
-      levels: levels,
+      levels: eligible
+          ? _builtInLevels[(config.provider, config.model)] ?? const []
+          : const [],
       defaultLevel: entry?.defaultLevel,
       thinking: entry?.thinking,
     );
