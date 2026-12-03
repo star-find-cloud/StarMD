@@ -28,6 +28,38 @@ class ControlledChatResponder implements ChatResponder {
 }
 
 void main() {
+  test(
+    'recall rejects pending and stale turns and isolates a corrected send',
+    () async {
+      final chat = ChatSession('workspace');
+      addTearDown(chat.dispose);
+      final service = ControlledChatResponder();
+      final model = modelPreset(ModelProvider.deepseek);
+      chat.draft.text = 'obsolete question';
+      final first = chat.send(model, service);
+      final obsolete = chat.turns.single;
+      expect(chat.recall(obsolete), false);
+      service.deltas.first('partial');
+      chat.cancel();
+      expect(obsolete.response, 'partial');
+      expect(chat.recall(obsolete), true);
+      expect(chat.draft.text, 'obsolete question');
+      chat.draft.text = 'corrected';
+      final second = chat.send(model, service);
+      service.deltas.first('late');
+      service.responses.first.complete(const ChatReply('stale'));
+      service.responses.last.complete(const ChatReply('fresh'));
+      await Future.wait([first, second]);
+      await chat.retry(obsolete, service);
+      expect(service.requests, hasLength(2));
+      expect(service.requests.last.history, isEmpty);
+      expect(service.requests.last.prompt, 'corrected');
+      expect(chat.turns.single.response, 'fresh');
+      expect(chat.recall(obsolete), false);
+      expect(chat.recall(chat.turns.single), true);
+    },
+  );
+
   test('switching or removing a chat folder isolates references, history and retries', () async {
     final chat = ChatSession('workspace')..updateIndex(['a/x.md', 'ab/y.md']);
     addTearDown(chat.dispose);

@@ -558,6 +558,35 @@ void chatUiTests() {
     await tester.pump();
     expect(tester.takeException(), isNull);
     await capture('chat-narrow-zh-2x');
+    final prompt = find.text('Continue original conversation');
+    final viewport = find
+        .descendant(
+          of: find.byType(CustomScrollView).last,
+          matching: find.byType(Scrollable),
+        )
+        .first;
+    await tester.scrollUntilVisible(prompt, 220, scrollable: viewport);
+    await tester.pumpAndSettle();
+    await Scrollable.ensureVisible(tester.element(prompt), alignment: 0.4);
+    await tester.pumpAndSettle();
+    await tester.longPress(prompt);
+    await tester.pumpAndSettle();
+    expect(find.text('撤回'), findsOneWidget);
+    await tester.tapAt(
+      tester.getTopLeft(find.byType(ChatPage)) + const Offset(8, 8),
+    );
+    await tester.pumpAndSettle();
+    expect(session.turns.last.request.prompt, 'Continue original conversation');
+    await tester.tap(prompt, buttons: kSecondaryMouseButton);
+    await tester.pumpAndSettle();
+    await capture('recall-bubble');
+    await click(find.text('撤回'));
+    expect(
+      session.draft.text,
+      'Continue original conversation\nnew draft stays',
+    );
+
+    session.draft.text = 'new draft stays';
     width.value = 1000;
     await tester.pump();
     expect(identical(chat(), session), true);

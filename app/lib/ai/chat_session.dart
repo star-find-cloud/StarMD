@@ -387,6 +387,22 @@ class ChatSession extends ChangeNotifier {
     }
   }
 
+  bool canRecall(ChatTurn turn) =>
+      available && !sending && identical(_turns.lastOrNull, turn);
+
+  bool recall(ChatTurn turn) {
+    if (!canRecall(turn)) return false;
+    _turns.removeLast();
+    final prompt = turn.request.prompt;
+    final previous = draft.text;
+    draft.value = TextEditingValue(
+      text: previous.isEmpty ? prompt : '$prompt\n$previous',
+      selection: TextSelection.collapsed(offset: prompt.length),
+    );
+    _notify();
+    return true;
+  }
+
   void cancel() {
     _active?.cancel();
     _pending?._state = ChatTurnState.cancelled;

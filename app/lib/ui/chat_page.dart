@@ -772,6 +772,41 @@ class _ChatPageState extends State<ChatPage> {
     );
   }
 
+  Widget _prompt(ChatTurn turn) {
+    const style = TextStyle(fontWeight: FontWeight.w600);
+    final session = widget.session;
+    if (!widget.enabled || !session.canRecall(turn)) {
+      return SelectableText(turn.request.prompt, style: style);
+    }
+    Future<void> menu(Offset point) async {
+      final overlay =
+          Navigator.of(context).overlay!.context.findRenderObject()
+              as RenderBox;
+      final anchor = overlay.globalToLocal(point);
+      final confirmed = await showMenu<bool>(
+        context: context,
+        position: RelativeRect.fromRect(
+          anchor & Size.zero,
+          Offset.zero & overlay.size,
+        ),
+        items: [PopupMenuItem(value: true, child: Text(s.get('chatRecall')))],
+      );
+      if (confirmed == true &&
+          mounted &&
+          widget.enabled &&
+          identical(widget.session, session) &&
+          session.recall(turn)) {
+        inputFocus.requestFocus();
+      }
+    }
+
+    return GestureDetector(
+      onSecondaryTapUp: (event) => menu(event.globalPosition),
+      onLongPressStart: (event) => menu(event.globalPosition),
+      child: Text(turn.request.prompt, style: style),
+    );
+  }
+
   Widget _turn(ChatTurn turn) => Padding(
     padding: const EdgeInsets.symmetric(vertical: 8),
     child: PrototypePanel(
@@ -782,10 +817,7 @@ class _ChatPageState extends State<ChatPage> {
             turn.request.model.name,
             style: const TextStyle(fontSize: 12, color: muted),
           ),
-          SelectableText(
-            turn.request.prompt,
-            style: const TextStyle(fontWeight: FontWeight.w600),
-          ),
+          _prompt(turn),
           if (turn.request.folder case final folder?)
             Text(
               folderName(folder),
