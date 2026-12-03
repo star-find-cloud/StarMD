@@ -527,6 +527,9 @@ void directoryTreeTests() {
       );
     });
     final local = find.byKey(const ValueKey('workspace-root:local'));
+    final order = find.byTooltip('Show folders first');
+    await tester.ensureVisible(order);
+    await choose(order);
     await tester.ensureVisible(local);
     await tester.runAsync(() async {
       await tester.tap(local);
@@ -534,6 +537,20 @@ void directoryTreeTests() {
     });
     await tester.pumpAndSettle();
     expect(find.text('personal'), findsOneWidget);
+    expect(local, findsOneWidget);
+    await tester.tap(find.text('personal'));
+    await tester.pumpAndSettle();
+    expect(find.text('note.md'), findsOneWidget);
+    await tester.tap(local);
+    await tester.pumpAndSettle();
+    expect(local, findsOneWidget);
+    expect(find.text('personal'), findsNothing);
+    await tester.tap(local);
+    await tester.pumpAndSettle();
+    expect(find.text('note.md'), findsOneWidget);
+    await choose(find.byTooltip('Show projects first'));
+    expect(local, findsOneWidget);
+    expect(find.text('note.md'), findsOneWidget);
     expect(project, findsOneWidget);
     expect(find.text('docs'), findsNothing);
     expect(

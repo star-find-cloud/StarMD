@@ -555,13 +555,7 @@ extension _HomeViews on _HomeState {
               )
             else
               heading(group),
-            for (final entry in entries)
-              if (entry.id == 'local' &&
-                  workspaces.activeId == 'local' &&
-                  !projectIds.contains(entry.id))
-                documentTree()
-              else
-                workspaceRoot(entry),
+            for (final entry in entries) workspaceRoot(entry),
           ],
         ],
       ),
@@ -572,6 +566,7 @@ extension _HomeViews on _HomeState {
     final active = entry.id == workspaces.activeId;
     final open = active && workspaceRootExpanded;
     return Column(
+      key: ValueKey(entry.id),
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         directoryActions(
