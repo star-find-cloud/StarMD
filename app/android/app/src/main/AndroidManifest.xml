@@ -4,6 +4,16 @@
         android:label="StarMD" android:allowBackup="false"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher">
+        <provider
+            android:name=".WorkspaceDirectoryProvider"
+            android:authorities="${applicationId}.directories"
+            android:permission="android.permission.MANAGE_DOCUMENTS"
+            android:exported="true"
+            android:grantUriPermissions="true">
+            <intent-filter>
+                <action android:name="android.content.action.DOCUMENTS_PROVIDER"/>
+            </intent-filter>
+        </provider>
         <activity
             android:name=".MainActivity"
             android:exported="true"

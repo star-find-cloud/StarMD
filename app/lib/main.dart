@@ -15,6 +15,7 @@ import 'core/errors/app_error.dart';
 import 'files/document_store.dart';
 import 'files/document_drafts.dart';
 import 'files/platform_files.dart';
+import 'files/system_file_manager.dart';
 export 'files/platform_files.dart' show filesChannel;
 import 'editor/source_text_controller.dart';
 import 'editor/live_document_controller.dart';

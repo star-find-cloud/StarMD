@@ -43,6 +43,9 @@ extension _DirectoryActions on _HomeState {
       final overlay =
           Overlay.of(context).context.findRenderObject()! as RenderBox;
       final anchor = overlay.globalToLocal(position);
+      final openAction = Platform.isWindows
+          ? 'openInExplorer'
+          : 'openInFileManager';
       final action = await showMenu<String>(
         context: context,
         position: RelativeRect.fromRect(
@@ -50,12 +53,19 @@ extension _DirectoryActions on _HomeState {
           Offset.zero & overlay.size,
         ),
         items: [
-          for (final key in ['removeDirectory', 'delete'])
+          for (final key in [openAction, 'removeDirectory', 'delete'])
             PopupMenuItem(value: key, child: Text(s.get(key))),
         ],
       );
       if (!mounted || action == null) return;
       await run(() async {
+        if (action == openAction) {
+          final directory = await workspaces
+              .store(id)
+              .resolveDirectory(relative);
+          await openInFileManager(directory);
+          return;
+        }
         final recycle = action == 'delete';
         final path = (await workspaces.store(id).resolveDirectory(relative))
             .path;

@@ -21,6 +21,9 @@ class Strings {
   String fileDeletePrompt(String path) =>
       get('deleteFilePrompt').replaceAll('{path}', path);
   static const _en = {
+    'openInExplorer': 'Open in File Explorer',
+    'openInFileManager': 'Open in file manager',
+    'error_fileManagerUnavailable': 'Could not open a file manager. Check that an app is available to browse this folder.',
     'error_workspaceCatalogChanged': 'Another window changed the workspace list. Reopen StarMD and try again.',
     'error_directoryContainsTrash': 'First restore or permanently delete the recycled folders inside this directory.',
     'trash': 'Recycle bin',
@@ -443,6 +446,9 @@ class Strings {
     'error_invalidInput': 'Enter your name, email and a commit message.',
   };
   static const _zh = {
+    'openInExplorer': '在资源管理器中打开',
+    'openInFileManager': '在文件管理器中打开',
+    'error_fileManagerUnavailable': '无法打开系统文件管理器。请确认设备上有可浏览此目录的应用。',
     'error_workspaceCatalogChanged': '工作区目录列表已被其他窗口修改。请重新打开 StarMD 后再试。',
     'error_directoryContainsTrash': '请先恢复或彻底删除回收站中属于此目录的子目录。',
     'trash': '回收站',

@@ -63,6 +63,19 @@ class MainActivity : FlutterActivity() {
         }
         MethodChannel(engine.dartExecutor.binaryMessenger, "dev.starmd/files").setMethodCallHandler { call, result ->
             when (call.method) {
+                "openDirectory" -> {
+                    val path = call.arguments as? String
+                    if (path == null) {
+                        result.error("invalid_directory", null, null)
+                    } else try {
+                        WorkspaceDirectoryProvider.open(this, path)
+                        result.success(null)
+                    } catch (_: java.io.FileNotFoundException) {
+                        result.error("invalid_directory", null, null)
+                    } catch (_: Exception) {
+                        result.error("file_manager_unavailable", null, null)
+                    }
+                }
                 "root" -> result.success(filesDir.resolve("workspace").absolutePath)
                 "readLinkedDocument", "writeLinkedDocument" -> {
                     Thread {

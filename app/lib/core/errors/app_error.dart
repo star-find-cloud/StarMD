@@ -1,6 +1,9 @@
 enum AppErrorCode {
   invalidPath,
 
+  /// The platform could not launch a file manager for the selected directory.
+  fileManagerUnavailable,
+
   /// The selected original was moved or its document grant was revoked.
   linkAccessLost,
   linkReadOnly,
