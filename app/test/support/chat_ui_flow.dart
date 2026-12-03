@@ -309,7 +309,8 @@ void chatUiTests() {
     await tester.pumpAndSettle();
     expect(find.text('DeepSeek · max'), findsOneWidget);
     await click(find.byKey(const ValueKey('chatModel')));
-    expect(find.text('DeepSeek\ndeepseek-flash'), findsOneWidget);
+    expect(find.widgetWithText(MenuItemButton, 'DeepSeek'), findsOneWidget);
+    expect(find.textContaining('deepseek-flash'), findsNothing);
     expect(find.textContaining('not verified'), findsNothing);
     await tap('Reasoning effort');
     await capture('effort-menu');

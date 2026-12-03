@@ -76,7 +76,7 @@ class _ChatModelPickerState extends State<ChatModelPicker> {
           height: math.min(
             viewport.height * .55,
             MediaQuery.textScalerOf(context)
-                .scale(190 + 64.0 * visibleModels.length),
+                .scale(190 + 48.0 * visibleModels.length),
           ),
           child: ConstrainedBox(
             constraints: BoxConstraints(maxHeight: viewport.height * .55),
@@ -185,14 +185,8 @@ class _ChatModelPickerState extends State<ChatModelPicker> {
                                 : null,
                             onPressed: () => widget.onSelect(model),
                             child: Text(
-                              [
-                                model.name,
-                                if (model.chatGptSubscription)
-                                  '${s.get('chatGptSubscription')} · ${model.id.substring(6, 14)}'
-                                else if (model.model != model.name)
-                                  model.model,
-                              ].join('\n'),
-                              maxLines: 2,
+                              model.name,
+                              maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                             ),
                           );

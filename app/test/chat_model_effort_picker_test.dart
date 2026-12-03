@@ -91,6 +91,14 @@ void main() {
       );
       expect(find.textContaining('deprecated'), findsNothing);
       await openModels(tester);
+      for (final model in [first, second]) {
+        final row = find.byKey(ValueKey('chatModel:${model.fingerprint}'));
+        final label = tester.widget<Text>(
+          find.descendant(of: row, matching: find.byType(Text)),
+        );
+        expect(label.data, model.name);
+        expect(label.maxLines, 1);
+      }
       final firstEntries = await openEfforts(tester);
       expect(labels(firstEntries), [
         '${strings.get('effortDefault')} · low',
