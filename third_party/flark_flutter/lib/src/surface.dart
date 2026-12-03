@@ -677,7 +677,9 @@ class RenderFlarkSurface extends RenderBox
           spans.add(
             _InlineCodeGap(
               base.copyWith(
-                wordSpacing: (base.wordSpacing ?? 0) + width - space,
+                // Include this spacer's advance in shaping and line breaking.
+                // With wordSpacing, a wrapped line can clip its last glyph.
+                letterSpacing: (base.letterSpacing ?? 0) + (width - space),
               ),
             ),
           );
