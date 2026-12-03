@@ -193,7 +193,7 @@ class _HomeState extends State<Home> {
   Iterable<ChatSession> get rootChats sync* {
     yield activeChat;
     yield* inactiveChats.where(
-      (chat) => chat.workspace == activeChat.workspace,
+      (chat) => chat.available && chat.workspace == activeChat.workspace,
     );
   }
 
@@ -266,15 +266,24 @@ class _HomeState extends State<Home> {
     Overlay.of(context).insert(entry);
   }
 
+  ChatSession chatForRoot(String path, {bool authorizeRoot = false}) =>
+      conversations.putIfAbsent(path, () {
+        final previous = inactiveChats
+            .where((chat) => chat.available && p.equals(chat.workspace, path))
+            .firstOrNull;
+        if (previous != null) {
+          inactiveChats.remove(previous);
+          return previous;
+        }
+        return ChatSession(path)..chooseFolder(authorizeRoot ? '' : null);
+      });
+
   void activateStore(DocumentStore store, {bool authorizeRoot = false}) {
     final path = store.root.absolute.path;
     final changed = path != activeChat.workspace;
     setState(() {
       activeStore = store;
-      activeChat = conversations.putIfAbsent(
-        path,
-        () => ChatSession(path)..chooseFolder(authorizeRoot ? '' : null),
-      );
+      activeChat = chatForRoot(path, authorizeRoot: authorizeRoot);
     });
     if (authorizeRoot && activeChat.folder != '') {
       switchChatFolder('');
@@ -288,7 +297,9 @@ class _HomeState extends State<Home> {
   }
 
   void selectChat(ChatSession chat) {
-    if (identical(chat, activeChat) || chat.workspace != activeChat.workspace) {
+    if (!chat.available ||
+        identical(chat, activeChat) ||
+        chat.workspace != activeChat.workspace) {
       return;
     }
     setState(() {
@@ -528,10 +539,7 @@ class _HomeState extends State<Home> {
         paths = list;
         directories = listing.directories;
         projectIds = projects;
-        activeChat = conversations.putIfAbsent(
-          workspace.root.absolute.path,
-          () => ChatSession(workspace.root.absolute.path),
-        );
+        activeChat = chatForRoot(workspace.root.absolute.path);
         for (final chat in rootChats) {
           chat.updateIndex(list);
         }

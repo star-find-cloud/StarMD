@@ -38,6 +38,9 @@ class WorkspaceManager {
     const WorkspaceEntry('local', ''),
     ..._entries,
   ];
+  WorkspaceEntry? entryForRoot(String root) =>
+      _registered.where((entry) => p.equals(_path(entry), root)).firstOrNull;
+
   String _path(WorkspaceEntry e) => e.id == 'local'
       ? local.root.absolute.path
       : e.externalPath ?? p.join(managed.absolute.path, e.id);

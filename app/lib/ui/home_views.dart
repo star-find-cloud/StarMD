@@ -197,8 +197,120 @@ extension _HomeViews on _HomeState {
     );
   }
 
+  String historyFolderName(ChatSession chat) {
+    final entry = workspaces.entryForRoot(chat.workspace);
+    final root = entry?.id == 'local'
+        ? s.get('localWorkspace')
+        : entry?.label ?? p.basename(chat.workspace);
+    return chat.folder?.isNotEmpty == true ? '$root / ${chat.folder}' : root;
+  }
+
+  Future<void> openHistoryChat(ChatSession chat) async {
+    if (!chat.available) return;
+    final changed =
+        chat.workspace != activeChat.workspace ||
+        chat.folder != activeChat.folder;
+    if (chat.workspace != activeChat.workspace) {
+      final entry = workspaces.entryForRoot(chat.workspace);
+      if (entry == null) return;
+      await requireSavedDocuments();
+      if (!mounted) return;
+      await selectWorkspace(entry.id);
+      if (!mounted) return;
+    }
+    selectChat(chat);
+    if (changed) workspaceNotice(historyFolderName(chat));
+  }
+
+  List<Widget> chatHistoryFolders(
+    Iterable<ChatSession> chats, {
+    bool archived = false,
+  }) {
+    final folders = <(String, String), List<ChatSession>>{};
+    for (final chat in chats) {
+      (folders[(chat.workspace, chat.folder ?? '')] ??= []).add(chat);
+    }
+    return [
+      for (final group in folders.entries)
+        ExpansionTile(
+          key: ValueKey(group.key),
+          initiallyExpanded: group.value.contains(activeChat),
+          dense: true,
+          leading: const Icon(Icons.folder_outlined),
+          title: Tooltip(
+            message: p.join(group.key.$1, group.key.$2),
+            child: Text(historyFolderName(group.value.first)),
+          ),
+          childrenPadding: const EdgeInsetsDirectional.only(start: 28),
+          children: [
+            for (final chat in group.value)
+              if (archived)
+                ExpansionTile(
+                  title: Text(
+                    chat.title.isEmpty ? s.get('chatNew') : chat.title,
+                  ),
+                  children: [
+                    for (final turn in chat.turns)
+                      ListTile(
+                        title: SelectableText(turn.request.prompt),
+                        subtitle: SelectableText(turn.response),
+                      ),
+                    if (chat.draft.text.isNotEmpty)
+                      ListTile(
+                        title: Text(s.get('chatDraft')),
+                        subtitle: SelectableText(chat.draft.text),
+                      ),
+                  ],
+                )
+              else
+                ListenableBuilder(
+                  key: ObjectKey(chat),
+                  listenable: chat,
+                  builder: (context, _) => ListTile(
+                    dense: true,
+                    selected: identical(chat, activeChat),
+                    selectedColor: ink,
+                    selectedTileColor: navSurface,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    title: Text(
+                      chat.title.isEmpty ? s.get('chatNew') : chat.title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    onTap: busy
+                        ? null
+                        : () {
+                            Scaffold.of(context).closeDrawer();
+                            run(() => openHistoryChat(chat));
+                          },
+                  ),
+                ),
+          ],
+        ),
+    ];
+  }
+
+  void showArchivedChats() {
+    showDialog<void>(
+      context: context,
+      builder: (context) => SimpleDialog(
+        title: Text(s.get('chatArchived')),
+        children: chatHistoryFolders(
+          inactiveChats.where((c) => c.archived),
+          archived: true,
+        ),
+      ),
+    );
+  }
+
   Widget chatHistoryDrawer() {
-    final chats = workspaceChats.toList();
+    final chats = {
+      activeChat,
+      ...conversations.values,
+      ...inactiveChats,
+    }.where((chat) => chat.available);
     return Drawer(
       backgroundColor: Colors.white,
       semanticLabel: s.get('chatHistory'),
@@ -216,6 +328,12 @@ extension _HomeViews on _HomeState {
                       style: Theme.of(context).textTheme.titleLarge,
                     ),
                   ),
+                  if (inactiveChats.any((chat) => chat.archived))
+                    IconButton(
+                      tooltip: s.get('chatArchived'),
+                      icon: const Icon(Icons.archive_outlined),
+                      onPressed: showArchivedChats,
+                    ),
                   Builder(
                     builder: (context) => CloseButton(
                       onPressed: () => Scaffold.of(context).closeDrawer(),
@@ -226,50 +344,9 @@ extension _HomeViews on _HomeState {
             ),
             const Divider(height: 1),
             Expanded(
-              child: ListView.builder(
+              child: ListView(
                 padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
-                itemCount: chats.length,
-                itemBuilder: (context, index) {
-                  final chat = chats[index];
-                  final current = identical(chat, activeChat);
-                  return ListenableBuilder(
-                    key: ObjectKey(chat),
-                    listenable: chat,
-                    builder: (_, _) {
-                      final last = chat.turns.lastOrNull;
-                      final title = chat.title;
-                      return ListTile(
-                        selected: current,
-                        selectedColor: ink,
-                        selectedTileColor: navSurface,
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(12),
-                        ),
-                        title: Text(
-                          title.isEmpty ? s.get('chatNew') : title,
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                        subtitle: last != null
-                            ? Text(
-                                last.request.model.name,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                              )
-                            : chat.isEmpty
-                            ? null
-                            : Text(s.get('chatDraft')),
-                        trailing: current
-                            ? const Icon(Icons.check, size: 18)
-                            : null,
-                        onTap: () {
-                          Scaffold.of(context).closeDrawer();
-                          selectChat(chat);
-                        },
-                      );
-                    },
-                  );
-                },
+                children: chatHistoryFolders(chats),
               ),
             ),
           ],

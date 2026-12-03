@@ -1,6 +1,25 @@
 part of '../main.dart';
 
 extension _DirectoryActions on _HomeState {
+  void hideDirectoryChats(String path, String? trashId) {
+    final chats = {...conversations.values, ...inactiveChats};
+    for (final chat in chats.where((c) => c.belongsToDirectory(path))) {
+      chat.hideWithDirectory(trashId: trashId);
+      if (identical(conversations[chat.workspace], chat)) {
+        conversations.remove(chat.workspace);
+        inactiveChats.insert(0, chat);
+      }
+    }
+  }
+
+  void discardDirectoryChats(String id) {
+    inactiveChats.removeWhere((chat) {
+      if (chat.trashId != id) return false;
+      chat.dispose();
+      return true;
+    });
+  }
+
   void scheduleTrashCleanup({bool retry = false}) {
     trashTimer?.cancel();
     if (!mounted || workspaces.trash.isEmpty) return;
@@ -18,12 +37,19 @@ extension _DirectoryActions on _HomeState {
   }
 
   Future<void> expireDirectories() async {
+    final before = workspaces.trash;
     try {
-      final count = workspaces.trash.length;
+      final count = before.length;
       if (count == 0) return;
       await workspaces.cleanExpired();
       if (mounted && count != workspaces.trash.length) await refresh();
     } finally {
+      if (mounted) {
+        final remaining = workspaces.trash.map((t) => t.id).toSet();
+        for (final item in before.where((t) => !remaining.contains(t.id))) {
+          discardDirectoryChats(item.id);
+        }
+      }
       scheduleTrashCleanup(
         retry: workspaces.trash.any(
           (t) => !t.expiresAt.isAfter(DateTime.now()),
@@ -111,10 +137,17 @@ extension _DirectoryActions on _HomeState {
           label: label,
         );
         if (!mounted) return;
+        final trashId = recycle
+            ? workspaces.trash.firstWhere((t) => p.equals(t.original, path)).id
+            : null;
+        hideDirectoryChats(path, trashId);
         if (oldId != workspaces.activeId) {
           releaseSessions();
           activateStore(workspaces.store(workspaces.activeId));
         } else {
+          if (!activeChat.available) {
+            activeChat = chatForRoot(activeStore.root.absolute.path);
+          }
           for (final key in affectedKeys) {
             final session = sessions.remove(key)!;
             draftBackup.unbind(session);
@@ -158,6 +191,7 @@ extension _DirectoryActions on _HomeState {
                         for (final item in items) {
                           try {
                             await workspaces.purgeDirectory(item.id);
+                            if (mounted) discardDirectoryChats(item.id);
                           } on Object catch (e) {
                             failure = e;
                           }
@@ -180,6 +214,10 @@ extension _DirectoryActions on _HomeState {
                 onSelected: (action) => run(() async {
                   if (action == 'restoreDirectory') {
                     await workspaces.restoreDirectory(t.id);
+                    if (!mounted) return;
+                    for (final chat in inactiveChats) {
+                      chat.restoreWithDirectory(t.id);
+                    }
                   } else {
                     if (!await confirm(
                       s.get('purgePrompt').replaceAll('{path}', t.original),
@@ -187,6 +225,7 @@ extension _DirectoryActions on _HomeState {
                       return;
                     }
                     await workspaces.purgeDirectory(t.id);
+                    if (mounted) discardDirectoryChats(t.id);
                   }
                   scheduleTrashCleanup();
                   await refresh();

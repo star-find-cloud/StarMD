@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/widgets.dart';
+import 'package:path/path.dart' as p;
 
 import '../core/errors/app_error.dart';
 import '../models/model_config.dart';
@@ -128,6 +129,32 @@ class ChatSession extends ChangeNotifier {
     draft.addListener(_notify);
   }
   final String workspace;
+  bool? _archived;
+  String? _trashId;
+  String? get trashId => _trashId;
+  bool get archived => _archived == true && _trashId == null;
+  bool get available => !archived && _trashId == null;
+
+  bool belongsToDirectory(String directory) {
+    final scope = p.normalize(p.join(workspace, folder ?? ''));
+    return p.equals(directory, scope) || p.isWithin(directory, scope);
+  }
+
+  void hideWithDirectory({String? trashId}) {
+    if (trashId == null) {
+      _archived = true;
+    } else {
+      _trashId = trashId;
+    }
+    cancel();
+  }
+
+  void restoreWithDirectory(String id) {
+    if (_trashId != id) return;
+    _trashId = null;
+    _notify();
+  }
+
   ModelConfig? _pickedModel;
   ModelConfig? get pickedModel => _pickedModel;
   final _efforts = <String, String?>{};

@@ -2,6 +2,7 @@ import 'dart:io';
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/gestures.dart' show kSecondaryMouseButton;
 import 'package:flutter/foundation.dart'
     show debugDefaultTargetPlatformOverride;
 import 'package:flutter/rendering.dart';
@@ -44,6 +45,7 @@ void chatUiTests() {
       for (final path in [
         'a.md',
         'nested/a.md',
+        'nested/child/file.md',
         'notes/a b.md',
         'private.md',
       ]) {
@@ -161,12 +163,13 @@ void chatUiTests() {
     await click(find.byTooltip('Expand nested'));
     await tap('child');
     expect(chat().folder, 'nested/child');
+    final childChat = chat()..draft.text = 'Archived child draft';
     await click(find.widgetWithText(InputChip, 'nested/child'));
     expect(find.text('child'), findsOneWidget);
     await tap('nested');
     final nested = chat();
     expect(nested, isNot(same(session)));
-    expect(nested.index, ['nested/a.md']);
+    expect(nested.index, ['nested/a.md', 'nested/child/file.md']);
     expect(find.text('Switched to workspace · nested'), findsOneWidget);
     await type(
       find.byKey(const ValueKey('chatInput')),
@@ -186,6 +189,45 @@ void chatUiTests() {
     expect(chat(), same(nested));
     expect(chat().draft.text, 'nested workspace draft');
     await click(find.byTooltip('Remove workspace folder'));
+    await tap('MD');
+    await tap('nested');
+    await io(
+      () => tester.tap(
+        find.text('child'),
+        kind: ui.PointerDeviceKind.mouse,
+        buttons: kSecondaryMouseButton,
+      ),
+    );
+    await tap('Remove');
+    expect(childChat.archived, isTrue);
+    await io(
+      () => tester.tap(
+        find.text('nested'),
+        kind: ui.PointerDeviceKind.mouse,
+        buttons: kSecondaryMouseButton,
+      ),
+    );
+    await tap('Delete');
+    await tap('Confirm');
+    expect(nested.trashId, isNotNull);
+    expect(childChat.trashId, nested.trashId);
+    expect(session.available, isTrue);
+    await tap('Me');
+    await tap('Recycle bin');
+    await click(find.byType(PopupMenuButton<String>).last);
+    await tap('Restore');
+    expect(nested.available, isTrue);
+    expect(childChat.archived, isTrue);
+    await tester.pageBack();
+    await io(() async {});
+    await tap('AI');
+    await click(find.byTooltip('Conversation history'));
+    await click(find.byTooltip('Archived conversations'));
+    await tap('Local documents / nested/child');
+    expect(find.text('Archived child draft'), findsOneWidget);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    await click(find.byType(CloseButton));
     await click(find.byKey(const ValueKey('chatModel')));
     expect(find.text('DeepSeek\ndeepseek-flash'), findsOneWidget);
     expect(find.textContaining('not verified'), findsNothing);
@@ -341,6 +383,18 @@ void chatUiTests() {
     expect(service.requests.last.history, isEmpty);
     expect(service.requests.last.paths, isEmpty);
     await click(history);
+    final drawer = find.byType(Drawer);
+    expect(
+      find.descendant(of: drawer, matching: find.text('Local documents')),
+      findsWidgets,
+    );
+    expect(
+      find.descendant(
+        of: drawer,
+        matching: find.text(session.turns.last.request.model.name),
+      ),
+      findsNothing,
+    );
     await capture('conversation-history');
     await click(find.widgetWithText(ListTile, session.title));
     expect(chat(), same(session));
@@ -454,6 +508,15 @@ void chatUiTests() {
     expect(chat().index, ['external.md']);
     expect(chat().turns, isEmpty);
     expect(session.draft.text, 'new draft stays');
+    await click(find.byTooltip('历史会话'));
+    final historyDrawer = find.byType(Drawer);
+    Finder inHistory(String text) =>
+        find.descendant(of: historyDrawer, matching: find.text(text));
+    expect(inHistory(session.title), findsNothing);
+    await click(inHistory('本地文档'));
+    await click(inHistory(session.title));
+    await io(() async {});
+    expect(chat(), same(session));
     await io(() => tester.pumpWidget(const SizedBox()));
   });
 }
