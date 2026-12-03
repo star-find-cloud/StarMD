@@ -21,6 +21,19 @@ class Strings {
   String fileDeletePrompt(String path) =>
       get('deleteFilePrompt').replaceAll('{path}', path);
   static const _en = {
+    'error_workspaceCatalogChanged': 'Another window changed the workspace list. Reopen StarMD and try again.',
+    'error_directoryContainsTrash': 'First restore or permanently delete the recycled folders inside this directory.',
+    'trash': 'Recycle bin',
+    'removeDirectory': 'Remove',
+    'restoreDirectory': 'Restore',
+    'purgeDirectory': 'Delete permanently',
+    'emptyTrash': 'Empty recycle bin',
+    'trashEmpty': 'The recycle bin is empty',
+    'recyclePrompt': 'Move “{path}” and all its files to the recycle bin? You can restore it for 30 days. After that it will be automatically deleted from disk.',
+    'purgePrompt': 'Permanently delete “{path}” and all its files from disk? This cannot be undone.',
+    'emptyTrashPrompt': 'Permanently delete every directory and file in the recycle bin? This cannot be undone.',
+    'keptUntil': 'Kept until {date}',
+    'error_trashExpired': 'The recovery period has ended. This directory is pending permanent deletion.',
     'chatGptStreamFormat': 'ChatGPT subscription returned HTTP {status}. Media type: {media}. Body format: {shape}. A completed event stream is required.',
     'chatGptApi': 'ChatGPT API',
     'chatGptOpenBrowser': 'Open browser to authorize',
@@ -430,6 +443,19 @@ class Strings {
     'error_invalidInput': 'Enter your name, email and a commit message.',
   };
   static const _zh = {
+    'error_workspaceCatalogChanged': '工作区目录列表已被其他窗口修改。请重新打开 StarMD 后再试。',
+    'error_directoryContainsTrash': '请先恢复或彻底删除回收站中属于此目录的子目录。',
+    'trash': '回收站',
+    'removeDirectory': '移除',
+    'restoreDirectory': '恢复',
+    'purgeDirectory': '彻底删除',
+    'emptyTrash': '清空回收站',
+    'trashEmpty': '回收站为空',
+    'recyclePrompt': '将“{path}”及其中所有文件移入回收站？可在 30 天内恢复，到期后将自动从系统中删除。',
+    'purgePrompt': '从系统中彻底删除“{path}”及其中所有文件？此操作无法撤销。',
+    'emptyTrashPrompt': '彻底删除回收站中的所有目录及其文件？此操作无法撤销。',
+    'keptUntil': '保留至 {date}',
+    'error_trashExpired': '恢复期限已过，该目录正在等待彻底删除。',
     'chatGptStreamFormat':
         '订阅接口返回 HTTP {status}。媒体类型为 {media}，正文格式为 {shape}。本次未收到完整事件流。',
     'chatGptApi': 'ChatGPT API',
@@ -449,8 +475,10 @@ class Strings {
     'error_chatGptExchangeFailed': 'StarMD 已收到回调，但未能用授权码换取令牌。请从 StarMD 重新登录。',
     'error_chatGptExchangeNetworkFailed':
         '连接令牌服务失败。如果你使用 VPN 或代理，请确认 StarMD 可以使用该连接，然后重新登录。',
-    'error_chatGptExchangeProxyFailed': 'StarMD 未能取得可用于令牌服务的代理线路。请检查系统代理设置后重新登录。',
-    'error_chatGptExchangeTlsFailed': '与令牌服务的 TLS 握手失败。请检查设备时间和代理的 HTTPS 设置后重新登录。',
+    'error_chatGptExchangeProxyFailed':
+        'StarMD 未能取得可用于令牌服务的代理线路。请检查系统代理设置后重新登录。',
+    'error_chatGptExchangeTlsFailed':
+        '与令牌服务的 TLS 握手失败。请检查设备时间和代理的 HTTPS 设置后重新登录。',
     'error_chatGptExchangeTimedOut': '令牌请求超时。请确认当前网络可以连接令牌服务后重新登录。',
     'error_chatGptKeysFailed': 'StarMD 未能获取 OpenAI 的签名公钥。请检查网络连接，然后重新登录。',
     'error_chatGptIdentityInvalid': 'StarMD 未能验证本次注册返回的账号身份。请从 StarMD 重新登录。',

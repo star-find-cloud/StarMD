@@ -8,6 +8,15 @@ enum AppErrorCode {
 
   /// Creating or renaming would replace an existing path.
   pathAlreadyExists,
+
+  /// The 30-day directory recovery window has closed.
+  trashExpired,
+
+  /// Another StarMD instance changed the directory catalog.
+  workspaceCatalogChanged,
+
+  /// A separately recycled descendant still needs its original parent.
+  directoryContainsTrash,
   unsupportedEncoding,
   fileChangedExternally,
   storageFailed,

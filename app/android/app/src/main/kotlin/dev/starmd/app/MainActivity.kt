@@ -63,7 +63,7 @@ class MainActivity : FlutterActivity() {
         }
         MethodChannel(engine.dartExecutor.binaryMessenger, "dev.starmd/files").setMethodCallHandler { call, result ->
             when (call.method) {
-                "root" -> result.success(filesDir.resolve("workspace").also { it.mkdirs() }.absolutePath)
+                "root" -> result.success(filesDir.resolve("workspace").absolutePath)
                 "readLinkedDocument", "writeLinkedDocument" -> {
                     Thread {
                         try {

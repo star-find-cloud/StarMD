@@ -167,6 +167,7 @@ extension _HomeViews on _HomeState {
                   ? editor(session)
                   : switch (detail) {
                       'models' => modelsPage(),
+                      'trash' => trashPage(),
                       'changes' => changesPage(),
                       'history' => historyPage(),
                       'gitTutorial' => gitTutorialPage(),
@@ -558,29 +559,34 @@ extension _HomeViews on _HomeState {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        ListTile(
-          key: ValueKey('workspace-root:${entry.id}'),
-          leading: Icon(
-            open ? Icons.folder_open_outlined : Icons.folder_outlined,
+        directoryActions(
+          entry.id,
+          '',
+          entry.id == 'local' ? s.get('localWorkspace') : entry.label,
+          ListTile(
+            key: ValueKey('workspace-root:${entry.id}'),
+            leading: Icon(
+              open ? Icons.folder_open_outlined : Icons.folder_outlined,
+            ),
+            title: Text(
+              entry.id == 'local' ? s.get('localWorkspace') : entry.label,
+            ),
+            trailing: Icon(open ? Icons.expand_more : Icons.chevron_right),
+            onTap: busy
+                ? null
+                : () {
+                    if (active) {
+                      rebuild(
+                        () => workspaceRootExpanded = !workspaceRootExpanded,
+                      );
+                    } else {
+                      run(() async {
+                        await requireSavedDocuments();
+                        if (mounted) await selectWorkspace(entry.id);
+                      });
+                    }
+                  },
           ),
-          title: Text(
-            entry.id == 'local' ? s.get('localWorkspace') : entry.label,
-          ),
-          trailing: Icon(open ? Icons.expand_more : Icons.chevron_right),
-          onTap: busy
-              ? null
-              : () {
-                  if (active) {
-                    rebuild(
-                      () => workspaceRootExpanded = !workspaceRootExpanded,
-                    );
-                  } else {
-                    run(() async {
-                      await requireSavedDocuments();
-                      if (mounted) await selectWorkspace(entry.id);
-                    });
-                  }
-                },
         ),
         if (open)
           Padding(
@@ -637,42 +643,47 @@ extension _HomeViews on _HomeState {
               width: constraints.maxWidth,
               child: Column(
                 children: [
-                  InkWell(
-                    borderRadius: BorderRadius.circular(12),
-                    onTap: () => rebuild(() {
-                      if (!expanded.add(folder)) expanded.remove(folder);
-                    }),
-                    child: PrototypePanel(
-                      radius: 12,
-                      color: open ? navSurface : Colors.white,
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 14,
-                        vertical: 10,
-                      ),
-                      child: ConstrainedBox(
-                        constraints: const BoxConstraints(minHeight: 32),
-                        child: Row(
-                          children: [
-                            Icon(
-                              open
-                                  ? Icons.folder_open_outlined
-                                  : Icons.folder_outlined,
-                              size: 22,
-                            ),
-                            const SizedBox(width: 10),
-                            Expanded(
-                              child: Text(
-                                name,
-                                style: const TextStyle(
-                                  fontWeight: FontWeight.w700,
+                  directoryActions(
+                    workspaces.activeId,
+                    folder.substring(0, folder.length - 1),
+                    name,
+                    InkWell(
+                      borderRadius: BorderRadius.circular(12),
+                      onTap: () => rebuild(() {
+                        if (!expanded.add(folder)) expanded.remove(folder);
+                      }),
+                      child: PrototypePanel(
+                        radius: 12,
+                        color: open ? navSurface : Colors.white,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 14,
+                          vertical: 10,
+                        ),
+                        child: ConstrainedBox(
+                          constraints: const BoxConstraints(minHeight: 32),
+                          child: Row(
+                            children: [
+                              Icon(
+                                open
+                                    ? Icons.folder_open_outlined
+                                    : Icons.folder_outlined,
+                                size: 22,
+                              ),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: Text(
+                                  name,
+                                  style: const TextStyle(
+                                    fontWeight: FontWeight.w700,
+                                  ),
                                 ),
                               ),
-                            ),
-                            Icon(
-                              open ? Icons.expand_more : Icons.chevron_right,
-                              size: 18,
-                            ),
-                          ],
+                              Icon(
+                                open ? Icons.expand_more : Icons.chevron_right,
+                                size: 18,
+                              ),
+                            ],
+                          ),
                         ),
                       ),
                     ),
@@ -1106,6 +1117,11 @@ extension _HomeViews on _HomeState {
           Icons.auto_awesome_outlined,
           s.get('models'),
           onTap: () => rebuild(() => detail = 'models'),
+        ),
+        row(
+          Icons.delete_outline,
+          s.get('trash'),
+          onTap: () => rebuild(() => detail = 'trash'),
         ),
         row(
           Icons.science_outlined,

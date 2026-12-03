@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:async';
 import 'dart:convert';
 import 'dart:ui' show AppExitResponse;
 
@@ -47,6 +48,7 @@ part 'ui/home_views.dart';
 part 'ui/remote_views.dart';
 part 'ui/branch_picker.dart';
 part 'ui/file_actions.dart';
+part 'ui/directory_actions.dart';
 part 'ui/recovery_views.dart';
 part 'ui/ai_actions.dart';
 
@@ -62,8 +64,10 @@ Future<void> main() async {
   final root = isolated
       ? Directory(previewRoot)
       : await platformWorkspaceRoot();
-  final directory = await root.create(recursive: true);
-  runApp(StarMdApp(store: DocumentStore(directory, WorkspaceQueue())));
+  final store = DocumentStore(root, WorkspaceQueue());
+  if (!await WorkspaceManager(store).metadata.exists())
+    await root.create(recursive: true);
+  runApp(StarMdApp(store: store));
 }
 
 class StarMdApp extends StatefulWidget {
@@ -251,6 +255,7 @@ class _HomeState extends State<Home> {
   late final draftBackup = DraftBackup(draftStore);
   late final AppLifecycleListener lifecycle;
   List<DocumentDraft> recoverable = [];
+  Timer? trashTimer;
   AppErrorCode? draftLoadFailure;
   RepositoryService get git => RepositoryService(activeStore);
   Strings get s =>
@@ -276,7 +281,11 @@ class _HomeState extends State<Home> {
             if (mounted) showMessage(s.error(e.code));
           }
           activeStore = await workspaces.load();
-          await refresh();
+          try {
+            await refresh();
+          } finally {
+            await expireDirectories();
+          }
         });
       }
     });
@@ -285,6 +294,9 @@ class _HomeState extends State<Home> {
     });
     models.addListener(applyPreferences);
     lifecycle = AppLifecycleListener(
+      onResume: () {
+        if (workspaces.trash.isNotEmpty) scheduleTrashCleanup();
+      },
       onExitRequested: () async {
         try {
           await draftBackup.flush();
@@ -304,6 +316,7 @@ class _HomeState extends State<Home> {
     for (final chat in [...conversations.values, ...inactiveChats]) {
       chat.dispose();
     }
+    trashTimer?.cancel();
     lifecycle.dispose();
     draftBackup.dispose();
     for (final controller in liveControllers.values) {
@@ -368,8 +381,10 @@ class _HomeState extends State<Home> {
 
   Future<void> refresh({RepositorySnapshot? inspected}) async {
     final workspace = activeStore;
-    final links = await linkedIndex.list(workspaces.activeId);
-    final listing = await activeStore.scan();
+    final links = (await linkedIndex.list(
+      workspaces.activeId,
+    )).where((link) => link.isContentUri || !workspaces.isHidden(link.source));
+    final listing = await workspace.scan(excludeDirectory: workspaces.isHidden);
     final projects = await workspaces.projectIds();
     final list = listing.files;
     final nextPreviews = <String, String>{};

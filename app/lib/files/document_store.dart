@@ -301,7 +301,9 @@ class DocumentStore {
 
   Future<List<String>> list() async => (await scan()).files;
 
-  Future<WorkspaceListing> scan() async {
+  Future<WorkspaceListing> scan({
+    bool Function(String)? excludeDirectory,
+  }) async {
     final paths = <String>[];
     final directories = <String>[];
     Future<void> visit(Directory dir, String prefix) async {
@@ -310,6 +312,7 @@ class DocumentStore {
         if (!validRelativePath(name)) continue;
         final relative = '$prefix$name';
         if (entry is Directory) {
+          if (excludeDirectory?.call(entry.absolute.path) ?? false) continue;
           directories.add(relative);
           await visit(entry, '$relative/');
         }

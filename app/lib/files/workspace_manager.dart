@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 
 import 'package:path/path.dart' as p;
 
@@ -8,6 +9,8 @@ import '../git/remote_access.dart';
 import '../git/remote_cancellation.dart';
 import '../git/remote_repository_service.dart';
 import 'document_store.dart';
+
+part 'workspace_trash.dart';
 
 class WorkspaceEntry {
   const WorkspaceEntry(this.id, this.label, {this.externalPath});
@@ -30,7 +33,19 @@ class WorkspaceManager {
   final _entries = <WorkspaceEntry>[];
   String activeId = 'local';
   List<WorkspaceEntry> get entries =>
-      List.unmodifiable([const WorkspaceEntry('local', ''), ..._entries]);
+      List.unmodifiable(_registered.where((e) => !isHidden(_path(e))));
+  Iterable<WorkspaceEntry> get _registered => [
+    const WorkspaceEntry('local', ''),
+    ..._entries,
+  ];
+  String _path(WorkspaceEntry e) => e.id == 'local'
+      ? local.root.absolute.path
+      : e.externalPath ?? p.join(managed.absolute.path, e.id);
+  _DirectoryCatalog _catalog = const _DirectoryCatalog();
+  List<TrashDirectory> get trash => List.unmodifiable(_catalog.trash);
+  bool isHidden(String path) =>
+      _catalog.hidden.any((h) => _contains(h, path)) ||
+      trash.any((t) => _contains(t.original, path));
 
   /// Managed clones are projects. A registered external folder can also be
   /// a Git checkout, including a linked worktree with a .git file.
@@ -40,11 +55,11 @@ class WorkspaceManager {
       final external = entry.id == 'local'
           ? local.root.path
           : entry.externalPath;
-      if (external == null) {
+      if (external == null && !entry.id.startsWith('repo-inbox-')) {
         projects.add(entry.id);
       } else {
         final type = await FileSystemEntity.type(
-          p.join(external, '.git'),
+          p.join(external ?? _path(entry), '.git'),
           followLinks: false,
         );
         if (type == FileSystemEntityType.directory ||
@@ -56,12 +71,58 @@ class WorkspaceManager {
     return projects;
   }
 
-  Future<DocumentStore> load() async {
+  String? _manifestBaseline;
+
+  Future<T> _transaction<T>(
+    Future<T> Function() action, {
+    bool loading = false,
+  }) => local.queue.run(() async {
+    RandomAccessFile? lock;
+    try {
+      await managed.create(recursive: true);
+      if (!p.equals(
+        await managed.resolveSymbolicLinks(),
+        managed.absolute.path,
+      )) {
+        throw const AppError(AppErrorCode.invalidPath);
+      }
+      final lockFile = File('${metadata.path}.lock');
+      for (final file in [metadata, lockFile]) {
+        if (await FileSystemEntity.type(file.path, followLinks: false) ==
+            FileSystemEntityType.link) {
+          throw const AppError(AppErrorCode.invalidPath);
+        }
+      }
+      lock = await lockFile.open(mode: FileMode.append);
+      await lock.lock(FileLock.exclusive);
+      final raw = await metadata.exists()
+          ? await metadata.readAsString()
+          : null;
+      if (raw != null &&
+          !const [1, 2, 3].contains(jsonDecode(raw)['version'])) {
+        throw const AppError(AppErrorCode.invalidInput);
+      }
+      if (!loading && _manifestBaseline != raw) {
+        throw const AppError(AppErrorCode.workspaceCatalogChanged);
+      }
+      return await action();
+    } on FileSystemException {
+      throw const AppError(AppErrorCode.storageFailed);
+    } on FormatException {
+      throw const AppError(AppErrorCode.invalidInput);
+    } finally {
+      await lock?.close();
+    }
+  });
+
+  Future<DocumentStore> load() => _transaction(() async {
     if (await metadata.exists()) {
       try {
-        final data =
-            jsonDecode(await metadata.readAsString()) as Map<String, dynamic>;
-        if (data['version'] != 1 && data['version'] != 2) {
+        final raw = await metadata.readAsString();
+        final data = jsonDecode(raw) as Map<String, dynamic>;
+        if (data['version'] != 1 &&
+            data['version'] != 2 &&
+            data['version'] != 3) {
           throw const AppError(AppErrorCode.invalidInput);
         }
         final loaded = <WorkspaceEntry>[];
@@ -70,7 +131,7 @@ class WorkspaceManager {
           if (!RegExp(r'^repo-[a-zA-Z0-9_-]+$').hasMatch(id)) {
             throw const AppError(AppErrorCode.invalidPath);
           }
-          final externalPath = data['version'] == 2
+          final externalPath = data['version'] != 1
               ? row['externalPath'] as String?
               : null;
           if (loaded.any((e) => e.id == id) ||
@@ -94,6 +155,11 @@ class WorkspaceManager {
           ..addAll(loaded);
         // Keep the current valid workspace on failed restoration. The recent
         // entries remain available so the user can explicitly select another.
+        _catalog = data['version'] == 3
+            ? _DirectoryCatalog.read(data, this)
+            : const _DirectoryCatalog();
+        _manifestBaseline = raw;
+        await _recoverTrash(selected);
         await _validateSelection(store(selected));
         activeId = selected;
       } on AppError {
@@ -105,7 +171,7 @@ class WorkspaceManager {
     final selected = store(activeId);
     await _validateSelection(selected);
     return selected;
-  }
+  }, loading: true);
 
   Future<void> _validateSelection(DocumentStore selected) async {
     final root = selected.root.absolute.path;
@@ -168,45 +234,38 @@ class WorkspaceManager {
     }
   }
 
-  Future<void> _write(String selected, List<WorkspaceEntry> entries) async {
-    // A newer app's manifest must survive even when initial load was rejected.
-    if (await metadata.exists()) {
-      try {
-        final data = jsonDecode(await metadata.readAsString());
-        if (data['version'] != 1 && data['version'] != 2) {
-          throw const AppError(AppErrorCode.invalidInput);
-        }
-      } on AppError {
-        rethrow;
-      } catch (_) {
-        throw const AppError(AppErrorCode.storageFailed);
-      }
-    }
+  Future<void> _write(
+    String selected,
+    List<WorkspaceEntry> entries, {
+    _DirectoryCatalog? catalog,
+  }) async {
+    final next = catalog ?? _catalog;
     await managed.create(recursive: true);
     final temporary = File('${metadata.path}.tmp');
     try {
-      await temporary.writeAsString(
-        jsonEncode({
-          'version': 2,
-          'active': selected,
-          'repositories': [
-            for (final e in entries)
-              {
-                'id': e.id,
-                'label': e.label,
-                if (e.externalPath != null) 'externalPath': e.externalPath,
-              },
-          ],
-        }),
-        flush: true,
-      );
+      final raw = jsonEncode({
+        'version': next.isEmpty ? 2 : 3,
+        if (!next.isEmpty) ...next.toJson(),
+        'active': selected,
+        'repositories': [
+          for (final e in entries)
+            {
+              'id': e.id,
+              'label': e.label,
+              if (e.externalPath != null) 'externalPath': e.externalPath,
+            },
+        ],
+      });
+      await temporary.writeAsString(raw, flush: true);
       await temporary.rename(metadata.path);
+      _manifestBaseline = raw;
+      _catalog = next;
     } on FileSystemException {
       throw const AppError(AppErrorCode.storageFailed);
     }
   }
 
-  Future<DocumentStore> select(String id) => local.queue.run(() async {
+  Future<DocumentStore> select(String id) => _transaction(() async {
     final selected = store(id);
     await _validateSelection(selected);
     await _write(id, _entries);
@@ -215,7 +274,7 @@ class WorkspaceManager {
   });
 
   /// Registers an existing directory without copying or owning its contents.
-  Future<DocumentStore> openDirectory(String path) => local.queue.run(() async {
+  Future<DocumentStore> openDirectory(String path) => _transaction(() async {
     if (!p.isAbsolute(path)) throw const AppError(AppErrorCode.invalidPath);
     final directory = Directory(p.normalize(path));
     if (await FileSystemEntity.type(directory.path, followLinks: false) !=
@@ -223,6 +282,17 @@ class WorkspaceManager {
       throw const AppError(AppErrorCode.invalidPath);
     }
     final canonical = await directory.resolveSymbolicLinks();
+    if (p
+            .split(canonical)
+            .any((part) => part.toLowerCase().startsWith('.starmd-trash-')) ||
+        trash.any((t) => _contains(t.original, canonical)) ||
+        _catalog.hidden.any((h) => p.isWithin(h, canonical))) {
+      throw const AppError(AppErrorCode.invalidPath);
+    }
+    final revealed = _DirectoryCatalog(
+      _catalog.hidden.where((h) => !p.equals(h, canonical)).toList(),
+      trash,
+    );
     final clone = _entries
         .where(
           (entry) =>
@@ -231,8 +301,8 @@ class WorkspaceManager {
         )
         .firstOrNull;
     if (clone != null && p.equals(directory.path, canonical)) {
-      await _validateSelection(store(clone.id));
-      await _write(clone.id, _entries);
+      await _validateSelection(DocumentStore(directory, local.queue));
+      await _write(clone.id, _entries, catalog: revealed);
       activeId = clone.id;
       return store(clone.id);
     }
@@ -244,7 +314,7 @@ class WorkspaceManager {
       throw const AppError(AppErrorCode.invalidPath);
     }
     if (p.equals(local.root.absolute.path, canonical)) {
-      await _write('local', _entries);
+      await _write('local', _entries, catalog: revealed);
       activeId = 'local';
       return local;
     }
@@ -259,7 +329,7 @@ class WorkspaceManager {
             externalPath: canonical,
           );
     final next = matches.isNotEmpty ? _entries.toList() : [..._entries, entry];
-    await _write(entry.id, next);
+    await _write(entry.id, next, catalog: revealed);
     _entries
       ..clear()
       ..addAll(next);
@@ -296,7 +366,7 @@ class WorkspaceManager {
         .last
         .replaceFirst(RegExp(r'\.git$'), '');
     final entry = WorkspaceEntry(id, label);
-    await local.queue.run(() async {
+    await _transaction(() async {
       await _write(id, [..._entries, entry]);
       _entries.add(entry);
       activeId = id;
