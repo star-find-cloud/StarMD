@@ -64,30 +64,11 @@ extension _DirectoryActions on _HomeState {
     String label,
     Widget child,
   ) {
-    Future<void> menu(Offset position) async {
-      if (busy) return;
-      final overlay =
-          Overlay.of(context).context.findRenderObject()! as RenderBox;
-      final anchor = overlay.globalToLocal(position);
-      final openAction = Platform.isWindows
-          ? 'openInExplorer'
-          : 'openInFileManager';
-      final action = await showMenu<String>(
-        context: context,
-        color: Colors.white,
-        surfaceTintColor: Colors.transparent,
-        position: RelativeRect.fromRect(
-          anchor & Size.zero,
-          Offset.zero & overlay.size,
-        ),
-        items: [
-          for (final key in [openAction, 'removeDirectory', 'delete'])
-            PopupMenuItem(value: key, child: Text(s.get(key))),
-        ],
-      );
-      if (!mounted || action == null) return;
-      await run(() async {
-        if (action == openAction) {
+    return entryContextMenu(
+      child,
+      [openLocationAction, 'removeDirectory', 'delete'],
+      (action) async {
+        if (action == openLocationAction) {
           final directory = await workspaces
               .store(id)
               .resolveDirectory(relative);
@@ -160,13 +141,7 @@ extension _DirectoryActions on _HomeState {
         }
         scheduleTrashCleanup();
         await refresh();
-      });
-    }
-
-    return GestureDetector(
-      onSecondaryTapUp: (e) => menu(e.globalPosition),
-      onLongPressStart: (e) => menu(e.globalPosition),
-      child: child,
+      },
     );
   }
 

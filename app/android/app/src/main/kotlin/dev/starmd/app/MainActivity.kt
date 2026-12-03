@@ -3,7 +3,9 @@ package dev.starmd.app
 import android.app.Activity
 import android.content.Intent
 import android.content.res.Configuration
+import android.net.Uri
 import android.os.Build
+import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import android.widget.TextView
 import io.flutter.embedding.android.FlutterActivity
@@ -63,6 +65,29 @@ class MainActivity : FlutterActivity() {
         }
         MethodChannel(engine.dartExecutor.binaryMessenger, "dev.starmd/files").setMethodCallHandler { call, result ->
             when (call.method) {
+                "showLinkedDocumentLocation" -> {
+                    val uri = (call.arguments as? String)?.let { Uri.parse(it) }
+                    try {
+                        if (uri == null || !contentResolver.persistedUriPermissions.any {
+                                it.uri == uri && it.isReadPermission
+                            }) {
+                            result.error("access", null, null)
+                        } else if (Build.VERSION.SDK_INT < 26) {
+                            result.error("file_manager_unavailable", null, null)
+                        } else {
+                            startActivity(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                                addCategory(Intent.CATEGORY_OPENABLE)
+                                type = "*/*"
+                                putExtra(DocumentsContract.EXTRA_INITIAL_URI, uri)
+                            })
+                            result.success(null)
+                        }
+                    } catch (_: SecurityException) {
+                        result.error("access", null, null)
+                    } catch (_: android.content.ActivityNotFoundException) {
+                        result.error("file_manager_unavailable", null, null)
+                    }
+                }
                 "openDirectory" -> {
                     val path = call.arguments as? String
                     if (path == null) {

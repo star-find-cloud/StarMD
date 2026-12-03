@@ -112,6 +112,16 @@ void main() {
       final chat = tester.widget<ChatPage>(find.byType(ChatPage)).session;
       expect(chat.references, ['a.md']);
       await click(find.text('MD'));
+      await tester.longPress(find.text('a.md').first);
+      await tester.pumpAndSettle();
+      expect(
+        find.text(
+          Platform.isWindows ? 'Open in File Explorer' : 'Open in file manager',
+        ),
+        findsOneWidget,
+      );
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
       await click(find.text('a.md').first);
       await settleIo();
       final controller = tester

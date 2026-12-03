@@ -100,9 +100,7 @@ extension _HomeViews on _HomeState {
                           ),
                         ),
                       ),
-                      if (session != null &&
-                          !session.path.startsWith(LinkedDocument.keyPrefix))
-                        fileMenu(session.path),
+                      if (session != null) fileMenu(session.path),
                       if (!nested && tab < 2)
                         PopupMenuButton<String>(
                           tooltip: s.get('more'),
@@ -784,15 +782,19 @@ extension _HomeViews on _HomeState {
           if (linkedDocuments.isNotEmpty) ...[
             heading('linkedDocuments'),
             for (final link in linkedDocuments.values)
-              ListTile(
-                leading: const Icon(Icons.link),
-                title: Text(link.name),
-                subtitle: Text(
-                  link.source,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
+              fileContextMenu(
+                link.key,
+                ListTile(
+                  trailing: fileMenu(link.key),
+                  leading: const Icon(Icons.link),
+                  title: Text(link.name),
+                  subtitle: Text(
+                    link.source,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  onTap: busy ? null : () => run(() => open(link.key)),
                 ),
-                onTap: busy ? null : () => run(() => open(link.key)),
               ),
           ],
           for (final (group, entries) in orderedGroups) ...[
@@ -981,57 +983,66 @@ extension _HomeViews on _HomeState {
           items.add(
             SizedBox(
               width: cardWidth,
-              child: InkWell(
-                borderRadius: BorderRadius.circular(cards ? 16 : 0),
-                onTap: busy ? null : () => run(() => open(path)),
-                child: Container(
-                  constraints: BoxConstraints(minHeight: cards ? 105 : 54),
-                  padding: cards
-                      ? const EdgeInsets.all(14)
-                      : const EdgeInsets.symmetric(horizontal: 8, vertical: 10),
-                  decoration: BoxDecoration(
-                    border: cards
-                        ? Border.all(color: line)
-                        : const Border(bottom: BorderSide(color: line)),
-                    borderRadius: cards ? BorderRadius.circular(16) : null,
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                        children: [
-                          const Icon(Icons.description_outlined, size: 22),
-                          const SizedBox(width: 10),
-                          Expanded(
-                            child: Text(
-                              rest,
-                              style: const TextStyle(
-                                fontSize: 16,
-                                fontWeight: FontWeight.w700,
-                                height: 1.4,
+              child: fileContextMenu(
+                path,
+                InkWell(
+                  borderRadius: BorderRadius.circular(cards ? 16 : 0),
+                  onTap: busy ? null : () => run(() => open(path)),
+                  child: Container(
+                    constraints: BoxConstraints(minHeight: cards ? 105 : 54),
+                    padding: cards
+                        ? const EdgeInsets.all(14)
+                        : const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 10,
+                          ),
+                    decoration: BoxDecoration(
+                      border: cards
+                          ? Border.all(color: line)
+                          : const Border(bottom: BorderSide(color: line)),
+                      borderRadius: cards ? BorderRadius.circular(16) : null,
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            const Icon(Icons.description_outlined, size: 22),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: Text(
+                                rest,
+                                style: const TextStyle(
+                                  fontSize: 16,
+                                  fontWeight: FontWeight.w700,
+                                  height: 1.4,
+                                ),
                               ),
                             ),
-                          ),
-                          fileMenu(path),
-                          const Icon(Icons.chevron_right, size: 18),
-                        ],
-                      ),
-                      if (cards) ...[
-                        const SizedBox(height: 7),
-                        Text(
-                          sessions[path]?.text.split('\n').take(3).join('\n') ??
-                              previews[path] ??
-                              '',
-                          maxLines: 3,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                            fontSize: 14,
-                            height: 1.5,
-                            color: muted,
-                          ),
+                            fileMenu(path),
+                            const Icon(Icons.chevron_right, size: 18),
+                          ],
                         ),
+                        if (cards) ...[
+                          const SizedBox(height: 7),
+                          Text(
+                            sessions[path]?.text
+                                    .split('\n')
+                                    .take(3)
+                                    .join('\n') ??
+                                previews[path] ??
+                                '',
+                            maxLines: 3,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              fontSize: 14,
+                              height: 1.5,
+                              color: muted,
+                            ),
+                          ),
+                        ],
                       ],
-                    ],
+                    ),
                   ),
                 ),
               ),

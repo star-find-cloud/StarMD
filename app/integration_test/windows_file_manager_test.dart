@@ -20,7 +20,8 @@ void main() {
     addTearDown(fixture.dispose);
     const name = '目录 & notes';
     await fixture.store.createDirectory(name);
-    await fixture.store.import('$name/item.md', [65]);
+    const fileName = '笔记, draft & 1.md';
+    await fixture.store.import('$name/$fileName', [65]);
     await tester.pumpWidget(StarMdApp(store: fixture.store));
     await tester.pumpAndSettle();
     final strings = Strings(
@@ -56,18 +57,21 @@ void main() {
     await tester.pumpAndSettle();
 
     // Verify Explorer actually navigated and close only this fixture's window.
-    final result = await Process.run(
-      'powershell.exe',
-      [
-        '-NoProfile',
-        '-NonInteractive',
-        '-Command',
-        r"""
+    Future<void> expectExplorer({String? selectedFile}) async {
+      final result = await Process.run(
+        'powershell.exe',
+        [
+          '-NoProfile',
+          '-NonInteractive',
+          '-Command',
+          r"""
       $shell = New-Object -ComObject Shell.Application
       $deadline = [DateTime]::UtcNow.AddSeconds(15)
       do {
         foreach ($window in $shell.Windows()) {
           if ($window.Document.Folder.Self.Path -eq $env:STARMDS_SELECTED_FOLDER) {
+            if ($env:STARMDS_SELECTED_FILE -and
+                $window.Document.SelectedItems().Item(0).Path -ne $env:STARMDS_SELECTED_FILE) { continue }
             $window.Quit()
             exit 0
           }
@@ -76,17 +80,35 @@ void main() {
       } while ([DateTime]::UtcNow -lt $deadline)
       exit 1
     """,
-      ],
-      environment: {
-        'STARMDS_SELECTED_FOLDER': p.join(fixture.store.root.path, name),
-      },
-    );
-    expect(
-      result.exitCode,
-      0,
-      reason: 'Explorer did not show the selected directory.',
-    );
+        ],
+        environment: {
+          'STARMDS_SELECTED_FOLDER': p.join(fixture.store.root.path, name),
+          'STARMDS_SELECTED_FILE': selectedFile ?? '',
+        },
+      );
+      expect(
+        result.exitCode,
+        0,
+        reason: 'Explorer did not show the requested folder or file selection.',
+      );
+    }
+
+    await expectExplorer();
     expect(find.text(name), findsOneWidget);
+    await tester.tap(find.text(name));
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.text(fileName),
+      kind: PointerDeviceKind.mouse,
+      buttons: kSecondaryMouseButton,
+    );
+    await tester.pumpAndSettle();
+    expectWhiteSurface(openInExplorer);
+    await tester.tap(openInExplorer);
+    await tester.pumpAndSettle();
+    await expectExplorer(
+      selectedFile: p.join(fixture.store.root.path, name, fileName),
+    );
     await tester.tap(find.text('AI'));
     await tester.pumpAndSettle();
     for (final key in ['chooseDocument', 'chatFolder']) {

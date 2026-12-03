@@ -53,6 +53,27 @@ void main() {
     },
   );
 
+  test(
+    'Android browses the workspace parent or uses the original SAF URI',
+    () async {
+      final file = await fixture.store.resolve('笔记.md');
+      await file.writeAsString('draft');
+      final calls = <MethodCall>[];
+      messenger.setMockMethodCallHandler(filesChannel, (call) async {
+        calls.add(call);
+        return null;
+      });
+      await openInFileManager(file);
+      const uri = 'content://documents.example/document/opaque-id';
+      await showLinkedDocumentLocation(uri);
+      expect(calls.map((c) => c.method), [
+        'openDirectory',
+        'showLinkedDocumentLocation',
+      ]);
+      expect(calls.map((c) => c.arguments), [file.parent.path, uri]);
+    },
+  );
+
   test('a disappeared folder never launches a file manager', () async {
     messenger.setMockMethodCallHandler(
       filesChannel,

@@ -35,6 +35,18 @@ extension _FileActions on _HomeState {
   }
 
   Future<void> fileAction(String path, String action) async {
+    if (action == openLocationAction) {
+      final link = linkedDocuments[path];
+      if (link != null && link.isContentUri) {
+        await showLinkedDocumentLocation(link.source);
+      } else {
+        final file = link == null
+            ? await activeStore.resolve(path)
+            : File(link.source);
+        await openInFileManager(file);
+      }
+      return;
+    }
     String? destination;
     if (action == 'moveFile') {
       final directory = await chooseTargetDirectory();
@@ -95,19 +107,62 @@ extension _FileActions on _HomeState {
     }
   }
 
+  String get openLocationAction =>
+      Platform.isWindows ? 'openInExplorer' : 'openInFileManager';
+
+  List<String> fileActionKeys(String path) => [
+    openLocationAction,
+    if (!path.startsWith(LinkedDocument.keyPrefix)) ...[
+      'rename',
+      if (directories.isNotEmpty) 'moveFile',
+      'deleteFile',
+    ],
+  ];
+
+  List<PopupMenuEntry<String>> entryMenuItems(List<String> actions) => [
+    for (final action in actions)
+      PopupMenuItem(value: action, child: Text(s.get(action))),
+  ];
+
+  Widget entryContextMenu(
+    Widget child,
+    List<String> actions,
+    Future<void> Function(String) onSelected,
+  ) {
+    Future<void> menu(Offset position) async {
+      if (busy) return;
+      final overlay =
+          Overlay.of(context).context.findRenderObject()! as RenderBox;
+      final action = await showMenu<String>(
+        context: context,
+        position: RelativeRect.fromRect(
+          overlay.globalToLocal(position) & Size.zero,
+          Offset.zero & overlay.size,
+        ),
+        items: entryMenuItems(actions),
+      );
+      if (mounted && action != null) await run(() => onSelected(action));
+    }
+
+    return GestureDetector(
+      onSecondaryTapUp: (event) => menu(event.globalPosition),
+      onLongPressStart: (event) => menu(event.globalPosition),
+      child: child,
+    );
+  }
+
+  Widget fileContextMenu(String path, Widget child) => entryContextMenu(
+    child,
+    fileActionKeys(path),
+    (action) => fileAction(path, action),
+  );
+
   Widget fileMenu(String path) => PopupMenuButton<String>(
     key: ValueKey('file-menu:$path'),
     tooltip: s.get('fileActions'),
     enabled: !busy,
     icon: const Icon(Icons.more_vert, size: 18),
     onSelected: (action) => run(() => fileAction(path, action)),
-    itemBuilder: (_) => [
-      for (final action in [
-        'rename',
-        if (directories.isNotEmpty) 'moveFile',
-        'deleteFile',
-      ])
-        PopupMenuItem(value: action, child: Text(s.get(action))),
-    ],
+    itemBuilder: (_) => entryMenuItems(fileActionKeys(path)),
   );
 }
