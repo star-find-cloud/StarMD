@@ -304,12 +304,15 @@ void chatUiTests() {
       expect(find.widgetWithText(MenuItemButton, option), findsOneWidget);
     }
     await tap('最高');
-    expect(find.text('DeepSeek · 最高'), findsOneWidget);
+    expect(find.text('DeepSeek Flash · 最高'), findsOneWidget);
     tester.platformDispatcher.localesTestValue = const [Locale('en')];
     await tester.pumpAndSettle();
-    expect(find.text('DeepSeek · max'), findsOneWidget);
+    expect(find.text('DeepSeek Flash · max'), findsOneWidget);
     await click(find.byKey(const ValueKey('chatModel')));
-    expect(find.widgetWithText(MenuItemButton, 'DeepSeek'), findsOneWidget);
+    expect(
+      find.widgetWithText(MenuItemButton, 'DeepSeek Flash'),
+      findsOneWidget,
+    );
     expect(find.textContaining('deepseek-flash'), findsNothing);
     expect(find.textContaining('not verified'), findsNothing);
     await tap('Reasoning effort');
@@ -321,7 +324,7 @@ void chatUiTests() {
     );
     await type(customInput, 'future-level');
     await tap('Confirm');
-    expect(find.text('DeepSeek · future-level'), findsOneWidget);
+    expect(find.text('DeepSeek Flash · future-level'), findsOneWidget);
     final input = find.byKey(const ValueKey('chatInput'));
     expect(find.text('Choose Markdown document'), findsNothing);
     width.value = 1000;

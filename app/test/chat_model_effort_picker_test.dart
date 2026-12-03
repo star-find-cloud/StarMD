@@ -44,6 +44,14 @@ void main() {
   List<String?> labels(List<MenuItemButton> entries) =>
       entries.map((entry) => (entry.child as Text).data).toList();
 
+  test('DeepSeek picker labels distinguish preset and catalog models', () {
+    final flash = modelPreset(ModelProvider.deepseek);
+    expect(flash.selectionName, 'DeepSeek Flash');
+    final pro = flash.withModel('deepseek-v4-pro', 'DeepSeek-V4-Pro');
+    expect(pro.selectionName, 'DeepSeek Pro');
+    expect(pro.withModel(pro.model, 'My model').selectionName, 'My model');
+  });
+
   testWidgets(
     'switching subscription models uses the new model catalog order and selection',
     (tester) async {

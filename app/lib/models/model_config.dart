@@ -70,6 +70,19 @@ class ModelConfig {
   final ChatGptRegistration? registration;
   final ModelProvider provider;
   final ModelProtocol protocol;
+  String get selectionName {
+    if (provider != ModelProvider.deepseek ||
+        (name.toLowerCase() != provider.label.toLowerCase() &&
+            name.toLowerCase() != model.toLowerCase())) {
+      return name;
+    }
+    return switch (model) {
+      'deepseek-flash' => 'DeepSeek Flash',
+      'deepseek-v4-pro' => 'DeepSeek Pro',
+      _ => name,
+    };
+  }
+
   bool get officialDeepSeekChat =>
       provider == ModelProvider.deepseek &&
       protocol == ModelProtocol.chatCompletions &&

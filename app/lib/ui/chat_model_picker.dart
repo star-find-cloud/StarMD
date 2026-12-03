@@ -57,7 +57,7 @@ class _ChatModelPickerState extends State<ChatModelPicker> {
         ? null
         : widget.effort;
     final label = [
-      widget.selected?.name ?? s.get('chatChooseModel'),
+      widget.selected?.selectionName ?? s.get('chatChooseModel'),
       if (effort != null) s.effortLabel(effort),
     ].join(' · ');
     final visibleModels = widget.models
@@ -185,7 +185,7 @@ class _ChatModelPickerState extends State<ChatModelPicker> {
                                 : null,
                             onPressed: () => widget.onSelect(model),
                             child: Text(
-                              model.name,
+                              model.selectionName,
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                             ),
