@@ -58,7 +58,7 @@ class _ChatModelPickerState extends State<ChatModelPicker> {
         : widget.effort;
     final label = [
       widget.selected?.name ?? s.get('chatChooseModel'),
-      ?effort,
+      if (effort != null) s.effortLabel(effort),
     ].join(' · ');
     final visibleModels = widget.models
         .where((m) => m.provider == provider)
@@ -145,7 +145,9 @@ class _ChatModelPickerState extends State<ChatModelPicker> {
                                   child: Text(
                                     [
                                       s.get('effortDefault'),
-                                      ?metadata.defaultLevel,
+                                      if (metadata.defaultLevel
+                                          case final value?)
+                                        s.effortLabel(value),
                                     ].join(' · '),
                                   ),
                                 ),
@@ -158,7 +160,7 @@ class _ChatModelPickerState extends State<ChatModelPicker> {
                                     trailingIcon: effort == level
                                         ? const Icon(Icons.check, size: 16)
                                         : null,
-                                    child: Text(level),
+                                    child: Text(s.effortLabel(level)),
                                   ),
                                 if (!catalogLevelsOnly)
                                   MenuItemButton(

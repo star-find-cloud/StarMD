@@ -286,6 +286,18 @@ void chatUiTests() {
     await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
     await click(find.byType(CloseButton));
+    tester.platformDispatcher.localesTestValue = const [Locale('zh')];
+    await tester.pumpAndSettle();
+    await click(find.byKey(const ValueKey('chatModel')));
+    await tap('推理等级');
+    for (final option in ['默认', '关闭思考', '低', '高', '最高']) {
+      expect(find.widgetWithText(MenuItemButton, option), findsOneWidget);
+    }
+    await tap('最高');
+    expect(find.text('DeepSeek · 最高'), findsOneWidget);
+    tester.platformDispatcher.localesTestValue = const [Locale('en')];
+    await tester.pumpAndSettle();
+    expect(find.text('DeepSeek · max'), findsOneWidget);
     await click(find.byKey(const ValueKey('chatModel')));
     expect(find.text('DeepSeek\ndeepseek-flash'), findsOneWidget);
     expect(find.textContaining('not verified'), findsNothing);

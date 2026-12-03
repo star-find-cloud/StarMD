@@ -14,6 +14,20 @@ class Strings {
         .replaceAll('{shape}', detail.shape);
   }
 
+  String effortLabel(String value) => zh
+      ? switch (value) {
+          'none' => '关闭思考',
+          'minimal' => '极低',
+          'low' => '低',
+          'medium' => '中',
+          'high' => '高',
+          'xhigh' => '极高',
+          'max' => '最高',
+          'ultra' => '超高',
+          _ => value,
+        }
+      : value;
+
   String chatAge(Duration elapsed) {
     if (elapsed.inDays > 0) {
       return zh ? '${elapsed.inDays}天' : '${elapsed.inDays}d';

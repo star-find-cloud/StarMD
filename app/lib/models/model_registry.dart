@@ -224,6 +224,15 @@ class ModelRegistry extends ChangeNotifier {
       return entry;
     }
     final levels = switch ((config.provider, config.model)) {
+      (
+        ModelProvider.deepseek,
+        'deepseek-flash' ||
+            'deepseek-v4-flash' ||
+            'deepseek-v4-flash-vision-exp' ||
+            'deepseek-v4-pro',
+      )
+          when config.officialDeepSeekChat =>
+        ['none', 'low', 'high', 'max'],
       (ModelProvider.openai, 'gpt-6-luna')
           when config.protocol == ModelProtocol.responses =>
         ['none', 'low', 'medium', 'high', 'xhigh', 'max'],
