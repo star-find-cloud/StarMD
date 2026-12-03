@@ -266,6 +266,16 @@ void chatUiTests() {
       ),
     );
     await tap('Delete');
+    final dialogSurface = tester.widget<Material>(
+      find.descendant(
+        of: find.byType(AlertDialog),
+        matching: find.byWidgetPredicate(
+          (widget) => widget is Material && widget.type == MaterialType.card,
+        ),
+      ),
+    );
+    expect(dialogSurface.color, Colors.white);
+    expect(dialogSurface.surfaceTintColor, Colors.transparent);
     await tap('Confirm');
     expect(nested.trashId, isNotNull);
     expect(childChat.trashId, nested.trashId);

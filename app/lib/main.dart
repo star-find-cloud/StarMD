@@ -148,6 +148,26 @@ class _StarMdAppState extends State<StarMdApp> {
         onSecondaryContainer: Colors.black,
       ),
       scaffoldBackgroundColor: Colors.white,
+      canvasColor: Colors.white,
+      dialogTheme: const DialogThemeData(
+        backgroundColor: Colors.white,
+        surfaceTintColor: Colors.transparent,
+      ),
+      popupMenuTheme: const PopupMenuThemeData(
+        color: Colors.white,
+        surfaceTintColor: Colors.transparent,
+      ),
+      menuTheme: const MenuThemeData(
+        style: MenuStyle(
+          backgroundColor: WidgetStatePropertyAll(Colors.white),
+          surfaceTintColor: WidgetStatePropertyAll(Colors.transparent),
+        ),
+      ),
+      bottomSheetTheme: const BottomSheetThemeData(
+        backgroundColor: Colors.white,
+        modalBackgroundColor: Colors.white,
+        surfaceTintColor: Colors.transparent,
+      ),
       dividerColor: const Color(0xffdddddd),
       textTheme: ThemeData.light().textTheme.apply(
         fontFamily: _systemFont,
