@@ -10,6 +10,7 @@ import '../core/errors/app_error.dart';
 import '../l10n/strings.dart';
 import '../models/model_registry.dart';
 import 'chat_model_picker.dart';
+import 'chat_folder_dialog.dart';
 import 'fields_dialog.dart';
 import '../models/model_config.dart';
 import 'prototype_widgets.dart';
@@ -316,30 +317,18 @@ class _ChatPageState extends State<ChatPage> {
   }
 
   Future<void> chooseFolder() async {
-    final folders = ['', ...widget.directories];
     var external = false;
     final picked = await showDialog<String>(
       context: context,
-      builder: (context) => SimpleDialog(
-        backgroundColor: Colors.white,
-        surfaceTintColor: Colors.transparent,
-        title: Text(s.get('chatFolder')),
-        children: [
-          ListTile(subtitle: Text(s.get('chatFolderNote'))),
-          for (final folder in folders)
-            SimpleDialogOption(
-              onPressed: () => Navigator.pop(context, folder),
-              child: Text(folder.isEmpty ? s.get('workspaceRoot') : folder),
-            ),
-          if (widget.openWorkspace != null)
-            SimpleDialogOption(
-              onPressed: () {
+      builder: (context) => ChatFolderDialog(
+        directories: widget.directories,
+        selected: widget.session.folder,
+        onBrowse: widget.openWorkspace == null
+            ? null
+            : () {
                 external = true;
                 Navigator.pop(context);
               },
-              child: Text(s.get('openWorkspace')),
-            ),
-        ],
       ),
     );
     if (!mounted) return;

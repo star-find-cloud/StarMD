@@ -40,6 +40,7 @@ void chatUiTests() {
       final f = await IsolatedWorkspace.create();
       await f.store.createDirectory('nested');
       await f.store.createDirectory('notes');
+      await f.store.createDirectory('nested/child');
       for (final path in [
         'a.md',
         'nested/a.md',
@@ -152,6 +153,16 @@ void chatUiTests() {
     final session = chat();
     await click(find.text('Choose a workspace or document'));
     await tap('Choose workspace folder');
+    expect(find.text('child'), findsNothing);
+    await click(find.byTooltip('Expand nested'));
+    expect(find.text('child'), findsOneWidget);
+    await click(find.byTooltip('Collapse nested'));
+    expect(find.text('child'), findsNothing);
+    await click(find.byTooltip('Expand nested'));
+    await tap('child');
+    expect(chat().folder, 'nested/child');
+    await click(find.widgetWithText(InputChip, 'nested/child'));
+    expect(find.text('child'), findsOneWidget);
     await tap('nested');
     final nested = chat();
     expect(nested, isNot(same(session)));
