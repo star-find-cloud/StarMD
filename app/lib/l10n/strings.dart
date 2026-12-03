@@ -21,6 +21,8 @@ class Strings {
   String fileDeletePrompt(String path) =>
       get('deleteFilePrompt').replaceAll('{path}', path);
   static const _en = {
+    'showProjectsFirst': 'Show projects first',
+    'showFoldersFirst': 'Show folders first',
     'openInExplorer': 'Open in File Explorer',
     'openInFileManager': 'Open in file manager',
     'error_fileManagerUnavailable': 'Could not open a file manager. Check that an app is available to browse this folder.',
@@ -446,6 +448,8 @@ class Strings {
     'error_invalidInput': 'Enter your name, email and a commit message.',
   };
   static const _zh = {
+    'showProjectsFirst': '切换为项目优先',
+    'showFoldersFirst': '切换为目录优先',
     'openInExplorer': '在资源管理器中打开',
     'openInFileManager': '在文件管理器中打开',
     'error_fileManagerUnavailable': '无法打开系统文件管理器。请确认设备上有可浏览此目录的应用。',

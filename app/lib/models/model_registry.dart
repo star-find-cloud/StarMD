@@ -381,12 +381,17 @@ class ModelRegistry extends ChangeNotifier {
     _notify();
   }
 
-  Future<void> setDisplay({String? language, bool? cards}) => _queue.run(
+  Future<void> setDisplay({
+    String? language,
+    bool? cards,
+    bool? foldersFirst,
+  }) => _queue.run(
     () => _save(
       Preferences(
         language: language ?? _value.language,
         chatGptHostId: _value.chatGptHostId,
         cards: cards ?? _value.cards,
+        foldersFirst: foldersFirst ?? _value.foldersFirst,
         models: _value.models,
         defaultModel: _value.defaultModel,
         efforts: _value.efforts,
@@ -402,6 +407,7 @@ class ModelRegistry extends ChangeNotifier {
     language: _value.language,
     chatGptHostId: hostId ?? _value.chatGptHostId,
     cards: _value.cards,
+    foldersFirst: _value.foldersFirst,
     models: list,
     efforts: Map.fromEntries(
       (efforts ?? _value.efforts).entries.where(

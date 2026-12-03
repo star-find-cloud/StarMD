@@ -384,13 +384,10 @@ extension _HomeViews on _HomeState {
   Widget documents() => page(
     Column(
       children: [
-        SizedBox(
-          width: double.infinity,
-          child: Wrap(
-            alignment: WrapAlignment.spaceBetween,
-            children: [
-              if (repository != null)
-                Builder(
+        Align(
+          alignment: AlignmentDirectional.centerStart,
+          child: repository != null
+              ? Builder(
                   builder: (buttonContext) => TextButton.icon(
                     key: const ValueKey('document-branch'),
                     onPressed: busy
@@ -410,8 +407,7 @@ extension _HomeViews on _HomeState {
                     ),
                   ),
                 )
-              else
-                Padding(
+              : Padding(
                   padding: const EdgeInsets.symmetric(
                     horizontal: 12,
                     vertical: 10,
@@ -421,13 +417,6 @@ extension _HomeViews on _HomeState {
                     style: const TextStyle(color: muted),
                   ),
                 ),
-              TextButton.icon(
-                onPressed: busy ? null : () => addDocumentEntry('newDirectory'),
-                icon: const Icon(Icons.create_new_folder_outlined, size: 18),
-                label: Text(s.get('newDirectory')),
-              ),
-            ],
-          ),
         ),
         recoveryNotice(),
         LayoutBuilder(
@@ -515,6 +504,12 @@ extension _HomeViews on _HomeState {
   }
 
   Widget workspaceTree() {
+    final groups = workspaceGroups
+        .where((group) => group.$2.isNotEmpty)
+        .toList();
+    final foldersFirst = models.value.foldersFirst;
+    final orderedGroups = foldersFirst ? groups.reversed : groups;
+
     Widget heading(String key) => Padding(
       padding: const EdgeInsets.symmetric(vertical: 8),
       child: Text(s.get(key), style: Theme.of(context).textTheme.titleSmall),
@@ -537,17 +532,37 @@ extension _HomeViews on _HomeState {
                 onTap: busy ? null : () => run(() => open(link.key)),
               ),
           ],
-          for (final (group, entries) in workspaceGroups)
-            if (entries.isNotEmpty) ...[
+          for (final (group, entries) in orderedGroups) ...[
+            if (groups.length > 1 && group == orderedGroups.first.$1)
+              Align(
+                alignment: AlignmentDirectional.centerStart,
+                child: Tooltip(
+                  message: s.get(
+                    foldersFirst ? 'showProjectsFirst' : 'showFoldersFirst',
+                  ),
+                  child: OutlinedButton.icon(
+                    key: const ValueKey('document-group-order'),
+                    icon: const Icon(Icons.swap_vert, size: 18),
+                    label: Text(s.get(group)),
+                    onPressed: busy
+                        ? null
+                        : () => run(
+                            () =>
+                                models.setDisplay(foldersFirst: !foldersFirst),
+                          ),
+                  ),
+                ),
+              )
+            else
               heading(group),
-              for (final entry in entries)
-                if (entry.id == 'local' &&
-                    workspaces.activeId == 'local' &&
-                    !projectIds.contains(entry.id))
-                  documentTree()
-                else
-                  workspaceRoot(entry),
-            ],
+            for (final entry in entries)
+              if (entry.id == 'local' &&
+                  workspaces.activeId == 'local' &&
+                  !projectIds.contains(entry.id))
+                documentTree()
+              else
+                workspaceRoot(entry),
+          ],
         ],
       ),
     );

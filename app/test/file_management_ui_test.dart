@@ -489,6 +489,12 @@ void directoryTreeTests() {
     );
     expect(find.text('Projects'), findsOneWidget);
     expect(find.text('Folders'), findsOneWidget);
+    double headingY(String text) => tester.getTopLeft(find.text(text)).dy;
+    expect(headingY('Projects'), lessThan(headingY('Folders')));
+    await choose(find.byTooltip('Show folders first'));
+    expect(headingY('Folders'), lessThan(headingY('Projects')));
+    await choose(find.byTooltip('Show projects first'));
+    expect(headingY('Projects'), lessThan(headingY('Folders')));
     await tester.tap(project);
     await tester.pumpAndSettle();
     expect(find.text('docs'), findsNothing);
@@ -577,6 +583,8 @@ void directoryTreeTests() {
       });
       await settleIo();
       expect(find.byKey(const ValueKey('document-branch')), findsNothing);
+      expect(find.text('New folder'), findsNothing);
+      await click(find.byTooltip('Import document'));
       await click(find.text('New folder'));
       await tester.pump(const Duration(milliseconds: 350));
       await tester.enterText(find.byType(TextField), 'Notes');
@@ -605,6 +613,8 @@ void directoryTreeTests() {
         tester.getTopLeft(find.text('Notes')).dy,
         lessThan(tester.getTopLeft(find.text('0.md')).dy),
       );
+      expect(find.text('New folder'), findsNothing);
+      await click(find.byTooltip('Import document'));
       await click(find.text('New folder'));
       await click(find.text('Notes').last);
       await tester.enterText(find.byType(TextField), 'Archive');

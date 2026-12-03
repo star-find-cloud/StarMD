@@ -107,6 +107,8 @@ void main() {
       expect(await registry.addPreset(provider), id);
     }
     expect(registry.value.models.length, 8);
+    expect(registry.value.foldersFirst, isFalse);
+    await registry.setDisplay(foldersFirst: true);
     await registry.setDefault(registry.value.models.last.id);
     await registry.setDisplay(language: 'zh', cards: false);
     final restored = ModelRegistry(PreferencesStore(file));
@@ -115,6 +117,7 @@ void main() {
     expect(restored.selected!.provider, ModelProvider.hunyuan);
     expect(restored.value.language, 'zh');
     expect(restored.value.cards, false);
+    expect(restored.value.foldersFirst, isTrue);
     expect(
       restored.value.models.every(
         (m) => restored.connection(m) == ModelConnection.needsAuthorization,

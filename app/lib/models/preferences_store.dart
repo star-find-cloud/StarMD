@@ -11,6 +11,7 @@ class Preferences {
   Preferences({
     this.language = 'system',
     this.cards = true,
+    this.foldersFirst = false,
     this.chatGptHostId,
     List<ModelConfig> models = const [],
     this.defaultModel,
@@ -26,6 +27,7 @@ class Preferences {
   }
   final String language;
   final bool cards;
+  final bool foldersFirst;
   final String? chatGptHostId;
   final List<ModelConfig> models;
   final Map<String, String>? _efforts;
@@ -35,6 +37,7 @@ class Preferences {
     'version': 1,
     'language': language,
     'cards': cards,
+    if (foldersFirst) 'foldersFirst': true,
     if (chatGptHostId != null) 'chatGptHostId': chatGptHostId,
     'models': models.map((m) => m.toJson()).toList(),
     'default': defaultModel,
@@ -47,6 +50,7 @@ class Preferences {
     return Preferences(
       language: data['language'] as String,
       cards: data['cards'] as bool,
+      foldersFirst: data['foldersFirst'] as bool? ?? false,
       chatGptHostId: data['chatGptHostId'] as String?,
       models: (data['models'] as List)
           .map((m) => ModelConfig.fromJson(m as Map<String, dynamic>))
