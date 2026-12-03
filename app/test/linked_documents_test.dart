@@ -12,6 +12,35 @@ import 'support/isolated_workspace.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  test('startup keeps unverified Android links and prunes confirmed missing documents', () async {
+    final fixture = await IsolatedWorkspace.create();
+    addTearDown(fixture.dispose);
+    final index = LinkedDocumentIndex(fixture.container, fixture.store.queue);
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    addTearDown(() => messenger.setMockMethodCallHandler(filesChannel, null));
+    messenger.setMockMethodCallHandler(filesChannel, (call) async {
+      expect(call.method, 'linkedDocumentMissing');
+      final uri = call.arguments['uri'] as String;
+      if (uri.endsWith('/unknown')) throw PlatformException(code: 'access');
+      return uri.endsWith('/missing');
+    });
+    for (final id in ['missing', 'available', 'unknown']) {
+      await index.remember(
+        'local',
+        LinkedDocument.fromMap({
+          'name': '$id.md',
+          'uri': 'content://example/$id',
+        }),
+      );
+    }
+    await index.pruneMissing();
+    expect((await index.list('local')).map((entry) => entry.name), [
+      'available.md',
+      'unknown.md',
+    ]);
+  });
+
   test('Reopening a link reads the original and saves there with its BOM and line endings', () async {
     final fixture = await IsolatedWorkspace.create();
     addTearDown(fixture.dispose);

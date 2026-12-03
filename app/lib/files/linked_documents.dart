@@ -10,7 +10,8 @@ class LinkedDocument {
   bool sameSource(LinkedDocument other) =>
       isContentUri == other.isContentUri &&
       (isContentUri ? source == other.source : p.equals(source, other.source));
-  String get key => '.starmd-links/${base64Url.encode(utf8.encode(source))}';
+  static const keyPrefix = '.starmd-links/';
+  String get key => '$keyPrefix${base64Url.encode(utf8.encode(source))}';
 
   factory LinkedDocument.fromMap(Map<Object?, Object?> data) {
     final name = data['name'];
@@ -79,6 +80,33 @@ class LinkedDocument {
     }
   }
 
+  // A probe must distinguish a missing file from an inaccessible provider,
+  // revoked permission or offline Windows volume. Do not read document bytes.
+  Future<bool> _confirmedMissing() async {
+    if (isContentUri) {
+      try {
+        return await filesChannel.invokeMethod<bool>('linkedDocumentMissing', {
+              'uri': source,
+            }) ==
+            true;
+      } on PlatformException {
+        return false;
+      } on MissingPluginException {
+        return false;
+      }
+    }
+    try {
+      await File(source).length();
+      return false;
+    } on FileSystemException catch (error) {
+      final code = error.osError?.errorCode;
+      final missing = Platform.isWindows
+          ? code == 2 || code == 3
+          : code == 2 || code == 20;
+      return missing && await Directory(p.rootPrefix(source)).exists();
+    }
+  }
+
   Future<DocumentSession> open(WorkspaceQueue queue) async {
     if (isContentUri) {
       final bytes = await _provider<Uint8List>('readLinkedDocument');
@@ -144,28 +172,74 @@ class LinkedDocumentIndex {
   }
 
   Future<LinkedDocument> remember(String workspace, LinkedDocument document) =>
-      queue.run(() async {
+      _withIndexLock(() async {
         final entries = await list(workspace);
         for (final entry in entries) {
           if (entry.sameSource(document)) return entry;
         }
-        final file = _file(workspace);
-        await file.parent.create(recursive: true);
-        final tmp = await file.parent.createTemp('write-');
-        final output = File(p.join(tmp.path, 'index'));
-        try {
-          await output.writeAsString(
-            jsonEncode({
-              'version': 1,
-              'documents': [...entries, document],
-            }),
-            flush: true,
-          );
-          await output.rename(file.path);
-        } finally {
-          if (await output.exists()) await output.delete();
-          await tmp.delete();
-        }
+        await _write(workspace, [...entries, document]);
         return document;
       });
+
+  Directory get _folder =>
+      Directory(p.join(directory.path, 'linked-documents'));
+
+  Future<T> _withIndexLock<T>(Future<T> Function() action) =>
+      queue.run(() async {
+        await _folder.create(recursive: true);
+        final lock = await File(p.join(_folder.path, '.index.lock'))
+            .open(mode: FileMode.append);
+        try {
+          await lock.lock(FileLock.blockingExclusive);
+          return await action();
+        } finally {
+          await lock.close();
+        }
+      });
+
+  /// Scan every workspace index at startup, including inactive workspaces.
+  Future<void> pruneMissing() async {
+    if (!await _folder.exists()) return;
+    var failed = false;
+    try {
+      await for (final file in _folder.list(followLinks: false)) {
+        if (file is! File || p.extension(file.path) != '.json') continue;
+        final workspace = p.basenameWithoutExtension(file.path);
+        try {
+          await _withIndexLock(() async {
+            final entries = await list(workspace);
+            final kept = <LinkedDocument>[];
+            for (final entry in entries) {
+              if (!await entry._confirmedMissing()) kept.add(entry);
+            }
+            if (kept.length != entries.length) await _write(workspace, kept);
+          });
+        } on Exception {
+          failed = true;
+        } on TypeError {
+          failed = true;
+        }
+      }
+    } on FileSystemException {
+      failed = true;
+    }
+    if (failed) throw const AppError(AppErrorCode.storageFailed);
+  }
+
+  Future<void> _write(String workspace, List<LinkedDocument> entries) async {
+    final file = _file(workspace);
+    await file.parent.create(recursive: true);
+    final tmp = await file.parent.createTemp('write-');
+    final output = File(p.join(tmp.path, 'index'));
+    try {
+      await output.writeAsString(
+        jsonEncode({'version': 1, 'documents': entries}),
+        flush: true,
+      );
+      await output.rename(file.path);
+    } finally {
+      if (await output.exists()) await output.delete();
+      await tmp.delete();
+    }
+  }
 }

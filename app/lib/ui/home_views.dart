@@ -101,7 +101,7 @@ extension _HomeViews on _HomeState {
                         ),
                       ),
                       if (session != null &&
-                          !linkedDocuments.containsKey(session.path))
+                          !session.path.startsWith(LinkedDocument.keyPrefix))
                         fileMenu(session.path),
                       if (showChatControls)
                         IconButton(
@@ -1223,7 +1223,7 @@ extension _HomeViews on _HomeState {
                   : () => run(() => compareDocument(session)),
               child: Text(s.get('compareDisk')),
             ),
-            if (!linkedDocuments.containsKey(session.path) &&
+            if (!session.path.startsWith(LinkedDocument.keyPrefix) &&
                 controllers[session.path]?.selection.isValid == true &&
                 controllers[session.path]?.selection.isCollapsed == false)
               TextButton(

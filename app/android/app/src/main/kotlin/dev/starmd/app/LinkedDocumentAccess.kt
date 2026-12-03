@@ -2,6 +2,7 @@ package dev.starmd.app
 
 import android.content.ContentResolver
 import android.net.Uri
+import android.provider.DocumentsContract
 import android.system.Os
 import android.system.OsConstants
 import io.flutter.plugin.common.MethodCall
@@ -13,10 +14,17 @@ internal class DocumentFailure(val reason: String) : Exception()
 internal class LinkedDocumentAccess(private val resolver: ContentResolver) {
     private val maxBytes = 16 * 1024 * 1024
 
-    fun execute(call: MethodCall): ByteArray? {
+    fun execute(call: MethodCall): Any? {
         val uri = Uri.parse(call.argument<String>("uri") ?: throw DocumentFailure("invalid"))
         val grant = resolver.persistedUriPermissions.find { it.uri == uri && it.isReadPermission }
             ?: throw DocumentFailure("access")
+        if (call.method == "linkedDocumentMissing") {
+            val columns = arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+            return resolver.query(uri, columns, null, null, null)?.use { cursor ->
+                !cursor.moveToFirst() && !cursor.extras.getBoolean(DocumentsContract.EXTRA_LOADING) &&
+                    !cursor.extras.containsKey(DocumentsContract.EXTRA_ERROR)
+            } ?: false
+        }
         if (call.method == "readLinkedDocument") {
             return resolver.openInputStream(uri)?.use { input ->
                 readBounded { buffer -> input.read(buffer) }

@@ -77,7 +77,7 @@ class MainActivity : FlutterActivity() {
                     }
                 }
                 "root" -> result.success(filesDir.resolve("workspace").absolutePath)
-                "readLinkedDocument", "writeLinkedDocument" -> {
+                "readLinkedDocument", "writeLinkedDocument", "linkedDocumentMissing" -> {
                     Thread {
                         try {
                             val value = LinkedDocumentAccess(contentResolver).execute(call)

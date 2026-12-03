@@ -14,6 +14,7 @@ extension _RecoveryViews on _HomeState {
         rethrow;
       }
     }
+    if (path.startsWith(LinkedDocument.keyPrefix)) return null;
     final file = await activeStore.resolve(path);
     return await file.exists() ? activeStore.open(path) : null;
   }
@@ -149,6 +150,10 @@ extension _RecoveryViews on _HomeState {
 
   Future<void> saveDocument(DocumentSession session) async {
     try {
+      if (session.path.startsWith(LinkedDocument.keyPrefix) &&
+          !linkedDocuments.containsKey(session.path)) {
+        throw const AppError(AppErrorCode.linkAccessLost);
+      }
       final outcome =
           await (linkedDocuments[session.path]?.save(
                 session,

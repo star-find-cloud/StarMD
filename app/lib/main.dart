@@ -281,6 +281,11 @@ class _HomeState extends State<Home> {
           } on AppError catch (e) {
             if (mounted) showMessage(s.error(e.code));
           }
+          try {
+            await linkedIndex.pruneMissing();
+          } on AppError catch (e) {
+            if (mounted) showMessage(s.error(e.code));
+          }
           activeStore = await workspaces.load();
           try {
             await refresh();
