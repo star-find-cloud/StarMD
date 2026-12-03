@@ -111,7 +111,7 @@ extension _RemoteViews on _HomeState {
     workspaceRootExpanded = true;
     search = '';
     selected = null;
-    for (final chat in workspaceChats) {
+    for (final chat in rootChats) {
       chat.cancel();
     }
     repository = null;
@@ -139,7 +139,7 @@ extension _RemoteViews on _HomeState {
     );
     if (!mounted) return;
     releaseSessions();
-    activeStore = imported;
+    activateStore(imported);
     await refresh();
   }
 
@@ -345,14 +345,14 @@ extension _RemoteViews on _HomeState {
     final selected = await workspaces.select(id);
     if (!mounted) return;
     releaseSessions();
-    activeStore = selected;
+    activateStore(selected);
     await refresh();
   }
 
-  Future<bool> openWorkspaceDirectory() async {
+  Future<bool> openWorkspaceDirectory({bool authorizeRoot = false}) async {
     final path = await pickWorkspaceDirectory();
     if (path == null || !mounted) return false;
-    return activateDirectory(path);
+    return activateDirectory(path, authorizeRoot: authorizeRoot);
   }
 
   Future<bool> openEnclosingRepository(String root) async {
@@ -369,6 +369,7 @@ extension _RemoteViews on _HomeState {
   Future<bool> activateDirectory(
     String path, {
     bool inspectRepository = false,
+    bool authorizeRoot = false,
   }) async {
     // Read the selected checkout before changing the active workspace manifest.
     final snapshot = inspectRepository
@@ -380,7 +381,7 @@ extension _RemoteViews on _HomeState {
     final opened = await workspaces.openDirectory(path);
     if (!mounted) return false;
     releaseSessions();
-    activeStore = opened;
+    activateStore(opened, authorizeRoot: authorizeRoot);
     await refresh(inspected: snapshot);
     return true;
   }

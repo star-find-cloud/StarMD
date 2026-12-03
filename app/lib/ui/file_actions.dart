@@ -66,7 +66,7 @@ extension _FileActions on _HomeState {
           if (live != null) liveControllers[next] = live;
         }
         if (selected == path) selected = next;
-        for (final chat in workspaceChats) {
+        for (final chat in rootChats) {
           chat.rename(path, next);
         }
         revealParents(next);

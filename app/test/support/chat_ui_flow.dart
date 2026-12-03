@@ -153,11 +153,28 @@ void chatUiTests() {
     await click(find.text('Choose a workspace or document'));
     await tap('Choose workspace folder');
     await tap('nested');
-    expect(session.index, ['nested/a.md']);
+    final nested = chat();
+    expect(nested, isNot(same(session)));
+    expect(nested.index, ['nested/a.md']);
+    expect(find.text('Switched to workspace · nested'), findsOneWidget);
+    await type(
+      find.byKey(const ValueKey('chatInput')),
+      'nested workspace draft',
+    );
     expect(find.widgetWithText(InputChip, 'nested'), findsOneWidget);
     await capture('chat-workspace-folder');
     await click(find.byTooltip('Remove workspace folder'));
+    expect(chat(), same(session));
     expect(session.index, contains('private.md'));
+    await click(find.byTooltip('Conversation history'));
+    expect(find.text('nested workspace draft'), findsNothing);
+    await click(find.byType(CloseButton));
+    await click(find.byKey(const ValueKey('chatContext')));
+    await tap('Choose workspace folder');
+    await tap('nested');
+    expect(chat(), same(nested));
+    expect(chat().draft.text, 'nested workspace draft');
+    await click(find.byTooltip('Remove workspace folder'));
     await click(find.byKey(const ValueKey('chatModel')));
     expect(find.text('DeepSeek\ndeepseek-flash'), findsOneWidget);
     expect(find.textContaining('not verified'), findsNothing);
@@ -205,7 +222,7 @@ void chatUiTests() {
     await click(find.widgetWithText(ListTile, 'notes/a b.md'));
     expect(session.references, ['nested/a.md', 'notes/a b.md']);
     await click(find.byTooltip('Attachments and context'));
-    expect(find.byType(CheckboxMenuButton), findsOneWidget);
+    expect(find.byType(CheckboxListTile), findsOneWidget);
     await tap('Choose Markdown document');
     await tap('nested/a.md');
     expect(session.references.length, 2);

@@ -113,7 +113,7 @@ extension _DirectoryActions on _HomeState {
         if (!mounted) return;
         if (oldId != workspaces.activeId) {
           releaseSessions();
-          activeStore = workspaces.store(workspaces.activeId);
+          activateStore(workspaces.store(workspaces.activeId));
         } else {
           for (final key in affectedKeys) {
             final session = sessions.remove(key)!;

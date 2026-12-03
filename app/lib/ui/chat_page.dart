@@ -28,7 +28,9 @@ class ChatPage extends StatefulWidget {
     this.directories = const [],
     this.workspaceName,
     this.openWorkspace,
+    required this.switchFolder,
   });
+  final ValueChanged<String?> switchFolder;
   final ChatSession session;
   final ModelRegistry models;
   final VoidCallback configure;
@@ -344,8 +346,7 @@ class _ChatPageState extends State<ChatPage> {
     if (external) {
       await widget.openWorkspace!();
     } else if (picked != null) {
-      widget.session.chooseFolder(picked);
-      updateMention();
+      widget.switchFolder(picked);
     }
   }
 
@@ -469,6 +470,33 @@ class _ChatPageState extends State<ChatPage> {
                               ),
                             ),
                           const SizedBox(height: 8),
+                          if (_addOpen == true) ...[
+                            TapRegion(
+                              groupId: this,
+                              onTapOutside: (_) => _setAddOpen(false),
+                              child: Material(
+                                color: Colors.white,
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(18),
+                                  side: const BorderSide(color: line),
+                                ),
+                                clipBehavior: Clip.antiAlias,
+                                child: ConstrainedBox(
+                                  constraints: BoxConstraints(
+                                    maxHeight: constraints.maxHeight * .32,
+                                  ),
+                                  child: SingleChildScrollView(
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.stretch,
+                                      children: _contextItems(),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                            const SizedBox(height: 6),
+                          ],
                           PrototypePanel(
                             radius: 20,
                             padding: const EdgeInsets.fromLTRB(12, 6, 8, 6),
@@ -500,10 +528,7 @@ class _ChatPageState extends State<ChatPage> {
                                           onDeleted: widget.session.sending
                                               ? null
                                               : () {
-                                                  widget.session.chooseFolder(
-                                                    null,
-                                                  );
-                                                  updateMention();
+                                                  widget.switchFolder(null);
                                                 },
                                         ),
                                       for (final path
@@ -611,7 +636,10 @@ class _ChatPageState extends State<ChatPage> {
                                       child: Align(
                                         alignment:
                                             AlignmentDirectional.centerStart,
-                                        child: _contextMenu(),
+                                        child: TapRegion(
+                                          groupId: this,
+                                          child: _contextButton(),
+                                        ),
                                       ),
                                     ),
                                     ConstrainedBox(
@@ -677,67 +705,79 @@ class _ChatPageState extends State<ChatPage> {
     },
   );
 
-  Widget _contextMenu() {
-    final git = widget.session.includeGit;
-    return MenuAnchor(
-      style: const MenuStyle(
-        backgroundColor: WidgetStatePropertyAll(Colors.white),
-        surfaceTintColor: WidgetStatePropertyAll(Colors.transparent),
+  List<Widget> _contextItems() => [
+    Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+      child: Text(s.get('chatAdd'), style: const TextStyle(color: muted)),
+    ),
+    ListTile(
+      dense: true,
+      leading: const Icon(Icons.folder_open_outlined, size: 18),
+      onTap: !widget.enabled || widget.session.sending
+          ? null
+          : () {
+              _setAddOpen(false);
+              run(chooseFolder);
+            },
+      title: Text(s.get('chatFolder')),
+    ),
+    ListTile(
+      dense: true,
+      leading: const Icon(Icons.attach_file, size: 18),
+      onTap: () {
+        _setAddOpen(false);
+        run(attach);
+      },
+      title: Text(s.get('chooseDocument')),
+    ),
+    CheckboxListTile(
+      dense: true,
+      controlAffinity: ListTileControlAffinity.leading,
+      value: widget.session.includeGit,
+      onChanged: (value) {
+        _setAddOpen(false);
+        widget.session.setIncludeGit(value == true);
+      },
+      title: Text(s.get('aiIncludeGit')),
+    ),
+    const Divider(height: 1),
+    SizedBox(
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+        child: Text(
+          s.get('chatScopeNote'),
+          style: const TextStyle(fontSize: 12, color: muted),
+        ),
       ),
-      menuChildren: [
-        MenuItemButton(
-          leadingIcon: const Icon(Icons.folder_open_outlined, size: 18),
-          onPressed: !widget.enabled || widget.session.sending
-              ? null
-              : () => run(chooseFolder),
-          child: Text(s.get('chatFolder')),
+    ),
+  ];
+
+  bool? _addOpen;
+
+  void _setAddOpen(bool open) => setState(() => _addOpen = open);
+
+  Widget _contextButton() {
+    final git = widget.session.includeGit;
+    return Tooltip(
+      message: s.get(git ? 'chatContextWithGit' : 'chatContext'),
+      child: TextButton.icon(
+        key: const ValueKey('chatContext'),
+        onPressed: () => _setAddOpen(_addOpen != true),
+        style: TextButton.styleFrom(
+          foregroundColor: muted,
+          padding: const EdgeInsets.symmetric(horizontal: 8),
         ),
-        MenuItemButton(
-          leadingIcon: const Icon(Icons.attach_file, size: 18),
-          onPressed: () => run(attach),
-          child: Text(s.get('chooseDocument')),
+        icon: Badge(
+          isLabelVisible: git,
+          backgroundColor: ink,
+          textColor: Colors.white,
+          label: const Text('Git'),
+          child: const Icon(Icons.add),
         ),
-        CheckboxMenuButton(
-          value: git,
-          onChanged: (value) => widget.session.setIncludeGit(value == true),
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 216),
-            child: Text(s.get('aiIncludeGit')),
-          ),
-        ),
-        const Divider(height: 1),
-        SizedBox(
-          width: 264,
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-            child: Text(
-              s.get('chatScopeNote'),
-              style: const TextStyle(fontSize: 12, color: muted),
-            ),
-          ),
-        ),
-      ],
-      builder: (_, menu, _) => Tooltip(
-        message: s.get(git ? 'chatContextWithGit' : 'chatContext'),
-        child: TextButton.icon(
-          key: const ValueKey('chatContext'),
-          onPressed: menu.isOpen ? menu.close : menu.open,
-          style: TextButton.styleFrom(
-            foregroundColor: muted,
-            padding: const EdgeInsets.symmetric(horizontal: 8),
-          ),
-          icon: Badge(
-            isLabelVisible: git,
-            backgroundColor: ink,
-            textColor: Colors.white,
-            label: const Text('Git'),
-            child: const Icon(Icons.add),
-          ),
-          label: Text(
-            s.get('chatContextLabel'),
-            maxLines: 2,
-            overflow: TextOverflow.ellipsis,
-          ),
+        label: Text(
+          s.get('chatContextLabel'),
+          maxLines: 2,
+          overflow: TextOverflow.ellipsis,
         ),
       ),
     );

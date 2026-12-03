@@ -188,7 +188,6 @@ class ChatSession extends ChangeNotifier {
       _turns.isEmpty &&
       draft.text.isEmpty &&
       _references.isEmpty &&
-      folder == null &&
       _pickedModel == null &&
       !_includeGit;
   String get title => _turns.firstOrNull?.request.prompt ?? draft.text.trim();

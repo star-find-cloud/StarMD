@@ -190,11 +190,101 @@ class _HomeState extends State<Home> {
   final conversations = <String, ChatSession>{};
   final inactiveChats = <ChatSession>[];
   late ChatSession activeChat;
-  Iterable<ChatSession> get workspaceChats sync* {
+  Iterable<ChatSession> get rootChats sync* {
     yield activeChat;
     yield* inactiveChats.where(
       (chat) => chat.workspace == activeChat.workspace,
     );
+  }
+
+  Iterable<ChatSession> get workspaceChats =>
+      rootChats.where((chat) => chat.folder == activeChat.folder);
+
+  void switchChatFolder(String? folder) {
+    if (activeChat.folder == folder) return;
+    final target = rootChats.where((chat) => chat.folder == folder).firstOrNull;
+    selectChat(
+      target ??
+          (ChatSession(activeChat.workspace)
+            ..chooseFolder(folder)
+            ..updateIndex(paths)),
+    );
+    workspaceNotice(folder == null || folder.isEmpty ? workspaceLabel : folder);
+  }
+
+  OverlayEntry? _workspaceNotice;
+
+  void clearWorkspaceNotice() {
+    _workspaceNotice?.remove();
+    _workspaceNotice?.dispose();
+    _workspaceNotice = null;
+  }
+
+  void workspaceNotice(String name) {
+    clearWorkspaceNotice();
+    final text = s.get('chatWorkspaceSwitched').replaceAll('{name}', name);
+    final entry = OverlayEntry(
+      builder: (context) => Positioned(
+        top: MediaQuery.paddingOf(context).top + 64,
+        left: 16,
+        right: 16,
+        child: IgnorePointer(
+          child: Center(
+            child: TweenAnimationBuilder<double>(
+              tween: Tween(begin: 0, end: 1),
+              duration: const Duration(seconds: 2),
+              onEnd: clearWorkspaceNotice,
+              builder: (_, progress, child) => Opacity(
+                opacity: ((1 - progress) * 4).clamp(0, 1),
+                child: child,
+              ),
+              child: Semantics(
+                liveRegion: true,
+                child: Material(
+                  color: ink,
+                  borderRadius: BorderRadius.circular(20),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 16,
+                      vertical: 8,
+                    ),
+                    child: Text(
+                      text,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(color: Colors.white),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    _workspaceNotice = entry;
+    Overlay.of(context).insert(entry);
+  }
+
+  void activateStore(DocumentStore store, {bool authorizeRoot = false}) {
+    final path = store.root.absolute.path;
+    final changed = path != activeChat.workspace;
+    setState(() {
+      activeStore = store;
+      activeChat = conversations.putIfAbsent(
+        path,
+        () => ChatSession(path)..chooseFolder(authorizeRoot ? '' : null),
+      );
+    });
+    if (authorizeRoot && activeChat.folder != '') {
+      switchChatFolder('');
+    } else if (changed) {
+      workspaceNotice(
+        activeChat.folder?.isNotEmpty == true
+            ? activeChat.folder!
+            : workspaceLabel,
+      );
+    }
   }
 
   void selectChat(ChatSession chat) {
@@ -213,7 +303,10 @@ class _HomeState extends State<Home> {
     if (activeChat.isEmpty) return;
     final empty = workspaceChats.where((chat) => chat.isEmpty).firstOrNull;
     selectChat(
-      empty ?? (ChatSession(activeChat.workspace)..updateIndex(paths)),
+      empty ??
+          (ChatSession(activeChat.workspace)
+            ..chooseFolder(activeChat.folder)
+            ..updateIndex(paths)),
     );
   }
 
@@ -317,6 +410,7 @@ class _HomeState extends State<Home> {
 
   @override
   void dispose() {
+    clearWorkspaceNotice();
     models.removeListener(applyPreferences);
     models.dispose();
     for (final chat in [...conversations.values, ...inactiveChats]) {
@@ -438,7 +532,7 @@ class _HomeState extends State<Home> {
           workspace.root.absolute.path,
           () => ChatSession(workspace.root.absolute.path),
         );
-        for (final chat in workspaceChats) {
+        for (final chat in rootChats) {
           chat.updateIndex(list);
         }
         previews

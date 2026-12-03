@@ -1149,14 +1149,12 @@ extension _HomeViews on _HomeState {
       session: activeChat,
       directories: directories,
       workspaceName: workspaceLabel,
+      switchFolder: switchChatFolder,
       openWorkspace: Platform.isWindows
           ? () => run(() async {
               await requireSavedDocuments();
               if (!mounted) return;
-              if (await openWorkspaceDirectory() && mounted) {
-                newChat();
-                activeChat.chooseFolder('');
-              }
+              await openWorkspaceDirectory(authorizeRoot: true);
             })
           : null,
       models: models,
