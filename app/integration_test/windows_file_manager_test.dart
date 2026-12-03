@@ -33,7 +33,26 @@ void main() {
       buttons: kSecondaryMouseButton,
     );
     await tester.pumpAndSettle();
-    await tester.tap(find.text(strings.get('openInExplorer')));
+    void expectWhiteSurface(Finder label) {
+      final surface = tester
+          .widgetList(
+            find.ancestor(
+              of: label,
+              matching: find.byWidgetPredicate(
+                (w) => w is PhysicalShape || w is PhysicalModel,
+              ),
+            ),
+          )
+          .first;
+      final color = surface is PhysicalShape
+          ? surface.color
+          : (surface as PhysicalModel).color;
+      expect(color, const Color(0xffffffff));
+    }
+
+    final openInExplorer = find.text(strings.get('openInExplorer'));
+    expectWhiteSurface(openInExplorer);
+    await tester.tap(openInExplorer);
     await tester.pumpAndSettle();
 
     // Verify Explorer actually navigated and close only this fixture's window.
@@ -68,6 +87,17 @@ void main() {
       reason: 'Explorer did not show the selected directory.',
     );
     expect(find.text(name), findsOneWidget);
+    await tester.tap(find.text('AI'));
+    await tester.pumpAndSettle();
+    for (final key in ['chooseDocument', 'chatFolder']) {
+      await tester.tap(find.byKey(const ValueKey('chatContext')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(strings.get(key)));
+      await tester.pumpAndSettle();
+      expectWhiteSurface(find.text(strings.get(key)));
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+    }
     await tester.pumpWidget(const SizedBox());
   });
 }

@@ -48,6 +48,8 @@ extension _DirectoryActions on _HomeState {
           : 'openInFileManager';
       final action = await showMenu<String>(
         context: context,
+        color: Colors.white,
+        surfaceTintColor: Colors.transparent,
         position: RelativeRect.fromRect(
           anchor & Size.zero,
           Offset.zero & overlay.size,

@@ -319,6 +319,8 @@ class _ChatPageState extends State<ChatPage> {
     final picked = await showDialog<String>(
       context: context,
       builder: (context) => SimpleDialog(
+        backgroundColor: Colors.white,
+        surfaceTintColor: Colors.transparent,
         title: Text(s.get('chatFolder')),
         children: [
           ListTile(subtitle: Text(s.get('chatFolderNote'))),
