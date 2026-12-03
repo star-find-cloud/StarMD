@@ -103,12 +103,6 @@ extension _HomeViews on _HomeState {
                       if (session != null &&
                           !session.path.startsWith(LinkedDocument.keyPrefix))
                         fileMenu(session.path),
-                      if (showChatControls)
-                        IconButton(
-                          tooltip: s.get('chatNew'),
-                          icon: const Icon(Icons.add_comment_outlined),
-                          onPressed: busy ? null : newChat,
-                        ),
                       if (!nested && tab < 2)
                         PopupMenuButton<String>(
                           tooltip: s.get('more'),

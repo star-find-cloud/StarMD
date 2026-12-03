@@ -539,7 +539,7 @@ class Strings {
     'chatSort': '会话排序',
     'chatRecent': '最近会话优先',
     'chatName': '按标题排序',
-    'chatNew': '新会话',
+    'chatNew': '新建会话',
     'chatNewWorkspace': '新建工作区',
     'chatExistingWorkspace': '选择现有项目或目录',
     'chatParentFolder': '选择上级目录',

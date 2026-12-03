@@ -420,12 +420,8 @@ void chatUiTests() {
       find.text('Synthetic verified UI response').hitTestable(),
       findsOneWidget,
     );
-    final newConversation = find.byTooltip('New conversation');
     final history = find.byTooltip('Conversation history');
-    expect(
-      tester.getCenter(history).dx,
-      lessThan(tester.getCenter(newConversation).dx),
-    );
+    expect(find.byIcon(Icons.add_comment_outlined), findsNothing);
     session.setIncludeGit(true);
     await click(history);
     await tap('New conversation');
@@ -435,7 +431,8 @@ void chatUiTests() {
     expect(second.references, isEmpty);
     expect(second.includeGit, isFalse);
     expect(second.index, contains('nested/a.md'));
-    await click(newConversation);
+    await click(history);
+    await tap('New conversation');
     expect(chat(), same(second));
     await type(input, 'Independent question');
     await click(find.byKey(const ValueKey('chatSend')));
