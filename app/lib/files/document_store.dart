@@ -76,11 +76,16 @@ class DocumentSession extends ChangeNotifier {
 }
 
 class WorkspaceListing {
-  WorkspaceListing(List<String> files, List<String> directories)
-    : files = List.unmodifiable(files),
-      directories = List.unmodifiable(directories);
+  WorkspaceListing(
+    List<String> files,
+    List<String> directories,
+    List<String> emptyDirectories,
+  ) : files = List.unmodifiable(files),
+      directories = List.unmodifiable(directories),
+      emptyDirectories = List.unmodifiable(emptyDirectories);
   final List<String> files;
   final List<String> directories;
+  final List<String> emptyDirectories;
 }
 
 class DocumentStore {
@@ -212,6 +217,45 @@ class DocumentStore {
     return file;
   }
 
+  Future<void> renameDirectory(
+    String relative,
+    String name,
+    Iterable<DocumentSession> openDocuments,
+  ) => queue.run(() async {
+    if (!validRelativePath(relative) ||
+        !validRelativePath(name) ||
+        name.contains('/')) {
+      throw const AppError(AppErrorCode.invalidPath);
+    }
+    final next = relative.substring(0, relative.lastIndexOf('/') + 1) + name;
+    if (relative == next) return;
+    try {
+      final original = await resolveDirectory(relative);
+      final destination = Directory(p.join(original.parent.path, name));
+      final type = await FileSystemEntity.type(
+        destination.path,
+        followLinks: false,
+      );
+      if (type != FileSystemEntityType.notFound &&
+          !(Platform.isWindows &&
+              p.equals(original.path, destination.path) &&
+              await FileSystemEntity.identical(
+                original.path,
+                destination.path,
+              ))) {
+        throw const AppError(AppErrorCode.pathAlreadyExists);
+      }
+      await original.rename(destination.path);
+      for (final session in openDocuments) {
+        if (session.path.startsWith('$relative/')) {
+          session._renamed('$next${session.path.substring(relative.length)}');
+        }
+      }
+    } on FileSystemException {
+      throw const AppError(AppErrorCode.storageFailed);
+    }
+  });
+
   /// Rename only the worktree file. Preserve the session and its edit history.
   Future<void> rename(DocumentSession session, String target) =>
       queue.run(() async {
@@ -307,8 +351,11 @@ class DocumentStore {
   }) async {
     final paths = <String>[];
     final directories = <String>[];
+    final emptyDirectories = <String>[];
     Future<void> visit(Directory dir, String prefix) async {
+      var empty = true;
       await for (final entry in dir.list(followLinks: false)) {
+        empty = false;
         final name = p.basename(entry.path);
         if (!validRelativePath(name)) continue;
         final relative = '$prefix$name';
@@ -322,6 +369,7 @@ class DocumentStore {
           paths.add(relative);
         }
       }
+      if (empty && prefix.isNotEmpty) emptyDirectories.add(prefix);
     }
 
     try {
@@ -332,7 +380,7 @@ class DocumentStore {
     }
     paths.sort();
     directories.sort();
-    return WorkspaceListing(paths, directories);
+    return WorkspaceListing(paths, directories, emptyDirectories);
   }
 
   Future<String> preview(String path) async {
@@ -350,18 +398,39 @@ class DocumentStore {
   }
 
   /// Import bytes unchanged. Duplicate names receive a suffix; never overwrite.
-  Future<String> import(String name, List<int> bytes) => queue.run(() async {
+  Future<String> import(String name, List<int> bytes) =>
+      _createFile(name, bytes, markdownOnly: true);
+
+  Future<String> createDocument(String relative) {
+    if (!validRelativePath(relative)) {
+      throw const AppError(AppErrorCode.invalidPath);
+    }
+    return _createFile(
+      p.posix.extension(relative).isEmpty ? '$relative.md' : relative,
+      const [],
+      markdownOnly: false,
+    );
+  }
+
+  Future<String> _createFile(
+    String name,
+    List<int> bytes, {
+    required bool markdownOnly,
+  }) => queue.run(() async {
     final base = p.basenameWithoutExtension(name);
     final ext = p.extension(name);
     final parent = p.posix.dirname(name);
     var relative = name;
     var counter = 1;
-    while (await (await resolve(relative)).exists()) {
+    while (await (await resolve(
+      relative,
+      markdownOnly: markdownOnly,
+    )).exists()) {
       final nextName = '$base (${counter++})$ext';
       relative = parent == '.' ? nextName : p.posix.join(parent, nextName);
     }
     try {
-      final target = await resolve(relative);
+      final target = await resolve(relative, markdownOnly: markdownOnly);
       await target.create(exclusive: true);
       await target.writeAsBytes(bytes, flush: true);
       return relative;

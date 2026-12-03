@@ -17,6 +17,47 @@ void main() {
       isA<AppError>().having((e) => e.code, 'code', code);
 
   test(
+    'document extensions and folder renames preserve the chosen targets',
+    () async {
+      final store = fixture.store;
+      await store.createDirectory('old.v1');
+      for (final (typed, expected) in [
+        ('文档', '文档.md'),
+        ('a.MD', 'a.MD'),
+        ('a.notes.txt', 'a.notes.txt'),
+      ]) {
+        expect(await store.createDocument('old.v1/$typed'), 'old.v1/$expected');
+        expect(
+          await File(p.join(store.root.path, 'old.v1', expected)).exists(),
+          isTrue,
+        );
+      }
+      final session = await store.open('old.v1/a.MD');
+      addTearDown(session.dispose);
+      await store.createDirectory('taken');
+      await expectLater(
+        store.renameDirectory('old.v1', 'taken', [session]),
+        throwsA(failure(AppErrorCode.pathAlreadyExists)),
+      );
+      await store.renameDirectory('old.v1', 'new', [session]);
+      expect(session.path, 'new/a.MD');
+      session.edit('after rename');
+      await store.save(session);
+      expect(
+        await File(p.join(store.root.path, 'new', 'a.MD')).readAsString(),
+        'after rename',
+      );
+      final manager = WorkspaceManager(store);
+      await manager.load();
+      await manager.renameLabel('local', 'My notes');
+      final reopened = WorkspaceManager(store);
+      await reopened.load();
+      expect(reopened.entries.single.label, 'My notes');
+      expect(reopened.store('local').root.path, store.root.path);
+    },
+  );
+
+  test(
     'empty nested directories and duplicate imports keep their target',
     () async {
       final store = fixture.store;

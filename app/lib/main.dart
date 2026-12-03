@@ -364,6 +364,7 @@ class _HomeState extends State<Home> {
   final previews = <String, String>{};
   int navigationRevision = 0;
   List<String> paths = [];
+  List<String> emptyDirectories = [];
   List<String> directories = [];
   Set<String> projectIds = {};
   bool workspaceRootExpanded = true;
@@ -560,6 +561,7 @@ class _HomeState extends State<Home> {
           ..addEntries(links.map((entry) => MapEntry(entry.key, entry)));
         draftLoadFailure = failure;
         paths = list;
+        emptyDirectories = listing.emptyDirectories;
         directories = listing.directories;
         projectIds = projects;
         activeChat = chatForRoot(workspace.root.absolute.path);

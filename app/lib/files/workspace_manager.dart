@@ -32,10 +32,11 @@ class WorkspaceManager {
   File get metadata => File(p.join(managed.path, 'workspaces.json'));
   final _entries = <WorkspaceEntry>[];
   String activeId = 'local';
+  String _localLabel = '';
   List<WorkspaceEntry> get entries =>
       List.unmodifiable(_registered.where((e) => !isHidden(_path(e))));
   Iterable<WorkspaceEntry> get _registered => [
-    const WorkspaceEntry('local', ''),
+    WorkspaceEntry('local', _localLabel),
     ..._entries,
   ];
   WorkspaceEntry? entryForRoot(String root) =>
@@ -129,6 +130,7 @@ class WorkspaceManager {
           throw const AppError(AppErrorCode.invalidInput);
         }
         final loaded = <WorkspaceEntry>[];
+        _localLabel = data['localLabel'] as String? ?? '';
         for (final row in data['repositories'] as List) {
           final id = row['id'] as String;
           if (!RegExp(r'^repo-[a-zA-Z0-9_-]+$').hasMatch(id)) {
@@ -241,6 +243,7 @@ class WorkspaceManager {
     String selected,
     List<WorkspaceEntry> entries, {
     _DirectoryCatalog? catalog,
+    String? localLabel,
   }) async {
     final next = catalog ?? _catalog;
     await managed.create(recursive: true);
@@ -250,6 +253,8 @@ class WorkspaceManager {
         'version': next.isEmpty ? 2 : 3,
         if (!next.isEmpty) ...next.toJson(),
         'active': selected,
+        if ((localLabel ?? _localLabel).isNotEmpty)
+          'localLabel': localLabel ?? _localLabel,
         'repositories': [
           for (final e in entries)
             {
@@ -275,6 +280,47 @@ class WorkspaceManager {
     activeId = id;
     return selected;
   });
+
+  Future<void> renameLabel(String id, String name) => _transaction(() async {
+    store(id);
+    if (!DocumentStore.validRelativePath(name) || name.contains('/')) {
+      throw const AppError(AppErrorCode.invalidPath);
+    }
+    final updated = [
+      for (final entry in _entries)
+        if (entry.id == id)
+          WorkspaceEntry(id, name, externalPath: entry.externalPath)
+        else
+          entry,
+    ];
+    await _write(
+      activeId,
+      updated,
+      localLabel: id == 'local' ? name : _localLabel,
+    );
+    if (id == 'local') _localLabel = name;
+    _entries
+      ..clear()
+      ..addAll(updated);
+  });
+
+  void checkDirectoryRename(DocumentStore store, String relative, String next) {
+    final from = p.join(store.root.path, relative);
+    final to = p.join(store.root.path, next);
+    if (trash.any(
+      (item) => _contains(from, item.original) || _contains(to, item.original),
+    )) {
+      throw const AppError(AppErrorCode.directoryContainsTrash);
+    }
+    if (isHidden(to) ||
+        _catalog.hidden.any((h) => _contains(from, h) || _contains(to, h)) ||
+        _registered.any(
+          (entry) =>
+              _contains(from, _path(entry)) || _contains(to, _path(entry)),
+        )) {
+      throw const AppError(AppErrorCode.invalidPath);
+    }
+  }
 
   /// Registers an existing directory without copying or owning its contents.
   Future<DocumentStore> openDirectory(String path) => _transaction(() async {

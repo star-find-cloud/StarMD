@@ -107,6 +107,7 @@ extension _RemoteViews on _HomeState {
     expanded.clear();
     previews.clear();
     paths = [];
+    emptyDirectories = [];
     directories = [];
     workspaceRootExpanded = true;
     search = '';
@@ -160,7 +161,7 @@ extension _RemoteViews on _HomeState {
       projects.add((
         id: entry.id,
         path: service.store.root.path,
-        label: entry.id == 'local' ? s.get('localWorkspace') : entry.label,
+        label: entryLabel(entry),
         catalog: catalog,
       ));
     }
@@ -328,11 +329,7 @@ extension _RemoteViews on _HomeState {
             onPressed: () => Navigator.pop(context, entry.id),
             child: Row(
               children: [
-                Expanded(
-                  child: Text(
-                    entry.id == 'local' ? s.get('localWorkspace') : entry.label,
-                  ),
-                ),
+                Expanded(child: Text(entryLabel(entry))),
                 if (entry.id == workspaces.activeId) const Icon(Icons.check),
               ],
             ),

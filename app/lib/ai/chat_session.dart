@@ -283,6 +283,24 @@ class ChatSession extends ChangeNotifier {
     _notify();
   }
 
+  void renameDirectory(String source, String target) {
+    String moved(String path) => path == source || path.startsWith('$source/')
+        ? '$target${path.substring(source.length)}'
+        : path;
+    final scope = folder;
+    if (scope != null) _folder = moved(scope);
+    _index = _index.map(moved).toList();
+    for (var i = 0; i < _references.length; i++) {
+      final path = _references[i];
+      final next = moved(path);
+      if (next == path) continue;
+      _references[i] = next;
+      final selection = _selections.remove(path);
+      if (selection != null) _selections[next] = selection;
+    }
+    _notify();
+  }
+
   static String referenceToken(String path) =>
       '@${RegExp(r'[\s@"\\,;!?，。；！？]').hasMatch(path) ? jsonEncode(path) : path}';
   Future<void> send(

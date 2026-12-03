@@ -1,9 +1,14 @@
 part of '../main.dart';
 
 extension _FileActions on _HomeState {
-  String get workspaceLabel => workspaces.activeId == 'local'
+  String entryLabel(WorkspaceEntry entry) =>
+      entry.id == 'local' && entry.label.isEmpty
       ? s.get('localWorkspace')
-      : workspaces.entries.firstWhere((e) => e.id == workspaces.activeId).label;
+      : entry.label;
+
+  String get workspaceLabel => entryLabel(
+    workspaces.entries.firstWhere((e) => e.id == workspaces.activeId),
+  );
 
   String get workspaceTitle => repository == null
       ? workspaceLabel
@@ -71,11 +76,7 @@ extension _FileActions on _HomeState {
         await activeStore.rename(session, next);
         if (!mounted) return;
         if (cached && next != path) {
-          sessions[next] = sessions.remove(path)!;
-          final source = controllers.remove(path);
-          if (source != null) controllers[next] = source;
-          final live = liveControllers.remove(path);
-          if (live != null) liveControllers[next] = live;
+          rekeyOpenDocument(path, next);
         }
         if (selected == path) selected = next;
         for (final chat in rootChats) {
@@ -97,6 +98,14 @@ extension _FileActions on _HomeState {
     } finally {
       if (!cached) session.dispose();
     }
+  }
+
+  void rekeyOpenDocument(String previous, String next) {
+    sessions[next] = sessions.remove(previous)!;
+    final source = controllers.remove(previous);
+    if (source != null) controllers[next] = source;
+    final live = liveControllers.remove(previous);
+    if (live != null) liveControllers[next] = live;
   }
 
   void revealParents(String path) {

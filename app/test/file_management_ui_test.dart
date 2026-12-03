@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/gestures.dart' show kSecondaryMouseButton;
 import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:starmd/editor/live_document_editor.dart';
@@ -617,7 +618,7 @@ void directoryTreeTests() {
       await tester.enterText(find.byType(TextField), 'Notes');
       await click(find.text('Confirm'));
       await settleIo();
-      expect(find.text('Notes'), findsNothing);
+      expect(find.text('Notes'), findsOneWidget);
       await click(find.byTooltip('Import document'));
       await tester.pump(const Duration(milliseconds: 350));
       await click(find.text('New document'));
@@ -628,7 +629,7 @@ void directoryTreeTests() {
         tester.widget<TextField>(find.byType(TextField)).controller!.text,
         'Notes/',
       );
-      await tester.enterText(find.byType(TextField), 'Notes/new.md');
+      await tester.enterText(find.byType(TextField), 'Notes/new');
       await click(find.text('Confirm'));
       await settleIo();
       expect(await tester.runAsync(fixture.store.list), [
@@ -641,12 +642,48 @@ void directoryTreeTests() {
         lessThan(tester.getTopLeft(find.text('0.md')).dy),
       );
       expect(find.text('New folder'), findsNothing);
-      await click(find.byTooltip('Import document'));
+      Future<void> folderMenu(String name, {bool touch = false}) async {
+        final item = find.text(name);
+        await tester.ensureVisible(item);
+        await tester.pumpAndSettle();
+        expect(item.hitTestable(), findsOneWidget);
+        await tester.runAsync(() async {
+          if (touch) {
+            final gesture = await tester.startGesture(tester.getCenter(item));
+            await Future<void>.delayed(const Duration(milliseconds: 700));
+            await gesture.up();
+          } else {
+            await tester.tap(
+              item,
+              kind: ui.PointerDeviceKind.mouse,
+              buttons: kSecondaryMouseButton,
+            );
+          }
+        });
+        await tester.pumpAndSettle();
+      }
+
+      await folderMenu('Notes');
       await click(find.text('New folder'));
-      await click(find.text('Notes').last);
+      await tester.enterText(find.byType(TextField), 'Drafts');
+      await click(find.text('Confirm'));
+      await settleIo();
+      expect(
+        (await tester.runAsync(fixture.store.scan))!.emptyDirectories,
+        contains('Notes/Drafts/'),
+      );
+      await folderMenu('Drafts', touch: true);
+      await click(find.text('Rename'));
       await tester.enterText(find.byType(TextField), 'Archive');
       await click(find.text('Confirm'));
       await settleIo();
+      await folderMenu('Archive', touch: true);
+      expect(find.text('New document'), findsOneWidget);
+      await click(find.text('New document'));
+      await tester.enterText(find.byType(TextField), 'readme.MARKDOWN');
+      await click(find.text('Confirm'));
+      await settleIo();
+      expect(find.text('readme.MARKDOWN'), findsOneWidget);
       await click(find.text('Notes'));
       expect(find.text('Archive'), findsNothing);
       await click(find.byKey(const ValueKey('file-menu:0.md')));
@@ -655,6 +692,7 @@ void directoryTreeTests() {
       await settleIo();
       expect(await tester.runAsync(fixture.store.list), [
         'Notes/Archive/0.md',
+        'Notes/Archive/readme.MARKDOWN',
         'Notes/new.md',
       ]);
       expect(

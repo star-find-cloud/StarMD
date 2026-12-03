@@ -1,6 +1,114 @@
 part of '../main.dart';
 
 extension _DirectoryActions on _HomeState {
+  Future<void> createInDirectory(
+    String id,
+    String relative,
+    String action, {
+    bool allowPath = false,
+  }) async {
+    final folder = action == 'newDirectory';
+    final prefix = relative.isEmpty ? '' : '$relative/';
+    final values = await form(
+      [folder ? 'directoryName' : 'filename'],
+      initial: allowPath && !folder ? [prefix] : null,
+      validate: (values) =>
+          DocumentStore.validRelativePath(values.single) &&
+              (allowPath || !values.single.contains('/'))
+          ? null
+          : s.error(AppErrorCode.invalidPath),
+    );
+    if (values == null || !mounted) return;
+    final store = workspaces.store(id);
+    var target = allowPath && !folder
+        ? values.single
+        : '$prefix${values.single}';
+    if (workspaces.isHidden(p.join(store.root.path, target))) {
+      throw const AppError(AppErrorCode.invalidPath);
+    }
+    if (folder) {
+      await store.createDirectory(target);
+    } else {
+      target = await store.createDocument(target);
+    }
+    if (!mounted) return;
+    if (id == workspaces.activeId) {
+      workspaceRootExpanded = true;
+      revealParents(target);
+    }
+    await refresh();
+    if (mounted &&
+        (id != workspaces.activeId ||
+            (!folder &&
+                !DocumentStore.validRelativePath(
+                  target,
+                  markdownOnly: true,
+                )))) {
+      showMessage(s.get('createdEntry').replaceAll('{path}', target));
+    }
+  }
+
+  Future<void> renameTreeDirectory(
+    String id,
+    String relative,
+    String label,
+  ) async {
+    final values = await form(
+      ['directoryName'],
+      initial: [label],
+      validate: (values) =>
+          DocumentStore.validRelativePath(values.single) &&
+              !values.single.contains('/')
+          ? null
+          : s.error(AppErrorCode.invalidPath),
+    );
+    if (values == null || !mounted || values.single == label) return;
+    final name = values.single;
+    if (relative.isEmpty) {
+      await workspaces.renameLabel(id, name);
+    } else {
+      final store = workspaces.store(id);
+      final next = relative.substring(0, relative.lastIndexOf('/') + 1) + name;
+      workspaces.checkDirectoryRename(store, relative, next);
+      if (sessions.keys.any((path) => path.startsWith('$next/'))) {
+        throw const AppError(AppErrorCode.pathAlreadyExists);
+      }
+      final affected = Map.of(sessions)
+        ..removeWhere((path, _) => !path.startsWith('$relative/'));
+      final dirty = affected.values.where((session) => session.dirty);
+      if (dirty.isNotEmpty) {
+        if (!await confirm(s.get('saveBeforeFileAction'))) return;
+        for (final session in dirty.toList()) {
+          await store.save(session);
+        }
+      }
+      await draftBackup.flush();
+      if ((await draftStore.list(store)).any(
+        (d) => d.path.startsWith('$relative/') || d.path.startsWith('$next/'),
+      )) {
+        throw const AppError(AppErrorCode.unsavedDocuments);
+      }
+      await store.renameDirectory(relative, name, affected.values);
+      if (!mounted) return;
+      for (final entry in affected.entries) {
+        final oldPath = entry.key, newPath = entry.value.path;
+        rekeyOpenDocument(oldPath, newPath);
+        if (selected == oldPath) selected = newPath;
+      }
+      final moved = expanded
+          .where((path) => path.startsWith('$relative/'))
+          .toList();
+      expanded.removeAll(moved);
+      expanded.addAll(
+        moved.map((path) => '$next${path.substring(relative.length)}'),
+      );
+      for (final chat in rootChats) {
+        chat.renameDirectory(relative, next);
+      }
+    }
+    if (mounted) await refresh();
+  }
+
   void hideDirectoryChats(String path, String? trashId) {
     final chats = {...conversations.values, ...inactiveChats};
     for (final chat in chats.where((c) => c.belongsToDirectory(path))) {
@@ -66,8 +174,23 @@ extension _DirectoryActions on _HomeState {
   ) {
     return entryContextMenu(
       child,
-      [openLocationAction, 'removeDirectory', 'delete'],
+      [
+        'newDirectory',
+        'new',
+        relative.isEmpty ? 'renameWorkspace' : 'rename',
+        openLocationAction,
+        'removeDirectory',
+        'delete',
+      ],
       (action) async {
+        if (action == 'newDirectory' || action == 'new') {
+          await createInDirectory(id, relative, action);
+          return;
+        }
+        if (action == 'rename' || action == 'renameWorkspace') {
+          await renameTreeDirectory(id, relative, label);
+          return;
+        }
         if (action == openLocationAction) {
           final directory = await workspaces
               .store(id)

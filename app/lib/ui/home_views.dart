@@ -191,9 +191,7 @@ extension _HomeViews on _HomeState {
 
   String historyFolderName(ChatSession chat) {
     final entry = workspaces.entryForRoot(chat.workspace);
-    final root = entry?.id == 'local'
-        ? s.get('localWorkspace')
-        : entry?.label ?? p.basename(chat.workspace);
+    final root = entry == null ? p.basename(chat.workspace) : entryLabel(entry);
     return chat.folder?.isNotEmpty == true ? '$root / ${chat.folder}' : root;
   }
 
@@ -379,7 +377,7 @@ extension _HomeViews on _HomeState {
       builder: (_) => ChatFolderDialog(
         directories: folders,
         selected: current ? activeChat.folder : null,
-        rootLabel: entry.id == 'local' ? s.get('localWorkspace') : entry.label,
+        rootLabel: entryLabel(entry),
         parentPicker: create,
       ),
     );
@@ -628,18 +626,12 @@ extension _HomeViews on _HomeState {
     }
     final directory = await chooseTargetDirectory();
     if (directory == null || !mounted) return;
-    final prefix = directory.isEmpty ? '' : '$directory/';
-    if (choice == 'newDirectory') {
-      final values = await form(['directoryName']);
-      if (values == null) return;
-      await activeStore.createDirectory('$prefix${values.first}');
-      revealParents('$prefix${values.first}');
-    } else if (choice == 'new') {
-      final values = await form(['filename'], initial: [prefix]);
-      if (values == null) return;
-      revealParents(await activeStore.import(values.first, []));
-    }
-    await refresh();
+    await createInDirectory(
+      workspaces.activeId,
+      directory,
+      choice,
+      allowPath: true,
+    );
   });
 
   Widget documents() => page(
@@ -837,15 +829,13 @@ extension _HomeViews on _HomeState {
         directoryActions(
           entry.id,
           '',
-          entry.id == 'local' ? s.get('localWorkspace') : entry.label,
+          entryLabel(entry),
           ListTile(
             key: ValueKey('workspace-root:${entry.id}'),
             leading: Icon(
               open ? Icons.folder_open_outlined : Icons.folder_outlined,
             ),
-            title: Text(
-              entry.id == 'local' ? s.get('localWorkspace') : entry.label,
-            ),
+            title: Text(entryLabel(entry)),
             trailing: Icon(open ? Icons.expand_more : Icons.chevron_right),
             onTap: busy
                 ? null
@@ -873,7 +863,8 @@ extension _HomeViews on _HomeState {
   }
 
   Widget documentTree() {
-    if (paths.isEmpty) {
+    final entries = [...paths, ...emptyDirectories]..sort();
+    if (entries.isEmpty) {
       if (linkedDocuments.isNotEmpty && directories.isEmpty)
         return const SizedBox.shrink();
       return Align(
@@ -890,8 +881,8 @@ extension _HomeViews on _HomeState {
     }
     final query = search.toLowerCase();
     final matches = query.isEmpty
-        ? paths
-        : paths.where((path) => path.toLowerCase().contains(query)).toList();
+        ? entries
+        : entries.where((path) => path.toLowerCase().contains(query)).toList();
     if (matches.isEmpty) return Text(s.get('noSearchResults'));
     return tree('', matches);
   }
@@ -915,6 +906,7 @@ extension _HomeViews on _HomeState {
           final open = expanded.contains(folder) || search.isNotEmpty;
           folderRows.add(
             SizedBox(
+              key: ValueKey(folder),
               width: constraints.maxWidth,
               child: Column(
                 children: [
@@ -1094,11 +1086,7 @@ extension _HomeViews on _HomeState {
                     CheckedPopupMenuItem<String>(
                       value: entry.id,
                       checked: entry.id == workspaces.activeId,
-                      child: Text(
-                        entry.id == 'local'
-                            ? s.get('localWorkspace')
-                            : entry.label,
-                      ),
+                      child: Text(entryLabel(entry)),
                     ),
                 ],
             ],
