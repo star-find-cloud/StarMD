@@ -7,6 +7,33 @@ import 'package:starmd/oauth/chatgpt_http_client.dart';
 void main() {
   final auth = Uri.https('auth.openai.com', '/.well-known/jwks.json');
   final api = Uri.https('api.openai.com', '/v1/models');
+  test(
+    'OAuth form uses an exact byte length and preserves escaped values',
+    () async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      final client = HttpClient()..findProxy = (_) => 'DIRECT';
+      const form = {'code': '一次 + &=', 'grant_type': 'authorization_code'};
+      try {
+        final received = server.first.then((request) async {
+          final length = request.contentLength;
+          final body = await utf8.decoder.bind(request).join();
+          await request.response.close();
+          return (length, body);
+        });
+        final request = await client.postUrl(
+          Uri.http('127.0.0.1:${server.port}', '/'),
+        );
+        writeChatGptForm(request, form);
+        await (await request.close()).drain<void>();
+        final (length, body) = await received;
+        expect(length, utf8.encode(body).length);
+        expect(Uri.splitQueryString(body), form);
+      } finally {
+        client.close(force: true);
+        await server.close(force: true);
+      }
+    },
+  );
   test('manual HTTPS proxy only applies to official subscription origins', () {
     final route = chatGptWindowsProxyResolver(
       'http=a:100;https=127.0.0.1:81',

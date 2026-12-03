@@ -30,7 +30,7 @@ void main() {
       }
     },
   );
-  testWidgets('Android reaches the token endpoint with an empty grant', (
+  testWidgets('Android token endpoint rejects a synthetic authorization form', (
     _,
   ) async {
     final uri = Uri.https('auth.openai.com', '/api/accounts/oauth/token');
@@ -40,11 +40,16 @@ void main() {
       await configureChatGptHttpClient(client, uri);
       final request = await client.postUrl(uri);
       request.followRedirects = false;
-      request.headers.contentType = ContentType(
-        'application',
-        'x-www-form-urlencoded',
-      );
-      request.contentLength = 0;
+      const form = {
+        'grant_type': 'authorization_code',
+        'client_id': 'starmd-synthetic-probe',
+        'code': 'invalid-synthetic-code',
+        'code_verifier':
+            'synthetic-verifier-for-network-connectivity-check-only',
+        'redirect_uri': 'http://127.0.0.1:1/auth/callback',
+        'resource': 'https://api.openai.com/v1',
+      };
+      writeChatGptForm(request, form);
       final response = await request.close().timeout(
         const Duration(seconds: 15),
       );

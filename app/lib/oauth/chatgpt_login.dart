@@ -217,11 +217,15 @@ class ChatGptLogin {
           'code_verifier': verifier,
           'redirect_uri': redirect.toString(),
           'resource': _resource,
-        });
+        }).timeout(const Duration(seconds: 30));
+      } on ChatGptProxyResolutionException {
+        throw const AppError(AppErrorCode.chatGptExchangeProxyFailed);
+      } on TlsException {
+        throw const AppError(AppErrorCode.chatGptExchangeTlsFailed);
       } on IOException {
         throw const AppError(AppErrorCode.chatGptExchangeNetworkFailed);
       } on TimeoutException {
-        throw const AppError(AppErrorCode.chatGptExchangeNetworkFailed);
+        throw const AppError(AppErrorCode.chatGptExchangeTimedOut);
       } catch (_) {
         throw _exchangeFailed;
       }
@@ -334,11 +338,7 @@ class _Attempt {
     final req = await client.openUrl(form == null ? 'GET' : 'POST', uri);
     req.followRedirects = false;
     if (form != null) {
-      req.headers.contentType = ContentType(
-        'application',
-        'x-www-form-urlencoded',
-      );
-      req.write(Uri(queryParameters: form).query);
+      writeChatGptForm(req, form);
     }
     final res = await req.close();
     if (res.statusCode != 200 && !(form != null && res.statusCode == 400)) {

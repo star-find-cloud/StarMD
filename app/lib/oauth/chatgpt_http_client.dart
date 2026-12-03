@@ -1,8 +1,26 @@
+import 'dart:async';
+import 'dart:convert';
 import 'dart:ffi';
 import 'dart:io';
 
 import 'package:ffi/ffi.dart';
 import 'package:flutter/services.dart';
+
+class ChatGptProxyResolutionException extends HttpException {
+  const ChatGptProxyResolutionException()
+    : super('System proxy resolution failed');
+}
+
+/// Send an OAuth form with a known byte length, including through HTTP proxies.
+void writeChatGptForm(HttpClientRequest request, Map<String, String> form) {
+  final bytes = utf8.encode(Uri(queryParameters: form).query);
+  request.headers.contentType = ContentType(
+    'application',
+    'x-www-form-urlencoded',
+  );
+  request.contentLength = bytes.length;
+  request.add(bytes);
+}
 
 /// Resolve the system route for a subscription request before opening its TLS connection.
 Future<void> configureChatGptHttpClient(HttpClient client, Uri uri) async {
@@ -18,12 +36,14 @@ Future<void> configureChatGptHttpClient(HttpClient client, Uri uri) async {
           .invokeMethod<String>('selectProxy', uri.toString())
           .timeout(const Duration(seconds: 10));
       if (route == null || route.isEmpty) {
-        throw const HttpException('Missing system route');
+        throw const ChatGptProxyResolutionException();
       }
       client.findProxy = (target) =>
           target == uri ? route : HttpClient.findProxyFromEnvironment(target);
     } on PlatformException {
-      throw const HttpException('System proxy resolution failed');
+      throw const ChatGptProxyResolutionException();
+    } on TimeoutException {
+      throw const ChatGptProxyResolutionException();
     }
     return;
   }

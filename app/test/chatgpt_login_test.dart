@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:starmd/core/errors/app_error.dart';
+import 'package:starmd/oauth/chatgpt_http_client.dart';
 import 'package:starmd/oauth/chatgpt_login.dart';
 import 'package:starmd/oauth/chatgpt_types.dart';
 
@@ -289,14 +290,30 @@ void main() {
       ),
       _error(AppErrorCode.chatGptBrowserFailed),
     );
-    await expectLater(
-      ChatGptLogin(
-        request: (_, _) async {
-          throw const SocketException('synthetic-only');
-        },
-      ).signIn(hostId: _host, openBrowser: fixture.browser),
-      _error(AppErrorCode.chatGptExchangeNetworkFailed),
-    );
+    for (final (exception, code) in [
+      (
+        const SocketException('synthetic-only'),
+        AppErrorCode.chatGptExchangeNetworkFailed,
+      ),
+      (
+        const ChatGptProxyResolutionException(),
+        AppErrorCode.chatGptExchangeProxyFailed,
+      ),
+      (
+        const HandshakeException('synthetic-only'),
+        AppErrorCode.chatGptExchangeTlsFailed,
+      ),
+      (
+        TimeoutException('synthetic-only'),
+        AppErrorCode.chatGptExchangeTimedOut,
+      ),
+    ]) {
+      await expectLater(
+        ChatGptLogin(request: (_, _) async => throw exception)
+            .signIn(hostId: _host, openBrowser: fixture.browser),
+        _error(code),
+      );
+    }
     await expectLater(
       ChatGptLogin(
         request: (uri, form) async {

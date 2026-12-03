@@ -320,11 +320,7 @@ Future<_OAuthReply> _request(Uri uri, {Map<String, String>? form}) async {
     final req = await client.openUrl(form == null ? 'GET' : 'POST', uri);
     req.followRedirects = false;
     if (form != null) {
-      req.headers.contentType = ContentType(
-        'application',
-        'x-www-form-urlencoded',
-      );
-      req.write(Uri(queryParameters: form).query);
+      writeChatGptForm(req, form);
     }
     final response = await req.close();
     if (response.isRedirect) {
