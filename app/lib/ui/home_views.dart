@@ -1,6 +1,10 @@
 part of '../main.dart';
 
+const _treeIndent = 22.0;
+
 extension _HomeViews on _HomeState {
+  // Match the file row inset, including the card border.
+  double get treeIconInset => cards ? 13 : 8;
   void back() => rebuild(() {
     navigationRevision++;
     selected = null;
@@ -578,7 +582,7 @@ extension _HomeViews on _HomeState {
                   ('newDirectory', Icons.create_new_folder_outlined),
                 ])
                   row(
-                    item.$2,
+                    Icon(item.$2, size: 22),
                     s.get(item.$1),
                     onTap: () => Navigator.pop(context, item.$1),
                   ),
@@ -839,6 +843,7 @@ extension _HomeViews on _HomeState {
   }
 
   Widget workspaceRoot(WorkspaceEntry entry, {required bool project}) {
+    final rootIndent = project ? _treeIndent : 0.0;
     final active = entry.id == workspaces.activeId;
     final open = active && (workspaceRootExpanded || search.isNotEmpty);
     return Column(
@@ -852,7 +857,7 @@ extension _HomeViews on _HomeState {
           ListTile(
             key: ValueKey('workspace-root:${entry.id}'),
             contentPadding: EdgeInsetsDirectional.only(
-              start: project ? 22 : 0,
+              start: rootIndent,
               end: 4,
             ),
             minTileHeight: project ? 52 : 48,
@@ -911,7 +916,9 @@ extension _HomeViews on _HomeState {
         ),
         if (open)
           Padding(
-            padding: const EdgeInsetsDirectional.only(start: 22),
+            padding: EdgeInsetsDirectional.only(
+              start: rootIndent + _treeIndent - treeIconInset,
+            ),
             child: documentTree(),
           ),
       ],
@@ -948,7 +955,12 @@ extension _HomeViews on _HomeState {
       final folders = <String>{};
       final folderRows = <Widget>[];
       final items = <Widget>[];
-      final twoColumns = cards && MediaQuery.sizeOf(context).width >= 680;
+      final twoColumns = cards && constraints.maxWidth >= 620;
+      // Reduce the step gradually for deep trees to leave room for row actions.
+      final childIndent = ((constraints.maxWidth - 180) / 3).clamp(
+        0.0,
+        _treeIndent,
+      );
       final cardWidth = twoColumns
           ? (constraints.maxWidth - 10) / 2
           : constraints.maxWidth;
@@ -979,8 +991,8 @@ extension _HomeViews on _HomeState {
                         decoration: const BoxDecoration(
                           border: Border(bottom: BorderSide(color: line)),
                         ),
-                        padding: const EdgeInsetsDirectional.fromSTEB(
-                          0,
+                        padding: EdgeInsetsDirectional.fromSTEB(
+                          treeIconInset,
                           10,
                           4,
                           10,
@@ -1015,15 +1027,28 @@ extension _HomeViews on _HomeState {
                     ),
                   ),
                   if (open)
-                    Container(
-                      margin: const EdgeInsets.fromLTRB(13, 8, 0, 2),
-                      padding: const EdgeInsets.only(left: 10),
-                      decoration: const BoxDecoration(
-                        border: Border(left: BorderSide(color: line)),
+                    Padding(
+                      padding: EdgeInsetsDirectional.fromSTEB(
+                        childIndent / 2,
+                        8,
+                        0,
+                        2,
                       ),
-                      child: tree(
-                        folder,
-                        files.where((p) => p.startsWith(folder)).toList(),
+                      child: DecoratedBox(
+                        decoration: const BoxDecoration(
+                          border: BorderDirectional(
+                            start: BorderSide(color: line),
+                          ),
+                        ),
+                        child: Padding(
+                          padding: EdgeInsetsDirectional.only(
+                            start: childIndent / 2,
+                          ),
+                          child: tree(
+                            folder,
+                            files.where((p) => p.startsWith(folder)).toList(),
+                          ),
+                        ),
                       ),
                     ),
                 ],
@@ -1158,7 +1183,7 @@ extension _HomeViews on _HomeState {
                   onPressed: busy
                       ? null
                       : () => run(() => chooseBranch(currentProjectOnly: true)),
-                  icon: const Icon(Icons.account_tree_outlined),
+                  icon: const _BranchIcon(),
                   label: Text(s.get('switchBranch')),
                 ),
                 TextButton.icon(
@@ -1181,7 +1206,7 @@ extension _HomeViews on _HomeState {
           ],
           if (enclosingRepository case final root?)
             row(
-              Icons.folder_outlined,
+              const Icon(Icons.folder_outlined, size: 22),
               s.get('openEnclosingRepository'),
               onTap: busy
                   ? null
@@ -1216,12 +1241,12 @@ extension _HomeViews on _HomeState {
           ],
           if (repository != null) ...[
             row(
-              Icons.account_tree_outlined,
+              const _BranchIcon(),
               repository!.branch,
               onTap: () => rebuild(() => detail = 'changes'),
             ),
             row(
-              Icons.history,
+              const Icon(Icons.history, size: 22),
               s.get('history'),
               onTap: () => rebuild(() => detail = 'history'),
             ),
@@ -1364,12 +1389,12 @@ extension _HomeViews on _HomeState {
         else if (repository?.history.isEmpty ?? true)
           Text(s.get('noHistory')),
         for (final entry in repository?.history ?? <String>[])
-          row(Icons.commit, entry),
+          row(const Icon(Icons.commit, size: 22), entry),
       ],
     ),
   );
   Widget row(
-    IconData icon,
+    Widget icon,
     String text, {
     VoidCallback? onTap,
     Widget? trailing,
@@ -1383,7 +1408,7 @@ extension _HomeViews on _HomeState {
       ),
       child: Row(
         children: [
-          Icon(icon, size: 22),
+          icon,
           const SizedBox(width: 10),
           Expanded(child: Text(text, style: const TextStyle(fontSize: 16))),
           trailing ?? const Icon(Icons.chevron_right, size: 18),
@@ -1396,12 +1421,12 @@ extension _HomeViews on _HomeState {
     ListView(
       children: [
         row(
-          Icons.tune,
+          const Icon(Icons.tune, size: 22),
           s.get('preferences'),
           onTap: () => rebuild(() => detail = 'preferences'),
         ),
         row(
-          Icons.language,
+          const Icon(Icons.language, size: 22),
           s.get('language'),
           trailing: DropdownButton<String>(
             key: const ValueKey('language'),
@@ -1421,17 +1446,17 @@ extension _HomeViews on _HomeState {
           ),
         ),
         row(
-          Icons.auto_awesome_outlined,
+          const Icon(Icons.auto_awesome_outlined, size: 22),
           s.get('models'),
           onTap: () => rebuild(() => detail = 'models'),
         ),
         row(
-          Icons.delete_outline,
+          const Icon(Icons.delete_outline, size: 22),
           s.get('trash'),
           onTap: () => rebuild(() => detail = 'trash'),
         ),
         row(
-          Icons.science_outlined,
+          const Icon(Icons.science_outlined, size: 22),
           s.get('experiments'),
           onTap: experimentsInfo,
         ),
