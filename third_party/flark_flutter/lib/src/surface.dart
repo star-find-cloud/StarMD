@@ -1205,6 +1205,19 @@ class RenderFlarkSurface extends RenderBox
 
   int sourceAt(Offset position) => hitAt(position).source;
 
+  /// A collapsed diagram owns its row. In an expanded fence the source and
+  /// language header keep their normal text-editing gestures.
+  ({int row, FencePreview preview})? fencePreviewAt(Offset point) {
+    _prepareRows();
+    final layout = _rowAt(point);
+    final preview = layout.preview;
+    if (preview == null) return null;
+    final bounds = layout.showSource ? layout.previewRect : layout.rect;
+    return bounds.contains(point)
+        ? (row: layout.row!.index, preview: preview)
+        : null;
+  }
+
   ProjectedRow? projectedRowAt(Offset position) {
     _prepareRows();
     final layout = _rowAt(position);

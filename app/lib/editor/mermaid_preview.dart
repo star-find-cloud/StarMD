@@ -1,5 +1,7 @@
+import 'dart:math' as math;
+
 import 'package:flark_flutter/flark_flutter_legacy.dart' show FencePreview;
-import 'package:flutter/widgets.dart';
+import 'package:flutter/material.dart';
 import 'package:mermaid_core/mermaid_core.dart' as core;
 import 'package:mermaid_flutter/mermaid_flutter.dart';
 
@@ -29,6 +31,42 @@ class MermaidPreview {
     final painter = _PreviewMessage(label);
     return (size: painter.size, painter: painter);
   }
+}
+
+/// The same vector scene as the inline preview, fitted to the initial viewport.
+class MermaidViewer extends StatelessWidget {
+  const MermaidViewer({super.key, required this.preview});
+  final FencePreview preview;
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    appBar: AppBar(title: const Text('Mermaid')),
+    body: SafeArea(
+      child: LayoutBuilder(
+        builder: (context, bounds) {
+          if (bounds.biggest.isEmpty) return const SizedBox.shrink();
+          // Even a very wide diagram can zoom back past its natural text size.
+          final naturalScale = math.max(
+            preview.size.width / bounds.maxWidth,
+            preview.size.height / bounds.maxHeight,
+          );
+          return InteractiveViewer(
+            minScale: 1,
+            maxScale: math.max(8.0, naturalScale * 2),
+            child: Center(
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                child: SizedBox.fromSize(
+                  size: preview.size,
+                  child: CustomPaint(painter: preview.painter),
+                ),
+              ),
+            ),
+          );
+        },
+      ),
+    ),
+  );
 }
 
 class _PreviewMessage extends CustomPainter {

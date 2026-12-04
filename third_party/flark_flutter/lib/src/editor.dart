@@ -49,6 +49,7 @@ class FlarkEditorWidget extends StatefulWidget {
     this.onCodeBlockContextMenuRequested,
     this.onCodeLanguagePressed,
     this.fencePreviewBuilder,
+    this.onOpenFencePreview,
     this.emptyCodeLanguageLabel,
     this.editingCodeRow,
     this.onCodeLanguageBoundsChanged,
@@ -87,6 +88,9 @@ class FlarkEditorWidget extends StatefulWidget {
   final void Function(Offset, ProjectedRow)? onCodeBlockContextMenuRequested;
   final ValueChanged<ProjectedRow>? onCodeLanguagePressed;
   final FencePreviewBuilder? fencePreviewBuilder;
+
+  /// Enables single-tap viewing and double-tap editing on rendered fences.
+  final ValueChanged<FencePreview>? onOpenFencePreview;
   final String? emptyCodeLanguageLabel;
   final int? editingCodeRow;
 
@@ -198,6 +202,7 @@ class _FlarkEditorWidgetState extends State<FlarkEditorWidget> {
     if (widget.editingCodeRow != null) _scheduleGeometry();
     if (old.theme != widget.theme || old.style != widget.style) _theme = null;
     if (old.controller != c || old.readOnly != widget.readOnly) {
+      _clearPreviewGestures();
       _hideTouchSelection(rebuild: false);
       _dismissLink();
       _resourceSession?.close();
@@ -457,6 +462,68 @@ class _FlarkEditorWidgetState extends State<FlarkEditorWidget> {
     return c.command(command);
   }
 
+  TapGestureRecognizer? _previewTap;
+  DoubleTapGestureRecognizer? _previewDoubleTap;
+  ({FlarkController controller, int revision, int row})? _previewTarget;
+
+  void _clearPreviewGestures() {
+    _previewTap?.dispose();
+    _previewDoubleTap?.dispose();
+    _previewTap = null;
+    _previewDoubleTap = null;
+    _previewTarget = null;
+  }
+
+  ({int row, FencePreview preview})? _previewAt(Offset global) {
+    final surface = _surface;
+    if (widget.onOpenFencePreview == null || surface == null) return null;
+    return surface.fencePreviewAt(surface.globalToLocal(global));
+  }
+
+  // Register inside the scroll view so a drag competes in the same arena as
+  // a diagram tap. Flutter delays the single tap until a double tap is ruled out.
+  bool _trackPreview(PointerDownEvent event) {
+    final hit = _previewAt(event.position);
+    if (hit == null || event.buttons != kPrimaryButton) {
+      if (_previewTarget != null) _clearPreviewGestures();
+      return false;
+    }
+    final target = (controller: c, revision: c.editor.revision, row: hit.row);
+    if (_previewTarget != target) {
+      _clearPreviewGestures();
+      _previewTarget = target;
+      bool current() =>
+          mounted &&
+          c == target.controller &&
+          c.editor.revision == target.revision &&
+          _previewTarget == target;
+      _previewTap = TapGestureRecognizer()
+        ..onTapUp = (details) {
+          if (!current()) return;
+          final currentHit = _previewAt(details.globalPosition);
+          if (currentHit != null && currentHit.row == target.row) {
+            widget.onOpenFencePreview?.call(currentHit.preview);
+          }
+        };
+      _previewDoubleTap = DoubleTapGestureRecognizer()
+        ..onDoubleTap = () {
+          if (!current() || widget.readOnly) return;
+          _hideTouchSelection();
+          _focus.requestFocus();
+          _command(PlaceCaret(target.row, 0));
+          if (_connection?.attached == true) {
+            _connection!.show();
+          } else {
+            _attach();
+          }
+          _scheduleGeometry();
+        };
+    }
+    _previewTap!.addPointer(event);
+    _previewDoubleTap!.addPointer(event);
+    return true;
+  }
+
   /// A press at the global [position]. In the reader, or with the platform
   /// modifier, a link opens; otherwise the editor takes focus and the press
   /// toggles a task, places the caret, or arms an image or link for the
@@ -471,6 +538,7 @@ class _FlarkEditorWidgetState extends State<FlarkEditorWidget> {
     final surface = _surface;
     if (surface == null) return;
     final point = surface.globalToLocal(position);
+    if (primary && _previewAt(position) != null) return;
     if (widget.readOnly ||
         HardwareKeyboard.instance.isMetaPressed ||
         HardwareKeyboard.instance.isControlPressed) {
@@ -676,7 +744,10 @@ class _FlarkEditorWidgetState extends State<FlarkEditorWidget> {
     // The lift ends the long press; it must not place a caret.
     _touch = null;
     final surface = _surface;
-    if (surface == null || widget.readOnly) return;
+    if (surface == null ||
+        widget.readOnly ||
+        _previewAt(details.globalPosition) != null)
+      return;
     _dismissLink();
     _focus.requestFocus();
     if (_connection?.attached == true) _connection!.show();
@@ -1417,6 +1488,7 @@ class _FlarkEditorWidgetState extends State<FlarkEditorWidget> {
 
   @override
   void dispose() {
+    _clearPreviewGestures();
     _touchSelection?.dispose();
     _resourceSession?.close();
     _popoverFocus.dispose();
@@ -1819,7 +1891,8 @@ class _FlarkEditorWidgetState extends State<FlarkEditorWidget> {
                               // when it lifts.
                               _touch = null;
                               final surface = _surface;
-                              if (surface != null) {
+                              if (surface != null &&
+                                  _previewAt(details.globalPosition) == null) {
                                 surface.selectWordAt(
                                   surface.globalToLocal(details.globalPosition),
                                 );
@@ -1912,6 +1985,10 @@ class _FlarkEditorWidgetState extends State<FlarkEditorWidget> {
                               // never recorded here.
                               child: Listener(
                                 onPointerDown: (event) {
+                                  if (_trackPreview(event)) {
+                                    _touch = null;
+                                    return;
+                                  }
                                   if (_isTouch(event.kind)) {
                                     _touch = (
                                       pointer: event.pointer,

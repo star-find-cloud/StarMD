@@ -601,6 +601,11 @@ class _LiveDocumentEditorState extends State<LiveDocumentEditor> {
           },
           child: live.FlarkEditorWidget(
             fencePreviewBuilder: _diagramPreview.build,
+            onOpenFencePreview: (preview) => Navigator.of(context).push<void>(
+              MaterialPageRoute(
+                builder: (_) => MermaidViewer(preview: preview),
+              ),
+            ),
             onCaretBoundsChanged: _updateLanguages,
             controller: widget.controller.input,
             focusNode: focus,
