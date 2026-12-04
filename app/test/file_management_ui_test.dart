@@ -479,7 +479,7 @@ void directoryTreeTests() {
     final project = find.byKey(const ValueKey('workspace-root:repo-example'));
     final branchMenu = find.byKey(const ValueKey('document-branch'));
     expect(
-      find.descendant(of: branchMenu, matching: find.text('Example · main')),
+      find.descendant(of: branchMenu, matching: find.text('Example / main')),
       findsOneWidget,
     );
     Future<void> choose(Finder item) async {
@@ -499,7 +499,7 @@ void directoryTreeTests() {
     expect(
       find.descendant(
         of: branchMenu,
-        matching: find.text('Example · docs-review'),
+        matching: find.text('Example / docs-review'),
       ),
       findsOneWidget,
     );
@@ -520,13 +520,13 @@ void directoryTreeTests() {
       findsOneWidget,
     );
     expect(find.text('Projects'), findsOneWidget);
-    expect(find.text('Folders'), findsOneWidget);
+    expect(find.text('Local documents'), findsOneWidget);
     double headingY(String text) => tester.getTopLeft(find.text(text)).dy;
-    expect(headingY('Projects'), lessThan(headingY('Folders')));
-    await choose(find.byTooltip('Show folders first'));
-    expect(headingY('Folders'), lessThan(headingY('Projects')));
-    await choose(find.byTooltip('Show projects first'));
-    expect(headingY('Projects'), lessThan(headingY('Folders')));
+    expect(headingY('Projects'), lessThan(headingY('Local documents')));
+    await choose(find.byKey(const ValueKey('document-group-order')));
+    expect(headingY('Local documents'), lessThan(headingY('Projects')));
+    await choose(find.byKey(const ValueKey('document-group-order')));
+    expect(headingY('Projects'), lessThan(headingY('Local documents')));
     await tester.tap(project);
     await tester.pumpAndSettle();
     expect(find.text('docs'), findsNothing);
@@ -549,7 +549,7 @@ void directoryTreeTests() {
     await choose(
       find.byKey(const ValueKey('branch-ref:remotes/origin/topic/appendix')),
     );
-    expect(find.text('Second · topic/appendix'), findsOneWidget);
+    expect(find.text('Second / topic/appendix'), findsOneWidget);
     await tester.runAsync(() async {
       expect((await git(['branch', '--show-current'])).trim(), 'docs-review');
       expect(
@@ -559,7 +559,7 @@ void directoryTreeTests() {
       );
     });
     final local = find.byKey(const ValueKey('workspace-root:local'));
-    final order = find.byTooltip('Show folders first');
+    final order = find.byKey(const ValueKey('document-group-order'));
     await tester.ensureVisible(order);
     await choose(order);
     await tester.ensureVisible(local);
@@ -580,7 +580,7 @@ void directoryTreeTests() {
     await tester.tap(local);
     await tester.pumpAndSettle();
     expect(find.text('note.md'), findsOneWidget);
-    await choose(find.byTooltip('Show projects first'));
+    await choose(find.byKey(const ValueKey('document-group-order')));
     expect(local, findsOneWidget);
     expect(find.text('note.md'), findsOneWidget);
     expect(project, findsOneWidget);

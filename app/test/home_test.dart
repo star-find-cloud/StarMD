@@ -118,7 +118,25 @@ void main() {
       await tester.pumpAndSettle();
       final input = find.byType(TextField);
       expect(tester.widget<TextField>(input).focusNode!.hasFocus, isTrue);
+      final hint = find.descendant(
+        of: input,
+        matching: find.text('Search filenames'),
+      );
+      final bounds = tester.getRect(input);
+      expect(bounds.contains(tester.getTopLeft(hint)), isTrue);
+      expect(bounds.contains(tester.getBottomRight(hint)), isTrue);
+      expect(
+        tester.widget<TextField>(input).decoration!.hintText,
+        'Search filenames',
+      );
+      expect(tester.widget<Text>(hint).style!.color, const Color(0xff777777));
       await tester.enterText(input, 'notes');
+      await tester.pumpAndSettle();
+      final hintOpacity = find.ancestor(
+        of: hint,
+        matching: find.byType(AnimatedOpacity),
+      );
+      expect(tester.widget<AnimatedOpacity>(hintOpacity.first).opacity, 0);
       await tester.tap(find.byTooltip('Confirm search'));
       await tester.pumpAndSettle();
       expect(tester.widget<TextField>(input).focusNode!.hasFocus, isFalse);

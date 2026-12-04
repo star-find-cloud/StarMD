@@ -189,7 +189,7 @@ class PrototypeNavigation extends StatelessWidget {
                             mainAxisSize: MainAxisSize.min,
                             children: [
                               Container(
-                                width: 56,
+                                width: 48,
                                 height: 32,
                                 alignment: Alignment.center,
                                 decoration: BoxDecoration(
@@ -215,7 +215,9 @@ class PrototypeNavigation extends StatelessWidget {
                                 style: TextStyle(
                                   fontSize: 12,
                                   height: 1.2,
-                                  fontWeight: FontWeight.w600,
+                                  fontWeight: selected == i
+                                      ? FontWeight.w600
+                                      : FontWeight.normal,
                                   color: selected == i ? ink : muted,
                                 ),
                               ),

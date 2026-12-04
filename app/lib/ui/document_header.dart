@@ -70,7 +70,11 @@ class _DocumentHeaderState extends State<_DocumentHeader> {
                         child: Text(
                           s.get('documents'),
                           style: Theme.of(context).textTheme.headlineSmall
-                              ?.copyWith(fontWeight: FontWeight.bold),
+                              ?.copyWith(
+                                fontSize: 25,
+                                fontWeight: FontWeight.bold,
+                                letterSpacing: -.6,
+                              ),
                         ),
                       ),
                       IconButton(
@@ -102,7 +106,11 @@ class _DocumentHeaderState extends State<_DocumentHeader> {
                               onSubmitted: (_) => inputFocus.unfocus(),
                               onChanged: widget.onSearch,
                               decoration: InputDecoration(
-                                labelText: s.get('search'),
+                                prefixIcon: const Icon(Icons.search, size: 21),
+                                hintText: s.get('search'),
+                                hintStyle: const TextStyle(
+                                  color: Color(0xff777777),
+                                ),
                                 isDense: true,
                                 filled: true,
                                 fillColor: navSurface,
@@ -127,6 +135,12 @@ class _DocumentHeaderState extends State<_DocumentHeader> {
         ),
         const SizedBox(width: 6),
         IconButton.filled(
+          style: IconButton.styleFrom(
+            fixedSize: const Size.square(44),
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(11),
+            ),
+          ),
           tooltip: s.get(searching ? 'confirmSearch' : 'importTitle'),
           icon: Icon(searching ? Icons.check : Icons.add),
           onPressed: searching ? inputFocus.unfocus : widget.onImport,
@@ -134,4 +148,39 @@ class _DocumentHeaderState extends State<_DocumentHeader> {
       ],
     );
   }
+}
+
+class _BranchIcon extends StatelessWidget {
+  const _BranchIcon();
+  @override
+  Widget build(BuildContext context) =>
+      const CustomPaint(size: Size.square(21), painter: _BranchPainter());
+}
+
+class _BranchPainter extends CustomPainter {
+  const _BranchPainter();
+  @override
+  void paint(Canvas canvas, Size size) {
+    canvas.scale(size.width / 24, size.height / 24);
+    final pen = Paint()
+      ..color = muted
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.8
+      ..strokeCap = StrokeCap.round;
+    for (final center in const [Offset(6, 5), Offset(6, 19), Offset(18, 5)]) {
+      canvas.drawCircle(center, 2, pen);
+    }
+    canvas.drawLine(const Offset(6, 7), const Offset(6, 17), pen);
+    canvas.drawPath(
+      Path()
+        ..moveTo(18, 7)
+        ..lineTo(18, 9)
+        ..quadraticBezierTo(18, 13, 13, 13)
+        ..lineTo(6, 13),
+      pen,
+    );
+  }
+
+  @override
+  bool shouldRepaint(_BranchPainter oldDelegate) => false;
 }

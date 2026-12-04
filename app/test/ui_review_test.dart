@@ -5,17 +5,18 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:starmd/files/document_store.dart';
+import 'package:starmd/files/workspace_manager.dart';
+
+import 'support/isolated_workspace.dart';
+
 import 'package:starmd/main.dart';
 
 void main() {
   testWidgets('capture reference-sized views and preserve AI draft', (
     tester,
   ) async {
-    final root = (await tester.runAsync(
-      () => Directory.systemTemp.createTemp('starmd_visual_'),
-    ))!;
-    addTearDown(() => root.delete(recursive: true));
+    final fixture = (await tester.runAsync(IsolatedWorkspace.create))!;
+    addTearDown(fixture.dispose);
     tester.view.physicalSize = const Size(390, 844);
     tester.view.devicePixelRatio = 1;
     tester.platformDispatcher.localesTestValue = const [Locale('zh')];
@@ -44,17 +45,47 @@ void main() {
         ),
       );
       await icons.load();
-      for (final name in ['项目资料', '个人笔记', '入门指南']) {
-        final dir = await Directory('${root.path}/$name').create();
-        await File('${dir.path}/示例.md').writeAsString('# 示例\n\n只用于视觉验收。');
+      final repo = await Directory('${fixture.container.path}/sc-game')
+          .create();
+      Future<void> git(List<String> args) async {
+        final result = await Process.run('git', ['-C', repo.path, ...args]);
+        expect(result.exitCode, 0, reason: result.stderr.toString());
       }
+
+      await git(['init', '-b', 'main']);
+      final dir = await Directory('${repo.path}/灵感').create();
+      await File('${dir.path}/示例.md').writeAsString('# 示例');
+      await File('${repo.path}/游戏设计笔记.md').writeAsString('一个关于探索、发现和链接的故事。');
+      await File('${repo.path}/角色设定.md').writeAsString('整理角色与他们之间的关系。');
+      await git(['add', '.']);
+      await git([
+        '-c',
+        'user.name=Fixture',
+        '-c',
+        'user.email=fixture@example.invalid',
+        '-c',
+        'commit.gpgSign=false',
+        'commit',
+        '-m',
+        'Initial notes',
+      ]);
+      await File('${repo.path}/游戏设计笔记.md')
+          .writeAsString('一个关于探索、发现和链接的故事。\n\n设计草稿');
+      final localRoot = fixture.store.root.path;
+      await Directory('$localRoot/灵感').create();
+      for (final name in ['游戏设计笔记.md', '角色设定.md', '灵感/示例.md']) {
+        await File('${repo.path}/$name').copy('$localRoot/$name');
+      }
+      final manager = WorkspaceManager(fixture.store);
+      await manager.load();
+      await manager.openDirectory(repo.path);
       await tester.pumpWidget(
         RepaintBoundary(
           key: key,
-          child: StarMdApp(store: DocumentStore(root, WorkspaceQueue())),
+          child: StarMdApp(store: fixture.store),
         ),
       );
-      await Future<void>.delayed(const Duration(milliseconds: 100));
+      await Future<void>.delayed(const Duration(milliseconds: 450));
     });
     await tester.pumpAndSettle();
     Future<void> capture(String name) async {
@@ -64,6 +95,7 @@ void main() {
             key.currentContext!.findRenderObject()! as RenderRepaintBoundary;
         final image = await boundary.toImage(pixelRatio: 1);
         final bytes = await image.toByteData(format: ui.ImageByteFormat.png);
+        await Directory('build/ui-review').create(recursive: true);
         await File('build/ui-review/flutter-$name.png')
             .writeAsBytes(bytes!.buffer.asUint8List());
         image.dispose();
@@ -72,6 +104,11 @@ void main() {
     }
 
     await capture('md');
+    expect(find.text('sc-game / main'), findsOneWidget);
+    await tester.tap(find.byTooltip('搜索文件名'));
+    await capture('md-search');
+    await tester.tap(find.byTooltip('关闭搜索'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Git'));
     await capture('git');
     await tester.tap(find.text('AI'));
@@ -84,7 +121,15 @@ void main() {
     expect(find.text('保留这份草稿'), findsOneWidget);
     await tester.tap(find.text('MD'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('项目资料'));
+    final local = find.byKey(const ValueKey('workspace-root:local'));
+    await tester.ensureVisible(local);
+    await tester.runAsync(() async {
+      await tester.tap(local);
+      await Future<void>.delayed(const Duration(milliseconds: 450));
+    });
+    await capture('md-local');
+    expect(find.byKey(const ValueKey('document-branch')), findsNothing);
+    await tester.tap(find.text('灵感'));
     await tester.pumpAndSettle();
     await tester.runAsync(() async {
       await tester.tap(find.text('示例.md'));

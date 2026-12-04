@@ -6,11 +6,16 @@ extension _HomeViews on _HomeState {
     selected = null;
     detail = null;
   });
-  Widget page(Widget child, {double width = 860, double bottom = 24}) => Center(
+  Widget page(
+    Widget child, {
+    double width = 860,
+    double bottom = 24,
+    double side = 16,
+  }) => Center(
     child: ConstrainedBox(
       constraints: BoxConstraints(maxWidth: width),
       child: Padding(
-        padding: EdgeInsets.fromLTRB(16, 12, 16, bottom),
+        padding: EdgeInsets.fromLTRB(side, 12, side, bottom),
         child: child,
       ),
     ),
@@ -34,6 +39,7 @@ extension _HomeViews on _HomeState {
   Widget buildHome() {
     final session = selected == null ? null : sessions[selected];
     final nested = selected != null || detail != null;
+    final mdHome = !nested && tab == 0;
     final showChatControls = !nested && tab == 2;
     final title =
         (session == null ? null : displayPath(session.path).split('/').last) ??
@@ -48,15 +54,15 @@ extension _HomeViews on _HomeState {
       child: Scaffold(
         drawer: showChatControls ? chatHistoryDrawer() : null,
         appBar: PreferredSize(
-          preferredSize: const Size.fromHeight(56),
+          preferredSize: Size.fromHeight(mdHome ? 64 : 56),
           child: SafeArea(
             bottom: false,
             child: Center(
               child: ConstrainedBox(
                 constraints: const BoxConstraints(maxWidth: 860),
                 child: Container(
-                  height: 56,
-                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  height: mdHome ? 64 : 56,
+                  padding: EdgeInsets.symmetric(horizontal: mdHome ? 20 : 16),
                   child: Row(
                     children: [
                       if (nested)
@@ -638,43 +644,81 @@ extension _HomeViews on _HomeState {
           onSearch: (value) => rebuild(() => search = value),
           onImport: busy ? null : importDocument,
         ),
-        Align(
-          alignment: AlignmentDirectional.centerStart,
-          child: repository != null
-              ? TextButton.icon(
-                  key: const ValueKey('document-branch'),
-                  onPressed: busy ? null : () => run(chooseBranch),
-                  icon: const Icon(Icons.account_tree_outlined, size: 18),
-                  label: Text(
-                    workspaceTitle,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                )
-              : Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 12,
-                    vertical: 10,
-                  ),
-                  child: Text(
-                    workspaceLabel,
-                    style: const TextStyle(color: muted),
-                  ),
-                ),
-        ),
-        if (repository != null)
-          Align(
-            alignment: AlignmentDirectional.centerStart,
-            child: Text(
-              remoteCheckLabel,
-              style: Theme.of(context).textTheme.bodySmall,
-            ),
+        const SizedBox(height: 4),
+        Expanded(
+          child: ListView(
+            children: [
+              documentWorkspaceBar(),
+              recoveryNotice(),
+              const SizedBox(height: 18),
+              workspaceTree(),
+            ],
           ),
-        recoveryNotice(),
-        Expanded(child: workspaceTree()),
+        ),
       ],
     ),
+    side: 20,
   );
+
+  Widget documentWorkspaceBar() {
+    final snapshot = repository;
+    final title = snapshot == null
+        ? workspaceLabel
+        : '$workspaceLabel / ${snapshot.branch}';
+    final status = snapshot == null ? null : remoteCheckLabel;
+    return Material(
+      color: const Color(0xfff7f7f7),
+      borderRadius: BorderRadius.circular(11),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        key: snapshot == null ? null : const ValueKey('document-branch'),
+        onTap: busy
+            ? null
+            : () => run(snapshot == null ? chooseWorkspace : chooseBranch),
+        child: Container(
+          constraints: const BoxConstraints(minHeight: 48),
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+          child: Row(
+            children: [
+              if (snapshot == null)
+                const Icon(Icons.folder_outlined, size: 21, color: muted)
+              else
+                const _BranchIcon(),
+              const SizedBox(width: 9),
+              Expanded(
+                flex: 3,
+                child: Text(
+                  title,
+                  style: const TextStyle(
+                    fontSize: 14,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+              if (status != null) ...[
+                const SizedBox(width: 8),
+                Expanded(
+                  flex: 2,
+                  child: Tooltip(
+                    message: status,
+                    child: Text(
+                      status,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      textAlign: TextAlign.end,
+                      style: const TextStyle(color: muted, fontSize: 12),
+                    ),
+                  ),
+                ),
+              ],
+              const SizedBox(width: 4),
+              const Icon(Icons.expand_more, size: 18, color: muted),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
 
   List<(String, List<WorkspaceEntry>)> get workspaceGroups {
     final entries = workspaces.entries;
@@ -700,62 +744,101 @@ extension _HomeViews on _HomeState {
       padding: const EdgeInsets.symmetric(vertical: 8),
       child: Text(s.get(key), style: Theme.of(context).textTheme.titleSmall),
     );
-    return SingleChildScrollView(
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          if (linkedDocuments.isNotEmpty) ...[
-            heading('linkedDocuments'),
-            for (final link in linkedDocuments.values.where(
-              (link) => link.name.toLowerCase().contains(search.toLowerCase()),
-            ))
-              fileContextMenu(
-                link.key,
-                ListTile(
-                  trailing: fileMenu(link.key),
-                  leading: const Icon(Icons.link),
-                  title: Text(link.name),
-                  subtitle: Text(
-                    link.source,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                  onTap: busy ? null : () => run(() => open(link.key)),
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        OverflowBar(
+          alignment: MainAxisAlignment.spaceBetween,
+          overflowAlignment: OverflowBarAlignment.end,
+          children: [
+            Semantics(
+              header: true,
+              child: Text(
+                s.get('documentFiles'),
+                style: const TextStyle(
+                  color: muted,
+                  fontSize: 14,
+                  fontWeight: FontWeight.w700,
                 ),
               ),
-          ],
-          for (final (group, entries) in orderedGroups) ...[
-            if (group == orderedGroups.first.$1)
-              Align(
-                alignment: AlignmentDirectional.centerStart,
-                child: Tooltip(
-                  message: s.get(
-                    foldersFirst ? 'showProjectsFirst' : 'showFoldersFirst',
-                  ),
-                  child: OutlinedButton.icon(
-                    key: const ValueKey('document-group-order'),
-                    icon: const Icon(Icons.swap_vert, size: 18),
-                    label: Text(
-                      s.get(foldersFirst ? 'foldersFirst' : 'projectsFirst'),
-                    ),
-                    onPressed: busy
-                        ? null
-                        : () => run(
-                            () =>
-                                models.setDisplay(foldersFirst: !foldersFirst),
-                          ),
-                  ),
-                ),
+            ),
+            Tooltip(
+              message: s.get(
+                foldersFirst ? 'showProjectsFirst' : 'showFoldersFirst',
               ),
-            heading(group),
-            for (final entry in entries) workspaceRoot(entry),
+              child: TextButton.icon(
+                key: const ValueKey('document-group-order'),
+                style: TextButton.styleFrom(
+                  foregroundColor: muted,
+                  minimumSize: const Size(44, 44),
+                  padding: const EdgeInsets.symmetric(horizontal: 4),
+                ),
+                icon: const Icon(Icons.swap_vert, size: 16),
+                label: Text(
+                  s.get(foldersFirst ? 'foldersFirst' : 'projectsFirst'),
+                ),
+                onPressed: busy
+                    ? null
+                    : () => run(
+                        () => models.setDisplay(foldersFirst: !foldersFirst),
+                      ),
+              ),
+            ),
           ],
+        ),
+        if (linkedDocuments.isNotEmpty) ...[
+          heading('linkedDocuments'),
+          for (final link in linkedDocuments.values.where(
+            (link) => link.name.toLowerCase().contains(search.toLowerCase()),
+          ))
+            fileContextMenu(
+              link.key,
+              ListTile(
+                trailing: fileMenu(link.key),
+                leading: const Icon(Icons.link),
+                title: Text(link.name),
+                subtitle: Text(
+                  link.source,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                onTap: busy ? null : () => run(() => open(link.key)),
+              ),
+            ),
         ],
-      ),
+        for (final (group, entries) in orderedGroups) ...[
+          if (group == 'documentProjects')
+            Container(
+              constraints: const BoxConstraints(minHeight: 48),
+              child: Row(
+                children: [
+                  const Icon(Icons.folder_outlined, size: 21, color: muted),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      s.get(group),
+                      style: const TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                  Text(
+                    MaterialLocalizations.of(context)
+                        .formatDecimal(entries.length),
+                    style: const TextStyle(color: muted, fontSize: 13),
+                  ),
+                ],
+              ),
+            ),
+          for (final entry in entries)
+            workspaceRoot(entry, project: group == 'documentProjects'),
+        ],
+      ],
     );
   }
 
-  Widget workspaceRoot(WorkspaceEntry entry) {
+  Widget workspaceRoot(WorkspaceEntry entry, {required bool project}) {
     final active = entry.id == workspaces.activeId;
     final open = active && (workspaceRootExpanded || search.isNotEmpty);
     return Column(
@@ -768,11 +851,48 @@ extension _HomeViews on _HomeState {
           entryLabel(entry),
           ListTile(
             key: ValueKey('workspace-root:${entry.id}'),
+            contentPadding: EdgeInsetsDirectional.only(
+              start: project ? 22 : 0,
+              end: 4,
+            ),
+            minTileHeight: project ? 52 : 48,
+            minLeadingWidth: 24,
+            horizontalTitleGap: 10,
+            shape: const Border(top: BorderSide(color: Color(0xffeeeeee))),
             leading: Icon(
               open ? Icons.folder_open_outlined : Icons.folder_outlined,
+              size: 21,
+              color: muted,
             ),
-            title: Text(entryLabel(entry)),
-            trailing: Icon(open ? Icons.expand_more : Icons.chevron_right),
+            title: Text(
+              entryLabel(entry),
+              style: TextStyle(
+                fontSize: 14,
+                fontWeight: project ? FontWeight.w600 : FontWeight.w700,
+              ),
+            ),
+            trailing: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (project && active && repository != null)
+                  ConstrainedBox(
+                    constraints: BoxConstraints(
+                      maxWidth: MediaQuery.sizeOf(context).width * .26,
+                    ),
+                    child: Text(
+                      repository!.branch,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(color: muted, fontSize: 13),
+                    ),
+                  ),
+                Icon(
+                  open ? Icons.expand_more : Icons.chevron_right,
+                  size: 18,
+                  color: muted,
+                ),
+              ],
+            ),
             onTap: busy
                 ? null
                 : () {
@@ -791,7 +911,7 @@ extension _HomeViews on _HomeState {
         ),
         if (open)
           Padding(
-            padding: const EdgeInsetsDirectional.only(start: 16),
+            padding: const EdgeInsetsDirectional.only(start: 22),
             child: documentTree(),
           ),
       ],
@@ -859,9 +979,11 @@ extension _HomeViews on _HomeState {
                         decoration: const BoxDecoration(
                           border: Border(bottom: BorderSide(color: line)),
                         ),
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 14,
-                          vertical: 10,
+                        padding: const EdgeInsetsDirectional.fromSTEB(
+                          0,
+                          10,
+                          4,
+                          10,
                         ),
                         child: ConstrainedBox(
                           constraints: const BoxConstraints(minHeight: 32),
@@ -915,12 +1037,15 @@ extension _HomeViews on _HomeState {
               child: fileContextMenu(
                 path,
                 InkWell(
-                  borderRadius: BorderRadius.circular(cards ? 16 : 0),
+                  borderRadius: BorderRadius.circular(cards ? 12 : 0),
                   onTap: busy ? null : () => run(() => open(path)),
                   child: Container(
                     constraints: BoxConstraints(minHeight: cards ? 72 : 54),
                     padding: cards
-                        ? const EdgeInsets.all(14)
+                        ? const EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 8,
+                          )
                         : const EdgeInsets.symmetric(
                             horizontal: 8,
                             vertical: 10,
@@ -929,7 +1054,7 @@ extension _HomeViews on _HomeState {
                       border: cards
                           ? Border.all(color: line)
                           : const Border(bottom: BorderSide(color: line)),
-                      borderRadius: cards ? BorderRadius.circular(16) : null,
+                      borderRadius: cards ? BorderRadius.circular(12) : null,
                     ),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
@@ -948,8 +1073,15 @@ extension _HomeViews on _HomeState {
                                 ),
                               ),
                             ),
+                            if (repository?.unstaged.contains(path) == true)
+                              Text(
+                                s.get('documentModified'),
+                                style: const TextStyle(
+                                  fontSize: 12,
+                                  color: muted,
+                                ),
+                              ),
                             fileMenu(path),
-                            const Icon(Icons.chevron_right, size: 18),
                           ],
                         ),
                         if (cards) ...[
