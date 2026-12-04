@@ -94,6 +94,64 @@ class LiveDocumentController {
     lease.dispose();
   }
 
+  /// Copies the selected Markdown directly from the session, including its
+  /// original line endings. Projection coordinates only locate hidden syntax.
+  String copySelectionText() {
+    final selection = engine.selection;
+    if (selection.isCollapsed) return '';
+    var start = selection.start, end = selection.end;
+    final raw = source.session.text;
+    if (start == 0 && end == engine.source.length) return raw;
+    if (!engine.sourceMode) {
+      final doc = engine.document;
+      final rows = doc.projection.rows;
+      final from = doc.displayOf(start), to = doc.displayOf(end);
+      final first = rows[from.row], last = rows[to.row];
+
+      // Include the delimiters and destination of fully selected inline runs.
+      // Compare visible offsets so nested formatting is included as well.
+      for (final row in {first, last}) {
+        for (final owner in doc.ownersOf(row)) {
+          final left = row.displayForSource(owner.contentStart).$1;
+          final right = row.displayForSource(owner.contentEnd).$1;
+          if (left == right ||
+              (row == first && left < from.offset) ||
+              (row == last && right > to.offset)) {
+            continue;
+          }
+          if (owner.start < start) start = owner.start;
+          if (owner.end > end) end = owner.end;
+        }
+      }
+
+      // Each table cell is a separate projected row on one source line.
+      // Expand to the physical line only when its visible content is covered.
+      final startsLine =
+          first.kind != live.RowKind.tableCell || first.column == 0;
+      final endsLine =
+          last.kind != live.RowKind.tableCell ||
+          last.index + 1 == rows.length ||
+          rows[last.index + 1].tableRowBlock != last.tableRowBlock;
+      final sameLine = first.firstLine == last.firstLine;
+      final startsRow = from.offset == 0 && startsLine;
+      final endsRow = to.offset == last.text.length && endsLine;
+      if (startsRow && (!sameLine || endsRow)) {
+        final lineStart = doc.model.lineStartUtf16(first.firstLine);
+        if (lineStart < start) start = lineStart;
+      }
+      if (endsRow && (!sameLine || startsRow)) {
+        final lineEnd = doc.projection.lineContentEnd(
+          last.firstLine + last.lineCount - 1,
+        );
+        if (lineEnd > end) end = lineEnd;
+      }
+    }
+    return raw.substring(
+      source.rawOffsetForLogical(start),
+      source.rawOffsetForLogical(end),
+    );
+  }
+
   /// Apply reviewed exact raw text as one engine edit, preserving raw separators
   /// and existing undo history. Caller has already validated path/disk identity.
   void applyReviewedText(String nextRaw, {required int expectedRevision}) {

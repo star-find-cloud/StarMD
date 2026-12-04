@@ -2,7 +2,7 @@
 class EditorClipboardBinding {
   EditorClipboardBinding({
     required bool Function() isActive,
-    required String? Function() selectedText,
+    required String? Function(bool cut) selectedText,
     required void Function() cut,
     required void Function(String) paste,
   });

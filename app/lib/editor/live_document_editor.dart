@@ -220,7 +220,7 @@ class _LiveDocumentEditorState extends State<LiveDocumentEditor> {
     final controller = widget.controller;
     controller.input.finishComposition();
     final revision = controller.engine.revision;
-    final selected = controller.input.selectedText;
+    final selection = controller.engine.selection;
     final preview = widget.onPreviewHtml;
     final info = row == null ? null : controller.engine.document.codeInfo(row);
     final canPreview =
@@ -280,12 +280,12 @@ class _LiveDocumentEditorState extends State<LiveDocumentEditor> {
                 const PopupMenuDivider(),
                 PopupMenuItem(
                   value: _MenuAction.cut,
-                  enabled: selected.isNotEmpty,
+                  enabled: !selection.isCollapsed,
                   child: Text(material.cutButtonLabel),
                 ),
                 PopupMenuItem(
                   value: _MenuAction.copy,
-                  enabled: selected.isNotEmpty,
+                  enabled: !selection.isCollapsed,
                   child: Text(material.copyButtonLabel),
                 ),
                 PopupMenuItem(
@@ -346,7 +346,11 @@ class _LiveDocumentEditorState extends State<LiveDocumentEditor> {
           }
         case _MenuAction.copy:
         case _MenuAction.cut:
-          await Clipboard.setData(ClipboardData(text: selected));
+          if (controller.engine.selection != selection) return;
+          final text = action == _MenuAction.copy
+              ? controller.copySelectionText()
+              : controller.input.selectedText;
+          await Clipboard.setData(ClipboardData(text: text));
           if (action == _MenuAction.cut &&
               mounted &&
               identical(widget.controller, controller)) {
@@ -608,6 +612,7 @@ class _LiveDocumentEditorState extends State<LiveDocumentEditor> {
             ),
             onCaretBoundsChanged: _updateLanguages,
             controller: widget.controller.input,
+            copySelectionText: widget.controller.copySelectionText,
             focusNode: focus,
             onContextMenuRequested: menu,
             onTableCellContextMenuRequested: menu,

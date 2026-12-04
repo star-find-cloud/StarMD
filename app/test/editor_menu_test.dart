@@ -28,6 +28,72 @@ void main() {
     await tester.pumpAndSettle();
   }
 
+  testWidgets('Copy exports the original Markdown for the selection', (
+    tester,
+  ) async {
+    const header = '| name  | age | sex |';
+    const raw =
+        '$header\r\n|:---|---:|---|\n| 小明 | 21 | 男 |\r\n\r\n见 [**文档**](a.md)。';
+    final session = DocumentSession('a.md', raw, Uint8List(0), false);
+    final source = SourceTextController(session);
+    final controller = (await tester.runAsync(
+      () => LiveDocumentController.create(source),
+    ))!;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(body: LiveDocumentEditor(controller: controller)),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final editor = tester.widget<live.FlarkEditorWidget>(
+      find.byType(live.FlarkEditorWidget),
+    );
+    editor.focusNode!.requestFocus();
+    await tester.pump();
+    String? clipboard;
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'Clipboard.setData') {
+        clipboard = call.arguments['text'];
+      }
+      return null;
+    });
+    addTearDown(
+      () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
+    );
+
+    Future<void> copy(int base, int extent, String expected) async {
+      clipboard = null;
+      controller.input.command(live.SetSelection(base, extent));
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyC);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await tester.pump();
+      expect(clipboard, expected);
+    }
+
+    final text = source.text;
+    await copy(header.indexOf('sex') + 3, header.indexOf('name'), header);
+    clipboard = null;
+    await openMenu(tester, true);
+    final labels = MaterialLocalizations.of(
+      tester.element(find.byType(LiveDocumentEditor)),
+    );
+    await tester.tap(find.text(labels.copyButtonLabel));
+    await tester.pumpAndSettle();
+    expect(clipboard, header);
+    await copy(3, 5, 'am');
+    await copy(2, text.indexOf('男') + 1, raw.split('\r\n\r\n').first);
+    final label = text.indexOf('文档');
+    await copy(label, label + 2, '[**文档**](a.md)');
+    await copy(0, text.length, raw);
+    expect(session.dirty, isFalse);
+    await tester.pumpWidget(const SizedBox());
+    controller.dispose();
+    source.dispose();
+    session.dispose();
+  });
+
   testWidgets('clicking the language edits it in place and supports undo', (
     tester,
   ) async {

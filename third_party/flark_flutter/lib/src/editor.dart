@@ -45,6 +45,7 @@ class FlarkEditorWidget extends StatefulWidget {
     this.showImagePreviews = true,
     this.onOpenLink,
     this.onContextMenuRequested,
+    this.copySelectionText,
     this.onTableCellContextMenuRequested,
     this.onCodeBlockContextMenuRequested,
     this.onCodeLanguagePressed,
@@ -82,6 +83,9 @@ class FlarkEditorWidget extends StatefulWidget {
   /// Optional host menu. The selection is established before this callback.
   /// Long press selects a word; secondary click places a caret at its position.
   final ValueChanged<Offset>? onContextMenuRequested;
+
+  /// Optional clipboard representation for Copy. Cut uses the editable text.
+  final String Function()? copySelectionText;
 
   /// The cell actually under the pointer, including an unwritten GFM cell.
   final void Function(Offset, ProjectedRow)? onTableCellContextMenuRequested;
@@ -172,8 +176,8 @@ class _FlarkEditorWidgetState extends State<FlarkEditorWidget> {
     _clipboardBinding = EditorClipboardBinding(
       isActive: () =>
           !widget.readOnly && _focus.hasFocus && _connection?.attached == true,
-      selectedText: () =>
-          c.editor.selection.isCollapsed ? null : c.selectedText,
+      selectedText: (cut) =>
+          c.editor.selection.isCollapsed ? null : _clipboardText(cut),
       cut: () => _command(const DeleteBackward()),
       paste: (text) => _command(Paste(text)),
     );
@@ -805,7 +809,17 @@ class _FlarkEditorWidgetState extends State<FlarkEditorWidget> {
     if (surface == null || widget.readOnly) return;
     c.finishComposition();
     _hideTouchSelection();
-    surface.place(surface.globalToLocal(details.globalPosition));
+    final point = surface.globalToLocal(details.globalPosition);
+    final selection = c.editor.selection;
+    final menu = widget.onContextMenuRequested;
+    if (menu != null && !selection.isCollapsed) {
+      final offset = surface.sourceAt(point);
+      if (selection.start <= offset && offset < selection.end) {
+        menu(details.globalPosition);
+        return;
+      }
+    }
+    surface.place(point);
     _requestMenu(details.globalPosition);
   }
 
@@ -980,10 +994,13 @@ class _FlarkEditorWidgetState extends State<FlarkEditorWidget> {
     return false;
   }
 
+  String _clipboardText(bool cut) =>
+      cut ? c.selectedText : widget.copySelectionText?.call() ?? c.selectedText;
+
   Future<void> _copy({bool cut = false}) async {
     if (c.editor.selection.isCollapsed) return;
     final target = c, revision = c.editor.revision;
-    await Clipboard.setData(ClipboardData(text: target.selectedText));
+    await Clipboard.setData(ClipboardData(text: _clipboardText(cut)));
     if (cut && mounted && identical(target, c) && !widget.readOnly) {
       target.command(const DeleteBackward(), expectedRevision: revision);
     }
@@ -1912,6 +1929,11 @@ class _FlarkEditorWidgetState extends State<FlarkEditorWidget> {
                           _dismissLink();
                           _pressedLink = null;
                           if (_isTouch(event.kind)) return;
+                          if (event.buttons == kSecondaryButton &&
+                              widget.onContextMenuRequested != null) {
+                            // Let the menu hit-test before moving the caret.
+                            return;
+                          }
                           _press(
                             event.position,
                             primary: event.buttons == kPrimaryButton,

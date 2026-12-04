@@ -8,7 +8,7 @@ import 'package:web/web.dart' as web;
 class EditorClipboardBinding {
   EditorClipboardBinding({
     required bool Function() isActive,
-    required String? Function() selectedText,
+    required String? Function(bool cut) selectedText,
     required void Function() cut,
     required void Function(String) paste,
   }) {
@@ -23,7 +23,7 @@ class EditorClipboardBinding {
         paste(text);
         return;
       }
-      final text = selectedText();
+      final text = selectedText(event.type == 'cut');
       if (text == null) return;
       data.setData('text/plain', text);
       event.preventDefault();
