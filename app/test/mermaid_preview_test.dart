@@ -5,6 +5,7 @@ import 'package:flark_flutter/flark_flutter_legacy.dart' as live;
 import 'package:flark_flutter/src/surface.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mermaid_flutter/mermaid_flutter.dart';
 import 'package:starmd/editor/live_document_controller.dart';
@@ -15,6 +16,46 @@ import 'package:starmd/files/document_store.dart';
 import 'package:starmd/l10n/strings.dart';
 
 void main() {
+  trailingDiagramTests('~~~mermaid\nflowchart TD\n A --> B\n~~~');
+  for (final suffix in ['\n', '\n正文']) {
+    testWidgets(
+      'use the existing ${suffix.trim().isEmpty ? "empty" : "nonempty"} paragraph after the closing fence',
+      (tester) async {
+        final raw = '~~~mermaid\nflowchart TD\n A --> B\n~~~$suffix';
+        final session = DocumentSession(
+          'diagram.md',
+          raw,
+          utf8.encode(raw),
+          false,
+        );
+        final source = SourceTextController(session);
+        final controller = (await tester.runAsync(
+          () => LiveDocumentController.create(source),
+        ))!;
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(body: LiveDocumentEditor(controller: controller)),
+          ),
+        );
+        final surface = tester.renderObject<RenderFlarkSurface>(
+          find.byType(FlarkSurface),
+        );
+        await tester.tapAt(
+          surface.localToGlobal(surface.caretRectAt(raw.length).center),
+        );
+        await tester.pump(kDoubleTapTimeout);
+        expect(find.byType(MermaidViewer), findsNothing);
+        expect(controller.input.atTrailingParagraph, isFalse);
+        expect(controller.input.value.selection.extentOffset, raw.length);
+        controller.input.command(const live.InsertText('!'));
+        expect(session.text, '$raw!');
+        await tester.pumpWidget(const SizedBox());
+        controller.dispose();
+        source.dispose();
+        session.dispose();
+      },
+    );
+  }
   testWidgets('offline diagrams and editable error feedback', (tester) async {
     final preview = MermaidPreview(const Strings(true));
     for (final source in [
@@ -224,4 +265,101 @@ void main() {
       await tester.runAsync(() => directory.delete(recursive: true));
     });
   }
+}
+
+void trailingDiagramTests(String raw) {
+  testWidgets('edit the paragraph below a diagram ending at EOF', (
+    tester,
+  ) async {
+    final session = DocumentSession('diagram.md', raw, utf8.encode(raw), false);
+    final source = SourceTextController(session);
+    final controller = (await tester.runAsync(
+      () => LiveDocumentController.create(source),
+    ))!;
+    final input = controller.input;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(body: LiveDocumentEditor(controller: controller)),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final surface = tester.renderObject<RenderFlarkSurface>(
+      find.byType(FlarkSurface),
+    );
+    final scroll = tester
+        .state<ScrollableState>(find.byType(Scrollable))
+        .position;
+    scroll.jumpTo(scroll.maxScrollExtent);
+    await tester.pumpAndSettle();
+    await tester.tapAt(
+      surface.localToGlobal(
+        Offset(42, surface.caretRectAt(raw.length).center.dy),
+      ),
+    );
+    await tester.pump(kDoubleTapTimeout);
+    expect(find.byType(MermaidViewer), findsNothing);
+    expect(input.atTrailingParagraph, isTrue);
+    expect(input.value.selection.extentOffset, raw.length);
+    for (final arrow in [
+      LogicalKeyboardKey.arrowDown,
+      LogicalKeyboardKey.arrowRight,
+    ]) {
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+      await tester.pumpAndSettle();
+      expect(input.atTrailingParagraph, isFalse);
+      await tester.sendKeyEvent(arrow);
+      await tester.pumpAndSettle();
+      expect(input.atTrailingParagraph, isTrue);
+    }
+    expect(session.text, raw);
+    expect(session.dirty, isFalse);
+    void compose() {
+      input.receive(
+        TextEditingValue(
+          text: '${raw}ni',
+          selection: TextSelection.collapsed(offset: raw.length + 2),
+          composing: TextRange(start: raw.length, end: raw.length + 2),
+        ),
+      );
+      expect(input.value.text, '$raw\nni');
+      expect(input.value.composing.start, raw.length + 1);
+    }
+
+    compose();
+    input.receive(
+      TextEditingValue(
+        text: '$raw\n',
+        selection: TextSelection.collapsed(offset: raw.length + 1),
+      ),
+    );
+    expect(session.text, raw);
+    expect(input.atTrailingParagraph, isTrue);
+    expect(controller.engine.history.canUndo, isFalse);
+    compose();
+    final edited = '$raw\n你好';
+    input.receive(
+      TextEditingValue(
+        text: edited,
+        selection: TextSelection.collapsed(offset: edited.length),
+      ),
+    );
+    expect(session.text, edited);
+    input.command(const live.Undo());
+    expect(session.text, raw);
+    input.command(const live.Redo());
+    expect(session.text, edited);
+    input.command(const live.Undo());
+    await tester.pumpAndSettle();
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+    await tester.pumpAndSettle();
+    expect(input.atTrailingParagraph, isTrue);
+    input.command(const live.Paste('正文'));
+    expect(session.text, '$raw\n正文');
+    input.command(const live.Undo());
+    expect(session.text, raw);
+    await tester.pumpWidget(const SizedBox());
+    controller.dispose();
+    source.dispose();
+    session.dispose();
+  });
 }

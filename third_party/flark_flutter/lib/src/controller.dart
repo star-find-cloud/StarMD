@@ -99,12 +99,31 @@ class FlarkController extends ChangeNotifier implements FlarkSurfaceController {
   /// Idempotent formatting; shares command history and IME handling.
   bool setStyle(int style, {required bool enabled}) =>
       command(SetStyle(style, enabled: enabled));
+
+  // EOF after a closing fence is not a legal kernel caret. Keep this landing
+  // position in the input projection until the user actually writes there.
+  int? _trailingCaret;
+  bool get atTrailingParagraph => _trailingCaret == editor.revision;
+
+  bool placeAfterPreview() {
+    if (atTrailingParagraph) return false;
+    return _batch(() {
+      finishComposition();
+      final row = editor.document.projection.rows.last;
+      editor.apply(PlaceCaret(row.index, row.text.length));
+      _trailingCaret = editor.revision;
+      return true;
+    });
+  }
+
   TextEditingValue get value => TextEditingValue(
     text: text,
-    selection: TextSelection(
-      baseOffset: editor.selection.base,
-      extentOffset: editor.selection.extent,
-    ),
+    selection: atTrailingParagraph
+        ? TextSelection.collapsed(offset: text.length)
+        : TextSelection(
+            baseOffset: editor.selection.base,
+            extentOffset: editor.selection.extent,
+          ),
     composing: _composing,
   );
 
@@ -112,9 +131,12 @@ class FlarkController extends ChangeNotifier implements FlarkSurfaceController {
     if (!editor.composing) {
       _composing = TextRange.empty;
       _compositionSource = null;
+      if (!_batching) _finishTrailingInput = null;
     }
     if (!_disposed && !_batching) notifyListeners();
   }
+
+  VoidCallback? _finishTrailingInput;
 
   T _batch<T>(T Function() action) {
     final nested = _batching;
@@ -126,6 +148,7 @@ class FlarkController extends ChangeNotifier implements FlarkSurfaceController {
     try {
       return action();
     } finally {
+      if (!nested) _finishTrailingInput?.call();
       _batching = nested;
       if (!nested &&
           !_disposed &&
@@ -182,6 +205,49 @@ class FlarkController extends ChangeNotifier implements FlarkSurfaceController {
   }
 
   bool _command(FlarkCommand command, {int? expectedRevision}) {
+    if (_finishTrailingInput != null &&
+        editor.composing &&
+        (expectedRevision == null || expectedRevision == editor.revision)) {
+      // Close the first input's history group before applying a new command,
+      // particularly Undo while the platform is still composing.
+      _finishComposition();
+      _finishTrailingInput?.call();
+      expectedRevision = null;
+    }
+    if (atTrailingParagraph) {
+      if (expectedRevision != null && expectedRevision != editor.revision) {
+        return false;
+      }
+      final inserted = switch (command) {
+        InsertText(:final text) || Paste(:final text) => text,
+        Newline() => '\n',
+        _ => null,
+      };
+      if (inserted != null) {
+        return inserted.isNotEmpty &&
+            editor.replaceSourceRange(
+              text.length,
+              text.length,
+              '\n$inserted',
+              replaceAll: true,
+            );
+      }
+      if (command is DeleteForward ||
+          command is Undo && !editor.history.canUndo ||
+          command is Redo && !editor.history.canRedo ||
+          command is MoveCaret &&
+              command.direction == MoveDirection.forward &&
+              !command.extend) {
+        return false;
+      }
+      _trailingCaret = null;
+      if (command is DeleteBackward ||
+          command is MoveCaret && !command.extend) {
+        final row = editor.document.projection.rows.last;
+        editor.apply(PlaceCaret(row.index, row.text.length));
+        return true;
+      }
+    }
     // Undo with nothing to undo (Command-Z on a fresh document) is no edit
     // refused: it said "This edit needs source mode."
     final nothing =
@@ -279,6 +345,59 @@ class FlarkController extends ChangeNotifier implements FlarkSurfaceController {
     if (next == before) return false;
     if (!next.selection.isValid || next.selection.end > next.text.length) {
       return false;
+    }
+    if (atTrailingParagraph) {
+      final end = text.length;
+      if (next.text == text) {
+        if (next.selection == before.selection) return false;
+        _trailingCaret = null;
+      } else if (next.text.length > end && next.text.startsWith(text)) {
+        // Give the ordinary IME path a real blank paragraph. Both the break
+        // and the first input are published together by the surrounding batch.
+        final original = text;
+        final historyBefore = editor.history.checkpoint();
+        if (!editor.replaceSourceRange(end, end, '\n', replaceAll: true)) {
+          return false;
+        }
+        final blank = text;
+        final historyWithBreak = editor.history.checkpoint();
+        _finishTrailingInput = () {
+          if (editor.composing) return;
+          _finishTrailingInput = null;
+          if (text == blank) {
+            editor.replaceSourceRange(end, end + 1, '');
+            editor.history.restore(historyBefore);
+            _trailingCaret = editor.revision;
+          } else if (editor.history.undoTarget?.source == blank &&
+              historyWithBreak.undo.lastOrNull?.source == original) {
+            editor.history.restore(historyWithBreak);
+          }
+        };
+        int shift(int offset) => offset < end ? offset : offset + 1;
+        return _receive(
+          next.copyWith(
+            text: next.text.replaceRange(end, end, '\n'),
+            selection: next.selection.copyWith(
+              baseOffset: shift(next.selection.baseOffset),
+              extentOffset: shift(next.selection.extentOffset),
+            ),
+            composing: next.composing.isValid
+                ? TextRange(
+                    start: shift(next.composing.start),
+                    end: shift(next.composing.end),
+                  )
+                : TextRange.empty,
+          ),
+          expectedRevision: null,
+          authenticated: authenticated,
+          resynchronized: true,
+        );
+      } else if (next.text.length < end && text.startsWith(next.text)) {
+        // Backspace from an unwritten paragraph returns to the block.
+        return _command(const DeleteBackward());
+      } else {
+        return false;
+      }
     }
     final isComposing = next.composing.isValid && !next.composing.isCollapsed;
     final opened = isComposing && !editor.composing;
