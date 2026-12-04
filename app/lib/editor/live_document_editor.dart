@@ -11,6 +11,7 @@ import '../l10n/html_preview_strings.dart';
 import '../l10n/strings.dart';
 import 'insert_block.dart';
 import 'live_document_controller.dart';
+import 'mermaid_preview.dart';
 import 'table_edit.dart';
 
 enum _MenuAction {
@@ -65,11 +66,22 @@ class _LiveDocumentEditorState extends State<LiveDocumentEditor> {
     if (_languagePopup.isShowing) setState(_languagePopup.hide);
   }
 
-  List<CodeMirrorLanguage> _languages(String prefix) {
+  MermaidPreview? _mermaid;
+
+  MermaidPreview get _diagramPreview {
+    if (_mermaid?.strings.zh != s.zh) _mermaid = MermaidPreview(s);
+    return _mermaid!;
+  }
+
+  List<({String name, String label})> _languages(String prefix) {
     final delegate = widget.controller.engine.codeEditing;
     if (delegate is! FlarkCodeMirror) return const [];
     final query = prefix.toLowerCase();
-    return delegate.languages
+    return [
+          for (final language in delegate.languages)
+            (name: language.name, label: language.label),
+          (name: 'mermaid', label: 'Mermaid'),
+        ]
         .where(
           (l) =>
               l.name.startsWith(query) ||
@@ -588,6 +600,7 @@ class _LiveDocumentEditorState extends State<LiveDocumentEditor> {
                   _dismissLanguages,
           },
           child: live.FlarkEditorWidget(
+            fencePreviewBuilder: _diagramPreview.build,
             onCaretBoundsChanged: _updateLanguages,
             controller: widget.controller.input,
             focusNode: focus,

@@ -21,6 +21,8 @@ dependencies:
   flark_flutter:
     path: ../third_party/flark_flutter
   flark: 0.5.1
+  mermaid_flutter: ^0.8.0
+  mermaid_core: ^0.8.0
 dev_dependencies:
   flutter_test:
     sdk: flutter

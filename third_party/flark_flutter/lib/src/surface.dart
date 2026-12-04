@@ -52,6 +52,11 @@ class FlarkImageObservation {
   final Rect rect;
 }
 
+/// A derived illustration in logical pixels at its natural size.
+typedef FencePreview = ({Size size, CustomPainter painter});
+typedef FencePreviewBuilder =
+    FencePreview? Function(String language, String source);
+
 class FlarkSurface extends LeafRenderObjectWidget {
   const FlarkSurface({
     super.key,
@@ -70,12 +75,16 @@ class FlarkSurface extends LeafRenderObjectWidget {
     this.baseUri,
     this.imageProvider,
     this.showImagePreviews = true,
+    this.editingCodeRow,
+    this.fencePreviewBuilder,
     this.emptyCodeLanguageLabel,
     this.handles,
   });
   final Uri? baseUri;
   final FlarkImageProvider? imageProvider;
   final bool showImagePreviews;
+  final int? editingCodeRow;
+  final FencePreviewBuilder? fencePreviewBuilder;
   final String? emptyCodeLanguageLabel;
   final FlarkSurfaceController controller;
   final FlarkThemeData theme;
@@ -107,6 +116,8 @@ class FlarkSurface extends LeafRenderObjectWidget {
         baseUri: baseUri,
         imageProvider: imageProvider,
         showImagePreviews: showImagePreviews,
+        editingCodeRow: editingCodeRow,
+        fencePreviewBuilder: fencePreviewBuilder,
         emptyCodeLanguageLabel: emptyCodeLanguageLabel,
         handles: handles,
       );
@@ -130,6 +141,8 @@ class FlarkSurface extends LeafRenderObjectWidget {
     baseUri: baseUri,
     imageProvider: imageProvider,
     showImagePreviews: showImagePreviews,
+    editingCodeRow: editingCodeRow,
+    fencePreviewBuilder: fencePreviewBuilder,
     emptyCodeLanguageLabel: emptyCodeLanguageLabel,
     handles: handles,
   );
@@ -242,6 +255,9 @@ class _RowLayout {
   double width;
   final String codeInfo;
   TextPainter? languageLabel;
+  FencePreview? preview;
+  Rect previewRect = Rect.zero;
+  bool showSource = true;
 
   void dispose() {
     painter.dispose();
@@ -286,6 +302,8 @@ class RenderFlarkSurface extends RenderBox
     Uri? baseUri,
     FlarkImageProvider? imageProvider,
     this.showImagePreviews = true,
+    this.editingCodeRow,
+    this.fencePreviewBuilder,
     this.emptyCodeLanguageLabel,
     this.handles,
   }) {
@@ -300,6 +318,8 @@ class RenderFlarkSurface extends RenderBox
 
   late final _images = SurfaceImageCache(markNeedsPaint);
   bool showImagePreviews;
+  int? editingCodeRow;
+  FencePreviewBuilder? fencePreviewBuilder;
   String? emptyCodeLanguageLabel;
   FlarkSurfaceController controller;
   FlarkThemeData theme;
@@ -356,6 +376,8 @@ class RenderFlarkSurface extends RenderBox
     Uri? baseUri,
     FlarkImageProvider? imageProvider,
     bool showImagePreviews = true,
+    int? editingCodeRow,
+    FencePreviewBuilder? fencePreviewBuilder,
     String? emptyCodeLanguageLabel,
     (LayerLink, LayerLink)? handles,
   }) {
@@ -374,6 +396,15 @@ class RenderFlarkSurface extends RenderBox
       semantics = true;
     }
     if (_images.configure(baseUri, imageProvider)) paint = true;
+    if (this.editingCodeRow != editingCodeRow) {
+      this.editingCodeRow = editingCodeRow;
+      layout = true;
+    }
+    if (this.fencePreviewBuilder != fencePreviewBuilder) {
+      this.fencePreviewBuilder = fencePreviewBuilder;
+      _clearRows();
+      layout = true;
+    }
     if (this.emptyCodeLanguageLabel != emptyCodeLanguageLabel) {
       this.emptyCodeLanguageLabel = emptyCodeLanguageLabel;
       _clearRows();
@@ -734,8 +765,12 @@ class RenderFlarkSurface extends RenderBox
     final window = _snapshot is FlarkSourceSnapshot
         ? SourceWindow.at(_snapshot.source, _snapshot.selection.extent)
         : null;
+    final activePreviewRow =
+        !sourceMode && fencePreviewBuilder != null && focused && !readOnly
+        ? (_snapshot as FlarkLiveSnapshot).document.caretRow.index
+        : editingCodeRow ?? -1;
     final content = _snapshot is FlarkLiveSnapshot
-        ? (_snapshot as FlarkLiveSnapshot).projection
+        ? ((_snapshot as FlarkLiveSnapshot).projection, activePreviewRow)
         : (_snapshot.source, window!.start, window.end);
     if (content == _layoutContent &&
         constraints.maxWidth == _layoutWidth &&
@@ -915,6 +950,12 @@ class RenderFlarkSurface extends RenderBox
           base,
         );
         final language = codeInfoLanguage(codeInfo);
+        if (row?.fenced == true) {
+          layout.preview = fencePreviewBuilder?.call(
+            language.toLowerCase(),
+            text,
+          );
+        }
         if (row?.fenced == true &&
             (language.isNotEmpty || emptyCodeLanguageLabel != null)) {
           layout.languageLabel = TextPainter(
@@ -963,9 +1004,29 @@ class RenderFlarkSurface extends RenderBox
             ? FlarkMetric.headingSpacing
             : FlarkMetric.rowSpacing,
       );
+      final preview = layout.preview;
+      layout.showSource = preview == null || i == activePreviewRow;
+      final sourceHeight = layout.showSource ? labelHeight + height : 0.0;
+      final scaleToFit = preview == null
+          ? 0.0
+          : math.min(1.0, width / preview.size.width);
+      final previewHeight = preview == null
+          ? 0.0
+          : preview.size.height * scaleToFit;
+      layout.previewRect = preview == null
+          ? Rect.zero
+          : Rect.fromLTWH(
+              x + (width - preview.size.width * scaleToFit) / 2,
+              top +
+                  math.min(metric(FlarkMetric.rowInset), spacing / 2) +
+                  (layout.showSource ? 2 : 1) * codePadding +
+                  sourceHeight,
+              preview.size.width * scaleToFit,
+              previewHeight,
+            );
       final totalHeight =
-          labelHeight +
-          height +
+          sourceHeight +
+          previewHeight +
           spacing +
           2 * codePadding +
           images.length *
@@ -1156,7 +1217,7 @@ class RenderFlarkSurface extends RenderBox
     if (rowIndex < 0 || rowIndex >= _rows.length) return null;
     final layout = _rows[rowIndex];
     final label = layout.languageLabel;
-    if (label == null) return null;
+    if (!layout.showSource || label == null) return null;
     final height = math.max(24.0, label.height);
     return Rect.fromLTWH(
       layout.origin.dx,
@@ -1172,6 +1233,9 @@ class RenderFlarkSurface extends RenderBox
   ({int source, bool lineEnd}) hitAt(Offset position) {
     _prepareRows();
     final row = _rowAt(position);
+    if (!row.showSource || row.previewRect.contains(position)) {
+      return (source: row.row!.sourceForDisplay(0), lineEnd: false);
+    }
     final relative = position - row.origin;
     final p = row.painter.getPositionForOffset(relative);
     final lineEnd =
@@ -1256,6 +1320,9 @@ class RenderFlarkSurface extends RenderBox
   bool place(Offset point, {bool extend = false}) {
     _prepareRows();
     final layout = _rowAt(point), row = layout.row;
+    if (!layout.showSource || layout.previewRect.contains(point)) {
+      return controller.command(PlaceCaret(row!.index, 0, extend: extend));
+    }
     final relative = point - layout.origin;
     final position = layout.painter.getPositionForOffset(relative);
     final bool changed;
@@ -1589,7 +1656,17 @@ class RenderFlarkSurface extends RenderBox
         }
       }
       final row = layout.row;
-      if (row?.kind == RowKind.codeBlock) {
+      final preview = layout.preview;
+      if (preview != null) {
+        final rect = layout.previewRect.shift(offset);
+        canvas.save();
+        canvas.clipRect(rect);
+        canvas.translate(rect.left, rect.top);
+        canvas.scale(rect.width / preview.size.width);
+        preview.painter.paint(canvas, preview.size);
+        canvas.restore();
+      }
+      if (layout.showSource && row?.kind == RowKind.codeBlock) {
         canvas.drawRRect(
           RRect.fromRectAndRadius(
             layout.blockRect.shift(offset),
@@ -1733,6 +1810,7 @@ class RenderFlarkSurface extends RenderBox
           }
         }
       }
+      if (!layout.showSource) continue;
       _paintInlineCode(canvas, layout, offset);
       if (!selected.isCollapsed && i >= baseRow && i <= endRow) {
         final boxes = layout.boxes(

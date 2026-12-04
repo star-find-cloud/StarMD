@@ -48,6 +48,7 @@ class FlarkEditorWidget extends StatefulWidget {
     this.onTableCellContextMenuRequested,
     this.onCodeBlockContextMenuRequested,
     this.onCodeLanguagePressed,
+    this.fencePreviewBuilder,
     this.emptyCodeLanguageLabel,
     this.editingCodeRow,
     this.onCodeLanguageBoundsChanged,
@@ -85,6 +86,7 @@ class FlarkEditorWidget extends StatefulWidget {
   final void Function(Offset, ProjectedRow)? onTableCellContextMenuRequested;
   final void Function(Offset, ProjectedRow)? onCodeBlockContextMenuRequested;
   final ValueChanged<ProjectedRow>? onCodeLanguagePressed;
+  final FencePreviewBuilder? fencePreviewBuilder;
   final String? emptyCodeLanguageLabel;
   final int? editingCodeRow;
 
@@ -1924,6 +1926,9 @@ class _FlarkEditorWidgetState extends State<FlarkEditorWidget> {
                                   child: FlarkSurface(
                                     key: _surfaceKey,
                                     controller: c,
+                                    editingCodeRow: widget.editingCodeRow,
+                                    fencePreviewBuilder:
+                                        widget.fencePreviewBuilder,
                                     emptyCodeLanguageLabel:
                                         widget.emptyCodeLanguageLabel,
                                     theme: resolvedTheme,

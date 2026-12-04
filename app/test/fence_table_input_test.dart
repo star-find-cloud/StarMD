@@ -119,7 +119,8 @@ void main() {
       final list = tester.widget<ListView>(find.byType(ListView).last);
       expect(
         list.childrenDelegate.estimatedChildCount,
-        FlarkCodeMirror().languages.length,
+        FlarkCodeMirror().languages.length +
+            1, // Includes the Mermaid renderer.
       );
       await type('py');
       await tester.tap(find.text('Python'));
