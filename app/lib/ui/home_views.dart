@@ -108,8 +108,6 @@ extension _HomeViews on _HomeState {
                           onSelected: (key) {
                             if (key == 'workspace') {
                               run(chooseWorkspace);
-                            } else if (key == 'search') {
-                              rebuild(() => searchVisible = !searchVisible);
                             } else {
                               run(refresh);
                             }
@@ -119,11 +117,6 @@ extension _HomeViews on _HomeState {
                               value: 'workspace',
                               child: Text(s.get('workspace')),
                             ),
-                            if (tab == 0)
-                              PopupMenuItem(
-                                value: 'search',
-                                child: Text(s.get('search')),
-                              ),
                             PopupMenuItem(
                               value: 'refresh',
                               child: Text(s.get('refresh')),
@@ -158,6 +151,7 @@ extension _HomeViews on _HomeState {
               child: session != null
                   ? editor(session)
                   : switch (detail) {
+                      'preferences' => preferencesPage(),
                       'models' => modelsPage(),
                       'trash' => trashPage(),
                       'changes' => changesPage(),
@@ -341,7 +335,7 @@ extension _HomeViews on _HomeState {
   }
 
   Future<void> newHistoryWorkspace() async {
-    final create = await showDialog<bool>(
+    final create = await showActionPanel<bool>(
       context: context,
       builder: (context) => SimpleDialog(
         title: Text(s.get('chatNewWorkspace')),
@@ -372,7 +366,7 @@ extension _HomeViews on _HomeState {
         : (await store.scan(excludeDirectory: workspaces.isHidden)).directories;
     if (!mounted) return;
     final entry = workspaces.entryForRoot(store.root.absolute.path)!;
-    final folder = await showDialog<String>(
+    final folder = await showActionPanel<String>(
       context: context,
       builder: (_) => ChatFolderDialog(
         directories: folders,
@@ -538,7 +532,7 @@ extension _HomeViews on _HomeState {
   }
 
   Future<void> importDocument() async {
-    final choice = await showDialog<String>(
+    final choice = await showActionPanel<String>(
       context: context,
       builder: (context) => Dialog(
         shape: RoundedRectangleBorder(
@@ -548,7 +542,7 @@ extension _HomeViews on _HomeState {
         backgroundColor: Colors.white,
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 360),
-          child: Padding(
+          child: SingleChildScrollView(
             padding: const EdgeInsets.fromLTRB(16, 10, 16, 14),
             child: Column(
               mainAxisSize: MainAxisSize.min,
@@ -634,33 +628,27 @@ extension _HomeViews on _HomeState {
     );
   });
 
-  void openBranchPicker(
-    BuildContext buttonContext, {
-    bool currentProjectOnly = false,
-  }) {
-    final box = buttonContext.findRenderObject() as RenderBox;
-    final anchor = box.localToGlobal(Offset.zero) & box.size;
-    run(() => chooseBranch(anchor, currentProjectOnly: currentProjectOnly));
-  }
-
   Widget documents() => page(
     Column(
       children: [
+        _DocumentHeader(
+          key: ValueKey(workspaces.activeId),
+          strings: s,
+          initialQuery: search,
+          onSearch: (value) => rebuild(() => search = value),
+          onImport: busy ? null : importDocument,
+        ),
         Align(
           alignment: AlignmentDirectional.centerStart,
           child: repository != null
-              ? Builder(
-                  builder: (buttonContext) => TextButton.icon(
-                    key: const ValueKey('document-branch'),
-                    onPressed: busy
-                        ? null
-                        : () => openBranchPicker(buttonContext),
-                    icon: const Icon(Icons.account_tree_outlined, size: 18),
-                    label: Text(
-                      workspaceTitle,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ),
+              ? TextButton.icon(
+                  key: const ValueKey('document-branch'),
+                  onPressed: busy ? null : () => run(chooseBranch),
+                  icon: const Icon(Icons.account_tree_outlined, size: 18),
+                  label: Text(
+                    workspaceTitle,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
                   ),
                 )
               : Padding(
@@ -674,73 +662,15 @@ extension _HomeViews on _HomeState {
                   ),
                 ),
         ),
-        recoveryNotice(),
-        LayoutBuilder(
-          builder: (context, constraints) {
-            final title = Text(
-              s.get('documents'),
-              style: const TextStyle(
-                fontSize: 25,
-                fontWeight: FontWeight.w700,
-                letterSpacing: -.6,
-              ),
-            );
-            final controls = [
-              PrototypeSegments(
-                labels: [s.get('cards'), s.get('list')],
-                icons: MediaQuery.textScalerOf(context).scale(13) > 20
-                    ? null
-                    : const [Icons.grid_view_outlined, Icons.list],
-                selected: cards ? 0 : 1,
-                onSelect: (index) => changeDisplay(useCards: index == 0),
-              ),
-              SizedBox(
-                width: 44,
-                height: 44,
-                child: IconButton.filled(
-                  tooltip: s.get('importTitle'),
-                  padding: EdgeInsets.zero,
-                  onPressed: busy ? null : importDocument,
-                  icon: const Icon(Icons.add, size: 24),
-                ),
-              ),
-            ];
-            if (MediaQuery.textScalerOf(context).scale(25) > 35) {
-              return Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  title,
-                  const SizedBox(height: 10),
-                  Wrap(spacing: 8, runSpacing: 8, children: controls),
-                ],
-              );
-            }
-            return Row(
-              children: [
-                Expanded(child: title),
-                controls[0],
-                const SizedBox(width: 8),
-                controls[1],
-              ],
-            );
-          },
-        ),
-        const SizedBox(height: 12),
-        if (searchVisible)
-          Padding(
-            padding: const EdgeInsets.only(bottom: 12),
-            child: TextField(
-              decoration: InputDecoration(
-                isDense: true,
-                prefixIcon: const Icon(Icons.search, size: 20),
-                hintText: s.get('search'),
-                border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(12),
-                ),
-              ),
-              onChanged: (value) => rebuild(() => search = value),
+        if (repository != null)
+          Align(
+            alignment: AlignmentDirectional.centerStart,
+            child: Text(
+              remoteCheckLabel,
+              style: Theme.of(context).textTheme.bodySmall,
             ),
           ),
+        recoveryNotice(),
         Expanded(child: workspaceTree()),
       ],
     ),
@@ -776,7 +706,9 @@ extension _HomeViews on _HomeState {
         children: [
           if (linkedDocuments.isNotEmpty) ...[
             heading('linkedDocuments'),
-            for (final link in linkedDocuments.values)
+            for (final link in linkedDocuments.values.where(
+              (link) => link.name.toLowerCase().contains(search.toLowerCase()),
+            ))
               fileContextMenu(
                 link.key,
                 ListTile(
@@ -793,7 +725,7 @@ extension _HomeViews on _HomeState {
               ),
           ],
           for (final (group, entries) in orderedGroups) ...[
-            if (groups.length > 1 && group == orderedGroups.first.$1)
+            if (group == orderedGroups.first.$1)
               Align(
                 alignment: AlignmentDirectional.centerStart,
                 child: Tooltip(
@@ -803,7 +735,9 @@ extension _HomeViews on _HomeState {
                   child: OutlinedButton.icon(
                     key: const ValueKey('document-group-order'),
                     icon: const Icon(Icons.swap_vert, size: 18),
-                    label: Text(s.get(group)),
+                    label: Text(
+                      s.get(foldersFirst ? 'foldersFirst' : 'projectsFirst'),
+                    ),
                     onPressed: busy
                         ? null
                         : () => run(
@@ -812,9 +746,8 @@ extension _HomeViews on _HomeState {
                           ),
                   ),
                 ),
-              )
-            else
-              heading(group),
+              ),
+            heading(group),
             for (final entry in entries) workspaceRoot(entry),
           ],
         ],
@@ -824,7 +757,7 @@ extension _HomeViews on _HomeState {
 
   Widget workspaceRoot(WorkspaceEntry entry) {
     final active = entry.id == workspaces.activeId;
-    final open = active && workspaceRootExpanded;
+    final open = active && (workspaceRootExpanded || search.isNotEmpty);
     return Column(
       key: ValueKey(entry.id),
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -922,9 +855,10 @@ extension _HomeViews on _HomeState {
                       onTap: () => rebuild(() {
                         if (!expanded.add(folder)) expanded.remove(folder);
                       }),
-                      child: PrototypePanel(
-                        radius: 12,
-                        color: open ? navSurface : Colors.white,
+                      child: Container(
+                        decoration: const BoxDecoration(
+                          border: Border(bottom: BorderSide(color: line)),
+                        ),
                         padding: const EdgeInsets.symmetric(
                           horizontal: 14,
                           vertical: 10,
@@ -984,7 +918,7 @@ extension _HomeViews on _HomeState {
                   borderRadius: BorderRadius.circular(cards ? 16 : 0),
                   onTap: busy ? null : () => run(() => open(path)),
                   child: Container(
-                    constraints: BoxConstraints(minHeight: cards ? 105 : 54),
+                    constraints: BoxConstraints(minHeight: cards ? 72 : 54),
                     padding: cards
                         ? const EdgeInsets.all(14)
                         : const EdgeInsets.symmetric(
@@ -1027,7 +961,7 @@ extension _HomeViews on _HomeState {
                                     .join('\n') ??
                                 previews[path] ??
                                 '',
-                            maxLines: 3,
+                            maxLines: 2,
                             overflow: TextOverflow.ellipsis,
                             style: const TextStyle(
                               fontSize: 14,
@@ -1057,199 +991,137 @@ extension _HomeViews on _HomeState {
   );
 
   Widget gitPage() => page(
-    ListView(
-      children: [
-        Align(
-          alignment: AlignmentDirectional.centerStart,
-          child: PopupMenuButton<String>(
-            key: const ValueKey('git-workspace-picker'),
-            color: Theme.of(context).scaffoldBackgroundColor,
-            tooltip: s.get('gitWorkspacePicker'),
-            enabled: !busy,
-            position: PopupMenuPosition.under,
-            onSelected: (id) {
-              if (id == workspaces.activeId) return;
-              run(() async {
-                await draftBackup.flush();
-                if (mounted) await selectWorkspace(id);
-              });
-            },
-            itemBuilder: (_) => [
-              for (final (group, entries) in workspaceGroups)
-                if (entries.isNotEmpty) ...[
-                  PopupMenuItem<String>(
-                    enabled: false,
-                    height: 32,
-                    child: Text(
-                      s.get(group),
-                      style: const TextStyle(color: muted),
-                    ),
-                  ),
-                  for (final entry in entries)
-                    CheckedPopupMenuItem<String>(
-                      value: entry.id,
-                      checked: entry.id == workspaces.activeId,
-                      child: Text(entryLabel(entry)),
-                    ),
-                ],
-            ],
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  const Icon(Icons.folder_open_outlined, size: 18),
-                  const SizedBox(width: 8),
-                  Flexible(
-                    child: Text(
-                      workspaceTitle,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  ),
-                  const Icon(Icons.arrow_drop_down, size: 18),
-                ],
+    SingleChildScrollView(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Align(
+            alignment: AlignmentDirectional.centerStart,
+            child: Tooltip(
+              message: s.get('gitWorkspacePicker'),
+              child: TextButton.icon(
+                key: const ValueKey('git-workspace-picker'),
+                icon: const Icon(Icons.folder_open_outlined, size: 18),
+                label: Text(workspaceTitle, overflow: TextOverflow.ellipsis),
+                onPressed: busy
+                    ? null
+                    : () => run(() async {
+                        final id = await pickWorkspace(browse: false);
+                        if (!mounted ||
+                            id == null ||
+                            id == workspaces.activeId) {
+                          return;
+                        }
+                        await draftBackup.flush();
+                        if (mounted) await selectWorkspace(id);
+                      }),
               ),
             ),
           ),
-        ),
-        if (repository != null)
-          Wrap(
-            spacing: 8,
-            children: [
-              Builder(
-                builder: (buttonContext) => TextButton.icon(
+          if (repository != null)
+            Wrap(
+              spacing: 8,
+              children: [
+                TextButton.icon(
                   onPressed: busy
                       ? null
-                      : () => openBranchPicker(
-                          buttonContext,
-                          currentProjectOnly: true,
-                        ),
+                      : () => run(() => chooseBranch(currentProjectOnly: true)),
                   icon: const Icon(Icons.account_tree_outlined),
                   label: Text(s.get('switchBranch')),
                 ),
-              ),
-              TextButton.icon(
-                onPressed: busy ? null : () => run(createGitBranch),
-                icon: const Icon(Icons.add),
-                label: Text(s.get('newBranch')),
-              ),
-            ],
-          ),
-        if (repositoryReadError case final error?) ...[
-          Text(s.error(error)),
-          Align(
-            alignment: AlignmentDirectional.centerStart,
-            child: TextButton.icon(
-              onPressed: busy ? null : () => run(refresh),
-              icon: const Icon(Icons.refresh),
-              label: Text(s.get('refresh')),
+                TextButton.icon(
+                  onPressed: busy ? null : () => run(createGitBranch),
+                  icon: const Icon(Icons.add),
+                  label: Text(s.get('newBranch')),
+                ),
+              ],
             ),
-          ),
-        ],
-        if (enclosingRepository case final root?)
-          row(
-            Icons.folder_outlined,
-            s.get('openEnclosingRepository'),
-            onTap: busy
-                ? null
-                : () => run(() async {
-                    await openEnclosingRepository(root);
-                  }),
-          ),
-        for (final item in [
-          if (canInitializeRepository)
-            ('init', Icons.create_new_folder_outlined),
-          if (repository != null) ...[
-            ('pull', Icons.download_outlined),
-            ('add', Icons.playlist_add),
-            ('commit', Icons.commit),
-            ('push', Icons.upload_outlined),
-            ('merge', Icons.merge),
+          if (repositoryReadError case final error?) ...[
+            Text(s.error(error)),
+            Align(
+              alignment: AlignmentDirectional.centerStart,
+              child: TextButton.icon(
+                onPressed: busy ? null : () => run(refresh),
+                icon: const Icon(Icons.refresh),
+                label: Text(s.get('refresh')),
+              ),
+            ),
           ],
-        ])
-          Padding(
-            padding: const EdgeInsets.only(bottom: 10),
-            child: InkWell(
-              borderRadius: BorderRadius.circular(14),
+          if (enclosingRepository case final root?)
+            row(
+              Icons.folder_outlined,
+              s.get('openEnclosingRepository'),
               onTap: busy
                   ? null
-                  : () {
-                      switch (item.$1) {
-                        case 'init':
-                          run(() => command(RepositoryCommand.init));
-                        case 'pull':
-                          run(pullGit);
-                        case 'push':
-                          run(pushGit);
-                        case 'merge':
-                          run(mergeGit);
-                        case 'add':
-                          rebuild(() => detail = 'changes');
-                        case 'commit':
-                          run(() => command(RepositoryCommand.commit));
-                      }
-                    },
-              child: PrototypePanel(
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(minHeight: 48),
-                  child: Row(
-                    children: [
-                      Container(
-                        width: 42,
-                        height: 42,
-                        decoration: BoxDecoration(
-                          color: navSurface,
-                          borderRadius: BorderRadius.circular(10),
-                        ),
-                        child: Icon(item.$2, size: 22),
-                      ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              s.get(item.$1),
-                              style: const TextStyle(
-                                fontSize: 16,
-                                fontWeight: FontWeight.w700,
-                                height: 1.25,
-                              ),
-                            ),
-                            const SizedBox(height: 3),
-                            Text(
-                              s.get('${item.$1}Description'),
-                              style: const TextStyle(
-                                fontSize: 13,
-                                height: 1.45,
-                                color: muted,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                      const SizedBox(width: 10),
-                      const Icon(Icons.chevron_right, size: 18),
-                    ],
-                  ),
-                ),
-              ),
+                  : () => run(() async {
+                      await openEnclosingRepository(root);
+                    }),
             ),
-          ),
-        if (repository != null) ...[
-          row(
-            Icons.account_tree_outlined,
-            repository!.branch,
-            onTap: () => rebuild(() => detail = 'changes'),
-          ),
-          row(
-            Icons.history,
-            s.get('history'),
-            onTap: () => rebuild(() => detail = 'history'),
-          ),
+          if (canInitializeRepository)
+            gitAction(
+              'init',
+              Icons.create_new_folder_outlined,
+              () => run(() => command(RepositoryCommand.init)),
+            ),
+          if (repository case final snapshot?) ...[
+            sectionLabel('workingTree'),
+            gitAction(
+              'add',
+              Icons.playlist_add,
+              () => rebuild(() => detail = 'changes'),
+              subtitle:
+                  '${s.get("unstaged")} · ${snapshot.unstaged.length}    ${s.get("staged")} · ${snapshot.staged.length}',
+            ),
+            gitAction(
+              'commit',
+              Icons.commit,
+              () => run(() => command(RepositoryCommand.commit)),
+            ),
+            gitAction('merge', Icons.merge, () => run(mergeGit)),
+            sectionLabel('remoteSync'),
+            gitAction('pull', Icons.download_outlined, () => run(pullGit)),
+            gitAction('push', Icons.upload_outlined, () => run(pushGit)),
+          ],
+          if (repository != null) ...[
+            row(
+              Icons.account_tree_outlined,
+              repository!.branch,
+              onTap: () => rebuild(() => detail = 'changes'),
+            ),
+            row(
+              Icons.history,
+              s.get('history'),
+              onTap: () => rebuild(() => detail = 'history'),
+            ),
+          ],
         ],
-      ],
+      ),
     ),
+  );
+
+  Widget sectionLabel(String key) => Padding(
+    padding: const EdgeInsets.fromLTRB(8, 16, 8, 4),
+    child: Semantics(
+      header: true,
+      child: Text(s.get(key), style: Theme.of(context).textTheme.titleSmall),
+    ),
+  );
+
+  Widget gitAction(
+    String key,
+    IconData icon,
+    VoidCallback action, {
+    String? subtitle,
+  }) => ListTile(
+    contentPadding: const EdgeInsets.symmetric(horizontal: 8),
+    leading: Icon(icon),
+    title: Text(
+      s.get(key),
+      style: const TextStyle(fontWeight: FontWeight.w600),
+    ),
+    subtitle: Text(subtitle ?? s.get('${key}Description')),
+    trailing: const Icon(Icons.chevron_right, size: 18),
+    onTap: busy ? null : action,
   );
 
   Widget gitTutorialPage() => page(
@@ -1392,6 +1264,11 @@ extension _HomeViews on _HomeState {
     ListView(
       children: [
         row(
+          Icons.tune,
+          s.get('preferences'),
+          onTap: () => rebuild(() => detail = 'preferences'),
+        ),
+        row(
           Icons.language,
           s.get('language'),
           trailing: DropdownButton<String>(
@@ -1429,6 +1306,37 @@ extension _HomeViews on _HomeState {
       ],
     ),
   );
+  Widget preferencesPage() => page(
+    ListView(
+      children: [
+        sectionLabel('documentLayout'),
+        for (final useCards in [true, false])
+          ListTile(
+            leading: Icon(useCards ? Icons.grid_view_outlined : Icons.list),
+            title: Text(s.get(useCards ? 'cards' : 'list')),
+            selected: cards == useCards,
+            trailing: cards == useCards ? const Icon(Icons.check) : null,
+            onTap: () => changeDisplay(useCards: useCards),
+          ),
+      ],
+    ),
+  );
+
+  String get remoteCheckLabel {
+    final check =
+        lastPull[(activeStore.root.absolute.path, repository?.branch)];
+    if (check == null) return s.get('noRemoteCheck');
+    final local = MaterialLocalizations.of(context);
+    return s
+        .get('lastPull')
+        .replaceAll('{result}', s.get(check.resultKey))
+        .replaceAll('{date}', local.formatCompactDate(check.time))
+        .replaceAll(
+          '{time}',
+          local.formatTimeOfDay(TimeOfDay.fromDateTime(check.time)),
+        );
+  }
+
   Widget modelsPage() => page(ModelsPage(registry: models));
 
   Widget aiPage() => page(
@@ -1437,6 +1345,16 @@ extension _HomeViews on _HomeState {
       session: activeChat,
       directories: directories,
       workspaceName: workspaceLabel,
+      contextLabel:
+          p.equals(activeChat.workspace, activeStore.root.absolute.path)
+          ? [
+              workspaceTitle,
+              if (repository != null)
+                remoteCheckLabel
+              else
+                s.get(canInitializeRepository ? 'noRepo' : 'branchUnavailable'),
+            ].join(' · ')
+          : null,
       switchFolder: switchChatFolder,
       openWorkspace: Platform.isWindows
           ? () => run(() async {

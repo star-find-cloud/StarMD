@@ -51,7 +51,7 @@ class _ModelsPageState extends State<ModelsPage> {
   }
 
   Future<void> presets() async {
-    final connect = await showDialog<Future<void> Function()>(
+    final connect = await showActionPanel<Future<void> Function()>(
       context: context,
       barrierDismissible: false,
       builder: (context) => AlertDialog(

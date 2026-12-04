@@ -14,12 +14,10 @@ class _BranchPicker extends StatefulWidget {
     required this.projects,
     required this.initialId,
     required this.strings,
-    required this.anchor,
   });
   final List<_BranchProject> projects;
   final String initialId;
   final Strings strings;
-  final Rect anchor;
 
   @override
   State<_BranchPicker> createState() => _BranchPickerState();
@@ -107,24 +105,12 @@ class _BranchPickerState extends State<_BranchPicker> {
       );
     }
 
-    final size = MediaQuery.sizeOf(context);
-    final available = size.height - MediaQuery.viewInsetsOf(context).bottom;
-    final left = widget.anchor.left.clamp(
-      8.0,
-      (size.width - 490).clamp(8.0, double.infinity),
-    );
-    final top = widget.anchor.bottom.clamp(
-      8.0,
-      (available - 400).clamp(8.0, double.infinity),
-    );
     return Dialog(
-      alignment: Alignment.topLeft,
       backgroundColor: Colors.white,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(12),
         side: const BorderSide(color: line),
       ),
-      insetPadding: EdgeInsets.fromLTRB(left, top, 8, 8),
       constraints: const BoxConstraints(maxWidth: 480, maxHeight: 520),
       child: Column(
         mainAxisSize: MainAxisSize.min,
@@ -230,7 +216,8 @@ class _BranchPickerState extends State<_BranchPicker> {
       key: key,
       onTap: onTap,
       borderRadius: BorderRadius.circular(6),
-      child: Padding(
+      child: Container(
+        constraints: const BoxConstraints(minHeight: 48),
         padding: EdgeInsets.fromLTRB(8 + indent, 8, 8, 8),
         child: Row(
           children: [

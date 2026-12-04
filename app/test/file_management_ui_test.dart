@@ -272,8 +272,7 @@ void directoryTreeTests() {
       await tester.pumpAndSettle();
       await click(find.text('Git'));
       final picker = find.byKey(const ValueKey('git-workspace-picker'));
-      Finder option(String name) =>
-          find.widgetWithText(CheckedPopupMenuItem<String>, name);
+      Finder option(String name) => find.widgetWithText(ListTile, name);
       void expectInitOnly() {
         expect(find.text('Init'), findsOneWidget);
         for (final label in [
@@ -308,9 +307,7 @@ void directoryTreeTests() {
       expect(find.text('Projects'), findsOneWidget);
       expect(find.text('Folders'), findsOneWidget);
       expect(
-        tester
-            .widget<CheckedPopupMenuItem<String>>(option('Local documents'))
-            .checked,
+        tester.widget<ListTile>(option('Local documents')).selected,
         isTrue,
       );
       expect(option('notes'), findsOneWidget);
@@ -643,6 +640,13 @@ void directoryTreeTests() {
       await click(find.text('Confirm'));
       await settleIo();
       expect(find.text('Notes'), findsOneWidget);
+      await click(find.byTooltip('Search filenames'));
+      await tester.enterText(find.byType(TextField), '0.m');
+      await click(find.byTooltip('Confirm search'));
+      expect(find.text('Notes'), findsNothing);
+      expect(find.text('0.md'), findsOneWidget);
+      await click(find.byTooltip('Close search'));
+      expect(find.text('Notes'), findsOneWidget);
       await click(find.byTooltip('Import document'));
       await tester.pump(const Duration(milliseconds: 350));
       await click(find.text('New document'));
@@ -732,7 +736,13 @@ void directoryTreeTests() {
         findsOneWidget,
       );
       await captureDirectoryEvidence(tester, captureKey, 'directory-tree');
+      await click(find.text('Me'));
+      await click(find.text('Preferences'));
       await click(find.text('List'));
+      await settleIo();
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      await click(find.text('MD'));
       await settleIo();
       expect(find.text('0.md'), findsOneWidget);
       await click(find.text('Notes'));

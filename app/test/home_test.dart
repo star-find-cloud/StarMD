@@ -5,10 +5,57 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:starmd/files/document_store.dart';
 import 'package:starmd/main.dart';
+import 'package:starmd/ui/prototype_widgets.dart';
 import 'package:starmd/editor/live_document_editor.dart';
 import 'package:flark_flutter/flark_flutter_legacy.dart' as live;
 
 void main() {
+  testWidgets('action panels follow the platform at the same narrow width', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(320, 720);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    for (final platform in [
+      TargetPlatform.windows,
+      TargetPlatform.android,
+      TargetPlatform.iOS,
+    ]) {
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: ThemeData(platform: platform),
+          home: Builder(
+            builder: (context) => Scaffold(
+              body: TextButton(
+                child: const Text('Open'),
+                onPressed: () => showActionPanel<void>(
+                  context: context,
+                  builder: (_) => const SimpleDialog(title: Text('Choose')),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Open'));
+      await tester.pumpAndSettle();
+      final panel = tester.getRect(
+        find
+            .ancestor(of: find.text('Choose'), matching: find.byType(Material))
+            .first,
+      );
+      if (platform == TargetPlatform.windows) {
+        expect(panel.center.dy, closeTo(360, 1));
+      } else {
+        expect(panel.bottom, closeTo(720, 1));
+      }
+      await tester.tapAt(const Offset(5, 10));
+      await tester.pumpAndSettle();
+      expect(find.text('Choose'), findsNothing);
+    }
+  });
   testWidgets('system font updates body and button typography together', (
     tester,
   ) async {
@@ -67,6 +114,19 @@ void main() {
       });
       await tester.pumpAndSettle();
       expect(find.text('Documents'), findsOneWidget);
+      await tester.tap(find.byTooltip('Search filenames'));
+      await tester.pumpAndSettle();
+      final input = find.byType(TextField);
+      expect(tester.widget<TextField>(input).focusNode!.hasFocus, isTrue);
+      await tester.enterText(input, 'notes');
+      await tester.tap(find.byTooltip('Confirm search'));
+      await tester.pumpAndSettle();
+      expect(tester.widget<TextField>(input).focusNode!.hasFocus, isFalse);
+      expect(tester.widget<TextField>(input).controller!.text, 'notes');
+      await tester.tap(input);
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      expect(find.byTooltip('Import document'), findsOneWidget);
       for (final label in ['Git', 'AI', 'Me', 'MD']) {
         await tester.tap(find.text(label));
         await tester.pumpAndSettle();

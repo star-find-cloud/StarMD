@@ -47,6 +47,7 @@ import 'ai/model_http_transport.dart';
 import 'ui/ai_review_dialogs.dart';
 
 part 'ui/home_views.dart';
+part 'ui/document_header.dart';
 part 'ui/remote_views.dart';
 part 'ui/branch_picker.dart';
 part 'ui/file_actions.dart';
@@ -207,7 +208,7 @@ class _HomeState extends State<Home> {
   int tab = 0;
   String? detail;
   String languageChoice = 'system';
-  bool searchVisible = false;
+  final lastPull = <(String, String), ({DateTime time, String resultKey})>{};
   String? historyQuery;
   bool? historyByName;
   final conversations = <String, ChatSession>{};

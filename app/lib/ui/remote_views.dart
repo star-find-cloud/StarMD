@@ -167,10 +167,7 @@ extension _RemoteViews on _HomeState {
     );
   }
 
-  Future<void> chooseBranch(
-    Rect anchor, {
-    bool currentProjectOnly = false,
-  }) async {
+  Future<void> chooseBranch({bool currentProjectOnly = false}) async {
     final original = activeStore;
     final initialId = workspaces.activeId;
     final ids = {if (!currentProjectOnly) ...projectIds, initialId};
@@ -192,15 +189,10 @@ extension _RemoteViews on _HomeState {
       ));
     }
     if (!mounted || activeStore != original) return;
-    final choice = await showDialog<_BranchAction>(
+    final choice = await showActionPanel<_BranchAction>(
       context: context,
-      barrierColor: Colors.black12,
-      builder: (_) => _BranchPicker(
-        projects: projects,
-        initialId: initialId,
-        strings: s,
-        anchor: anchor,
-      ),
+      builder: (_) =>
+          _BranchPicker(projects: projects, initialId: initialId, strings: s),
     );
     if (choice == null || !mounted || activeStore != original) return;
     await draftBackup.flush();
@@ -269,6 +261,20 @@ extension _RemoteViews on _HomeState {
       builder: (_) => RemoteAccessDialog(url: url),
     );
     if (request == null || !mounted) return;
+    final store = activeStore;
+    final branch = repository?.branch;
+    if (!mounted || store != activeStore) return;
+    void record(String resultKey) {
+      if (branch != null &&
+          store == activeStore &&
+          repository?.branch == branch) {
+        lastPull[(store.root.absolute.path, branch)] = (
+          time: DateTime.now(),
+          resultKey: resultKey,
+        );
+      }
+    }
+
     late PullOutcome outcome;
     try {
       outcome = await withRemoteCancellation(
@@ -282,6 +288,10 @@ extension _RemoteViews on _HomeState {
       return;
     } on AppError catch (e) {
       if (e.code != AppErrorCode.branchesDiverged) rethrow;
+      if (!mounted || store != activeStore) return;
+      await refresh();
+      if (!mounted || store != activeStore) return;
+      rebuild(() => record('pullDiverged'));
       await mergeGit();
       return;
     }
@@ -289,17 +299,14 @@ extension _RemoteViews on _HomeState {
     releaseSessions();
     await refresh();
     if (mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            s.get(switch (outcome) {
-              PullOutcome.upToDate => 'pullUpToDate',
-              PullOutcome.localAhead => 'pullLocalAhead',
-              PullOutcome.fastForwarded => 'pullFastForwarded',
-            }),
-          ),
-        ),
-      );
+      final resultKey = switch (outcome) {
+        PullOutcome.upToDate => 'pullUpToDate',
+        PullOutcome.localAhead => 'pullLocalAhead',
+        PullOutcome.fastForwarded => 'pullFastForwarded',
+      };
+      rebuild(() => record(resultKey));
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(s.get(resultKey))));
     }
   }
 
@@ -344,29 +351,33 @@ extension _RemoteViews on _HomeState {
     await selectWorkspace(id);
   }
 
-  Future<String?> pickWorkspace() => showDialog<String>(
-    context: context,
-    builder: (context) => SimpleDialog(
-      title: Text(s.get('workspace')),
-      children: [
-        if (Platform.isWindows)
-          SimpleDialogOption(
-            onPressed: () => Navigator.pop(context, 'openDirectory'),
-            child: Text(s.get('openWorkspace')),
-          ),
-        for (final entry in workspaces.entries)
-          SimpleDialogOption(
-            onPressed: () => Navigator.pop(context, entry.id),
-            child: Row(
-              children: [
-                Expanded(child: Text(entryLabel(entry))),
-                if (entry.id == workspaces.activeId) const Icon(Icons.check),
+  Future<String?> pickWorkspace({bool browse = true}) =>
+      showActionPanel<String>(
+        context: context,
+        builder: (context) => SimpleDialog(
+          title: Text(s.get('workspace')),
+          children: [
+            if (browse && Platform.isWindows)
+              SimpleDialogOption(
+                onPressed: () => Navigator.pop(context, 'openDirectory'),
+                child: Text(s.get('openWorkspace')),
+              ),
+            for (final (group, entries) in workspaceGroups)
+              if (entries.isNotEmpty) ...[
+                sectionLabel(group),
+                for (final entry in entries)
+                  ListTile(
+                    selected: entry.id == workspaces.activeId,
+                    title: Text(entryLabel(entry)),
+                    trailing: entry.id == workspaces.activeId
+                        ? const Icon(Icons.check)
+                        : null,
+                    onTap: () => Navigator.pop(context, entry.id),
+                  ),
               ],
-            ),
-          ),
-      ],
-    ),
-  );
+          ],
+        ),
+      );
 
   Future<void> selectWorkspace(String id) async {
     final selected = await workspaces.select(id);

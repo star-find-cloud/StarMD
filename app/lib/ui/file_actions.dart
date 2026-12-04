@@ -24,7 +24,7 @@ extension _FileActions on _HomeState {
 
   Future<String?> chooseTargetDirectory() async {
     if (directories.isEmpty) return '';
-    return showDialog<String>(
+    return showActionPanel<String>(
       context: context,
       builder: (context) => SimpleDialog(
         title: Text(s.get('targetDirectory')),

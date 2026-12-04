@@ -5,6 +5,54 @@ const muted = Color(0xff525252);
 const line = Color(0xffdddddd);
 const navSurface = Color(0xfff5f5f5);
 
+/// Present the same choices with the platform's modal placement.
+Future<T?> showActionPanel<T>({
+  required BuildContext context,
+  required WidgetBuilder builder,
+  bool barrierDismissible = true,
+}) {
+  final theme = Theme.of(context);
+  if (theme.platform != TargetPlatform.android &&
+      theme.platform != TargetPlatform.iOS) {
+    return showDialog<T>(
+      context: context,
+      builder: builder,
+      barrierDismissible: barrierDismissible,
+    );
+  }
+  return showGeneralDialog<T>(
+    context: context,
+    barrierDismissible: barrierDismissible,
+    barrierLabel: MaterialLocalizations.of(context).modalBarrierDismissLabel,
+    barrierColor: Colors.black54,
+    transitionDuration: MediaQuery.disableAnimationsOf(context)
+        ? Duration.zero
+        : const Duration(milliseconds: 240),
+    transitionBuilder: (_, animation, _, child) => SlideTransition(
+      position: Tween(
+        begin: const Offset(0, 1),
+        end: Offset.zero,
+      ).animate(CurvedAnimation(parent: animation, curve: Curves.easeOutCubic)),
+      child: child,
+    ),
+    pageBuilder: (_, _, _) => SafeArea(
+      child: Theme(
+        data: theme.copyWith(
+          dialogTheme: theme.dialogTheme.copyWith(
+            alignment: Alignment.bottomCenter,
+            insetPadding: EdgeInsets.zero,
+            constraints: const BoxConstraints(minWidth: double.infinity),
+            shape: const RoundedRectangleBorder(
+              borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+            ),
+          ),
+        ),
+        child: Builder(builder: builder),
+      ),
+    ),
+  );
+}
+
 class PrototypePanel extends StatelessWidget {
   const PrototypePanel({
     super.key,
@@ -115,7 +163,7 @@ class PrototypeNavigation extends StatelessWidget {
   @override
   Widget build(BuildContext context) => DecoratedBox(
     decoration: const BoxDecoration(
-      color: navSurface,
+      color: Colors.white,
       border: Border(top: BorderSide(color: line)),
     ),
     child: SafeArea(

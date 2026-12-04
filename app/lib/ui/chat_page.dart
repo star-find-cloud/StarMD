@@ -28,6 +28,7 @@ class ChatPage extends StatefulWidget {
     this.openGit,
     this.directories = const [],
     this.workspaceName,
+    this.contextLabel,
     this.openWorkspace,
     required this.switchFolder,
   });
@@ -42,6 +43,7 @@ class ChatPage extends StatefulWidget {
   final VoidCallback? openGit;
   final List<String> directories;
   final String? workspaceName;
+  final String? contextLabel;
   final Future<void> Function()? openWorkspace;
   @override
   State<ChatPage> createState() => _ChatPageState();
@@ -285,7 +287,7 @@ class _ChatPageState extends State<ChatPage> {
   }
 
   Future<void> attach() async {
-    final path = await showDialog<String>(
+    final path = await showActionPanel<String>(
       context: context,
       builder: (context) => AlertDialog(
         backgroundColor: Colors.white,
@@ -318,7 +320,7 @@ class _ChatPageState extends State<ChatPage> {
 
   Future<void> chooseFolder() async {
     var external = false;
-    final picked = await showDialog<String>(
+    final picked = await showActionPanel<String>(
       context: context,
       builder: (context) => ChatFolderDialog(
         directories: widget.directories,
@@ -348,6 +350,16 @@ class _ChatPageState extends State<ChatPage> {
       return Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
+          if (widget.contextLabel case final label?)
+            Tooltip(
+              message: label,
+              child: Text(
+                label,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
+            ),
           Expanded(
             child: LayoutBuilder(
               builder: (context, constraints) => Column(
@@ -459,33 +471,6 @@ class _ChatPageState extends State<ChatPage> {
                               ),
                             ),
                           const SizedBox(height: 8),
-                          if (_addOpen == true) ...[
-                            TapRegion(
-                              groupId: this,
-                              onTapOutside: (_) => _setAddOpen(false),
-                              child: Material(
-                                color: Colors.white,
-                                shape: RoundedRectangleBorder(
-                                  borderRadius: BorderRadius.circular(18),
-                                  side: const BorderSide(color: line),
-                                ),
-                                clipBehavior: Clip.antiAlias,
-                                child: ConstrainedBox(
-                                  constraints: BoxConstraints(
-                                    maxHeight: constraints.maxHeight * .32,
-                                  ),
-                                  child: SingleChildScrollView(
-                                    child: Column(
-                                      crossAxisAlignment:
-                                          CrossAxisAlignment.stretch,
-                                      children: _contextItems(),
-                                    ),
-                                  ),
-                                ),
-                              ),
-                            ),
-                            const SizedBox(height: 6),
-                          ],
                           PrototypePanel(
                             radius: 20,
                             padding: const EdgeInsets.fromLTRB(12, 6, 8, 6),
@@ -625,10 +610,7 @@ class _ChatPageState extends State<ChatPage> {
                                       child: Align(
                                         alignment:
                                             AlignmentDirectional.centerStart,
-                                        child: TapRegion(
-                                          groupId: this,
-                                          child: _contextButton(),
-                                        ),
+                                        child: _contextButton(),
                                       ),
                                     ),
                                     ConstrainedBox(
@@ -694,56 +676,50 @@ class _ChatPageState extends State<ChatPage> {
     },
   );
 
-  List<Widget> _contextItems() => [
-    Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-      child: Text(s.get('chatAdd'), style: const TextStyle(color: muted)),
-    ),
-    ListTile(
-      dense: true,
-      leading: const Icon(Icons.folder_open_outlined, size: 18),
-      onTap: !widget.enabled || widget.session.sending
-          ? null
-          : () {
-              _setAddOpen(false);
-              run(chooseFolder);
-            },
-      title: Text(s.get('chatFolder')),
-    ),
-    ListTile(
-      dense: true,
-      leading: const Icon(Icons.attach_file, size: 18),
-      onTap: () {
-        _setAddOpen(false);
-        run(attach);
-      },
-      title: Text(s.get('chooseDocument')),
-    ),
-    CheckboxListTile(
-      dense: true,
-      controlAffinity: ListTileControlAffinity.leading,
-      value: widget.session.includeGit,
-      onChanged: (value) {
-        _setAddOpen(false);
-        widget.session.setIncludeGit(value == true);
-      },
-      title: Text(s.get('aiIncludeGit')),
-    ),
-    const Divider(height: 1),
-    SizedBox(
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-        child: Text(
-          s.get('chatScopeNote'),
-          style: const TextStyle(fontSize: 12, color: muted),
-        ),
+  Future<void> chooseContext() async {
+    final choice = await showActionPanel<String>(
+      context: context,
+      builder: (context) => SimpleDialog(
+        title: Text(s.get('chatAdd')),
+        children: [
+          ListTile(
+            leading: const Icon(Icons.folder_open_outlined),
+            title: Text(s.get('chatFolder')),
+            onTap: !widget.enabled || widget.session.sending
+                ? null
+                : () => Navigator.pop(context, 'folder'),
+          ),
+          ListTile(
+            leading: const Icon(Icons.attach_file),
+            title: Text(s.get('chooseDocument')),
+            onTap: () => Navigator.pop(context, 'attach'),
+          ),
+          CheckboxListTile(
+            controlAffinity: ListTileControlAffinity.leading,
+            value: widget.session.includeGit,
+            title: Text(s.get('aiIncludeGit')),
+            onChanged: (_) => Navigator.pop(context, 'git'),
+          ),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 8),
+            child: Text(
+              s.get('chatScopeNote'),
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
+          ),
+        ],
       ),
-    ),
-  ];
-
-  bool? _addOpen;
-
-  void _setAddOpen(bool open) => setState(() => _addOpen = open);
+    );
+    if (!mounted) return;
+    switch (choice) {
+      case 'folder':
+        await chooseFolder();
+      case 'attach':
+        await attach();
+      case 'git':
+        widget.session.setIncludeGit(!widget.session.includeGit);
+    }
+  }
 
   Widget _contextButton() {
     final git = widget.session.includeGit;
@@ -751,7 +727,7 @@ class _ChatPageState extends State<ChatPage> {
       message: s.get(git ? 'chatContextWithGit' : 'chatContext'),
       child: TextButton.icon(
         key: const ValueKey('chatContext'),
-        onPressed: () => _setAddOpen(_addOpen != true),
+        onPressed: () => run(chooseContext),
         style: TextButton.styleFrom(
           foregroundColor: muted,
           padding: const EdgeInsets.symmetric(horizontal: 8),
