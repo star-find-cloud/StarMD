@@ -147,16 +147,33 @@ void main() {
         greaterThan(initialScale),
       );
       final origin = drawing.localToGlobal(Offset.zero);
-      await tester.dragFrom(center, const Offset(44, 30));
+      await tester.timedDragFrom(
+        center,
+        const Offset(44, 30),
+        const Duration(milliseconds: 400),
+      );
       await tester.pumpAndSettle();
       expect(drawing.localToGlobal(Offset.zero), isNot(origin));
-      await tester.pageBack();
+      expect(find.byType(BackButton), findsOneWidget);
+      final visibleDiagram = tester
+          .getRect(scene)
+          .intersect(tester.getRect(find.byType(InteractiveViewer)));
+      expect(visibleDiagram.isEmpty, false);
+      await tester.tapAt(visibleDiagram.center, kind: device);
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 400));
       await tester.pumpAndSettle();
       expect(find.byType(MermaidViewer, skipOffstage: false), findsNothing);
       expect(surface.codeLanguageRect(index), isNull);
       expect(controller.engine.selection, originalSelection);
+      await tester.tapAt(point, kind: device);
+      await tester.pump(kDoubleTapTimeout + const Duration(milliseconds: 20));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byType(BackButton));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.pumpAndSettle();
+      expect(find.byType(MermaidViewer, skipOffstage: false), findsNothing);
       await tester.tapAt(point, kind: device);
       await tester.pump(kDoubleTapMinTime + const Duration(milliseconds: 20));
       await tester.tapAt(point, kind: device);

@@ -54,11 +54,23 @@ class MermaidViewer extends StatelessWidget {
             minScale: 1,
             maxScale: math.max(8.0, naturalScale * 2),
             child: Center(
-              child: FittedBox(
-                fit: BoxFit.scaleDown,
-                child: SizedBox.fromSize(
-                  size: preview.size,
-                  child: CustomPaint(painter: preview.painter),
+              child: Semantics(
+                button: true,
+                label: MaterialLocalizations.of(context).backButtonTooltip,
+                child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: () {
+                    if (ModalRoute.of(context)?.isCurrent == true) {
+                      Navigator.of(context).maybePop();
+                    }
+                  },
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: SizedBox.fromSize(
+                      size: preview.size,
+                      child: CustomPaint(painter: preview.painter),
+                    ),
+                  ),
                 ),
               ),
             ),
