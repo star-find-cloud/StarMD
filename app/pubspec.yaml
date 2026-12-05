@@ -15,6 +15,7 @@ dependencies:
   path: ^1.9.1
   crypto: ^3.0.8
   ffi: ^2.2.0
+  sqlite3: 3.5.2
   diff_match_patch: 0.4.1
   flutter_markdown_plus: 1.0.12
   flutter_inappwebview: 6.1.5
@@ -33,3 +34,10 @@ flutter:
   uses-material-design: true
   assets:
     - assets/branding/red-panda-icon.png
+    - assets/wiki/
+hooks:
+  user_defines:
+    sqlite3:
+      source: system
+      name_windows: winsqlite3
+
