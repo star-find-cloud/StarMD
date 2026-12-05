@@ -6,6 +6,7 @@ import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import '../ai/chat_session.dart';
 import '../ai/ai_scope.dart';
 import '../ai/ai_tools.dart';
+import '../ai/wiki_tools.dart';
 import '../core/errors/app_error.dart';
 import '../l10n/strings.dart';
 import '../models/model_registry.dart';
@@ -26,6 +27,7 @@ class ChatPage extends StatefulWidget {
     this.reviewPatch,
     this.reviewGit,
     this.wikiAuthorization,
+    this.reviewWiki,
     this.openGit,
     this.directories = const [],
     this.workspaceName,
@@ -41,6 +43,7 @@ class ChatPage extends StatefulWidget {
   final bool enabled;
   final Future<void> Function(AiEditProposal)? reviewPatch;
   final Future<void> Function(AiGitProposal)? reviewGit;
+  final Future<void> Function(WikiProposal)? reviewWiki;
   final Future<String> Function()? wikiAuthorization;
   final VoidCallback? openGit;
   final List<String> directories;
@@ -740,6 +743,7 @@ class _ChatPageState extends State<ChatPage> {
 
   Widget _contextButton() {
     final git = widget.session.includeGit;
+    final wiki = widget.session.wikiScope != null;
     return Tooltip(
       message: s.get(git ? 'chatContextWithGit' : 'chatContext'),
       child: TextButton.icon(
@@ -750,10 +754,10 @@ class _ChatPageState extends State<ChatPage> {
           padding: const EdgeInsets.symmetric(horizontal: 8),
         ),
         icon: Badge(
-          isLabelVisible: git,
+          isLabelVisible: git || wiki,
           backgroundColor: ink,
           textColor: Colors.white,
-          label: const Text('Git'),
+          label: Text([if (git) 'Git', if (wiki) 'Wiki'].join(' · ')),
           child: const Icon(Icons.add),
         ),
         label: Text(
@@ -888,6 +892,17 @@ class _ChatPageState extends State<ChatPage> {
                     )
                     .replaceAll('{path}', proposal.snapshot.path),
               ),
+            ),
+          if (turn.reply?.wikiProposal case final wiki?)
+            TextButton(
+              onPressed:
+                  !widget.enabled ||
+                      wiki.applied ||
+                      wiki.scope != widget.session.wikiScope ||
+                      widget.reviewWiki == null
+                  ? null
+                  : () => run(() => widget.reviewWiki!(wiki)),
+              child: Text(s.get(wiki.applied ? 'wikiApplied' : 'wikiReview')),
             ),
           for (final proposal in turn.reply?.gitProposals ?? <AiGitProposal>[])
             TextButton(

@@ -5,6 +5,8 @@ import 'package:starmd/wiki/wiki_history.dart';
 import 'package:starmd/wiki/wiki_store.dart';
 import 'package:starmd/wiki/wiki_merge.dart';
 
+import 'package:starmd/core/errors/app_error.dart';
+
 import 'wiki_history_test.dart' show rule;
 
 void main() {
@@ -25,6 +27,37 @@ void main() {
     return WikiHistory(copy);
   }
 
+  test('unknown schema and unrelated library are preserved', () async {
+    final file = File('${dir.path}/separate');
+    final other = await WikiStore.open(file, create: true);
+    try {
+      expect(
+        () => prepareWikiMerge(a, WikiHistory(other)),
+        throwsA(
+          isA<AppError>().having(
+            (e) => e.code,
+            'code',
+            AppErrorCode.wikiLibraryMismatch,
+          ),
+        ),
+      );
+      other.database.userVersion = 200;
+    } finally {
+      other.close();
+    }
+    final bytes = await file.readAsBytes();
+    await expectLater(
+      WikiStore.open(file, writable: true),
+      throwsA(
+        isA<AppError>().having(
+          (e) => e.code,
+          'code',
+          AppErrorCode.wikiSchemaUnsupported,
+        ),
+      ),
+    );
+    expect(await file.readAsBytes(), bytes);
+  });
   test('cross-record transaction requires a consistent group choice', () async {
     a.write(a.head, {'x': rule('x', 'initial')});
     final b = await clone(a, 'group');

@@ -8,6 +8,7 @@ import 'package:path/path.dart' as p;
 import 'package:sqlite3/sqlite3.dart';
 
 import '../core/errors/app_error.dart';
+import '../files/document_store.dart';
 import 'wiki_history.dart';
 
 String wikiId() {
@@ -76,19 +77,8 @@ class WikiRelation {
         (jsonDecode(headingPath) as List).any((v) => v is! String) ||
         !RegExp(r'^[0-9a-f]{64}$').hasMatch(digest) ||
         fields.any((v) => v.contains('\u0000')) ||
-        path.contains('\\') ||
-        p.windows.isAbsolute(path) ||
-        path.contains(':') ||
-        path
-            .split('/')
-            .any(
-              (v) =>
-                  v.isEmpty ||
-                  v == '.' ||
-                  v == '..' ||
-                  v.toLowerCase() == '.git',
-            ) ||
-        !path.toLowerCase().endsWith('.md')) {
+        id.length > 256 ||
+        !DocumentStore.validRelativePath(path, markdownOnly: true)) {
       throw const AppError(AppErrorCode.invalidInput);
     }
   }
@@ -142,7 +132,7 @@ class WikiStore {
           rethrow;
         }
       } else if (schema != version && schema != 1) {
-        throw const AppError(AppErrorCode.draftIncompatible);
+        throw const AppError(AppErrorCode.wikiSchemaUnsupported);
       }
       final store = WikiStore._(db);
       store.libraryId;

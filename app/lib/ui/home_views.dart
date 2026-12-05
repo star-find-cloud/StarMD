@@ -1147,6 +1147,16 @@ extension _HomeViews on _HomeState {
     },
   );
 
+  Future<void> openWiki([WikiProposal? proposal]) async {
+    final workspace = WikiWorkspace(activeStore, workspaces.managed);
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute(
+        builder: (_) => WikiPage(workspace: workspace, proposal: proposal),
+      ),
+    );
+    if (mounted) await refresh();
+  }
+
   Widget gitPage() => page(
     SingleChildScrollView(
       child: Column(
@@ -1221,6 +1231,12 @@ extension _HomeViews on _HomeState {
               () => run(() => command(RepositoryCommand.init)),
             ),
           if (repository case final snapshot?) ...[
+            if (Platform.isWindows)
+              gitAction(
+                'wikiTitle',
+                Icons.menu_book_outlined,
+                () => run(openWiki),
+              ),
             sectionLabel('workingTree'),
             gitAction(
               'add',
@@ -1524,6 +1540,7 @@ extension _HomeViews on _HomeState {
       enabled: !busy,
       responder: widget.chatResponder ?? aiService,
       reviewPatch: (proposal) => reviewAiPatch(proposal, activeChat.workspace),
+      reviewWiki: openWiki,
       wikiAuthorization: Platform.isWindows
           ? () => WikiWorkspace(activeStore, workspaces.managed).authorization()
           : null,

@@ -41,8 +41,9 @@ Iterable<WikiParagraph> wikiParagraphs(String source) sync* {
     }
     if (marker != null) {
       if (line.trim().length >= marker.length &&
-          line.trim().split('').every((c) => c == marker![0]))
+          line.trim().split('').every((c) => c == marker![0])) {
         marker = null;
+      }
       continue;
     }
     if (opening != null) {

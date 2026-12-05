@@ -38,6 +38,8 @@ import 'wiki/wiki_workspace.dart';
 import 'models/preferences_store.dart';
 import 'models/model_registry.dart';
 import 'ui/models_page.dart';
+import 'ui/wiki_page.dart';
+import 'ai/wiki_tools.dart';
 import 'ai/chat_session.dart';
 import 'ui/chat_page.dart';
 import 'ui/chat_folder_dialog.dart';

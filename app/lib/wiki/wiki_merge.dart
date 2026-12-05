@@ -125,7 +125,7 @@ WikiMergePlan prepareWikiMerge(
 }) {
   if (ours.store.libraryId != theirs.store.libraryId ||
       gitBase != null && gitBase.libraryId != ours.store.libraryId) {
-    throw const AppError(AppErrorCode.mergeUnsupported);
+    throw const AppError(AppErrorCode.wikiLibraryMismatch);
   }
   final a = ours.head, b = theirs.head;
   final left = ours.ancestors(a), right = theirs.ancestors(b);
@@ -137,7 +137,7 @@ WikiMergePlan prepareWikiMerge(
     best.remove(r.second);
   }
   if (best.length != 1) {
-    if (gitBase == null) throw const AppError(AppErrorCode.mergeUnsupported);
+    if (gitBase == null) throw const AppError(AppErrorCode.wikiBaseUnavailable);
     return compareWikiSnapshots(
       gitBase.relations,
       ours.store.relations,

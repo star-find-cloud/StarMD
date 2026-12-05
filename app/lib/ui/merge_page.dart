@@ -1,5 +1,11 @@
 import 'dart:async';
 import 'dart:typed_data';
+import 'dart:io' show Platform;
+
+import '../wiki/wiki_store.dart';
+import '../wiki/wiki_workspace.dart';
+import 'wiki_page.dart';
+
 import 'dart:ui' show AppExitResponse;
 
 import 'package:diff_match_patch/diff_match_patch.dart' as dmp;
@@ -136,6 +142,20 @@ class _MergePageState extends State<MergePage> {
 
   Future<void> select(MergeFileSnapshot file) async {
     await flush();
+    if (Platform.isWindows && file.path == wikiSnapshotPath && mounted) {
+      final repo = widget.repository;
+      await Navigator.push<void>(
+        context,
+        MaterialPageRoute(
+          builder: (_) => WikiPage(
+            workspace: WikiWorkspace(repo.store, repo.drafts.file.parent),
+            startReview: true,
+          ),
+        ),
+      );
+      await refresh();
+      return;
+    }
     final next = await widget.repository.open(file);
     if (mounted) {
       setState(() {

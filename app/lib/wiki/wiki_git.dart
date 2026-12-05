@@ -25,13 +25,18 @@ class WikiGitState {
 
 WikiGitState _inspect(Repository repo) {
   if (repo.isHeadDetached ||
-      repo.isBranchUnborn ||
       !(repo.state == GitRepositoryState.none ||
           repo.state == GitRepositoryState.merge)) {
     throw const AppError(AppErrorCode.mergeUnsupported);
   }
-  final branch = repo.head;
-  final oid = branch.target;
+  final branch = repo.isBranchUnborn ? null : repo.head;
+  final oid = branch?.target;
+  final branchName =
+      branch?.name ??
+      File('${repo.path}HEAD')
+          .readAsStringSync()
+          .trim()
+          .replaceFirst('ref: ', '');
   final index = repo.index;
   try {
     final heads = repo.state == GitRepositoryState.merge
@@ -59,11 +64,11 @@ WikiGitState _inspect(Repository repo) {
         }
       }
     }
-    return WikiGitState(branch.name, oid.sha, heads.firstOrNull, stages);
+    return WikiGitState(branchName, oid?.sha ?? '', heads.firstOrNull, stages);
   } finally {
     index.free();
-    oid.free();
-    branch.free();
+    oid?.free();
+    branch?.free();
   }
 }
 
@@ -103,7 +108,7 @@ Future<void> copyWikiStage(
       final bases = Merge.baseMany(repo, parents);
       try {
         if (bases.length != 1) {
-          throw const AppError(AppErrorCode.mergeUnsupported);
+          throw const AppError(AppErrorCode.wikiBaseUnavailable);
         }
       } finally {
         for (final id in bases) {

@@ -86,8 +86,9 @@ class WikiWorkspace {
 
   Future<String> authorization() async {
     final state = await inspectWikiGit(root);
-    if (!state.conflicted || state.mergeHead == null)
+    if (!state.conflicted || state.mergeHead == null) {
       throw const AppError(AppErrorCode.mergeUnsupported);
+    }
     return sha256
         .convert(
           utf8.encode(
@@ -103,7 +104,17 @@ class WikiWorkspace {
 
   Future<File> _snapshot() async {
     await documents.validateRepositoryPath(wikiSnapshotPath);
-    return File(p.join(root, wikiSnapshotPath));
+    final file = File(p.join(root, wikiSnapshotPath));
+    for (final suffix in ['-wal', '-shm', '-journal']) {
+      if (await FileSystemEntity.type(
+            '${file.path}$suffix',
+            followLinks: false,
+          ) !=
+          FileSystemEntityType.notFound) {
+        throw const AppError(AppErrorCode.repositoryBusy);
+      }
+    }
+    return file;
   }
 
   Future<Directory> _scratch() async {
@@ -195,7 +206,7 @@ class WikiWorkspace {
       try {
         plan = prepareWikiMerge(a, b);
       } on AppError catch (error) {
-        if (error.code != AppErrorCode.mergeUnsupported ||
+        if (error.code != AppErrorCode.wikiBaseUnavailable ||
             !git.entries.containsKey(1)) {
           rethrow;
         }
@@ -251,10 +262,6 @@ class WikiWorkspace {
     await result.snapshot(output);
     final next = File(p.join(_home.path, '$token.json'));
     try {
-      if ((await inspectWikiGit(root)).fingerprint != git.fingerprint ||
-          await _digest(await _snapshot()) != original) {
-        throw const AppError(AppErrorCode.mergeStale);
-      }
       await next.writeAsString(
         jsonEncode({
           'token': token,
@@ -272,6 +279,12 @@ class WikiWorkspace {
       await output.delete();
       rethrow;
     }
+  }
+
+  Future<bool> publicationOnDisk() async {
+    if (!await _intent.exists()) return false;
+    final record = jsonDecode(await _intent.readAsString()) as Map;
+    return await _digest(await _snapshot()) == record['digest'];
   }
 
   Future<bool> get pending => _intent.exists();

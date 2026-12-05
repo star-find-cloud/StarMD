@@ -170,6 +170,15 @@ enum AppErrorCode {
   /// Merge parents, conflict stages, disk or confirmed Index changed.
   mergeStale,
   mergeUnsupported,
+
+  /// Wiki snapshots belong to independently created libraries.
+  wikiLibraryMismatch,
+
+  /// Neither the event history nor Git provides a reliable baseline.
+  wikiBaseUnavailable,
+
+  /// The SQLite snapshot uses an unsupported schema.
+  wikiSchemaUnsupported,
   mergeUnresolved,
   mergeDraftIncompatible,
   mergeDraftStorageFailed,
