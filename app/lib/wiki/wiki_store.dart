@@ -8,6 +8,7 @@ import 'package:path/path.dart' as p;
 import 'package:sqlite3/sqlite3.dart';
 
 import '../core/errors/app_error.dart';
+import 'wiki_history.dart';
 
 String wikiId() {
   final random = Random.secure();
@@ -96,7 +97,7 @@ class WikiRelation {
 class WikiStore {
   WikiStore._(this.database);
   final Database database;
-  static const version = 1;
+  static const version = 2;
 
   static Future<WikiStore> open(
     File file, {
@@ -134,18 +135,21 @@ class WikiStore {
             db.execute(sql);
           }
           db.execute('INSERT INTO wiki_metadata VALUES (1, ?)', [wikiId()]);
-          db.userVersion = version;
+          db.userVersion = 1;
           db.execute('COMMIT');
         } catch (_) {
           db.execute('ROLLBACK');
           rethrow;
         }
-      } else if (schema != version) {
+      } else if (schema != version && schema != 1) {
         throw const AppError(AppErrorCode.draftIncompatible);
       }
       final store = WikiStore._(db);
       store.libraryId;
-      if (writable || create) db.execute('PRAGMA journal_mode=WAL');
+      if (writable || create) {
+        if (db.userVersion == 1) await WikiHistory.initialize(store);
+        db.execute('PRAGMA journal_mode=WAL');
+      }
       return store;
     } catch (_) {
       db.close();
