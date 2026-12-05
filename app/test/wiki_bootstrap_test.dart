@@ -135,6 +135,12 @@ void wikiBootstrapUiTest() {
             tester,
             find.textContaining('Wiki fixture · synthetic'),
           );
+          expect(
+            find.textContaining('Building in the background'),
+            findsOneWidget,
+          );
+          expect(find.text('Cancel background build'), findsOneWidget);
+          expect(find.text('Build project Wiki'), findsNothing);
           await wikiUiStep(tester, tester.pageBack);
         }
         expect(model.paths, ['rules.md']);

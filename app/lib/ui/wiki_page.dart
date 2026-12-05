@@ -13,6 +13,7 @@ import '../wiki/wiki_merge.dart';
 import '../wiki/wiki_store.dart';
 import '../wiki/wiki_workspace.dart';
 import 'fields_dialog.dart';
+import 'prototype_widgets.dart';
 
 class WikiPage extends StatefulWidget {
   const WikiPage({
@@ -38,11 +39,12 @@ class _WikiPageState extends State<WikiPage> {
   List<WikiRelation> rows = [];
   Map<String, String?> sources = {};
   final evidenceIndex = <String, Map<(String, String), List<WikiParagraph>>>{};
-  final choices = <String, WikiRelation?>{};
+  final choices = <String, ({String label, WikiRelation? result})>{};
   bool busy = false, pending = false, published = false, applied = false;
   String? error;
   bool expired = false;
   bool hasSnapshot = true;
+  bool loaded = false;
   WikiProposal? get proposal => expired ? null : widget.proposal;
   @override
   void initState() {
@@ -74,7 +76,7 @@ class _WikiPageState extends State<WikiPage> {
   }
 
   Future<void> chooseBuildModel(WikiBootstrap job) async {
-    final model = await showDialog<ModelConfig>(
+    final model = await showActionPanel<ModelConfig>(
       context: context,
       builder: (ctx) => SimpleDialog(
         title: Text(s.get('wikiBuild')),
@@ -168,9 +170,11 @@ class _WikiPageState extends State<WikiPage> {
     hasSnapshot = await ws.hasSnapshot;
     rows = await ws.relations();
     await loadSources(rows);
+    loaded = true;
   }
 
   Future<void> prepare() async {
+    applied = false;
     final previous = review;
     review = null;
     await previous?.cancel();
@@ -207,7 +211,10 @@ class _WikiPageState extends State<WikiPage> {
       review = null;
       throw const AppError(AppErrorCode.mergeStale);
     }
-    await ws.apply(active, choices);
+    await ws.apply(
+      active,
+      choices.map((id, choice) => MapEntry(id, choice.result)),
+    );
     proposal?.applied = true;
     review = null;
     applied = true;
@@ -215,7 +222,7 @@ class _WikiPageState extends State<WikiPage> {
   }
 
   Future<List<String>?> fields(List<String> labels, List<String> initial) =>
-      showDialog<List<String>>(
+      showActionPanel<List<String>>(
         context: context,
         builder: (_) => FieldsDialog(
           labels: labels.map(s.get).toList(),
@@ -228,7 +235,7 @@ class _WikiPageState extends State<WikiPage> {
         ),
       );
   Future<T?> pick<T>(String title, List<T> items, String Function(T) label) =>
-      showDialog<T>(
+      showActionPanel<T>(
         context: context,
         builder: (ctx) => SimpleDialog(
           title: Text(s.get(title)),
@@ -238,6 +245,10 @@ class _WikiPageState extends State<WikiPage> {
                 onPressed: () => Navigator.pop(ctx, item),
                 child: Text(label(item)),
               ),
+            SimpleDialogOption(
+              onPressed: () => Navigator.pop(ctx),
+              child: Text(s.get('cancel')),
+            ),
           ],
         ),
       );
@@ -304,21 +315,31 @@ class _WikiPageState extends State<WikiPage> {
     await reload();
   }
 
-  String evidence(WikiRelation row) {
+  Widget evidence(WikiRelation row) {
     final source = sources[row.path];
     final matches =
         evidenceIndex[row.path]?[(row.headingPath, row.digest)] ?? [];
     final excerpt = matches.length == 1 ? matches.single : null;
-    return [
-      row.path,
-      switch (matches.length) {
-        1 => s.get('wikiLocated'),
-        0 => s.get('wikiMissing'),
-        _ => s.get('wikiAmbiguous'),
-      },
-      if (excerpt != null) source!.substring(excerpt.start, excerpt.end),
-      s.get('wikiSemantic'),
-    ].join('\n');
+    final status = switch (matches.length) {
+      1 => 'wikiLocated',
+      0 => 'wikiMissing',
+      _ => 'wikiAmbiguous',
+    };
+    final caption = Theme.of(context).textTheme.bodySmall
+        ?.copyWith(color: muted);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(row.path, style: const TextStyle(fontWeight: FontWeight.w600)),
+        Text(s.get(status), style: caption),
+        if (excerpt != null)
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 6),
+            child: Text(source!.substring(excerpt.start, excerpt.end)),
+          ),
+        Text(s.get('wikiSemantic'), style: caption),
+      ],
+    );
   }
 
   void choose(String id, String side) {
@@ -327,38 +348,73 @@ class _WikiPageState extends State<WikiPage> {
     setState(() {
       for (final member in group) {
         final c = plan.conflicts[member]!;
-        choices[member] = switch (side) {
-          'ours' => c.ours,
-          'theirs' => c.theirs,
-          _ => null,
-        };
+        choices[member] = (
+          label: 'wikiChoice_$side',
+          result: switch (side) {
+            'ours' => c.ours,
+            'theirs' => c.theirs,
+            _ => null,
+          },
+        );
       }
     });
   }
 
   Widget conflict(String id, WikiConflict c) {
     final suggested = proposal?.suggestions[id];
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(12),
+    final decision = choices[id];
+    Widget option(String label, IconData icon, VoidCallback callback) {
+      final selected = decision?.label == label;
+      return Semantics(
+        selected: selected,
+        child: OutlinedButton.icon(
+          onPressed: busy ? null : callback,
+          style: OutlinedButton.styleFrom(
+            minimumSize: const Size(0, 48),
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+            backgroundColor: selected ? ink : Colors.white,
+            foregroundColor: selected ? Colors.white : ink,
+            side: BorderSide(color: selected ? ink : line),
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(10),
+            ),
+          ),
+          icon: Icon(selected ? Icons.check : icon, size: 18),
+          label: Text(s.get(label)),
+        ),
+      );
+    }
+
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: PrototypePanel(
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            SelectableText(id),
+            Text(
+              (c.ours ?? c.theirs ?? c.base)!.concept,
+              style: Theme.of(context).textTheme.titleMedium
+                  ?.copyWith(fontWeight: FontWeight.bold),
+            ),
+            SelectableText(id, style: Theme.of(context).textTheme.bodySmall),
             for (final e in {
               'wikiBase': c.base,
               'wikiOurs': c.ours,
               'wikiTheirs': c.theirs,
-            }.entries)
-              ListTile(
-                contentPadding: EdgeInsets.zero,
-                title: Text(s.get(e.key)),
-                subtitle: Text(
-                  e.value == null
-                      ? s.get('wikiDeleted')
-                      : '${e.value!.concept} · ${e.value!.facet}\n${e.value!.claim}\n${evidence(e.value!)}',
-                ),
+            }.entries) ...[
+              const Divider(height: 24, color: line),
+              Text(
+                s.get(e.key),
+                style: const TextStyle(fontWeight: FontWeight.bold),
               ),
+              if (e.value case final row?) ...[
+                Text('${row.concept} · ${row.facet}'),
+                Text(row.claim),
+                const SizedBox(height: 6),
+                evidence(row),
+              ] else
+                Text(s.get('wikiDeleted')),
+            ],
             if (suggested != null)
               TextButton(
                 onPressed: busy ? null : () => choose(id, suggested.choice),
@@ -366,48 +422,275 @@ class _WikiPageState extends State<WikiPage> {
                   '${s.get("wikiAdopt")} · ${s.get("wikiChoice_${suggested.choice}")}\n${suggested.reason}',
                 ),
               ),
+            const SizedBox(height: 12),
             Wrap(
               spacing: 8,
+              runSpacing: 8,
               children: [
-                for (final side in ['ours', 'theirs', 'delete'])
-                  TextButton(
-                    onPressed: busy ? null : () => choose(id, side),
-                    child: Text(s.get('wikiChoice_$side')),
-                  ),
+                option('wikiChoice_ours', Icons.undo, () => choose(id, 'ours')),
+                option(
+                  'wikiChoice_theirs',
+                  Icons.redo,
+                  () => choose(id, 'theirs'),
+                ),
+                option(
+                  'wikiChoice_delete',
+                  Icons.delete_outline,
+                  () => choose(id, 'delete'),
+                ),
                 if (!review!.plan.groups.any((g) => g.contains(id)))
-                  TextButton(
-                    onPressed: busy
-                        ? null
-                        : () => run(() async {
-                            final row = choices[id] ?? c.ours ?? c.theirs!;
-                            final v = await fields(
-                              ['wikiClaim'],
-                              [choices[id]?.claim ?? row.claim],
-                            );
-                            if (v != null && mounted) {
-                              choices[id] = WikiRelation(
-                                row.id,
-                                row.concept,
-                                row.path,
-                                row.digest,
-                                v.single,
-                                facet: row.facet,
-                                headingPath: row.headingPath,
-                              );
-                            }
-                          }),
-                    child: Text(s.get('wikiEditClaim')),
+                  option(
+                    'wikiEditClaim',
+                    Icons.edit_outlined,
+                    () => run(() async {
+                      final row = decision?.result ?? c.ours ?? c.theirs!;
+                      final v = await fields(['wikiClaim'], [row.claim]);
+                      if (v != null && mounted) {
+                        choices[id] = (
+                          label: 'wikiEditClaim',
+                          result: WikiRelation(
+                            row.id,
+                            row.concept,
+                            row.path,
+                            row.digest,
+                            v.single,
+                            facet: row.facet,
+                            headingPath: row.headingPath,
+                          ),
+                        );
+                      }
+                    }),
                   ),
               ],
             ),
-            if (choices.containsKey(id))
-              Text(
-                '${s.get("wikiSelected")} · ${choices[id]?.claim ?? s.get("wikiDeleted")}',
+            if (decision != null)
+              Padding(
+                padding: const EdgeInsets.only(top: 12),
+                child: Semantics(
+                  liveRegion: true,
+                  child: Text(
+                    '${s.get("wikiSelected")} · ${s.get(decision.label)}\n${decision.result?.claim ?? s.get("wikiDeleted")}',
+                  ),
+                ),
               ),
           ],
         ),
       ),
     );
+  }
+
+  Widget heading(String label) => Padding(
+    padding: const EdgeInsets.only(bottom: 12),
+    child: Semantics(
+      header: true,
+      child: Text(
+        label,
+        style: Theme.of(context).textTheme.titleLarge
+            ?.copyWith(fontWeight: FontWeight.bold),
+      ),
+    ),
+  );
+
+  Widget notice(IconData icon, String message) => Padding(
+    padding: const EdgeInsets.only(bottom: 12),
+    child: PrototypePanel(
+      color: navSurface,
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(icon, size: 20),
+          const SizedBox(width: 10),
+          Expanded(child: Text(message)),
+        ],
+      ),
+    ),
+  );
+
+  Widget action(
+    IconData icon,
+    String title,
+    String hint,
+    VoidCallback callback,
+  ) => ListTile(
+    contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+    leading: Icon(icon, color: ink),
+    title: Text(
+      s.get(title),
+      style: const TextStyle(fontWeight: FontWeight.w600),
+    ),
+    subtitle: Text(s.get(hint), style: const TextStyle(color: muted)),
+    trailing: const Icon(Icons.chevron_right, size: 20),
+    onTap: busy ? null : callback,
+  );
+
+  Widget relation(WikiRelation row) => Padding(
+    padding: const EdgeInsets.only(bottom: 10),
+    child: Material(
+      color: Colors.white,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(14),
+        side: const BorderSide(color: line),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: busy ? null : () => run(() => edit(row)),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(14, 8, 8, 14),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      '${row.concept} · ${row.facet}',
+                      style: Theme.of(context).textTheme.titleMedium
+                          ?.copyWith(fontWeight: FontWeight.bold),
+                    ),
+                  ),
+                  IconButton(
+                    constraints: const BoxConstraints(
+                      minWidth: 48,
+                      minHeight: 48,
+                    ),
+                    tooltip: s.get('delete'),
+                    icon: const Icon(Icons.delete_outline, size: 20),
+                    onPressed: busy ? null : () => run(() => remove(row)),
+                  ),
+                ],
+              ),
+              Text(row.claim, style: Theme.of(context).textTheme.bodyLarge),
+              const Divider(height: 24, color: line),
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Icon(Icons.link, size: 18, color: muted),
+                  const SizedBox(width: 8),
+                  Expanded(child: evidence(row)),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    ),
+  );
+
+  List<Widget> library() {
+    final job = widget.bootstrap;
+    final empty = loaded && rows.isEmpty && !busy && error == null;
+    final canOfferBuild = job != null && !hasSnapshot && !job.running;
+    final primaryBuild =
+        canOfferBuild && job.choices.any(job.models.isAuthorized);
+    final buildButton = ButtonStyle(
+      minimumSize: const WidgetStatePropertyAll(Size(0, 48)),
+      shape: WidgetStatePropertyAll(
+        RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+      ),
+    );
+    return [
+      if (job?.running == true)
+        notice(
+          Icons.sync,
+          s
+              .get('wikiBuildProgress')
+              .replaceAll('{done}', '${job!.processed}')
+              .replaceAll('{total}', '${job.total}'),
+        ),
+      if (job != null && !job.running && job.error != null)
+        notice(Icons.error_outline, s.error(job.error!)),
+      if (job?.hasGrant == true)
+        TextButton(
+          onPressed: job!.withdraw,
+          child: Text(s.get('wikiBuildStop')),
+        ),
+      if (job?.published case final count?)
+        notice(
+          Icons.check_circle_outline,
+          s.get('wikiBuildComplete').replaceAll('{count}', '$count'),
+        ),
+      if ((empty && job?.running != true) || canOfferBuild) ...[
+        PrototypePanel(
+          color: navSurface,
+          padding: const EdgeInsets.all(18),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              const Align(
+                alignment: Alignment.centerLeft,
+                child: Icon(Icons.menu_book_outlined, size: 30),
+              ),
+              const SizedBox(height: 16),
+              heading(s.get(hasSnapshot ? 'wikiEmpty' : 'wikiStart')),
+              Text(
+                s.get(hasSnapshot ? 'wikiEmptyHint' : 'wikiIntro'),
+                style: Theme.of(context).textTheme.bodyMedium
+                    ?.copyWith(color: muted, height: 1.5),
+              ),
+              if (canOfferBuild) ...[
+                const SizedBox(height: 16),
+                if (primaryBuild)
+                  FilledButton.icon(
+                    style: buildButton,
+                    onPressed: busy ? null : () => chooseBuildModel(job),
+                    icon: const Icon(Icons.auto_stories_outlined),
+                    label: Text(s.get('wikiBuild')),
+                  )
+                else ...[
+                  Text(
+                    s.get(
+                      job.choices.isEmpty
+                          ? 'wikiBuildNoModel'
+                          : 'wikiBuildAuthorizationHint',
+                    ),
+                    style: const TextStyle(color: muted),
+                  ),
+                  const SizedBox(height: 8),
+                  OutlinedButton.icon(
+                    style: buildButton,
+                    onPressed: busy ? null : () => chooseBuildModel(job),
+                    icon: const Icon(Icons.auto_stories_outlined),
+                    label: Text(s.get('wikiBuild')),
+                  ),
+                ],
+              ],
+            ],
+          ),
+        ),
+        const SizedBox(height: 18),
+      ],
+      Card.outlined(
+        color: Colors.white,
+        margin: EdgeInsets.zero,
+        clipBehavior: Clip.antiAlias,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(14),
+          side: const BorderSide(color: line),
+        ),
+        child: Column(
+          children: [
+            action(
+              Icons.add_link,
+              'wikiRegister',
+              'wikiRegisterHint',
+              () => run(edit),
+            ),
+            const Divider(height: 1, color: line),
+            action(
+              Icons.difference_outlined,
+              'wikiReview',
+              'wikiReviewHint',
+              () => run(prepare),
+            ),
+          ],
+        ),
+      ),
+      if (rows.isNotEmpty) ...[
+        const SizedBox(height: 24),
+        heading(s.get('wikiRelations')),
+        for (final row in rows) relation(row),
+      ],
+    ];
   }
 
   @override
@@ -416,117 +699,105 @@ class _WikiPageState extends State<WikiPage> {
     return PopScope(
       canPop: !busy,
       child: Scaffold(
-        appBar: AppBar(title: Text(s.get('wikiTitle'))),
+        appBar: AppBar(
+          backgroundColor: Colors.white,
+          scrolledUnderElevation: 0,
+          title: Text(
+            s.get('wikiTitle'),
+            style: const TextStyle(fontWeight: FontWeight.bold),
+          ),
+        ),
         body: SafeArea(
-          child: ListView(
-            padding: const EdgeInsets.all(16),
-            children: [
-              if (busy) const LinearProgressIndicator(),
-              if (error != null) Text(error!),
-              if (pending) ...[
-                Text(
-                  s.get(published ? 'wikiPublishedPending' : 'wikiUnpublished'),
-                ),
-                OutlinedButton(
-                  onPressed: busy
-                      ? null
-                      : () => run(() async {
-                          await ws.recover();
-                          await review?.cancel();
-                          review = null;
-                          await reload();
-                        }),
-                  child: Text(s.get('wikiResume')),
-                ),
-              ],
-              if (applied) Text(s.get('wikiApplied')),
-              if (active != null && !pending) ...[
-                Text(
-                  s
-                      .get('wikiSummary')
-                      .replaceAll(
-                        '{automatic}',
-                        '${active.plan.automatic.length}',
-                      )
-                      .replaceAll(
-                        '{conflicts}',
-                        '${active.plan.conflicts.length}',
+          child: Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 680),
+              child: ListView(
+                padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
+                children: [
+                  if (busy || (!loaded && error == null))
+                    const LinearProgressIndicator(),
+                  if (error != null) notice(Icons.error_outline, error!),
+                  if (pending) ...[
+                    notice(
+                      Icons.pending_actions_outlined,
+                      s.get(
+                        published ? 'wikiPublishedPending' : 'wikiUnpublished',
                       ),
-                ),
-                for (final e in active.plan.conflicts.entries)
-                  conflict(e.key, e.value),
-                FilledButton(
-                  onPressed:
-                      busy || choices.length != active.plan.conflicts.length
-                      ? null
-                      : () => run(apply),
-                  child: Text(s.get('wikiApply')),
-                ),
-                TextButton(
-                  onPressed: busy
-                      ? null
-                      : () => run(() async {
-                          await active.cancel();
-                          review = null;
-                          choices.clear();
-                          await reload();
-                        }),
-                  child: Text(s.get('cancel')),
-                ),
-              ] else if (!pending) ...[
-                if (widget.bootstrap case final job?) ...[
-                  if (job.running)
-                    Text(
-                      s
-                          .get('wikiBuildProgress')
-                          .replaceAll('{done}', '${job.processed}')
-                          .replaceAll('{total}', '${job.total}'),
-                    ),
-                  if (!job.running && job.error != null)
-                    Text(s.error(job.error!)),
-                  if (job.hasGrant)
-                    TextButton(
-                      onPressed: job.withdraw,
-                      child: Text(s.get('wikiBuildStop')),
-                    ),
-                  if (job.published case final count?)
-                    Text(
-                      s
-                          .get('wikiBuildComplete')
-                          .replaceAll('{count}', '$count'),
-                    ),
-                  if (!hasSnapshot && !job.running)
-                    OutlinedButton(
-                      onPressed: busy ? null : () => chooseBuildModel(job),
-                      child: Text(s.get('wikiBuild')),
-                    ),
-                ],
-                Wrap(
-                  spacing: 12,
-                  children: [
-                    OutlinedButton(
-                      onPressed: busy ? null : () => run(edit),
-                      child: Text(s.get('wikiRegister')),
                     ),
                     OutlinedButton(
-                      onPressed: busy ? null : () => run(prepare),
-                      child: Text(s.get('wikiReview')),
+                      onPressed: busy
+                          ? null
+                          : () => run(() async {
+                              await ws.recover();
+                              await review?.cancel();
+                              review = null;
+                              await reload();
+                            }),
+                      child: Text(s.get('wikiResume')),
                     ),
                   ],
-                ),
-                for (final row in rows)
-                  ListTile(
-                    title: Text('${row.concept} · ${row.facet}'),
-                    subtitle: Text('${row.claim}\n${evidence(row)}'),
-                    onTap: busy ? null : () => run(() => edit(row)),
-                    trailing: IconButton(
-                      tooltip: s.get('delete'),
-                      icon: const Icon(Icons.delete_outline),
-                      onPressed: busy ? null : () => run(() => remove(row)),
+                  if (applied && !pending)
+                    notice(Icons.check_circle_outline, s.get('wikiApplied')),
+                  if (active != null && !pending) ...[
+                    heading(s.get('wikiReview')),
+                    notice(
+                      Icons.difference_outlined,
+                      s
+                          .get('wikiSummary')
+                          .replaceAll(
+                            '{automatic}',
+                            '${active.plan.automatic.length}',
+                          )
+                          .replaceAll(
+                            '{conflicts}',
+                            '${active.plan.conflicts.length}',
+                          ),
                     ),
-                  ),
-              ],
-            ],
+                    if (active.plan.automatic.isNotEmpty)
+                      ExpansionTile(
+                        title: Text(s.get('wikiAutomatic')),
+                        children: [
+                          for (final e in active.plan.automatic.entries)
+                            ListTile(
+                              title: Text(e.value?.concept ?? e.key),
+                              subtitle: e.value == null
+                                  ? Text(s.get('wikiDeleted'))
+                                  : Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        Text(e.value!.claim),
+                                        evidence(e.value!),
+                                      ],
+                                    ),
+                            ),
+                        ],
+                      ),
+                    for (final e in active.plan.conflicts.entries)
+                      conflict(e.key, e.value),
+                    FilledButton(
+                      onPressed:
+                          busy || choices.length != active.plan.conflicts.length
+                          ? null
+                          : () => run(apply),
+                      child: Text(s.get('wikiApply')),
+                    ),
+                    TextButton(
+                      onPressed: busy
+                          ? null
+                          : () => run(() async {
+                              await active.cancel();
+                              review = null;
+                              choices.clear();
+                              await reload();
+                            }),
+                      child: Text(s.get('cancel')),
+                    ),
+                  ] else if (!pending && (loaded || error != null))
+                    ...library(),
+                ],
+              ),
+            ),
           ),
         ),
       ),
