@@ -173,6 +173,8 @@ class WikiHistory {
     Map<String, WikiRelation?> updates, {
     WikiHistory? merged,
     String? otherHead,
+    bool fastForward = false,
+    bool reviewTogether = false,
   }) {
     final db = store.database;
     db.execute('BEGIN IMMEDIATE');
@@ -209,8 +211,31 @@ class WikiHistory {
         changes[e.key] = (before: before, after: after);
       }
       var tip = expected;
-      if (changes.isNotEmpty || otherHead != null && otherHead != expected) {
-        tip = _insert(WikiRevision(wikiId(), expected, otherHead, changes));
+      if (fastForward) {
+        if (merged == null ||
+            !merged.ancestors(otherHead!).containsKey(expected)) {
+          throw const AppError(AppErrorCode.mergeStale);
+        }
+        final target = merged.store.relations;
+        final actual = store.relations;
+        if (target.length != actual.length ||
+            !target.entries.every(
+              (e) => sameRelation(e.value, actual[e.key]),
+            )) {
+          throw const AppError(AppErrorCode.mergeStale);
+        }
+        tip = otherHead;
+        db.execute('UPDATE wiki_head SET revision_id=?', [tip]);
+      } else if (changes.isNotEmpty ||
+          otherHead != null && otherHead != expected) {
+        tip = _insert(
+          WikiRevision(
+            reviewTogether ? 'group:${wikiId()}' : wikiId(),
+            expected,
+            otherHead,
+            changes,
+          ),
+        );
         db.execute('UPDATE wiki_head SET revision_id=?', [tip]);
       }
       db.execute('COMMIT');
