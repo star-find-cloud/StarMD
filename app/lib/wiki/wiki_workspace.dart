@@ -1,0 +1,339 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:crypto/crypto.dart';
+import 'package:path/path.dart' as p;
+
+import '../core/errors/app_error.dart';
+import '../files/document_store.dart';
+import 'wiki_git.dart';
+import 'wiki_history.dart';
+import 'wiki_merge.dart';
+import 'wiki_store.dart';
+
+Future<String?> _digest(File file) async => await file.exists()
+    ? (await sha256.bind(file.openRead()).first).toString()
+    : null;
+
+Future<String> _blobId(File file) async {
+  Stream<List<int>> content() async* {
+    yield utf8.encode('blob ${await file.length()}\u0000');
+    yield* file.openRead();
+  }
+
+  return (await sha1.bind(content()).first).toString();
+}
+
+class WikiReview {
+  WikiReview(
+    this.workspace,
+    this.directory,
+    this.git,
+    this.original,
+    this.local,
+    this.remote,
+    this.plan,
+  );
+  final WikiWorkspace workspace;
+  final Directory directory;
+  final WikiGitState git;
+  final String? original;
+  final WikiHistory local, remote;
+  final WikiMergePlan plan;
+  final String id = wikiId();
+  bool _closed = false;
+  Future<void> validate() async {
+    if (_closed ||
+        (await inspectWikiGit(workspace.root)).fingerprint != git.fingerprint ||
+        await _digest(await workspace._snapshot()) != original) {
+      throw const AppError(AppErrorCode.mergeStale);
+    }
+  }
+
+  Future<void> cancel() async {
+    if (_closed) return;
+    _closed = true;
+    local.store.close();
+    remote.store.close();
+    await directory.delete(recursive: true);
+  }
+}
+
+class WikiWorkspace {
+  WikiWorkspace(this.documents, this.privateRoot);
+  final Directory privateRoot;
+  final DocumentStore documents;
+  String get root => documents.root.absolute.path;
+  Directory get _home => wikiRuntimeFile(privateRoot, documents.root).parent;
+  File get _intent => File(p.join(_home.path, 'pending.json'));
+
+  Future<T> _locked<T>(Future<T> Function() action) =>
+      documents.queue.run(() async {
+        await _home.create(recursive: true);
+        final lock = await File(p.join(_home.path, 'workspace.lock'))
+            .open(mode: FileMode.append);
+        try {
+          try {
+            await lock.lock();
+          } on FileSystemException {
+            throw const AppError(AppErrorCode.repositoryBusy);
+          }
+          return await action();
+        } finally {
+          await lock.close();
+        }
+      });
+
+  Future<String> authorization() async {
+    final state = await inspectWikiGit(root);
+    if (!state.conflicted || state.mergeHead == null)
+      throw const AppError(AppErrorCode.mergeUnsupported);
+    return sha256
+        .convert(
+          utf8.encode(
+            jsonEncode([
+              root,
+              state.fingerprint,
+              await _digest(await _snapshot()),
+            ]),
+          ),
+        )
+        .toString();
+  }
+
+  Future<File> _snapshot() async {
+    await documents.validateRepositoryPath(wikiSnapshotPath);
+    return File(p.join(root, wikiSnapshotPath));
+  }
+
+  Future<Directory> _scratch() async {
+    await _home.create(recursive: true);
+    return _home.createTemp('review-');
+  }
+
+  /// Query on-disk knowledge without creating an empty tracked database.
+  Future<List<WikiRelation>> relations() => _locked(() async {
+    final file = await _snapshot();
+    if (!await file.exists()) return <WikiRelation>[];
+    final db = await WikiStore.open(file);
+    try {
+      return db.relations.values.toList();
+    } finally {
+      db.close();
+    }
+  });
+
+  /// The edit buffer and SQLite WAL stay private. Publish only on explicit save.
+  Future<void> edit(WikiRelation? before, WikiRelation? after) =>
+      _locked(() async {
+        if (before == null && after == null) {
+          throw const AppError(AppErrorCode.invalidInput);
+        }
+        if (await _intent.exists()) {
+          throw const AppError(AppErrorCode.repositoryBusy);
+        }
+        final git = await inspectWikiGit(root);
+        if (git.conflicted) throw const AppError(AppErrorCode.repositoryBusy);
+        final file = await _snapshot(), original = await _digest(file);
+        final dir = await _scratch();
+        try {
+          final runtime = File(p.join(dir.path, 'runtime.sqlite'));
+          if (original != null) await file.copy(runtime.path);
+          final db = await WikiStore.open(
+            runtime,
+            create: original == null,
+            writable: true,
+          );
+          try {
+            final id = before?.id ?? after!.id;
+            if (!sameRelation(db.relations[id], before)) {
+              throw const AppError(AppErrorCode.mergeStale);
+            }
+            final history = WikiHistory(db);
+            history.write(history.head, {id: after});
+            await _preparePublication(db, git, original, false);
+          } finally {
+            db.close();
+          }
+          await _resume();
+        } finally {
+          await dir.delete(recursive: true);
+        }
+      });
+
+  Future<WikiReview> prepare() => _locked(() async {
+    if (await _intent.exists()) {
+      throw const AppError(AppErrorCode.repositoryBusy);
+    }
+    final git = await inspectWikiGit(root);
+    if (git.mergeHead == null ||
+        !git.entries.containsKey(2) ||
+        !git.entries.containsKey(3)) {
+      throw const AppError(AppErrorCode.mergeUnsupported);
+    }
+    final file = await _snapshot();
+    final original = await _digest(file);
+    final dir = await _scratch();
+    WikiStore? local, remote, base;
+    try {
+      Future<WikiStore> load(int stage) async {
+        final target = File(p.join(dir.path, 'stage-$stage.sqlite'));
+        await copyWikiStage(root, git, stage, target);
+        return WikiStore.open(target, writable: true);
+      }
+
+      // Git usually leaves ours in the worktree after a binary conflict. An
+      // independently edited worktree must never be discarded by applying stages.
+      final diskBlob = await _blobId(file);
+      if (![git.entries[2], git.entries[3]].contains(diskBlob)) {
+        throw const AppError(AppErrorCode.mergeStale);
+      }
+      local = await load(2);
+      remote = await load(3);
+      final a = WikiHistory(local), b = WikiHistory(remote);
+      late WikiMergePlan plan;
+      try {
+        plan = prepareWikiMerge(a, b);
+      } on AppError catch (error) {
+        if (error.code != AppErrorCode.mergeUnsupported ||
+            !git.entries.containsKey(1)) {
+          rethrow;
+        }
+        base = await load(1);
+        plan = prepareWikiMerge(a, b, gitBase: base);
+      }
+      final review = WikiReview(this, dir, git, original, a, b, plan);
+      await review.validate();
+      return review;
+    } catch (_) {
+      local?.close();
+      remote?.close();
+      base?.close();
+      base = null;
+      await dir.delete(recursive: true);
+      rethrow;
+    } finally {
+      base?.close();
+    }
+  });
+
+  Future<void> apply(WikiReview review, Map<String, WikiRelation?> choices) =>
+      _locked(() async {
+        if (!identical(review.workspace, this) || await _intent.exists()) {
+          throw const AppError(AppErrorCode.mergeStale);
+        }
+        await review.validate();
+        final runtime = File(
+          p.join(review.directory.path, 'apply-${wikiId()}.sqlite'),
+        );
+        await review.local.store.snapshot(runtime);
+        final result = await WikiStore.open(runtime, writable: true);
+        try {
+          review.plan.finish(WikiHistory(result), review.remote, choices);
+          await _preparePublication(result, review.git, review.original, true);
+        } finally {
+          result.close();
+          await runtime.delete();
+        }
+        await _resume();
+        await review.cancel();
+      });
+
+  /// Persist the result and the exact expected refs/index/disk before publishing.
+  Future<void> _preparePublication(
+    WikiStore result,
+    WikiGitState git,
+    String? original,
+    bool stage,
+  ) async {
+    final token = wikiId();
+    final output = File(p.join(_home.path, '$token.sqlite'));
+    await result.snapshot(output);
+    final next = File(p.join(_home.path, '$token.json'));
+    try {
+      if ((await inspectWikiGit(root)).fingerprint != git.fingerprint ||
+          await _digest(await _snapshot()) != original) {
+        throw const AppError(AppErrorCode.mergeStale);
+      }
+      await next.writeAsString(
+        jsonEncode({
+          'token': token,
+          'refs': git.refs,
+          'git': git.fingerprint,
+          'original': original,
+          'digest': await _digest(output),
+          'stage': stage,
+        }),
+        flush: true,
+      );
+      await next.rename(_intent.path);
+    } catch (_) {
+      if (await next.exists()) await next.delete();
+      await output.delete();
+      rethrow;
+    }
+  }
+
+  Future<bool> get pending => _intent.exists();
+  Future<void> recover() => _locked(_resume);
+
+  Future<void> _resume() async {
+    if (!await _intent.exists()) return;
+    final intent = jsonDecode(await _intent.readAsString()) as Map;
+    final token = intent['token'] as String;
+    if (!RegExp(r'^[a-f0-9]{32}$').hasMatch(token)) {
+      throw const AppError(AppErrorCode.mergeDraftIncompatible);
+    }
+    final output = File(p.join(_home.path, '$token.sqlite'));
+    final digest = intent['digest'] as String;
+    if (await _digest(output) != digest) {
+      throw const AppError(AppErrorCode.mergeDraftIncompatible);
+    }
+    final snapshot = await _snapshot();
+    final git = await inspectWikiGit(root);
+    final disk = await _digest(snapshot);
+    if (git.refs != intent['refs'] ||
+        (disk != intent['original'] && disk != digest)) {
+      throw const AppError(AppErrorCode.mergeStale);
+    }
+    final blob = await _blobId(output);
+    final stage = intent['stage'] == true;
+    final staged =
+        stage && disk == digest && !git.conflicted && git.entries[0] == blob;
+    if (!staged && git.fingerprint != intent['git']) {
+      throw const AppError(AppErrorCode.mergeStale);
+    }
+    if (disk != digest) {
+      await snapshot.parent.create(recursive: true);
+      final dir = await snapshot.parent.createTemp('.starmd-wiki-');
+      try {
+        final tmp = File(p.join(dir.path, 'snapshot'));
+        final sink = tmp.openWrite();
+        try {
+          await sink.addStream(output.openRead());
+          await sink.flush();
+        } finally {
+          await sink.close();
+        }
+        if ((await inspectWikiGit(root)).fingerprint != git.fingerprint ||
+            await _digest(await _snapshot()) != disk) {
+          throw const AppError(AppErrorCode.mergeStale);
+        }
+        await documents.replace(tmp, snapshot);
+      } finally {
+        await dir.delete(recursive: true);
+      }
+    }
+    if (stage && !staged) {
+      try {
+        await stageWiki(root, git.fingerprint, digest);
+      } on AppError {
+        rethrow;
+      } catch (_) {
+        throw const AppError(AppErrorCode.mergeIndexUpdateFailed);
+      }
+    }
+    await _intent.delete();
+    await output.delete();
+  }
+}
