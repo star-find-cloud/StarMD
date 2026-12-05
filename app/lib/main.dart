@@ -34,6 +34,7 @@ import 'ui/document_review_dialog.dart';
 import 'ui/merge_page.dart';
 import 'merge/merge_repository.dart';
 import 'l10n/strings.dart';
+import 'wiki/wiki_workspace.dart';
 import 'models/preferences_store.dart';
 import 'models/model_registry.dart';
 import 'ui/models_page.dart';
@@ -398,6 +399,7 @@ class _HomeState extends State<Home> {
     aiService = AiRequestService(
       models: models,
       currentStore: () => activeStore,
+      wikiWorkspace: (store) => WikiWorkspace(store, workspaces.managed),
       document: aiDocument,
       transport: widget.modelTransport,
     );

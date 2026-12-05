@@ -8,6 +8,7 @@ import '../core/errors/app_error.dart';
 import '../models/model_config.dart';
 import 'ai_scope.dart';
 import 'ai_tools.dart';
+import 'wiki_tools.dart';
 
 enum ChatTurnState { pending, complete, failed, cancelled }
 
@@ -48,6 +49,7 @@ class ChatRequest {
     List<ChatMessage> history = const [],
     Map<String, AiSelection> selections = const {},
     this.includeGit = false,
+    this.wikiScope,
     this.authorizationEpoch,
     this.effort,
   }) : paths = List.unmodifiable(paths),
@@ -66,6 +68,7 @@ class ChatRequest {
   List<String> get folderPaths => _folderPaths ?? const [];
   final List<ChatMessage> history;
   final Map<String, AiSelection> selections;
+  final String? wikiScope;
   final bool includeGit;
   final int? authorizationEpoch;
   final String? effort;
@@ -81,6 +84,7 @@ class ChatRequest {
         history: retainHistory ? history : const [],
         selections: selections,
         includeGit: includeGit,
+        wikiScope: wikiScope,
         authorizationEpoch: authorizationEpoch,
         effort: value,
       );
@@ -89,6 +93,7 @@ class ChatRequest {
 class ChatReply {
   const ChatReply(this.text);
   final String text;
+  WikiProposal? get wikiProposal => null;
   List<AiEditProposal> get proposals => const [];
   List<AiGitProposal> get gitProposals => const [];
   AppErrorCode? get proposalError => null;
@@ -200,6 +205,13 @@ class ChatSession extends ChangeNotifier {
 
   final _references = <String>[];
   final _selections = <String, AiSelection>{};
+  String? _wikiScope;
+  String? get wikiScope => _wikiScope;
+  void authorizeWiki(String? scope) {
+    _wikiScope = scope;
+    _notify();
+  }
+
   bool _includeGit = false;
   bool get includeGit => _includeGit;
   void setIncludeGit(bool value) {
@@ -233,7 +245,8 @@ class ChatSession extends ChangeNotifier {
       draft.text.isEmpty &&
       _references.isEmpty &&
       _pickedModel == null &&
-      !_includeGit;
+      !_includeGit &&
+      _wikiScope == null;
   String get title => _turns.firstOrNull?.request.prompt ?? draft.text.trim();
   void _notify() {
     final request = _pending?.request;
@@ -327,6 +340,7 @@ class ChatSession extends ChangeNotifier {
       folderPaths: folder == null ? const [] : index,
       selections: _selections,
       includeGit: _includeGit,
+      wikiScope: _wikiScope,
       authorizationEpoch: epoch,
       // Do not carry content to another model or resurrect detached references.
       history: [
@@ -357,6 +371,7 @@ class ChatSession extends ChangeNotifier {
   }
 
   bool _allowsContext(ChatRequest request) =>
+      (request.wikiScope == null || request.wikiScope == _wikiScope) &&
       allowsFolderRequest(request) &&
       (!request.includeGit || _includeGit) &&
       request.paths.every(

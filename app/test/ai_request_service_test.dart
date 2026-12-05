@@ -20,6 +20,9 @@ import 'package:starmd/models/preferences_store.dart';
 import 'package:starmd/oauth/chatgpt_evidence.dart';
 
 import 'support/isolated_workspace.dart';
+import 'support/wiki_clones.dart';
+
+import 'package:starmd/wiki/wiki_workspace.dart';
 
 class _ModelTransport extends ModelHttpTransport {
   int calls = 0;
@@ -158,6 +161,80 @@ void aiRequestTests({bool native = false}) {
     await fixture.dispose();
   });
 
+  check('Wiki tools require the current grant and queue an evidence-scoped proposal', () async {
+    final pair = await divergentWiki(fixture.store, fixture.container);
+    final authorized = await pair.ours.authorization();
+    final scoped = AiRequestService(
+      models: models,
+      currentStore: () => fixture.store,
+      document: service.document,
+      transport: transport,
+      wikiWorkspace: (s) => WikiWorkspace(s, pair.ours.privateRoot),
+    );
+    final controller = await service.document('rules.md');
+    final doc = controller.source.session;
+    final start = doc.text.indexOf('Three turns.');
+    final req = ChatRequest(
+      workspace: fixture.store.root.path,
+      model: models.selected!,
+      paths: ['rules.md'],
+      prompt: 'merge wiki',
+      wikiScope: authorized,
+      selections: {
+        'rules.md': AiSelection(start, start + 12, doc.revision, doc.text),
+      },
+    );
+    await send(request(paths: []));
+    expect(
+      transport.availableTools.any((t) => t.name.startsWith('wiki_')),
+      isFalse,
+    );
+    var round = 0;
+    var session = '';
+    transport.next = (messages) {
+      expect(jsonEncode(messages), isNot(contains('SECRET_UNSELECTED_BLOCK')));
+      ModelTurn call(String name, Map<String, Object?> args) => ModelTurn(
+        '',
+        calls: [ModelToolCall('wiki-$round', name, jsonEncode(args))],
+      );
+      switch (++round) {
+        case 1:
+          return call('wiki_merge_prepare', {});
+        case 2:
+          session =
+              jsonDecode(messages.last['content'] as String)['session']
+                  as String;
+          return call('wiki_merge_conflicts', {
+            'session': session,
+            'offset': 0,
+          });
+        case 3:
+          final page = jsonDecode(messages.last['content'] as String);
+          expect(page['ours']['excerpt'], 'Three turns.');
+          expect(page['ours']['semantic_review_required'], true);
+          expect(page['next_offset'], -1);
+          return call('wiki_merge_propose', {
+            'session': session,
+            'record': 'rule',
+            'choice': 'theirs',
+            'reason': 'Compare the revised claim',
+          });
+        default:
+          return const ModelTurn('ready');
+      }
+    };
+    final reply = await scoped.respond(req, ChatCancellation(), (_) {});
+    expect(reply.wikiProposal!.suggestions['rule']!.choice, 'theirs');
+    expect((await pair.ours.relations()).single.claim, 'ours');
+    final review = await pair.ours.prepare();
+    await pair.ours.apply(review, {
+      'rule': review.plan.conflicts['rule']!.theirs,
+    });
+    await expectLater(
+      scoped.respond(req, ChatCancellation(), (_) {}),
+      throwsA(isA<AppError>()),
+    );
+  });
   check('twelve sends keep the first agreement; compressed context stays within its wire budget', () async {
     final chat = ChatSession(fixture.store.root.absolute.path);
     addTearDown(chat.dispose);
@@ -690,4 +767,7 @@ void aiRequestTests({bool native = false}) {
   });
 }
 
-void main() => aiRequestTests();
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  aiRequestTests();
+}

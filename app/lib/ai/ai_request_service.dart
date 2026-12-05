@@ -9,6 +9,8 @@ import '../oauth/chatgpt_evidence.dart';
 import 'ai_git_context.dart';
 import 'ai_scope.dart';
 import 'ai_tools.dart';
+import 'wiki_tools.dart';
+import '../wiki/wiki_workspace.dart';
 import 'chat_session.dart';
 import 'context_budget.dart';
 import 'model_tool_protocol.dart';
@@ -28,10 +30,13 @@ class AiChatReply extends ChatReply {
     List<AiEditProposal> proposals,
     this.proposalError, {
     List<AiGitProposal> gitProposals = const [],
+    this.wikiProposal,
   }) : proposals = List.unmodifiable(proposals),
        _gitProposals = List.unmodifiable(gitProposals);
   @override
   final List<AiEditProposal> proposals;
+  @override
+  final WikiProposal? wikiProposal;
   @override
   final AppErrorCode? proposalError;
   // Existing in-memory replies predate this field after a Debug hot reload.
@@ -48,11 +53,13 @@ class AiRequestService implements ChatResponder, ChatAuthorization {
     required this.currentStore,
     required this.document,
     this.confirm,
+    this.wikiWorkspace,
     this.budget,
     ChatGptEvidenceSink? evidenceSink,
     ModelHttpTransport? transport,
   }) : transport = transport ?? ModelHttpTransport(),
        evidenceSink = evidenceSink ?? ChatGptEvidence.debugSink;
+  final WikiWorkspace Function(DocumentStore)? wikiWorkspace;
   final ContextBudget? budget;
   final ChatGptEvidenceSink? evidenceSink;
   final ModelRegistry models;
@@ -222,7 +229,14 @@ Do not wrap the whole reply or a reproduced Markdown document in a code fence un
         !await review(AiRequestReview(request, snapshots, git), cancel)) {
       throw const AppError(AppErrorCode.operationCancelled);
     }
+    final scope = request.wikiScope;
+    if (scope != null && wikiWorkspace == null)
+      throw const AppError(AppErrorCode.aiContextChanged);
+    final wiki = scope == null
+        ? null
+        : WikiTools(wikiWorkspace!(store), scope, snapshots);
     Future<void> validateScope() async {
+      await wiki?.validate();
       cancel.check();
       if (folder != null &&
           !await (await store.resolveDirectory(folder)).exists()) {
@@ -259,6 +273,7 @@ Do not wrap the whole reply or a reproduced Markdown document in a code fence un
       git,
       gitPaths,
       folderPaths: folderPaths,
+      wiki: wiki,
       load: capture,
       onMarkdownRead: evidence?.succeeded,
     );
@@ -437,6 +452,8 @@ Do not wrap the whole reply or a reproduced Markdown document in a code fence un
         models.recordResult(model, key, success: false, epoch: epoch);
       }
       rethrow;
+    } finally {
+      await wiki?.close();
     }
     final text = replies.join('\n\n');
     try {
@@ -453,6 +470,7 @@ Do not wrap the whole reply or a reproduced Markdown document in a code fence un
         ],
         null,
         gitProposals: tools.gitProposals,
+        wikiProposal: wiki?.proposal,
       );
     } on AppError catch (e) {
       return AiChatReply(
@@ -460,6 +478,7 @@ Do not wrap the whole reply or a reproduced Markdown document in a code fence un
         tools.edits,
         e.code,
         gitProposals: tools.gitProposals,
+        wikiProposal: wiki?.proposal,
       );
     }
   }

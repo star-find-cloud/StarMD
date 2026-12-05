@@ -25,6 +25,7 @@ class ChatPage extends StatefulWidget {
     this.responder = const UnconfiguredChatResponder(),
     this.reviewPatch,
     this.reviewGit,
+    this.wikiAuthorization,
     this.openGit,
     this.directories = const [],
     this.workspaceName,
@@ -40,6 +41,7 @@ class ChatPage extends StatefulWidget {
   final bool enabled;
   final Future<void> Function(AiEditProposal)? reviewPatch;
   final Future<void> Function(AiGitProposal)? reviewGit;
+  final Future<String> Function()? wikiAuthorization;
   final VoidCallback? openGit;
   final List<String> directories;
   final String? workspaceName;
@@ -694,6 +696,14 @@ class _ChatPageState extends State<ChatPage> {
             title: Text(s.get('chooseDocument')),
             onTap: () => Navigator.pop(context, 'attach'),
           ),
+          if (widget.wikiAuthorization != null)
+            CheckboxListTile(
+              value: widget.session.wikiScope != null,
+              title: Text(s.get('wikiAuthorize')),
+              onChanged: widget.session.sending
+                  ? null
+                  : (_) => Navigator.pop(context, 'wiki'),
+            ),
           CheckboxListTile(
             controlAffinity: ListTileControlAffinity.leading,
             value: widget.session.includeGit,
@@ -716,6 +726,13 @@ class _ChatPageState extends State<ChatPage> {
         await chooseFolder();
       case 'attach':
         await attach();
+      case 'wiki':
+        final session = widget.session;
+        final scope = session.wikiScope == null
+            ? await widget.wikiAuthorization!()
+            : null;
+        if (mounted && identical(session, widget.session))
+          session.authorizeWiki(scope);
       case 'git':
         widget.session.setIncludeGit(!widget.session.includeGit);
     }

@@ -1524,6 +1524,9 @@ extension _HomeViews on _HomeState {
       enabled: !busy,
       responder: widget.chatResponder ?? aiService,
       reviewPatch: (proposal) => reviewAiPatch(proposal, activeChat.workspace),
+      wikiAuthorization: Platform.isWindows
+          ? () => WikiWorkspace(activeStore, workspaces.managed).authorization()
+          : null,
       reviewGit: (proposal) =>
           run(() => reviewAiGit(proposal, activeChat.workspace)),
       openGit: () => rebuild(() {

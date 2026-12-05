@@ -48,6 +48,7 @@ class Strings {
   String fileDeletePrompt(String path) =>
       get('deleteFilePrompt').replaceAll('{path}', path);
   static const _en = {
+    'wikiAuthorize': 'Share the current Wiki merge with the model',
     'foldersFirst': 'Local first',
     'projectsFirst': 'Projects first',
     'showProjectsFirst': 'Show projects first',
@@ -515,6 +516,7 @@ class Strings {
     'error_invalidInput': 'Enter your name, email and a commit message.',
   };
   static const _zh = {
+    'wikiAuthorize': '向模型授权当前 Wiki 合并',
     'foldersFirst': '本地优先',
     'projectsFirst': '项目优先',
     'showProjectsFirst': '切换为项目优先',

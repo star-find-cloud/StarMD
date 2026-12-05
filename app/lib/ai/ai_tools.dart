@@ -4,6 +4,7 @@ import 'dart:convert';
 
 import '../core/errors/app_error.dart';
 import 'ai_scope.dart';
+import 'wiki_tools.dart';
 import 'model_tool_protocol.dart';
 
 enum AiGitProposalKind { stage, commit }
@@ -32,12 +33,14 @@ class AiTools {
     this.git,
     this.gitPaths, {
     this.folderPaths = const {},
+    this.wiki,
     this.load,
     this.onMarkdownRead,
   });
   final List<AiDocumentSnapshot> documents;
   final Map<String, Object>? git;
   final List<String> gitPaths;
+  final WikiTools? wiki;
   final Set<String> folderPaths;
   final Future<AiDocumentSnapshot> Function(String path)? load;
   final void Function(String callId)? onMarkdownRead;
@@ -102,6 +105,7 @@ class AiTools {
 
   List<ModelTool> get definitions => [
     if (documents.isNotEmpty || folderPaths.isNotEmpty) ...[_read, _edit],
+    if (wiki != null) ...WikiTools.definitions,
     if (git != null) ...[_status, _diff, _stage, _commit],
   ];
 
@@ -120,6 +124,9 @@ class AiTools {
               .every(args.containsKey) ||
           !args.keys.every(tool.properties.containsKey)) {
         return result('invalid_arguments');
+      }
+      if (call.name.startsWith('wiki_merge_')) {
+        return await wiki!.execute(call.name, args);
       }
       switch (call.name) {
         case 'read_markdown':
