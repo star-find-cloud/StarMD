@@ -369,7 +369,12 @@ void aiUiTests() {
       await tap('Choose Markdown document');
       await click(find.widgetWithText(ListTile, 'a.md'));
       await click(find.byTooltip('Attachments and context'));
-      await click(find.byType(CheckboxListTile));
+      await click(
+        find.widgetWithText(
+          CheckboxListTile,
+          'Include Git status and diffs for attached whole files only',
+        ),
+      );
       expect(
         find.byTooltip('Attachments and context · Git enabled'),
         findsOneWidget,

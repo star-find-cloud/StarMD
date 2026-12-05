@@ -61,6 +61,18 @@ class WikiRevision {
 class WikiHistory {
   WikiHistory(this.store);
   final WikiStore store;
+
+  /// An absent event or parent prevents replay, even if current rows are readable.
+  bool get hasHistoryGap {
+    final db = store.database;
+    final tables = db.select(
+      "SELECT name FROM sqlite_schema WHERE type='table' AND name IN ('wiki_revisions','wiki_head')",
+    );
+    return tables.length != 2 ||
+        db.select('SELECT 1 FROM wiki_head WHERE singleton=1').isEmpty ||
+        db.select('PRAGMA foreign_key_check').isNotEmpty;
+  }
+
   String get head =>
       store.database
               .select('SELECT revision_id FROM wiki_head WHERE singleton=1')
@@ -96,7 +108,7 @@ class WikiHistory {
       }
       db.execute('COMMIT');
     } catch (_) {
-      db.execute('ROLLBACK');
+      if (!db.autocommit) db.execute('ROLLBACK');
       rethrow;
     }
   }
@@ -241,7 +253,7 @@ class WikiHistory {
       db.execute('COMMIT');
       return tip;
     } catch (_) {
-      db.execute('ROLLBACK');
+      if (!db.autocommit) db.execute('ROLLBACK');
       rethrow;
     }
   }

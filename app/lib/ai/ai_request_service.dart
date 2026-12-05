@@ -230,8 +230,9 @@ Do not wrap the whole reply or a reproduced Markdown document in a code fence un
       throw const AppError(AppErrorCode.operationCancelled);
     }
     final scope = request.wikiScope;
-    if (scope != null && wikiWorkspace == null)
+    if (scope != null && wikiWorkspace == null) {
       throw const AppError(AppErrorCode.aiContextChanged);
+    }
     final wiki = scope == null
         ? null
         : WikiTools(wikiWorkspace!(store), scope, snapshots);

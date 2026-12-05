@@ -121,6 +121,14 @@ Future<void> gitUiFlow(WidgetTester tester, {String? restartEvidence}) async {
   await click(find.text('Confirm'));
   // Make byte expectations deterministic without touching global Git settings.
   await git(['config', 'core.autocrlf', 'false']);
+  // Init completes on a worker, then the page refreshes its status.
+  for (
+    var attempt = 0;
+    attempt < 12 && find.text('Commit').evaluate().isEmpty;
+    attempt++
+  ) {
+    await io(() async {});
+  }
   await click(find.text('Commit'));
   expect(find.text('There are no staged changes to commit.'), findsOneWidget);
   expect(find.byType(TextField), findsNothing);

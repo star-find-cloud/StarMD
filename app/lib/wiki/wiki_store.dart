@@ -93,7 +93,14 @@ class WikiStore {
     File file, {
     bool create = false,
     bool writable = false,
+    WikiStore? checkpoint,
   }) async {
+    if (checkpoint != null) {
+      if (!create) {
+        throw ArgumentError('A checkpoint requires a fresh database');
+      }
+      await file.create(exclusive: true);
+    }
     if (create) file.parent.createSync(recursive: true);
     final db = sqlite3.open(
       file.path,
@@ -124,11 +131,21 @@ class WikiStore {
           for (final sql in tables) {
             db.execute(sql);
           }
-          db.execute('INSERT INTO wiki_metadata VALUES (1, ?)', [wikiId()]);
+          db.execute('INSERT INTO wiki_metadata VALUES (1, ?)', [
+            checkpoint?.libraryId ?? wikiId(),
+          ]);
+          if (checkpoint != null) {
+            for (final row in checkpoint.relations.values) {
+              db.execute(
+                'INSERT INTO wiki_relations VALUES (?,?,?,?,?,?,?)',
+                row.fields,
+              );
+            }
+          }
           db.userVersion = 1;
           db.execute('COMMIT');
         } catch (_) {
-          db.execute('ROLLBACK');
+          if (!db.autocommit) db.execute('ROLLBACK');
           rethrow;
         }
       } else if (schema != version && schema != 1) {

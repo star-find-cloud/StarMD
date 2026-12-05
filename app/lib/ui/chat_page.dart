@@ -734,8 +734,9 @@ class _ChatPageState extends State<ChatPage> {
         final scope = session.wikiScope == null
             ? await widget.wikiAuthorization!()
             : null;
-        if (mounted && identical(session, widget.session))
+        if (mounted && identical(session, widget.session)) {
           session.authorizeWiki(scope);
+        }
       case 'git':
         widget.session.setIncludeGit(!widget.session.includeGit);
     }

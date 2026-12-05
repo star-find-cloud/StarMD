@@ -201,10 +201,52 @@ class WikiWorkspace {
       }
       local = await load(2);
       remote = await load(3);
+      if (local.libraryId != remote.libraryId) {
+        throw const AppError(AppErrorCode.wikiLibraryMismatch);
+      }
+      final leftGap = WikiHistory(local).hasHistoryGap,
+          rightGap = WikiHistory(remote).hasHistoryGap;
+      if (leftGap || rightGap) {
+        if (!git.entries.containsKey(1)) {
+          throw const AppError(AppErrorCode.wikiBaseUnavailable);
+        }
+        base = await load(1);
+        if (base.libraryId != local.libraryId) {
+          throw const AppError(AppErrorCode.wikiLibraryMismatch);
+        }
+        // Only the private working copy with missing history gets a new root.
+        // Original Git blobs still contain all evidence, including partial logs.
+        if (leftGap) {
+          final checkpoint = await WikiStore.open(
+            File(p.join(dir.path, 'ours-checkpoint.sqlite')),
+            create: true,
+            checkpoint: local,
+          );
+          local.close();
+          local = checkpoint;
+        }
+        if (rightGap) {
+          final checkpoint = await WikiStore.open(
+            File(p.join(dir.path, 'theirs-checkpoint.sqlite')),
+            create: true,
+            checkpoint: remote,
+          );
+          remote.close();
+          remote = checkpoint;
+        }
+      }
       final a = WikiHistory(local), b = WikiHistory(remote);
       late WikiMergePlan plan;
       try {
-        plan = prepareWikiMerge(a, b);
+        plan = base == null
+            ? prepareWikiMerge(a, b)
+            : compareWikiSnapshots(
+                base.relations,
+                local.relations,
+                remote.relations,
+                a.head,
+                b.head,
+              );
       } on AppError catch (error) {
         if (error.code != AppErrorCode.wikiBaseUnavailable ||
             !git.entries.containsKey(1)) {

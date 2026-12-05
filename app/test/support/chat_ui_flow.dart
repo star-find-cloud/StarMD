@@ -359,7 +359,13 @@ void chatUiTests() {
     await click(find.widgetWithText(ListTile, 'notes/a b.md'));
     expect(session.references, ['nested/a.md', 'notes/a b.md']);
     await click(find.byTooltip('Attachments and context'));
-    expect(find.byType(CheckboxListTile), findsOneWidget);
+    expect(
+      find.widgetWithText(
+        CheckboxListTile,
+        'Include Git status and diffs for attached whole files only',
+      ),
+      findsOneWidget,
+    );
     await tap('Choose Markdown document');
     await tap('nested/a.md');
     expect(session.references.length, 2);
