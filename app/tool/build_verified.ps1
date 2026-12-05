@@ -72,7 +72,7 @@ try {
             try {
                 $reader = [IO.StreamReader]::new($zip.GetEntry('assets/starmd-build.json').Open())
                 try { if ($reader.ReadToEnd() -cne $stampJson) { throw 'Build stamp mismatch.' } } finally { $reader.Dispose() }
-                foreach ($lib in @('libgit2.so','libflutter.so')) { if (!$zip.GetEntry("lib/$abi/$lib")) { throw "Missing $lib" } }
+                foreach ($lib in @('libgit2.so','libflutter.so','libsqlite3.so')) { if (!$zip.GetEntry("lib/$abi/$lib")) { throw "Missing $lib" } }
                 if ($BuildMode -eq 'release' -and !$zip.GetEntry("lib/$abi/libapp.so")) { throw 'Missing AOT application.' }
             } finally { $zip.Dispose() }
             & D:/Android_Studio_sdk/build-tools/36.0.0/zipalign.exe -c -P 16 4 $apk *> "$evidenceDir/zipalign-$abi.log"
