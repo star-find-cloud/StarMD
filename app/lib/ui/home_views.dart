@@ -1151,7 +1151,11 @@ extension _HomeViews on _HomeState {
     final workspace = WikiWorkspace(activeStore, workspaces.managed);
     await Navigator.of(context).push<void>(
       MaterialPageRoute(
-        builder: (_) => WikiPage(workspace: workspace, proposal: proposal),
+        builder: (_) => WikiPage(
+          workspace: workspace,
+          proposal: proposal,
+          bootstrap: wikiBuild,
+        ),
       ),
     );
     if (mounted) await refresh();
@@ -1230,13 +1234,14 @@ extension _HomeViews on _HomeState {
               Icons.create_new_folder_outlined,
               () => run(() => command(RepositoryCommand.init)),
             ),
+          if (Platform.isWindows &&
+              (repository != null || canInitializeRepository))
+            gitAction(
+              'wikiTitle',
+              Icons.menu_book_outlined,
+              () => run(openWiki),
+            ),
           if (repository case final snapshot?) ...[
-            if (Platform.isWindows)
-              gitAction(
-                'wikiTitle',
-                Icons.menu_book_outlined,
-                () => run(openWiki),
-              ),
             sectionLabel('workingTree'),
             gitAction(
               'add',

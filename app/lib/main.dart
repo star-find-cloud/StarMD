@@ -35,6 +35,7 @@ import 'ui/merge_page.dart';
 import 'merge/merge_repository.dart';
 import 'l10n/strings.dart';
 import 'wiki/wiki_workspace.dart';
+import 'wiki/wiki_bootstrap.dart';
 import 'models/preferences_store.dart';
 import 'models/model_registry.dart';
 import 'ui/models_page.dart';
@@ -312,6 +313,7 @@ class _HomeState extends State<Home> {
       activeStore = store;
       activeChat = chatForRoot(path, authorizeRoot: authorizeRoot);
     });
+    bindWikiBuild();
     if (authorizeRoot && activeChat.folder != '') {
       switchChatFolder('');
     } else if (changed) {
@@ -377,6 +379,24 @@ class _HomeState extends State<Home> {
   bool canInitializeRepository = false;
   String? enclosingRepository;
   late DocumentStore activeStore = widget.store;
+  WikiBootstrap? wikiBuild;
+  void bindWikiBuild() {
+    if (!mounted ||
+        !Platform.isWindows ||
+        wikiBuild?.workspace.root == activeStore.root.absolute.path) {
+      return;
+    }
+    wikiBuild?.dispose();
+    final job = WikiBootstrap(
+      WikiWorkspace(activeStore, workspaces.managed),
+      models,
+      widget.modelTransport ?? ModelHttpTransport(),
+      workspaces.isHidden,
+    );
+    wikiBuild = job;
+    unawaited(job.start());
+  }
+
   late final workspaces = WorkspaceManager(widget.store);
   late final models = ModelRegistry(
     PreferencesStore(File('${workspaces.managed.path}/preferences.json')),
@@ -420,6 +440,8 @@ class _HomeState extends State<Home> {
             if (mounted) showMessage(s.error(e.code));
           }
           activeStore = await workspaces.load();
+          if (!mounted) return;
+          bindWikiBuild();
           try {
             await refresh();
           } finally {
@@ -452,6 +474,7 @@ class _HomeState extends State<Home> {
   void dispose() {
     clearWorkspaceNotice();
     models.removeListener(applyPreferences);
+    wikiBuild?.dispose();
     models.dispose();
     for (final chat in [...conversations.values, ...inactiveChats]) {
       chat.dispose();

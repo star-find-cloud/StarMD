@@ -1,7 +1,9 @@
 import 'dart:convert';
+import 'dart:ffi';
 import 'dart:io';
 
 import 'package:crypto/crypto.dart';
+import 'package:ffi/ffi.dart';
 import 'package:path/path.dart' as p;
 
 import '../core/errors/app_error.dart';
@@ -143,7 +145,7 @@ class WikiWorkspace {
         if (await _intent.exists()) {
           throw const AppError(AppErrorCode.repositoryBusy);
         }
-        final git = await inspectWikiGit(root);
+        final git = await _publicationState();
         if (git.conflicted) throw const AppError(AppErrorCode.repositoryBusy);
         final file = await _snapshot(), original = await _digest(file);
         final dir = await _scratch();
@@ -330,6 +332,103 @@ class WikiWorkspace {
   }
 
   Future<bool> get pending => _intent.exists();
+  Future<bool> get hasSnapshot async => (await _snapshot()).exists();
+
+  Future<WikiGitState> _publicationState() async {
+    if (await FileSystemEntity.type('$root/.git', followLinks: false) ==
+        FileSystemEntityType.notFound) {
+      return WikiGitState('', '', null, {});
+    }
+    return inspectWikiGit(root);
+  }
+
+  /// Pins a first build to the current project revision and an absent snapshot.
+  Future<WikiGitState> bootstrapState() async {
+    final state = await _publicationState();
+    if (state.mergeHead != null ||
+        state.entries.isNotEmpty ||
+        await pending ||
+        await hasSnapshot) {
+      throw const AppError(AppErrorCode.mergeStale);
+    }
+    return state;
+  }
+
+  Future<void> publishBootstrap(
+    WikiGitState expected,
+    Map<String, WikiRelation> rows,
+    Future<void> Function() validateSources,
+  ) => _locked(() async {
+    if ((await bootstrapState()).fingerprint != expected.fingerprint) {
+      throw const AppError(AppErrorCode.mergeStale);
+    }
+    final scratch = await _scratch();
+    try {
+      final store = await WikiStore.open(
+        File(p.join(scratch.path, 'first.sqlite')),
+        create: true,
+      );
+      try {
+        final history = WikiHistory(store);
+        history.write(history.head, rows);
+        // A first build has a single publication step and never changes the
+        // index. An interrupted pre-publication build resumes from its batches.
+        final target = await _snapshot();
+        await target.parent.create(recursive: true);
+        final staging = await target.parent.createTemp('.starmd-wiki-');
+        try {
+          final output = File(p.join(staging.path, 'snapshot'));
+          await store.snapshot(output);
+          if ((await bootstrapState()).fingerprint != expected.fingerprint) {
+            throw const AppError(AppErrorCode.mergeStale);
+          }
+          await validateSources();
+          await _installFirstSnapshot(output, target);
+        } finally {
+          await staging.delete(recursive: true);
+        }
+      } finally {
+        store.close();
+      }
+    } finally {
+      await scratch.delete(recursive: true);
+    }
+  });
+
+  // The target can appear after validation, for example during an external
+  // checkout. MoveFileW fails if it already exists, even in that last window.
+  static Future<void> _installFirstSnapshot(File source, File target) async {
+    if (!Platform.isWindows) {
+      throw const AppError(AppErrorCode.mergeUnsupported);
+    }
+    final move = DynamicLibrary.open('kernel32.dll')
+        .lookupFunction<
+          Int32 Function(Pointer<Utf16>, Pointer<Utf16>),
+          int Function(Pointer<Utf16>, Pointer<Utf16>)
+        >('MoveFileW');
+    String nativePath(File file) {
+      final path = p.windows.normalize(file.absolute.path);
+      if (path.startsWith(r'\\?\')) return path;
+      return path.startsWith(r'\\')
+          ? r'\\?\UNC\' + path.substring(2)
+          : r'\\?\' + path;
+    }
+
+    final installed = using(
+      (arena) => move(
+        nativePath(source).toNativeUtf16(allocator: arena),
+        nativePath(target).toNativeUtf16(allocator: arena),
+      ),
+    );
+    if (installed == 0) {
+      throw AppError(
+        await target.exists()
+            ? AppErrorCode.mergeStale
+            : AppErrorCode.storageFailed,
+      );
+    }
+  }
+
   Future<void> recover() => _locked(_resume);
 
   Future<void> _resume() async {
@@ -345,7 +444,7 @@ class WikiWorkspace {
       throw const AppError(AppErrorCode.mergeDraftIncompatible);
     }
     final snapshot = await _snapshot();
-    final git = await inspectWikiGit(root);
+    final git = await _publicationState();
     final disk = await _digest(snapshot);
     if (git.refs != intent['refs'] ||
         (disk != intent['original'] && disk != digest)) {
@@ -370,7 +469,7 @@ class WikiWorkspace {
         } finally {
           await sink.close();
         }
-        if ((await inspectWikiGit(root)).fingerprint != git.fingerprint ||
+        if ((await _publicationState()).fingerprint != git.fingerprint ||
             await _digest(await _snapshot()) != disk) {
           throw const AppError(AppErrorCode.mergeStale);
         }

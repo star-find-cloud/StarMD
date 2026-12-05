@@ -6,6 +6,8 @@ import 'package:flutter/material.dart';
 import '../ai/wiki_tools.dart';
 import '../core/errors/app_error.dart';
 import '../l10n/strings.dart';
+import '../models/model_config.dart';
+import '../wiki/wiki_bootstrap.dart';
 import '../wiki/wiki_evidence.dart';
 import '../wiki/wiki_merge.dart';
 import '../wiki/wiki_store.dart';
@@ -17,10 +19,12 @@ class WikiPage extends StatefulWidget {
     super.key,
     required this.workspace,
     this.proposal,
+    this.bootstrap,
     this.startReview = false,
   });
   final WikiWorkspace workspace;
   final WikiProposal? proposal;
+  final WikiBootstrap? bootstrap;
   final bool startReview;
   @override
   State<WikiPage> createState() => _WikiPageState();
@@ -38,10 +42,12 @@ class _WikiPageState extends State<WikiPage> {
   bool busy = false, pending = false, published = false, applied = false;
   String? error;
   bool expired = false;
+  bool hasSnapshot = true;
   WikiProposal? get proposal => expired ? null : widget.proposal;
   @override
   void initState() {
     super.initState();
+    widget.bootstrap?.addListener(onBuildChanged);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) {
         run(() async {
@@ -56,8 +62,45 @@ class _WikiPageState extends State<WikiPage> {
 
   @override
   void dispose() {
+    widget.bootstrap?.removeListener(onBuildChanged);
     unawaited(review?.cancel());
     super.dispose();
+  }
+
+  void onBuildChanged() {
+    if (!mounted) return;
+    setState(() {});
+    if (widget.bootstrap?.published != null && !busy) unawaited(run(reload));
+  }
+
+  Future<void> chooseBuildModel(WikiBootstrap job) async {
+    final model = await showDialog<ModelConfig>(
+      context: context,
+      builder: (ctx) => SimpleDialog(
+        title: Text(s.get('wikiBuild')),
+        children: [
+          Padding(
+            padding: const EdgeInsets.all(16),
+            child: Text(s.get('wikiBuildConsent')),
+          ),
+          for (final model in job.choices)
+            SimpleDialogOption(
+              onPressed: () => Navigator.pop(ctx, model),
+              child: Text('${model.name} · ${model.model}\n${model.endpoint}'),
+            ),
+          if (job.choices.isEmpty)
+            Padding(
+              padding: const EdgeInsets.all(16),
+              child: Text(s.get('wikiBuildNoModel')),
+            ),
+          SimpleDialogOption(
+            onPressed: () => Navigator.pop(ctx),
+            child: Text(s.get('cancel')),
+          ),
+        ],
+      ),
+    );
+    if (model != null && mounted) unawaited(job.start(authorized: model));
   }
 
   Future<void> run(Future<void> Function() action) async {
@@ -122,6 +165,7 @@ class _WikiPageState extends State<WikiPage> {
 
   Future<void> reload() async {
     await checkPending();
+    hasSnapshot = await ws.hasSnapshot;
     rows = await ws.relations();
     await loadSources(rows);
   }
@@ -430,6 +474,33 @@ class _WikiPageState extends State<WikiPage> {
                   child: Text(s.get('cancel')),
                 ),
               ] else if (!pending) ...[
+                if (widget.bootstrap case final job?) ...[
+                  if (job.running)
+                    Text(
+                      s
+                          .get('wikiBuildProgress')
+                          .replaceAll('{done}', '${job.processed}')
+                          .replaceAll('{total}', '${job.total}'),
+                    ),
+                  if (!job.running && job.error != null)
+                    Text(s.error(job.error!)),
+                  if (job.hasGrant)
+                    TextButton(
+                      onPressed: job.withdraw,
+                      child: Text(s.get('wikiBuildStop')),
+                    ),
+                  if (job.published case final count?)
+                    Text(
+                      s
+                          .get('wikiBuildComplete')
+                          .replaceAll('{count}', '$count'),
+                    ),
+                  if (!hasSnapshot && !job.running)
+                    OutlinedButton(
+                      onPressed: busy ? null : () => chooseBuildModel(job),
+                      child: Text(s.get('wikiBuild')),
+                    ),
+                ],
                 Wrap(
                   spacing: 12,
                   children: [
