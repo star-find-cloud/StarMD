@@ -83,7 +83,7 @@ void main() {
     expect(find.text('远程仓库地址（可选）'), findsOneWidget);
     await capture('init');
     await tap(find.text('确认'));
-    await waitFor(find.text('notes · main'));
+    await waitFor(find.text('notes / main'));
     expect(find.text('Init'), findsNothing);
     await capture('repository');
     await tap(find.text('Add'));

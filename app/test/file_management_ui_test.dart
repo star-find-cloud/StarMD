@@ -313,7 +313,7 @@ void directoryTreeTests() {
       expect(option('notes'), findsOneWidget);
       await captureDirectoryEvidence(tester, captureKey, 'git-workspace-menu');
       await click(option('existing'));
-      expect(find.text('existing · main'), findsOneWidget);
+      expect(find.text('existing / main'), findsOneWidget);
       expect(find.text('Init'), findsNothing);
       await click(find.text('New branch'));
       await tester.enterText(find.byType(TextField), 'discarded');
@@ -321,7 +321,7 @@ void directoryTreeTests() {
       await click(find.text('New branch'));
       await tester.enterText(find.byType(TextField), 'feature/notes');
       await click(find.text('Confirm'));
-      expect(find.text('existing · feature/notes'), findsOneWidget);
+      expect(find.text('existing / feature/notes'), findsOneWidget);
       await tester.runAsync(() async {
         expect(
           await git(repo.path, ['branch', '--show-current']),
@@ -336,13 +336,13 @@ void directoryTreeTests() {
       });
       await click(find.text('Switch branch'));
       await click(find.byKey(const ValueKey('branch-ref:heads/main')));
-      expect(find.text('existing · main'), findsOneWidget);
+      expect(find.text('existing / main'), findsOneWidget);
       await captureDirectoryEvidence(tester, captureKey, 'git-directory');
       await click(find.byTooltip('Git tutorial'));
       await tester.scrollUntilVisible(find.text('Sync with a remote'), 100);
       expect(find.text('Sync with a remote'), findsOneWidget);
       await click(find.byTooltip('Back'));
-      expect(find.text('existing · main'), findsOneWidget);
+      expect(find.text('existing / main'), findsOneWidget);
       await click(find.text('Add'));
       expect(find.byKey(const ValueKey('unstaged:note.md')), findsOneWidget);
       await click(find.byTooltip('Back'));
@@ -354,7 +354,7 @@ void directoryTreeTests() {
       expect(find.text('Open enclosing repository'), findsOneWidget);
       await click(find.text('Open enclosing repository'));
       await click(find.text('Confirm'));
-      expect(find.text('linked · review'), findsOneWidget);
+      expect(find.text('linked / review'), findsOneWidget);
       expect(find.text('Init'), findsNothing);
       await click(picker);
       await click(option('notes'));
@@ -381,7 +381,7 @@ void directoryTreeTests() {
       await tester.pump(const Duration(milliseconds: 200));
       await captureDirectoryEvidence(tester, captureKey, 'git-init-origin');
       await click(find.text('Confirm'));
-      expect(find.text('notes · main'), findsOneWidget);
+      expect(find.text('notes / main'), findsOneWidget);
       expect(find.text('Init'), findsNothing);
       expect(find.text('Commit'), findsOneWidget);
       await tester.runAsync(() async {

@@ -90,8 +90,8 @@ void main() {
       await Future<void>.delayed(const Duration(milliseconds: 450));
     });
     await tester.pumpAndSettle();
-    Future<void> capture(String name) async {
-      await tester.pumpAndSettle();
+    Future<void> capture(String name, {bool settle = true}) async {
+      if (settle) await tester.pumpAndSettle();
       await tester.runAsync(() async {
         final boundary =
             key.currentContext!.findRenderObject()! as RenderRepaintBoundary;
@@ -146,6 +146,39 @@ void main() {
     }
 
     await capture('md');
+    await tester.tap(find.text('我的'));
+    await tester.pump();
+    for (final (delay, elapsed) in [
+      (20, 20),
+      (40, 60),
+      (40, 100),
+      (100, 200),
+    ]) {
+      await tester.pump(Duration(milliseconds: delay));
+      await capture('motion-$elapsed', settle: false);
+    }
+    await tester.tap(find.text('MD'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
+    await capture('motion-reverse', settle: false);
+    await tester.tap(find.text('Git'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('git-workspace-picker')), findsOneWidget);
+    await tester.tap(find.text('MD'));
+    await tester.pumpAndSettle();
+    tester.platformDispatcher.accessibilityFeaturesTestValue =
+        const FakeAccessibilityFeatures(disableAnimations: true);
+    await tester.pump();
+    await tester.tap(find.text('AI'));
+    await tester.pump();
+    final reveal = tester.widget<ClipRRect>(
+      find.byKey(const ValueKey('page-reveal')),
+    );
+    expect(reveal.clipper!.getClip(const Size(200, 100)).width, 200);
+    await tester.tap(find.text('MD'));
+    await tester.pump();
+    tester.platformDispatcher.clearAccessibilityFeaturesTestValue();
+    await tester.pumpAndSettle();
     await checkTree('sc-game', 'project-depth');
     expect(find.text('sc-game / main'), findsOneWidget);
     await tester.tap(find.byTooltip('搜索文件名'));
@@ -187,11 +220,27 @@ void main() {
       await tester.tap(find.text('示例.md'));
       await Future<void>.delayed(const Duration(milliseconds: 400));
     });
+    Future<void> detailFrame(String name, {required bool forward}) async {
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 40));
+      final clip = tester
+          .widget<ClipRRect>(find.byKey(const ValueKey('page-reveal')))
+          .clipper!
+          .getClip(const Size(390, 844));
+      expect(clip.width, inExclusiveRange(0, 390));
+      expect(forward ? clip.left : 390 - clip.right, closeTo(0, .001));
+      await capture(name, settle: false);
+    }
+
+    await detailFrame('motion-open-document-40', forward: true);
     await tester.pumpAndSettle();
     for (final label in ['源码', '即时编辑', '阅读']) {
       expect(find.text(label), findsNothing);
     }
     await capture('edit');
+    await tester.tap(find.byTooltip('返回'));
+    await detailFrame('motion-back-document-40', forward: false);
+    await capture('motion-back-document-end');
     await tester.pumpWidget(const SizedBox());
   });
 }

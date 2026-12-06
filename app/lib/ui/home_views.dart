@@ -43,13 +43,11 @@ extension _HomeViews on _HomeState {
   Widget buildHome() {
     final session = selected == null ? null : sessions[selected];
     final nested = selected != null || detail != null;
-    final mdHome = !nested && tab == 0;
+
     final showChatControls = !nested && tab == 2;
     final title =
         (session == null ? null : displayPath(session.path).split('/').last) ??
-        (detail == null
-            ? ['StarMD', 'Git', 'AI', s.get('me')][tab]
-            : s.get(detail!));
+        (detail == null ? 'StarMD' : s.get(detail!));
     return PopScope(
       canPop: !nested,
       onPopInvokedWithResult: (didPop, _) {
@@ -58,15 +56,15 @@ extension _HomeViews on _HomeState {
       child: Scaffold(
         drawer: showChatControls ? chatHistoryDrawer() : null,
         appBar: PreferredSize(
-          preferredSize: Size.fromHeight(mdHome ? 64 : 56),
+          preferredSize: Size.fromHeight(nested ? 56 : 64),
           child: SafeArea(
             bottom: false,
             child: Center(
               child: ConstrainedBox(
                 constraints: const BoxConstraints(maxWidth: 860),
                 child: Container(
-                  height: mdHome ? 64 : 56,
-                  padding: EdgeInsets.symmetric(horizontal: mdHome ? 20 : 16),
+                  height: nested ? 56 : 64,
+                  padding: EdgeInsets.symmetric(horizontal: nested ? 16 : 20),
                   child: Row(
                     children: [
                       if (nested)
@@ -79,15 +77,7 @@ extension _HomeViews on _HomeState {
                             icon: const Icon(Icons.arrow_back, size: 22),
                           ),
                         )
-                      else if (showChatControls)
-                        Builder(
-                          builder: (context) => IconButton(
-                            tooltip: s.get('chatHistory'),
-                            icon: const Icon(Icons.menu),
-                            onPressed: () => Scaffold.of(context).openDrawer(),
-                          ),
-                        )
-                      else if (tab == 0) ...[
+                      else ...[
                         ClipRRect(
                           borderRadius: BorderRadius.circular(8),
                           child: Image.asset(
@@ -110,6 +100,14 @@ extension _HomeViews on _HomeState {
                           ),
                         ),
                       ),
+                      if (showChatControls)
+                        Builder(
+                          builder: (context) => IconButton(
+                            tooltip: s.get('chatHistory'),
+                            icon: const Icon(Icons.menu),
+                            onPressed: () => Scaffold.of(context).openDrawer(),
+                          ),
+                        ),
                       if (session != null) fileMenu(session.path),
                       if (!nested && tab < 2)
                         PopupMenuButton<String>(
@@ -158,22 +156,22 @@ extension _HomeViews on _HomeState {
                 ),
               ),
             Expanded(
-              child: session != null
-                  ? editor(session)
-                  : switch (detail) {
-                      'preferences' => preferencesPage(),
-                      'models' => modelsPage(),
-                      'trash' => trashPage(),
-                      'changes' => changesPage(),
-                      'history' => historyPage(),
-                      'gitTutorial' => gitTutorialPage(),
-                      _ => switch (tab) {
-                        0 => documents(),
-                        1 => gitPage(),
-                        2 => aiPage(),
-                        _ => settings(),
+              child: RevealPage(
+                tab: tab,
+                detail: selected ?? detail,
+                pages: [documents, gitPage, aiPage, settings],
+                detailPage: session != null
+                    ? editor(session)
+                    : switch (detail) {
+                        'preferences' => preferencesPage(),
+                        'models' => modelsPage(),
+                        'trash' => trashPage(),
+                        'changes' => changesPage(),
+                        'history' => historyPage(),
+                        'gitTutorial' => gitTutorialPage(),
+                        _ => null,
                       },
-                    },
+              ),
             ),
           ],
         ),
@@ -664,7 +662,7 @@ extension _HomeViews on _HomeState {
     side: 20,
   );
 
-  Widget documentWorkspaceBar() {
+  Widget documentWorkspaceBar({bool git = false}) {
     final snapshot = repository;
     final title = snapshot == null
         ? workspaceLabel
@@ -675,10 +673,20 @@ extension _HomeViews on _HomeState {
       borderRadius: BorderRadius.circular(11),
       clipBehavior: Clip.antiAlias,
       child: InkWell(
-        key: snapshot == null ? null : const ValueKey('document-branch'),
+        key: git
+            ? const ValueKey('git-workspace-picker')
+            : snapshot == null
+            ? null
+            : const ValueKey('document-branch'),
         onTap: busy
             ? null
-            : () => run(snapshot == null ? chooseWorkspace : chooseBranch),
+            : () => run(
+                git
+                    ? pickGitWorkspace
+                    : snapshot == null
+                    ? chooseWorkspace
+                    : chooseBranch,
+              ),
         child: Container(
           constraints: const BoxConstraints(minHeight: 48),
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
@@ -1161,33 +1169,21 @@ extension _HomeViews on _HomeState {
     if (mounted) await refresh();
   }
 
+  Future<void> pickGitWorkspace() async {
+    final id = await pickWorkspace(browse: false);
+    if (!mounted || id == null || id == workspaces.activeId) return;
+    await draftBackup.flush();
+    if (mounted) await selectWorkspace(id);
+  }
+
   Widget gitPage() => page(
     SingleChildScrollView(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Align(
-            alignment: AlignmentDirectional.centerStart,
-            child: Tooltip(
-              message: s.get('gitWorkspacePicker'),
-              child: TextButton.icon(
-                key: const ValueKey('git-workspace-picker'),
-                icon: const Icon(Icons.folder_open_outlined, size: 18),
-                label: Text(workspaceTitle, overflow: TextOverflow.ellipsis),
-                onPressed: busy
-                    ? null
-                    : () => run(() async {
-                        final id = await pickWorkspace(browse: false);
-                        if (!mounted ||
-                            id == null ||
-                            id == workspaces.activeId) {
-                          return;
-                        }
-                        await draftBackup.flush();
-                        if (mounted) await selectWorkspace(id);
-                      }),
-              ),
-            ),
+          Tooltip(
+            message: s.get('gitWorkspacePicker'),
+            child: documentWorkspaceBar(git: true),
           ),
           if (repository != null)
             Wrap(
@@ -1275,6 +1271,7 @@ extension _HomeViews on _HomeState {
         ],
       ),
     ),
+    side: 20,
   );
 
   Widget sectionLabel(String key) => Padding(

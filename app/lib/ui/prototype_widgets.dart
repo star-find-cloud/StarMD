@@ -1,3 +1,7 @@
+import 'dart:ui' as ui;
+import 'dart:math' as math;
+
+import 'package:flutter/rendering.dart';
 import 'package:flutter/material.dart';
 
 const ink = Color(0xff171717);
@@ -150,7 +154,7 @@ class PrototypeSegments extends StatelessWidget {
   );
 }
 
-class PrototypeNavigation extends StatelessWidget {
+class PrototypeNavigation extends StatefulWidget {
   const PrototypeNavigation({
     super.key,
     required this.labels,
@@ -160,6 +164,62 @@ class PrototypeNavigation extends StatelessWidget {
   final List<String> labels;
   final int selected;
   final ValueChanged<int> onSelect;
+  @override
+  State<PrototypeNavigation> createState() => _NavigationState();
+}
+
+const _motionDuration = Duration(milliseconds: 200);
+
+class _NavigationState extends State<PrototypeNavigation>
+    with SingleTickerProviderStateMixin {
+  late final motion = AnimationController(
+    vsync: this,
+    duration: _motionDuration,
+    value: 1,
+  );
+  late double startLeft = widget.selected.toDouble(), startRight = startLeft;
+  (double, double) edges(double end) {
+    final t = const Cubic(.45, 0, .25, 1).transform(motion.value);
+    final midpointLeft = math.min(startLeft, end),
+        midpointRight = math.max(startRight, end);
+    if (t < .55) {
+      return (
+        ui.lerpDouble(startLeft, midpointLeft, t / .55)!,
+        ui.lerpDouble(startRight, midpointRight, t / .55)!,
+      );
+    }
+    return (
+      ui.lerpDouble(midpointLeft, end, (t - .55) / .45)!,
+      ui.lerpDouble(midpointRight, end, (t - .55) / .45)!,
+    );
+  }
+
+  @override
+  void didUpdateWidget(PrototypeNavigation oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.selected == widget.selected) return;
+    final (left, right) = edges(oldWidget.selected.toDouble());
+    startLeft = left;
+    startRight = right;
+    if (MediaQuery.disableAnimationsOf(context)) {
+      motion.value = 1;
+    } else {
+      motion.forward(from: 0);
+    }
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (MediaQuery.disableAnimationsOf(context)) motion.value = 1;
+  }
+
+  @override
+  void dispose() {
+    motion.dispose();
+    super.dispose();
+  }
+
   @override
   Widget build(BuildContext context) => DecoratedBox(
     decoration: const BoxDecoration(
@@ -174,64 +234,251 @@ class PrototypeNavigation extends StatelessWidget {
           heightFactor: 1,
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 600),
-            child: Row(
-              children: [
-                for (var i = 0; i < 4; i++)
-                  Expanded(
-                    child: Semantics(
-                      button: true,
-                      selected: selected == i,
-                      child: InkWell(
-                        onTap: () => onSelect(i),
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(vertical: 9),
-                          child: Column(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Container(
-                                width: 48,
-                                height: 32,
-                                alignment: Alignment.center,
-                                decoration: BoxDecoration(
-                                  color: selected == i
-                                      ? ink
-                                      : Colors.transparent,
-                                  borderRadius: BorderRadius.circular(20),
-                                ),
-                                child: Icon(
-                                  [
-                                    Icons.description_outlined,
-                                    Icons.account_tree_outlined,
-                                    Icons.auto_awesome_outlined,
-                                    Icons.person_outline,
-                                  ][i],
-                                  size: 22,
-                                  color: selected == i ? Colors.white : muted,
-                                ),
-                              ),
-                              const SizedBox(height: 4),
-                              Text(
-                                labels[i],
-                                style: TextStyle(
-                                  fontSize: 12,
-                                  height: 1.2,
-                                  fontWeight: selected == i
-                                      ? FontWeight.w600
-                                      : FontWeight.normal,
-                                  color: selected == i ? ink : muted,
-                                ),
-                              ),
-                            ],
+            child: LayoutBuilder(
+              builder: (context, constraints) => AnimatedBuilder(
+                animation: motion,
+                builder: (context, _) {
+                  final (l, r) = edges(widget.selected.toDouble());
+                  final cell = constraints.maxWidth / 4;
+                  final width = math.min(cell, 48.0);
+                  return Stack(
+                    children: [
+                      PositionedDirectional(
+                        start: (l + .5) * cell - width / 2,
+                        top: 9,
+                        width: (r - l) * cell + width,
+                        height: 32,
+                        child: DecoratedBox(
+                          decoration: BoxDecoration(
+                            color: ink,
+                            borderRadius: BorderRadius.circular(20),
                           ),
                         ),
                       ),
-                    ),
-                  ),
-              ],
+                      Row(
+                        children: [
+                          for (var i = 0; i < 4; i++)
+                            Expanded(
+                              child: Semantics(
+                                button: true,
+                                selected: widget.selected == i,
+                                child: InkWell(
+                                  onTap: () => widget.onSelect(i),
+                                  child: Padding(
+                                    padding: const EdgeInsets.symmetric(
+                                      vertical: 9,
+                                    ),
+                                    child: Column(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Container(
+                                          width: 48,
+                                          height: 32,
+                                          alignment: Alignment.center,
+                                          child: Icon(
+                                            [
+                                              Icons.description_outlined,
+                                              Icons.account_tree_outlined,
+                                              Icons.auto_awesome_outlined,
+                                              Icons.person_outline,
+                                            ][i],
+                                            size: 22,
+                                            color:
+                                                i >= l - width / (2 * cell) &&
+                                                    i <= r + width / (2 * cell)
+                                                ? Colors.white
+                                                : muted,
+                                          ),
+                                        ),
+                                        const SizedBox(height: 4),
+                                        Text(
+                                          widget.labels[i],
+                                          style: TextStyle(
+                                            fontSize: 12,
+                                            height: 1.2,
+                                            fontWeight: widget.selected == i
+                                                ? FontWeight.w600
+                                                : FontWeight.normal,
+                                            color: widget.selected == i
+                                                ? ink
+                                                : muted,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
+                    ],
+                  );
+                },
+              ),
             ),
           ),
         ),
       ),
     ),
   );
+}
+
+class _PaintedPage extends SingleChildRenderObjectWidget {
+  const _PaintedPage({super.key, required super.child});
+
+  @override
+  RenderObject createRenderObject(BuildContext context) => _PaintedPageLayer();
+}
+
+class _PaintedPageLayer extends RenderRepaintBoundary {
+  // A tap can invalidate paint before the next build. Use the layer that
+  // actually appeared on screen, even if another paint is already scheduled.
+  ui.Image? lastFrame(double ratio) {
+    final painted = layer;
+    if (painted is! OffsetLayer || !hasSize || size.isEmpty) return null;
+    return painted.toImageSync(Offset.zero & size, pixelRatio: ratio);
+  }
+}
+
+/// Keeps visited tabs mounted while revealing the destination page.
+class RevealPage extends StatefulWidget {
+  const RevealPage({
+    super.key,
+    required this.tab,
+    required this.detail,
+    required this.pages,
+    required this.detailPage,
+  });
+  final int tab;
+  final String? detail;
+  final List<Widget Function()> pages;
+  final Widget? detailPage;
+  @override
+  State<RevealPage> createState() => _RevealPageState();
+}
+
+class _RevealPageState extends State<RevealPage>
+    with SingleTickerProviderStateMixin {
+  final boundaryKey = GlobalKey();
+  late final visited = <int>{widget.tab};
+  late final motion =
+      AnimationController(vsync: this, duration: _motionDuration, value: 1)
+        ..addStatusListener((status) {
+          if (status == AnimationStatus.completed && outgoing != null) {
+            setState(clearFrame);
+          }
+        });
+  ui.Image? outgoing;
+  bool forward = true;
+
+  void clearFrame() {
+    outgoing?.dispose();
+    outgoing = null;
+  }
+
+  @override
+  void didUpdateWidget(RevealPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.tab == widget.tab && oldWidget.detail == widget.detail) {
+      return;
+    }
+    visited.add(widget.tab);
+    forward = oldWidget.tab != widget.tab
+        ? widget.tab > oldWidget.tab
+        : widget.detail != null;
+    if (MediaQuery.disableAnimationsOf(context)) return;
+    final boundary =
+        boundaryKey.currentContext?.findRenderObject() as _PaintedPageLayer?;
+    final frame = boundary?.lastFrame(
+      math.min(2, MediaQuery.devicePixelRatioOf(context)),
+    );
+    if (frame == null) return;
+    clearFrame();
+    outgoing = frame;
+    motion.forward(from: 0);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (MediaQuery.disableAnimationsOf(context)) motion.value = 1;
+  }
+
+  @override
+  void dispose() {
+    motion.dispose();
+    clearFrame();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final active = widget.detailPage == null ? widget.tab : widget.pages.length;
+    final content = Material(
+      color: Theme.of(context).scaffoldBackgroundColor,
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          for (var i = 0; i < widget.pages.length; i++)
+            if (visited.contains(i))
+              Offstage(
+                key: ValueKey(i),
+                offstage: i != active,
+                child: TickerMode(
+                  enabled: i == active,
+                  child: ExcludeFocus(
+                    excluding: i != active,
+                    child: widget.pages[i](),
+                  ),
+                ),
+              ),
+          ?widget.detailPage,
+        ],
+      ),
+    );
+    return _PaintedPage(
+      key: boundaryKey,
+      child: AnimatedBuilder(
+        animation: motion,
+        child: content,
+        builder: (context, child) {
+          final progress = const Cubic(.22, 1, .36, 1).transform(motion.value);
+          return Stack(
+            fit: StackFit.expand,
+            children: [
+              if (outgoing != null)
+                ExcludeSemantics(
+                  child: RawImage(image: outgoing, fit: BoxFit.fill),
+                ),
+              ClipRRect(
+                key: const ValueKey('page-reveal'),
+                clipper: _RevealClip(progress, forward),
+                child: child,
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+}
+
+class _RevealClip extends CustomClipper<RRect> {
+  const _RevealClip(this.progress, this.forward);
+  final double progress;
+  final bool forward;
+  @override
+  RRect getClip(Size size) => RRect.fromRectAndRadius(
+    Rect.fromLTWH(
+      forward ? 0 : size.width * (1 - progress),
+      0,
+      size.width * progress,
+      size.height,
+    ),
+    Radius.circular(18 * (1 - progress)),
+  );
+  @override
+  bool shouldReclip(_RevealClip old) =>
+      progress != old.progress || forward != old.forward;
 }
