@@ -552,6 +552,10 @@ class ModelHttpTransport {
           );
         }
         if (value['type'] == 'response.incomplete') {
+          if (value['response']?['incomplete_details']?['reason'] ==
+              'max_output_tokens') {
+            throw const AppError(AppErrorCode.modelOutputLimit);
+          }
           throw const AppError(AppErrorCode.modelResponseInvalid);
         }
       } else {
@@ -570,6 +574,9 @@ class ModelHttpTransport {
         if (toolCalls != null) fragments.add(toolCalls);
         final finish = choice['finish_reason'] as String?;
         if (finish != null) {
+          if (finish == 'length') {
+            throw const AppError(AppErrorCode.modelOutputLimit);
+          }
           if (finish != 'stop' && finish != 'tool_calls') {
             throw const AppError(AppErrorCode.modelResponseInvalid);
           }

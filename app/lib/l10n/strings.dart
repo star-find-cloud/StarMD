@@ -202,6 +202,8 @@ class Strings {
     'error_modelRateLimited': 'The provider rate limit was reached. Retry later; no document was changed.',
     'error_modelTimeout': 'The request timed out. Partial output was not applied; retry when ready.',
     'error_modelContextTooLarge': 'The selected context exceeds the local request limit. Choose fewer files or a smaller selection.',
+    'error_modelOutputLimit':
+        'The model reached its output limit. The result is incomplete.',
     'error_modelResponseInvalid': 'The response was incomplete or unsupported. No proposed changes were applied.',
     'error_modelStreamingRequired': 'The endpoint did not return an SSE stream. Check that the model, protocol and endpoint support streaming.',
     'error_aiContextChanged': 'The document, selection, Git context or workspace changed. Review current content and generate a new proposal.',
@@ -718,6 +720,7 @@ class Strings {
     'error_modelRateLimited': '已达到服务商请求限制。请稍后重试，文档未改动。',
     'error_modelTimeout': '请求超时，部分回复未应用。可稍后重试。',
     'error_modelContextTooLarge': '所选上下文超过本地请求限制。请选择更少的文件或更小的选区。',
+    'error_modelOutputLimit': '模型输出已达到上限，本次结果不完整。',
     'error_modelResponseInvalid': '回复不完整或格式不受支持，未应用任何修改。',
     'error_modelStreamingRequired': '端点未返回 SSE 流。请检查模型、协议和接口地址是否支持流式回复。',
     'error_aiContextChanged': '文档、选区、Git 上下文或工作区已变化。请核对当前内容并重新生成提议。',

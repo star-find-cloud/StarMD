@@ -236,7 +236,7 @@ class WikiBootstrap extends ChangeNotifier {
         }
         inputs[path] = sha256.convert(bytes).toString();
         final batches = await compute(_parseBatches, source);
-        for (final batch in batches) {
+        Future<void> extract(List<_Passage> batch, int depth) async {
           final data = jsonEncode({
             'path': path,
             'passages': [
@@ -254,6 +254,35 @@ class WikiBootstrap extends ChangeNotifier {
               '${_hash(jsonEncode([1, key, data]))}.json',
             ),
           );
+          final splitMarker = File('${checkpoint.path}.split');
+          Future<void> split() async {
+            List<_Passage> left, right;
+            if (batch.length > 1) {
+              final middle = batch.length ~/ 2;
+              left = batch.sublist(0, middle);
+              right = batch.sublist(middle);
+            } else {
+              final part = batch.single;
+              var middle = part.text.length ~/ 2;
+              if (middle < 16) {
+                throw const AppError(AppErrorCode.modelOutputLimit);
+              }
+              if ((part.text.codeUnitAt(middle) & 0xfc00) == 0xdc00) middle--;
+              left = [
+                (anchor: part.anchor, text: part.text.substring(0, middle)),
+              ];
+              right = [
+                (anchor: part.anchor, text: part.text.substring(middle)),
+              ];
+            }
+            await extract(left, depth + 1);
+            await extract(right, depth + 1);
+          }
+
+          if (depth < 4 && await splitMarker.exists()) {
+            await split();
+            return;
+          }
           String output;
           if (await checkpoint.exists()) {
             output = await checkpoint.readAsString();
@@ -263,19 +292,33 @@ class WikiBootstrap extends ChangeNotifier {
             if (hidden(file.path)) {
               throw const AppError(AppErrorCode.fileChangedExternally);
             }
-            final answer = await transport.send(
-              model: model,
-              key: credential,
-              cancellation: cancel,
-              messages: [
-                {'role': 'system', 'content': _instruction},
-                {'role': 'user', 'content': data},
-              ],
-              onDelta: (_) {
-                check();
-              },
-            );
-            check();
+            late String answer;
+            try {
+              answer = await transport.send(
+                model: model,
+                key: credential,
+                cancellation: cancel,
+                messages: [
+                  {'role': 'system', 'content': _instruction},
+                  {'role': 'user', 'content': data},
+                ],
+                onDelta: (_) {
+                  check();
+                },
+              );
+              check();
+            } on AppError catch (error) {
+              if (error.code != AppErrorCode.modelOutputLimit ||
+                  depth >= 4 ||
+                  (batch.length == 1 && batch.single.text.length < 32)) {
+                rethrow;
+              }
+              final temp = File('${splitMarker.path}.next');
+              await temp.writeAsString('split', flush: true);
+              await docs.replace(temp, splitMarker);
+              await split();
+              return;
+            }
             output = answer.trim();
           }
           for (final row in _decode(output, path, batch)) {
@@ -286,6 +329,10 @@ class WikiBootstrap extends ChangeNotifier {
             await temp.writeAsString(output, flush: true);
             await docs.replace(temp, checkpoint);
           }
+        }
+
+        for (final batch in batches) {
+          await extract(batch, 0);
         }
         processed++;
         _changed();
@@ -323,7 +370,7 @@ class WikiBootstrap extends ChangeNotifier {
           if (_withdraw) error = null;
           await for (final file in _directory.list(followLinks: false)) {
             if (file is File &&
-                RegExp(r'^[a-f0-9]{64}\.json$')
+                RegExp(r'^[a-f0-9]{64}\.json(?:\.split)?$')
                     .hasMatch(p.basename(file.path))) {
               await file.delete();
             }

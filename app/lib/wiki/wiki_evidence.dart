@@ -16,38 +16,45 @@ Iterable<WikiParagraph> wikiParagraphs(String source) sync* {
   String? marker;
   int? start;
   var end = 0;
+  WikiParagraph anchor(int start, int end) => (
+    start: start,
+    end: end,
+    heading: jsonEncode(headings.values.toList()),
+    digest: sha256
+        .convert(
+          utf8.encode(
+            source.substring(start, end).replaceAll(RegExp(r'\r\n?'), '\n'),
+          ),
+        )
+        .toString(),
+  );
   for (final match in RegExp(r'[^\r\n]*(?:\r\n|\r|\n|$)').allMatches(source)) {
+    if (match.start == source.length) break;
     final line = match[0]!.replaceFirst(RegExp(r'[\r\n]+$'), '');
-    final heading = header.firstMatch(line), opening = fence.firstMatch(line);
-    final boundary =
-        line.trim().isEmpty ||
-        marker != null ||
-        heading != null ||
-        opening != null;
-    if (boundary && start != null) {
-      yield (
-        start: start,
-        end: end,
-        heading: jsonEncode(headings.values.toList()),
-        digest: sha256
-            .convert(
-              utf8.encode(
-                source.substring(start, end).replaceAll(RegExp(r'\r\n?'), '\n'),
-              ),
-            )
-            .toString(),
-      );
-      start = null;
-    }
     if (marker != null) {
-      if (line.trim().length >= marker.length &&
-          line.trim().split('').every((c) => c == marker![0])) {
+      end = match.start + line.length;
+      final trimmed = line.trimRight();
+      final closing = fence.firstMatch(trimmed);
+      if (closing != null &&
+          closing.end == trimmed.length &&
+          closing[1]![0] == marker[0] &&
+          closing[1]!.length >= marker.length) {
+        yield anchor(start!, end);
+        start = null;
         marker = null;
       }
       continue;
     }
+    final heading = header.firstMatch(line), opening = fence.firstMatch(line);
+    final boundary = line.trim().isEmpty || heading != null || opening != null;
+    if (boundary && start != null) {
+      yield anchor(start, end);
+      start = null;
+    }
     if (opening != null) {
       marker = opening[1];
+      start = match.start;
+      end = match.start + line.length;
       continue;
     }
     if (heading != null) {
@@ -61,6 +68,7 @@ Iterable<WikiParagraph> wikiParagraphs(String source) sync* {
       end = match.start + line.length;
     }
   }
+  if (start != null) yield anchor(start, end);
 }
 
 ({WikiLocation status, WikiParagraph? paragraph}) locateWikiEvidence(

@@ -235,6 +235,183 @@ void aiRequestTests({bool native = false}) {
       throwsA(isA<AppError>()),
     );
   });
+  check(
+    'pricing answers use current saved evidence through both registered routes',
+    () async {
+      const rule = '# Membership\n\nMember factor 0.90.';
+      const algorithm =
+          '# Checkout\n\n'
+          '```text\nround(sum(lines) * factor, 2)\n```';
+      const promo = '# Campaign\n\nCampaign factor overrides membership: 1.00.';
+      await fixture.store.import('price.md', utf8.encode(rule));
+      await fixture.store.import('checkout.md', utf8.encode(algorithm));
+      final ws = WikiWorkspace(fixture.store, fixture.container);
+      final scoped = AiRequestService(
+        models: models,
+        currentStore: () => fixture.store,
+        document: service.document,
+        transport: transport,
+        wikiWorkspace: (_) => ws,
+      );
+      Future<String> answer(List<String> files, {required bool wiki}) async {
+        var round = 0;
+        transport.next = (messages) {
+          final toolOutputs = messages
+              .where((m) => m['role'] == 'tool')
+              .map((m) => jsonDecode(m['content'] as String) as Map)
+              .toList();
+          ModelTurn calls(String tool, List<Map<String, dynamic>> args) =>
+              ModelTurn(
+                '',
+                calls: [
+                  for (final (i, arg) in args.indexed)
+                    ModelToolCall('r$round-$i', tool, jsonEncode(arg)),
+                ],
+              );
+          round++;
+          if (round == 1) {
+            return wiki
+                ? calls('wiki_find_sources', [
+                    {'query': 'membership'},
+                  ])
+                : calls('read_markdown', [
+                    for (final path in files) {'path': path},
+                  ]);
+          }
+          if (wiki && round == 2) {
+            return calls('wiki_read_source', [
+              for (final c in toolOutputs.single['candidates'])
+                {'ref': c['ref']},
+            ]);
+          }
+          final evidence = toolOutputs
+              .map((m) => m['content'])
+              .whereType<String>()
+              .join('\n');
+          final factors = RegExp(r'overrides membership: ([\d.]+)\.')
+              .allMatches(evidence)
+              .map((m) => m[1])
+              .toSet();
+          final precedence = (messages.first['content'] as String).contains(
+            'explicitly supersedes',
+          );
+          if (precedence &&
+              evidence.contains('Supersedes the campaign factor: 0.75.') &&
+              factors.isNotEmpty) {
+            factors.clear();
+            factors.add('0.75');
+          }
+          if (!evidence.contains('Member factor') ||
+              !evidence.contains('round(sum(lines)') ||
+              factors.length != 1) {
+            return const ModelTurn('insufficient');
+          }
+          return ModelTurn(
+            ((50.005 + 50.005) * double.parse(factors.single!)).toStringAsFixed(
+              2,
+            ),
+          );
+        };
+        final result = await scoped.respond(
+          request(paths: [], folder: '', files: files),
+          ChatCancellation(),
+          (_) {},
+        );
+        expect(jsonEncode(transport.sent), isNot(contains('private.md')));
+        expect(
+          jsonEncode(transport.sent),
+          isNot(contains('UNAUTHORIZED_PRIVATE_SENTINEL')),
+        );
+        return result.text;
+      }
+
+      final files = ['price.md', 'checkout.md'];
+      expect(await answer(files, wiki: true), 'insufficient');
+      await fixture.store.import('promo.md', utf8.encode(promo));
+      files.add('promo.md');
+      for (final wiki in [false, true]) {
+        expect(await answer(files, wiki: wiki), '100.01');
+      }
+      await File('${fixture.store.root.path}/promo.md')
+          .writeAsString(promo.replaceAll('1.00', '0.80'));
+      controllers.remove('promo.md')?.dispose();
+      for (final wiki in [false, true]) {
+        expect(await answer(files, wiki: wiki), '80.01');
+      }
+      await fixture.store.import('other.md', utf8.encode(promo));
+      files.add('other.md');
+      expect(await answer(files, wiki: true), 'insufficient');
+      await fixture.store.import(
+        'revision.md',
+        utf8.encode('Supersedes the campaign factor: 0.75.'),
+      );
+      files.add('revision.md');
+      expect(await answer(files, wiki: true), '75.01');
+    },
+  );
+  check('source pages preserve fenced text, flag ambiguous and unavailable evidence, reject stale reads', () async {
+    final text =
+        '```math\r\n'
+        "${'😀' * 1200}"
+        '\r\n```';
+    await fixture.store.import(
+      'math.md',
+      utf8.encode('# Formula\r\n\r\n$text\r\n\r\nduplicate\r\n\r\nduplicate'),
+    );
+    final scoped = AiRequestService(
+      models: models,
+      currentStore: () => fixture.store,
+      document: service.document,
+      transport: transport,
+      wikiWorkspace: (s) => WikiWorkspace(s, fixture.container),
+    );
+    var round = 0, combined = '', ref = '';
+    List<dynamic> gaps = [];
+    transport.next = (messages) {
+      round++;
+      ModelTurn call(String tool, Map args) => ModelTurn(
+        '',
+        calls: [ModelToolCall('page$round', tool, jsonEncode(args))],
+      );
+      if (round == 1) return call('wiki_find_sources', {'query': 'Formula'});
+      final page = jsonDecode(messages.last['content'] as String);
+      if (round == 2) {
+        gaps = page['gaps'] as List;
+        ref = page['candidates'].single['ref'];
+        return call('wiki_read_source', {'ref': ref});
+      }
+      combined += page['content'] as String;
+      final offset = page['next_offset_utf16'];
+      if (offset != -1) {
+        return call('wiki_read_source', {'ref': ref, 'offset': offset});
+      }
+      return const ModelTurn('done');
+    };
+    final req = request(paths: [], folder: '', files: ['math.md', 'gone.md']);
+    await scoped.respond(req, ChatCancellation(), (_) {});
+    expect(combined, text);
+    expect(gaps, containsAll(['ambiguous_anchor', 'unavailable_source']));
+    round = 0;
+    transport.next = (_) {
+      if (++round == 1) {
+        return const ModelTurn(
+          '',
+          calls: [ModelToolCall('find', 'wiki_find_sources', '{"query":""}')],
+        );
+      }
+      File('${fixture.store.root.path}/math.md').writeAsStringSync('changed');
+      return ModelTurn(
+        '',
+        calls: [
+          ModelToolCall('read', 'wiki_read_source', jsonEncode({'ref': ref})),
+        ],
+      );
+    };
+    await expectLater(
+      scoped.respond(req, ChatCancellation(), (_) {}),
+      throwsA(failure(AppErrorCode.aiContextChanged)),
+    );
+  });
   check('twelve sends keep the first agreement; compressed context stays within its wire budget', () async {
     final chat = ChatSession(fixture.store.root.absolute.path);
     addTearDown(chat.dispose);

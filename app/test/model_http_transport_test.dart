@@ -62,6 +62,15 @@ void modelTransportTests({bool native = false}) {
     onDelta: delta ?? (_) {},
   );
 
+  check('length retains the provider output-limit cause', () async {
+    server.handler = (request) async {
+      startModelSse(request.response);
+      request.response.write(
+        'data: {"choices":[{"delta":{},"finish_reason":"length"}]}\n\n',
+      );
+    };
+    await expectLater(send(), throwsA(failure(AppErrorCode.modelOutputLimit)));
+  });
   check(
     'a custom effort is sent exactly and default omits the effort field',
     () async {

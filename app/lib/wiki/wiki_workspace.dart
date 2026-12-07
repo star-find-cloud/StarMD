@@ -124,6 +124,14 @@ class WikiWorkspace {
     return _home.createTemp('review-');
   }
 
+  Future<List<WikiRelation>> sourceHints() async {
+    final git = await _publicationState();
+    if (git.mergeHead != null || git.conflicted || await pending) {
+      throw const AppError(AppErrorCode.mergeStale);
+    }
+    return relations();
+  }
+
   /// Query on-disk knowledge without creating an empty tracked database.
   Future<List<WikiRelation>> relations() => _locked(() async {
     final file = await _snapshot();

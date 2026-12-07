@@ -10,6 +10,7 @@ import 'ai_git_context.dart';
 import 'ai_scope.dart';
 import 'ai_tools.dart';
 import 'wiki_tools.dart';
+import 'wiki_source_tools.dart';
 import '../wiki/wiki_workspace.dart';
 import 'chat_session.dart';
 import 'context_budget.dart';
@@ -236,8 +237,19 @@ Do not wrap the whole reply or a reproduced Markdown document in a code fence un
     final wiki = scope == null
         ? null
         : WikiTools(wikiWorkspace!(store), scope, snapshots);
+    final sourcePaths = {...request.paths, ...folderPaths};
+    final excludedSources = {
+      ...request.selections.keys,
+      for (final doc in snapshots)
+        if (doc.dirty) doc.path,
+    };
+    final sources =
+        wikiWorkspace == null || sourcePaths.every(excludedSources.contains)
+        ? null
+        : WikiSourceTools(wikiWorkspace!(store), sourcePaths, excludedSources);
     Future<void> validateScope() async {
       await wiki?.validate();
+      await sources?.validate();
       cancel.check();
       if (folder != null &&
           !await (await store.resolveDirectory(folder)).exists()) {
@@ -275,6 +287,7 @@ Do not wrap the whole reply or a reproduced Markdown document in a code fence un
       gitPaths,
       folderPaths: folderPaths,
       wiki: wiki,
+      sources: sources,
       load: capture,
       onMarkdownRead: evidence?.succeeded,
     );
@@ -347,9 +360,12 @@ Do not wrap the whole reply or a reproduced Markdown document in a code fence un
         final finalAnswerOnly =
             round >= maxToolRounds || executedCalls >= maxToolCalls;
         final definitions = finalAnswerOnly ? <ModelTool>[] : tools.definitions;
+        final base = sources == null
+            ? instructions
+            : '''$instructions\nFor rule questions, use wiki_find_sources when offered. Candidate previews and generated hints are navigation only. Read wiki_read_source pages for the rule, algorithm, rounding order and exceptions across files before calculating. Inspect remaining candidates including nonmatches. Cite source paths and offsets. Scope is frozen for this turn: never infer that no other exceptions exist. When a current source explicitly supersedes a clause or specifies precedence, apply that precedence and cite the replacement and the original. Require an effective date or version only if the documents or question make it relevant. If equally applicable sources disagree without a precedence rule, describe both and leave the result unresolved. If gaps, conflict, missing authorization, unread pages or contradictory evidence affect the conclusion, state what is missing and ask for the relevant saved sources.''';
         final system = finalAnswerOnly
-            ? '$instructions\nThe tool budget is exhausted. Answer from available results and identify unread ranges or unfinished actions.'
-            : instructions;
+            ? '$base\nThe tool budget is exhausted. Answer from available results and identify unread ranges or unfinished actions.'
+            : base;
         List<Map<String, Object?>> messages;
         try {
           messages = fit(system, definitions);
@@ -427,7 +443,10 @@ Do not wrap the whole reply or a reproduced Markdown document in a code fence un
         cancel.check();
         checkAuthorization();
         if (response.text.trim().isNotEmpty) replies.add(response.text);
-        if (response.calls.isEmpty) break;
+        if (response.calls.isEmpty) {
+          if (sources?.used == true) await validateScope();
+          break;
+        }
         if (finalAnswerOnly) {
           throw const AppError(AppErrorCode.aiToolLimit);
         }

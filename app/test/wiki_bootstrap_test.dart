@@ -23,6 +23,7 @@ import 'wiki_workspace_test.dart' show wikiTestGit;
 
 class _Model extends ModelHttpTransport {
   final paths = <String>[];
+  final inputs = <String>[];
   Future<void> Function(String)? beforeReply;
   String? reply;
   @override
@@ -36,6 +37,7 @@ class _Model extends ModelHttpTransport {
     final input = jsonDecode(messages.last['content']!) as Map;
     final path = input['path'] as String;
     paths.add(path);
+    inputs.add(messages.last['content']!);
     await beforeReply?.call(path);
     cancellation.check();
     return reply ??
@@ -207,6 +209,27 @@ void main() {
       job.dispose();
       models.dispose();
       await f.dispose();
+    });
+    test('limited single passage splits, never publishes partial result and reuses successful half', () async {
+      await File('${f.store.root.path}/a.md')
+          .writeAsString('a' * 128 + 'b' * 128);
+      var attempt = 0;
+      model.beforeReply = (_) async {
+        attempt++;
+        if (attempt == 1 || attempt > 2) {
+          throw const AppError(AppErrorCode.modelOutputLimit);
+        }
+      };
+      await job.start(authorized: models.value.models.single);
+      expect(job.error, AppErrorCode.modelOutputLimit);
+      expect(attempt, lessThanOrEqualTo(31));
+      expect(await ws.hasSnapshot, false);
+      final firstHalf = model.inputs[1];
+      model.beforeReply = null;
+      await job.start();
+      expect(job.error, isNull);
+      expect(await ws.hasSnapshot, true);
+      expect(model.inputs.where((input) => input == firstHalf), hasLength(1));
     });
     test(
       'opens silently, resumes only approved files and skips completed Wiki',

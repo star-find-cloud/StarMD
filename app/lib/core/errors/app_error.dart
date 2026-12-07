@@ -89,6 +89,7 @@ enum AppErrorCode {
 
   /// Truncated, malformed or unsupported provider response; never apply it.
   modelResponseInvalid,
+  modelOutputLimit,
 
   /// The endpoint did not return an SSE stream for a streaming request.
   modelStreamingRequired,
