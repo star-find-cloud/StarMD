@@ -187,6 +187,36 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('Git'));
     await capture('git');
+    Future<void> checkGitLayout({required bool repository}) async {
+      final picker = find.byKey(const ValueKey('git-workspace-picker'));
+      for (final (width, scale) in [(1200.0, 1.0), (320.0, 2.0)]) {
+        tester.view.physicalSize = Size(width, 760);
+        tester.platformDispatcher.textScaleFactorTestValue = scale;
+        await tester.pumpAndSettle();
+        final bar = tester.getRect(picker);
+        final header = tester.getRect(find.byType(PreferredSize).first);
+        expect(bar.top, closeTo(header.bottom + 12, 0.1));
+        expect(bar.center.dx, closeTo(width / 2, 0.1));
+        expect(bar.width, closeTo((width > 860 ? 860 : width) - 40, 0.1));
+        await capture('git-${repository ? "repo" : "local"}-${width.toInt()}');
+        final scroll = Scrollable.of(tester.element(picker)).position;
+        if (repository && width == 320) {
+          expect(scroll.maxScrollExtent, greaterThan(0));
+          await tester.ensureVisible(find.byIcon(Icons.history));
+          expect(scroll.pixels, greaterThan(0));
+          scroll.jumpTo(0);
+        }
+        if (!repository) {
+          expect(find.text('Init').hitTestable(), findsOneWidget);
+          expect(scroll.maxScrollExtent, 0);
+        }
+      }
+      tester.view.physicalSize = const Size(390, 844);
+      tester.platformDispatcher.clearTextScaleFactorTestValue();
+      await tester.pumpAndSettle();
+    }
+
+    await checkGitLayout(repository: true);
     await tester.tap(find.text('AI'));
     await capture('ai');
     await tester.enterText(find.byType(TextField), '保留这份草稿');
@@ -204,6 +234,11 @@ void main() {
       await Future<void>.delayed(const Duration(milliseconds: 450));
     });
     await capture('md-local');
+    await tester.tap(find.text('Git'));
+    await tester.pumpAndSettle();
+    await checkGitLayout(repository: false);
+    await tester.tap(find.text('MD'));
+    await tester.pumpAndSettle();
     await checkTree('本地文档', 'local-depth');
     tester.view.physicalSize = const Size(320, 1000);
     tester.platformDispatcher.textScaleFactorTestValue = 2;

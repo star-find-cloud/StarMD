@@ -15,7 +15,9 @@ extension _HomeViews on _HomeState {
     double width = 860,
     double bottom = 24,
     double side = 16,
-  }) => Center(
+    Alignment alignment = Alignment.center,
+  }) => Align(
+    alignment: alignment,
     child: ConstrainedBox(
       constraints: BoxConstraints(maxWidth: width),
       child: Padding(
@@ -1272,6 +1274,7 @@ extension _HomeViews on _HomeState {
       ),
     ),
     side: 20,
+    alignment: Alignment.topCenter,
   );
 
   Widget sectionLabel(String key) => Padding(
