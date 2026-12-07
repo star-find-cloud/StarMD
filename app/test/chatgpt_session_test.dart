@@ -12,11 +12,14 @@ import 'package:starmd/oauth/chatgpt_types.dart';
 class _Store implements SecureCredentialStore {
   final records = <String, Uint8List>{};
   bool rejectWrite = false;
+  String? rejectKey;
+  String get root =>
+      records.keys.singleWhere((key) => key.split('.').length == 3);
   @override
   Future<Uint8List?> read(String key) async => records[key];
   @override
   Future<void> write(String key, Uint8List data) async {
-    if (rejectWrite) {
+    if (rejectWrite || rejectKey == key) {
       throw const AppError(AppErrorCode.credentialStorageUnavailable);
     }
     records[key] = data;
@@ -143,16 +146,67 @@ void main() {
   test('oversize record preserves existing protected envelope until explicit session-only choice', () async {
     final s = session();
     await s.activate(tokens(a), remember: true);
-    final before = store.records.values.single;
+    final before = Map.of(store.records);
     await expectLater(
       s.activate(tokens(a, secret: 'X' * 2600), remember: true),
       fails(AppErrorCode.credentialTooLarge),
     );
-    expect(store.records.values.single, same(before));
+    expect(store.records, before);
     await s.activate(tokens(a, secret: 'X' * 2600));
     expect(store.records, isEmpty);
     expect((await s.accessToken(a)).length, 2600);
   });
+  test('split vault publishes all parts together and preserves legacy data on failure', () async {
+    final s = session();
+    await s.activate(tokens(a), remember: true);
+    final key = store.root;
+    await s.forget(a);
+    final legacy = utf8.encode(
+      jsonEncode({
+        'version': 1,
+        'registration': a.toJson(),
+        'access': 'old',
+        'refresh': 'old-refresh',
+        'id': 'old-hint',
+        'scopes': ['chatgpt.tokens.use.direct'],
+        'expiresAt': DateTime.now()
+            .toUtc()
+            .add(const Duration(hours: 1))
+            .toIso8601String(),
+      }),
+    );
+    store.records[key] = legacy;
+    expect(await s.restore(a), true);
+    expect(await s.accessToken(a), 'old');
+    for (final failure in ['$key.0.refresh', key]) {
+      store.rejectKey = failure;
+      await expectLater(
+        s.activate(tokens(a), remember: true),
+        fails(AppErrorCode.credentialStorageUnavailable),
+      );
+      expect(store.records, {key: legacy});
+    }
+    store.rejectKey = null;
+    await s.activate(tokens(a, secret: 'B' * 2400), remember: true);
+    final published = Map.of(store.records);
+    store.rejectKey = key;
+    await expectLater(
+      s.activate(tokens(a), remember: true),
+      fails(AppErrorCode.credentialStorageUnavailable),
+    );
+    expect(store.records, published);
+    final fresh = session();
+    expect(await fresh.restore(a), true);
+    expect(await fresh.accessToken(a), 'B' * 2400);
+    // Simulate leftovers from a terminated writer in the unpublished slot.
+    store.records['$key.1.id'] = utf8.encode('unfinished');
+    expect(await fresh.accessToken(a), 'B' * 2400);
+    store.records.remove('$key.0.id');
+    await expectLater(fresh.restore(a), fails(AppErrorCode.credentialInvalid));
+    expect(await fresh.signOut(), false);
+    expect(store.records, isEmpty);
+  }, skip: !Platform.isWindows);
+
   test('transient error retains profile, terminal grant failure clears only affected identity', () async {
     var terminal = false;
     final s = session(
@@ -165,7 +219,8 @@ void main() {
     await s.activate(tokens(b), remember: true);
     await s.activate(tokens(a, expired: true), remember: true);
     await expectLater(s.accessToken(a), fails(AppErrorCode.modelTimeout));
-    expect(store.records, hasLength(2));
+    expect(await session().restore(a), true);
+    expect(await session().restore(b), true);
     terminal = true;
     await expectLater(
       s.accessToken(a),
@@ -203,7 +258,7 @@ void main() {
     () async {
       final s = session(revoke: (_) async => false);
       await s.activate(tokens(a), remember: true);
-      final key = store.records.keys.single;
+      final key = store.root;
       store.records[key] = Uint8List.fromList([255]);
       await expectLater(s.restore(a), fails(AppErrorCode.credentialInvalid));
       expect(store.records[key], [255]);

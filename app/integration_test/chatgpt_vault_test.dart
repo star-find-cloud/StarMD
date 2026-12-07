@@ -42,17 +42,23 @@ void main() {
         await session.activate(
           ChatGptTokens(
             registration: identity,
-            accessToken: 'A' * 700,
-            refreshToken: 'R' * 100,
-            idToken: 'I' * 800,
+            accessToken: 'A' * 2560,
+            refreshToken: 'R' * 1800,
+            idToken: 'I' * 2200,
             expiresAt: DateTime.now().add(const Duration(hours: 1)),
             scopes: {'chatgpt.tokens.use.direct'},
           ),
           remember: true,
         );
-        final restored = ChatGptSession(lockDirectory: temp);
+        final restored = ChatGptSession(
+          lockDirectory: temp,
+          revoke: (tokens) async => tokens.refreshToken == 'R' * 1800,
+        );
         expect(await restored.restore(identity), true);
-        expect((await restored.accessToken(identity)).length, 700);
+        expect(await restored.accessToken(identity), 'A' * 2560);
+        expect(restored.idTokenHint, 'I' * 2200);
+        expect(await restored.signOut(), true);
+        expect(await restored.restore(identity), false);
       } finally {
         await store.delete(raw);
         await session.forget(identity);

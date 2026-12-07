@@ -17,7 +17,7 @@ typedef ChatGptRevoke = Future<bool> Function(ChatGptTokens tokens);
 const _permission = 'chatgpt.tokens.use.direct';
 
 /// One selection in this process. Remembered profiles coordinate rotations
-/// with other StarMD processes using an OS file lock and a single vault record.
+/// with other StarMD processes using an OS file lock and an atomically published vault record.
 class ChatGptSession {
   ChatGptSession({
     this.store = const WindowsCredentialStore(),
@@ -98,25 +98,98 @@ class ChatGptSession {
     }
   }
 
-  Future<void> _write(String reference, ChatGptTokens value) async {
-    final bytes = Uint8List.fromList(
-      utf8.encode(
-        jsonEncode({
-          'version': 1,
-          'registration': value.registration.toJson(),
-          'access': value.accessToken,
-          'refresh': value.refreshToken,
-          'id': value.idToken,
-          'expiresAt': value.expiresAt.toUtc().toIso8601String(),
-          'scopes': value.scopes.toList(),
-        }),
-      ),
+  static const _fields = ['access', 'refresh', 'id'];
+
+  static Uint8List _encodeRecord(Map<String, dynamic> json) =>
+      utf8.encode(jsonEncode(json));
+
+  static Map<String, dynamic> _decodeRecord(Uint8List bytes) {
+    final json = jsonDecode(utf8.decode(bytes));
+    if (json is! Map<String, dynamic>) throw const FormatException();
+    return json;
+  }
+
+  // Version 1 stores the entire session at the root. Version 2 publishes
+  // metadata at the same key only after all three Windows blobs are ready.
+  static int? _slot(Map<String, dynamic> record) {
+    if (record['version'] == 1) return null;
+    final slot = record['slot'];
+    if (record['version'] == 2 && slot is int && (slot == 0 || slot == 1)) {
+      return slot;
+    }
+    throw const FormatException();
+  }
+
+  Future<void> _deleteSlot(String key, int slot) async {
+    for (final field in _fields) {
+      await store.delete('$key.$slot.$field');
+    }
+  }
+
+  Future<void> _delete(String key) async {
+    await store.delete(key);
+    if (Platform.isWindows) {
+      // Both slots are addressable even after an interrupted write or delete.
+      await _deleteSlot(key, 0);
+      await _deleteSlot(key, 1);
+    }
+  }
+
+  Future<void> _discardSlot(String key, int slot) async {
+    try {
+      await _deleteSlot(key, slot);
+    } on AppError {
+      // Inactive blobs cannot be restored. A later write reuses the slot,
+      // and explicit deletion retries both slots.
+    }
+  }
+
+  Future<void> _write(String key, ChatGptTokens value) async {
+    final metadata = {
+      'registration': value.registration.toJson(),
+      'expiresAt': value.expiresAt.toUtc().toIso8601String(),
+      'scopes': value.scopes.toList(),
+    };
+    final tokens = {
+      'access': value.accessToken,
+      'refresh': value.refreshToken,
+      'id': value.idToken,
+    };
+    if (!Platform.isWindows) {
+      final bytes = _encodeRecord({'version': 1, ...metadata, ...tokens});
+      if (bytes.length > (Platform.isAndroid ? 256 * 1024 : 2560)) {
+        throw const AppError(AppErrorCode.credentialTooLarge);
+      }
+      await store.write(key, bytes);
+      return;
+    }
+
+    final previous = await store.read(key);
+    int? active;
+    try {
+      if (previous != null) active = _slot(_decodeRecord(previous));
+    } on FormatException {
+      throw const AppError(AppErrorCode.credentialInvalid);
+    }
+    final next = active == 0 ? 1 : 0;
+    final manifest = _encodeRecord({'version': 2, 'slot': next, ...metadata});
+    final parts = tokens.map(
+      (field, token) => MapEntry(field, utf8.encode(token)),
     );
-    // Android stores a bounded encrypted file. Windows uses a credential blob.
-    if (bytes.length > (Platform.isAndroid ? 256 * 1024 : 2560)) {
+    if (manifest.length > 2560 ||
+        parts.values.any((part) => part.length > 2560)) {
       throw const AppError(AppErrorCode.credentialTooLarge);
     }
-    await store.write(reference, bytes);
+    try {
+      for (final part in parts.entries) {
+        await store.write('$key.$next.${part.key}', part.value);
+      }
+      await store.write(key, manifest);
+    } on AppError {
+      await _discardSlot(key, next);
+      rethrow;
+    }
+    if (active != null) await _discardSlot(key, active);
   }
 
   Future<ChatGptTokens?> _read(
@@ -126,13 +199,21 @@ class ChatGptSession {
     final bytes = await store.read(key);
     if (bytes == null) return null;
     try {
-      final json = jsonDecode(utf8.decode(bytes)) as Map<String, dynamic>;
-      if (json['version'] != 1 ||
-          ChatGptRegistration.fromJson(
-                json['registration'] as Map<String, dynamic>,
-              ) !=
-              registration) {
+      final json = _decodeRecord(bytes);
+      final slot = _slot(json);
+      if (ChatGptRegistration.fromJson(
+            json['registration'] as Map<String, dynamic>,
+          ) !=
+          registration) {
         throw const FormatException();
+      }
+      if (slot != null) {
+        if (!Platform.isWindows) throw const FormatException();
+        for (final field in _fields) {
+          final part = await store.read('$key.$slot.$field');
+          if (part == null) throw const FormatException();
+          json[field] = utf8.decode(part);
+        }
       }
       final value = ChatGptTokens(
         registration: registration,
@@ -144,6 +225,9 @@ class ChatGptSession {
       );
       _validate(value);
       return value;
+    } on AppError catch (error) {
+      if (error.code == AppErrorCode.credentialStorageUnavailable) rethrow;
+      throw const AppError(AppErrorCode.credentialInvalid);
     } catch (_) {
       throw const AppError(AppErrorCode.credentialInvalid);
     }
@@ -166,7 +250,7 @@ class ChatGptSession {
           if (remember) {
             await _write(key, value);
           } else {
-            await store.delete(key);
+            await _delete(key);
           }
         });
       }
@@ -198,7 +282,7 @@ class ChatGptSession {
 
   Future<void> forget(ChatGptRegistration identity) async {
     if (registration == identity) await deactivate();
-    await _sessionQueue.run(() => _locked(identity, store.delete));
+    await _sessionQueue.run(() => _locked(identity, _delete));
   }
 
   Future<String> accessToken(ChatGptRegistration identity) {
@@ -236,7 +320,7 @@ class ChatGptSession {
         } on AppError catch (error) {
           if (error.code == AppErrorCode.modelAuthenticationFailed) {
             if (_generation == generation) await deactivate();
-            if (key != null) await store.delete(key);
+            if (key != null) await _delete(key);
           }
           rethrow;
         }
@@ -250,7 +334,7 @@ class ChatGptSession {
               _tokens = next;
               _remembered = false;
             }
-            await store.delete(key);
+            await _delete(key);
             rethrow;
           }
         }
@@ -276,15 +360,15 @@ class ChatGptSession {
     return _sessionQueue.run(() async {
       _pendingSignOut = null;
       Future<bool> end(String? key) async {
-        final latest = key == null
-            ? pending.tokens
-            : await _read(key, current.registration) ?? pending.tokens;
         try {
+          final latest = key == null
+              ? pending.tokens
+              : await _read(key, current.registration) ?? pending.tokens;
           return await _revoke(latest);
         } on AppError {
           return false;
         } finally {
-          if (key != null) await store.delete(key);
+          if (key != null) await _delete(key);
           if (generation == _generation) _tokens = null;
         }
       }
