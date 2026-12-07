@@ -142,6 +142,12 @@ void wikiBootstrapUiTest() {
             findsOneWidget,
           );
           expect(find.text('Cancel background build'), findsOneWidget);
+          final rotation = find.byKey(const ValueKey('wikiBuildRotation'));
+          double turns() =>
+              tester.widget<RotationTransition>(rotation).turns.value;
+          final before = turns();
+          await tester.pump(const Duration(milliseconds: 200));
+          expect(turns(), isNot(before));
           expect(find.text('Build project Wiki'), findsNothing);
           await wikiUiStep(tester, tester.pageBack);
         }
@@ -163,6 +169,7 @@ void wikiBootstrapUiTest() {
           await wikiUiStep(tester, () async {});
         }
         expect(find.text('Duration · Rule'), findsOneWidget);
+        expect(find.byKey(const ValueKey('wikiBuildRotation')), findsNothing);
         expect(model.paths, ['rules.md']);
         expect(
           await tester.runAsync(

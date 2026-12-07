@@ -15,6 +15,35 @@ import '../wiki/wiki_workspace.dart';
 import 'fields_dialog.dart';
 import 'prototype_widgets.dart';
 
+class _RotatingIcon extends StatefulWidget {
+  const _RotatingIcon(this.icon);
+  final IconData icon;
+
+  @override
+  State<_RotatingIcon> createState() => _RotatingIconState();
+}
+
+class _RotatingIconState extends State<_RotatingIcon>
+    with SingleTickerProviderStateMixin {
+  late final _controller = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 1400),
+  )..repeat();
+
+  @override
+  Widget build(BuildContext context) => RotationTransition(
+    key: const ValueKey('wikiBuildRotation'),
+    turns: ReverseAnimation(_controller),
+    child: Icon(widget.icon, size: 20),
+  );
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+}
+
 class WikiPage extends StatefulWidget {
   const WikiPage({
     super.key,
@@ -491,20 +520,24 @@ class _WikiPageState extends State<WikiPage> {
     ),
   );
 
-  Widget notice(IconData icon, String message) => Padding(
-    padding: const EdgeInsets.only(bottom: 12),
-    child: PrototypePanel(
-      color: navSurface,
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Icon(icon, size: 20),
-          const SizedBox(width: 10),
-          Expanded(child: Text(message)),
-        ],
-      ),
-    ),
-  );
+  Widget notice(IconData icon, String message, {bool rotating = false}) =>
+      Padding(
+        padding: const EdgeInsets.only(bottom: 12),
+        child: PrototypePanel(
+          color: navSurface,
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              if (rotating && !MediaQuery.disableAnimationsOf(context))
+                _RotatingIcon(icon)
+              else
+                Icon(icon, size: 20),
+              const SizedBox(width: 10),
+              Expanded(child: Text(message)),
+            ],
+          ),
+        ),
+      );
 
   Widget action(
     IconData icon,
@@ -596,6 +629,7 @@ class _WikiPageState extends State<WikiPage> {
               .get('wikiBuildProgress')
               .replaceAll('{done}', '${job!.processed}')
               .replaceAll('{total}', '${job.total}'),
+          rotating: true,
         ),
       if (job != null && !job.running && job.error != null)
         notice(Icons.error_outline, s.error(job.error!)),
