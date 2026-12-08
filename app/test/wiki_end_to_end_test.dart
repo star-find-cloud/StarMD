@@ -113,7 +113,7 @@ void wikiEndToEnd() {
         () =>
             tester.pumpWidget(StarMdApp(store: f.store, modelTransport: model)),
       );
-      await tap('Git');
+      await tap('AI');
       await tap('Wiki knowledge base');
       await tap('Register relation');
       await tap('rules.md');
@@ -214,7 +214,7 @@ void wikiEndToEnd() {
         await wikiTestGit(repo, ['fetch', clone.path, 'main']);
         await wikiTestGit(repo, ['merge', 'FETCH_HEAD'], conflict: true);
       });
-      await tap('Git');
+      await tap('AI');
       await tap('Wiki knowledge base');
       await tap('Review Wiki merge');
       await tap('Apply and stage the result');

@@ -65,7 +65,7 @@ void wikiReviewTests() {
         tester,
         () => tester.pumpWidget(StarMdApp(store: f.store)),
       );
-      await tap('Git');
+      await tap('AI');
       await tap('Wiki knowledge base');
       await tap('Review Wiki merge');
       await tap('Cancel');

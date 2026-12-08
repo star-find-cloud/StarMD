@@ -350,35 +350,57 @@ class WikiWorkspace {
     return inspectWikiGit(root);
   }
 
-  /// Pins a first build to the current project revision and an absent snapshot.
-  Future<WikiGitState> bootstrapState() async {
-    final state = await _publicationState();
-    if (state.mergeHead != null ||
-        state.entries.isNotEmpty ||
-        await pending ||
-        await hasSnapshot) {
+  Future<String?> get snapshotDigest async => _digest(await _snapshot());
+
+  /// Pins a build to its original worktree snapshot and repository state.
+  Future<WikiGitState> bootstrapState({String? original}) async {
+    final state = await buildRepositoryState();
+    if (await snapshotDigest != original) {
       throw const AppError(AppErrorCode.mergeStale);
     }
     return state;
   }
 
+  Future<WikiGitState> buildRepositoryState() async {
+    final state = await _publicationState();
+    if (state.mergeHead != null || state.conflicted || await pending) {
+      throw const AppError(AppErrorCode.mergeStale);
+    }
+    return state;
+  }
+
+  Future<void> deleteSnapshot(String original) => _locked(() async {
+    await bootstrapState(original: original);
+    await (await _snapshot()).delete();
+  });
+
   Future<void> publishBootstrap(
     WikiGitState expected,
     Map<String, WikiRelation> rows,
-    Future<void> Function() validateSources,
-  ) => _locked(() async {
-    if ((await bootstrapState()).fingerprint != expected.fingerprint) {
+    Future<void> Function() validateSources, {
+    String? original,
+    void Function()? checkCancellation,
+  }) => _locked(() async {
+    if ((await bootstrapState(original: original)).fingerprint !=
+        expected.fingerprint) {
       throw const AppError(AppErrorCode.mergeStale);
     }
     final scratch = await _scratch();
     try {
+      final runtime = File(p.join(scratch.path, 'build.sqlite'));
+      if (original != null) await (await _snapshot()).copy(runtime.path);
       final store = await WikiStore.open(
-        File(p.join(scratch.path, 'first.sqlite')),
-        create: true,
+        runtime,
+        create: original == null,
+        writable: true,
       );
       try {
         final history = WikiHistory(store);
-        history.write(history.head, rows);
+        history.write(history.head, {
+          if (original != null)
+            for (final id in store.relations.keys) id: null,
+          ...rows,
+        });
         // A first build has a single publication step and never changes the
         // index. An interrupted pre-publication build resumes from its batches.
         final target = await _snapshot();
@@ -387,11 +409,17 @@ class WikiWorkspace {
         try {
           final output = File(p.join(staging.path, 'snapshot'));
           await store.snapshot(output);
-          if ((await bootstrapState()).fingerprint != expected.fingerprint) {
+          await validateSources();
+          if ((await bootstrapState(original: original)).fingerprint !=
+              expected.fingerprint) {
             throw const AppError(AppErrorCode.mergeStale);
           }
-          await validateSources();
-          await _installFirstSnapshot(output, target);
+          checkCancellation?.call();
+          if (original == null) {
+            await _installFirstSnapshot(output, target);
+          } else {
+            await documents.replace(output, target);
+          }
         } finally {
           await staging.delete(recursive: true);
         }

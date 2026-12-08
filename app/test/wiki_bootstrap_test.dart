@@ -129,6 +129,8 @@ void wikiBootstrapUiTest() {
         await tap('Confirm');
         await wikiUiStep(tester, tester.pageBack);
         await tap('Git');
+        expect(find.text('Wiki knowledge base'), findsNothing);
+        await tap('AI');
         if (!resume) {
           await tap('Wiki knowledge base');
           await tap('Build project Wiki');
@@ -161,6 +163,7 @@ void wikiBootstrapUiTest() {
           }
         });
         await tap('Wiki knowledge base');
+        await tap('View build contents');
         for (
           var i = 0;
           i < 12 && find.text('Duration · Rule').evaluate().isEmpty;
@@ -177,6 +180,51 @@ void wikiBootstrapUiTest() {
           ),
           'Three turns.',
         );
+        if (!resume) {
+          final original = await tester.runAsync(() => ws.snapshotDigest);
+          final blocked = Completer<void>();
+          model.beforeReply = (_) => blocked.future;
+          await tap('Rebuild Wiki');
+          await wikiTap(
+            tester,
+            find.textContaining('Wiki fixture · synthetic'),
+          );
+          await tap('Cancel background build');
+          blocked.complete();
+          await wikiUiStep(tester, () async {});
+          expect(find.text('Build stopped'), findsOneWidget);
+          expect(await tester.runAsync(() => ws.snapshotDigest), original);
+          model.beforeReply = null;
+          await tester.runAsync(() async {
+            await (await f.store.resolve('rules.md'))
+                .writeAsString('Four turns.');
+          });
+          await tap('Rebuild Wiki');
+          await wikiTap(
+            tester,
+            find.textContaining('Wiki fixture · synthetic'),
+          );
+          await wikiUiStep(tester, () async {});
+          expect(
+            await tester.runAsync(
+              () async => (await ws.relations()).single.claim,
+            ),
+            'Four turns.',
+          );
+          await tap('Delete build');
+          await tap('Cancel');
+          expect(await tester.runAsync(() => ws.hasSnapshot), true);
+          await tap('Delete build');
+          await tap('Delete build');
+          expect(find.text('Build project Wiki'), findsOneWidget);
+          expect(await tester.runAsync(() => ws.hasSnapshot), false);
+          expect(
+            await tester.runAsync(
+              () async => (await f.store.resolve('rules.md')).readAsString(),
+            ),
+            'Four turns.',
+          );
+        }
         await tester.pumpWidget(const SizedBox.shrink());
       },
     );
@@ -302,6 +350,39 @@ void main() {
         expect(job.hasGrant, false);
       },
     );
+    test('a concurrent edit survives rebuild and stale deletion', () async {
+      await job.start(authorized: models.value.models.single);
+      final original = (await ws.snapshotDigest)!;
+      model.beforeReply = (_) async {
+        model.beforeReply = null;
+        await ws.edit(
+          null,
+          WikiRelation(
+            'manual',
+            'Concept',
+            'a.md',
+            wikiParagraphs('First rule.').single.digest,
+            'Manual edit',
+          ),
+        );
+      };
+      await job.start(
+        authorized: models.value.models.single,
+        original: original,
+      );
+      expect(job.error, AppErrorCode.mergeStale);
+      await expectLater(
+        ws.deleteSnapshot(original),
+        throwsA(
+          isA<AppError>().having(
+            (error) => error.code,
+            'code',
+            AppErrorCode.mergeStale,
+          ),
+        ),
+      );
+      expect((await ws.relations()).map((row) => row.id), contains('manual'));
+    });
     test('Wiki created during extraction wins', () async {
       final peer = open();
       model.beforeReply = (path) async {

@@ -72,7 +72,9 @@ class _WikiPageState extends State<WikiPage> {
   bool busy = false, pending = false, published = false, applied = false;
   String? error;
   bool expired = false;
-  bool hasSnapshot = true;
+  String? snapshotVersion;
+  bool get hasSnapshot => snapshotVersion != null;
+  bool contentOpen = false;
   bool loaded = false;
   WikiProposal? get proposal => expired ? null : widget.proposal;
   @override
@@ -105,15 +107,21 @@ class _WikiPageState extends State<WikiPage> {
   }
 
   Future<void> chooseBuildModel(WikiBootstrap job) async {
+    final original = snapshotVersion;
     final model = await showActionPanel<ModelConfig>(
       context: context,
       builder: (ctx) => SimpleDialog(
-        title: Text(s.get('wikiBuild')),
+        title: Text(s.get(original == null ? 'wikiBuild' : 'wikiRebuild')),
         children: [
           Padding(
             padding: const EdgeInsets.all(16),
             child: Text(s.get('wikiBuildConsent')),
           ),
+          if (original != null)
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              child: Text(s.get('wikiReplaceHint')),
+            ),
           for (final model in job.choices)
             SimpleDialogOption(
               onPressed: () => Navigator.pop(ctx, model),
@@ -131,7 +139,9 @@ class _WikiPageState extends State<WikiPage> {
         ],
       ),
     );
-    if (model != null && mounted) unawaited(job.start(authorized: model));
+    if (model != null && mounted) {
+      unawaited(job.start(authorized: model, original: original));
+    }
   }
 
   Future<void> run(Future<void> Function() action) async {
@@ -196,7 +206,7 @@ class _WikiPageState extends State<WikiPage> {
 
   Future<void> reload() async {
     await checkPending();
-    hasSnapshot = await ws.hasSnapshot;
+    snapshotVersion = await ws.snapshotDigest;
     rows = await ws.relations();
     await loadSources(rows);
     loaded = true;
@@ -306,6 +316,7 @@ class _WikiPageState extends State<WikiPage> {
     if (await file.readAsString() != source) {
       throw const AppError(AppErrorCode.fileChangedExternally);
     }
+    contentOpen = true;
     await ws.edit(
       old,
       WikiRelation(
@@ -341,6 +352,33 @@ class _WikiPageState extends State<WikiPage> {
     );
     if (yes != true) return;
     await ws.edit(row, null);
+    await reload();
+  }
+
+  Future<void> deleteBuild(WikiBootstrap job) async {
+    final original = snapshotVersion;
+    if (original == null) return;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text(s.get('wikiDeleteBuild')),
+        content: Text(s.get('wikiDeleteHint')),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: Text(s.get('cancel')),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: Text(s.get('wikiDeleteBuild')),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    await ws.deleteSnapshot(original);
+    job.clearResult();
+    contentOpen = false;
     await reload();
   }
 
@@ -631,11 +669,17 @@ class _WikiPageState extends State<WikiPage> {
               .replaceAll('{total}', '${job.total}'),
           rotating: true,
         ),
+      if (job != null &&
+          !job.running &&
+          job.stopped &&
+          job.published == null &&
+          job.error == null)
+        notice(Icons.stop_circle_outlined, s.get('wikiStopped')),
       if (job != null && !job.running && job.error != null)
         notice(Icons.error_outline, s.error(job.error!)),
-      if (job?.hasGrant == true)
+      if (job != null && (job.running || job.hasGrant))
         TextButton(
-          onPressed: job!.withdraw,
+          onPressed: job.withdraw,
           child: Text(s.get('wikiBuildStop')),
         ),
       if (job?.published case final count?)
@@ -693,6 +737,37 @@ class _WikiPageState extends State<WikiPage> {
         ),
         const SizedBox(height: 18),
       ],
+      if (job != null && loaded && hasSnapshot)
+        Wrap(
+          spacing: 8,
+          children: [
+            OutlinedButton.icon(
+              onPressed: busy || job.running
+                  ? null
+                  : () => chooseBuildModel(job),
+              icon: const Icon(Icons.refresh),
+              label: Text(s.get('wikiRebuild')),
+            ),
+            TextButton.icon(
+              onPressed: busy || job.running || job.hasGrant
+                  ? null
+                  : () => run(() => deleteBuild(job)),
+              icon: const Icon(Icons.delete_outline),
+              label: Text(s.get('wikiDeleteBuild')),
+            ),
+          ],
+        ),
+      if (hasSnapshot)
+        ExpansionTile(
+          key: ValueKey((snapshotVersion, contentOpen)),
+          initiallyExpanded: contentOpen,
+          onExpansionChanged: (value) => contentOpen = value,
+          title: Text(s.get('wikiViewBuild')),
+          children: [
+            if (rows.isEmpty) Text(s.get('wikiEmptyHint')),
+            for (final row in rows) relation(row),
+          ],
+        ),
       Card.outlined(
         color: Colors.white,
         margin: EdgeInsets.zero,
@@ -719,11 +794,6 @@ class _WikiPageState extends State<WikiPage> {
           ],
         ),
       ),
-      if (rows.isNotEmpty) ...[
-        const SizedBox(height: 24),
-        heading(s.get('wikiRelations')),
-        for (final row in rows) relation(row),
-      ],
     ];
   }
 

@@ -28,6 +28,7 @@ class ChatPage extends StatefulWidget {
     this.reviewGit,
     this.wikiAuthorization,
     this.reviewWiki,
+    this.openWiki,
     this.openGit,
     this.directories = const [],
     this.workspaceName,
@@ -45,7 +46,7 @@ class ChatPage extends StatefulWidget {
   final Future<void> Function(AiGitProposal)? reviewGit;
   final Future<void> Function(WikiProposal)? reviewWiki;
   final Future<String> Function()? wikiAuthorization;
-  final VoidCallback? openGit;
+  final VoidCallback? openGit, openWiki;
   final List<String> directories;
   final String? workspaceName;
   final String? contextLabel;
@@ -355,16 +356,34 @@ class _ChatPageState extends State<ChatPage> {
       return Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          if (widget.contextLabel case final label?)
-            Tooltip(
-              message: label,
-              child: Text(
-                label,
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-                style: Theme.of(context).textTheme.bodySmall,
+          Row(
+            children: [
+              Expanded(
+                child: widget.contextLabel == null
+                    ? const SizedBox.shrink()
+                    : Tooltip(
+                        message: widget.contextLabel!,
+                        child: Text(
+                          widget.contextLabel!,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: Theme.of(context).textTheme.bodySmall,
+                        ),
+                      ),
               ),
-            ),
+              if (widget.openWiki != null)
+                Flexible(
+                  child: Align(
+                    alignment: AlignmentDirectional.centerEnd,
+                    child: TextButton.icon(
+                      onPressed: widget.enabled ? widget.openWiki : null,
+                      icon: const Icon(Icons.menu_book_outlined),
+                      label: Text(s.get('wikiTitle')),
+                    ),
+                  ),
+                ),
+            ],
+          ),
           Expanded(
             child: LayoutBuilder(
               builder: (context, constraints) => Column(

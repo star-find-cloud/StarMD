@@ -75,7 +75,7 @@ void main() {
           ),
         ),
       );
-      await tap('Git');
+      await tap('AI');
       await tap('Wiki 知识库');
       expect(find.text('从项目文档开始'), findsOneWidget);
       await shot('wiki-start');
@@ -127,7 +127,7 @@ void main() {
           ),
         ),
       );
-      await tap('Git');
+      await tap('AI');
       await tap('Wiki 知识库');
       await tap('审阅 Wiki 合并');
       await shot('wiki-review');

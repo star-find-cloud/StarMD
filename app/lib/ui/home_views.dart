@@ -1232,13 +1232,6 @@ extension _HomeViews on _HomeState {
               Icons.create_new_folder_outlined,
               () => run(() => command(RepositoryCommand.init)),
             ),
-          if (Platform.isWindows &&
-              (repository != null || canInitializeRepository))
-            gitAction(
-              'wikiTitle',
-              Icons.menu_book_outlined,
-              () => run(openWiki),
-            ),
           if (repository case final snapshot?) ...[
             sectionLabel('workingTree'),
             gitAction(
@@ -1545,6 +1538,7 @@ extension _HomeViews on _HomeState {
       enabled: !busy,
       responder: widget.chatResponder ?? aiService,
       reviewPatch: (proposal) => reviewAiPatch(proposal, activeChat.workspace),
+      openWiki: Platform.isWindows ? () => run(openWiki) : null,
       reviewWiki: openWiki,
       wikiAuthorization: Platform.isWindows
           ? () => WikiWorkspace(activeStore, workspaces.managed).authorization()

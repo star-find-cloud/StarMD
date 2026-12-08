@@ -32,6 +32,7 @@ class WikiBootstrap extends ChangeNotifier {
   bool _disposed = false;
   bool _withdraw = false;
   bool hasGrant = false;
+  bool stopped = false;
   String? _waitingForModel;
   bool get running => _active != null;
   int processed = 0, total = 0;
@@ -90,6 +91,13 @@ class WikiBootstrap extends ChangeNotifier {
     if (!_disposed) notifyListeners();
   }
 
+  void clearResult() {
+    published = null;
+    stopped = false;
+    error = null;
+    _changed();
+  }
+
   void _credentialChanged() {
     if (!running &&
         hasGrant &&
@@ -102,8 +110,9 @@ class WikiBootstrap extends ChangeNotifier {
   }
 
   Future<void> withdraw() async {
-    if (!hasGrant || _disposed) return;
+    if ((!hasGrant && !running) || _disposed) return;
     _withdraw = true;
+    stopped = true;
     if (running) {
       _active!.cancel();
     } else {
@@ -120,10 +129,11 @@ class WikiBootstrap extends ChangeNotifier {
   }
 
   /// Without a locally saved grant, opening a folder never calls a provider.
-  Future<void> start({ModelConfig? authorized}) async {
+  Future<void> start({ModelConfig? authorized, String? original}) async {
     if (running || _disposed) return;
     final cancel = ChatCancellation();
     _active = cancel;
+    stopped = _withdraw;
     error = null;
     published = null;
     processed = total = 0;
@@ -145,11 +155,15 @@ class WikiBootstrap extends ChangeNotifier {
       hasGrant = await _grant.exists();
       if (authorized == null && !hasGrant) return;
       if (_withdraw) return;
-      if (await workspace.hasSnapshot) {
+      final saved = authorized == null
+          ? jsonDecode(await _grant.readAsString()) as Map
+          : null;
+      if (saved != null) original = saved['original'] as String?;
+      if (original == null && await workspace.hasSnapshot) {
         _withdraw = true;
         return;
       }
-      final git = await workspace.bootstrapState();
+      final git = await workspace.bootstrapState(original: original);
       final docs = workspace.documents;
       final paths = (await docs.scan(
         excludeDirectory: (path) =>
@@ -168,6 +182,7 @@ class WikiBootstrap extends ChangeNotifier {
         final next = File(p.join(_directory.path, 'job.next'));
         await next.writeAsString(
           jsonEncode({
+            'original': original,
             'model': key,
             'config': configId,
             'api': apiId,
@@ -180,8 +195,7 @@ class WikiBootstrap extends ChangeNotifier {
         await docs.replace(next, _grant);
         hasGrant = true;
       } else {
-        final saved = jsonDecode(await _grant.readAsString()) as Map;
-        if (saved['git'] != git.fingerprint) {
+        if (saved!['git'] != git.fingerprint) {
           throw const AppError(AppErrorCode.mergeStale);
         }
         key = saved['model'] as String;
@@ -208,7 +222,8 @@ class WikiBootstrap extends ChangeNotifier {
 
       Future<void> validate() async {
         check();
-        if ((await workspace.bootstrapState()).fingerprint != git.fingerprint) {
+        if ((await workspace.buildRepositoryState()).fingerprint !=
+            git.fingerprint) {
           throw const AppError(AppErrorCode.mergeStale);
         }
         check();
@@ -337,23 +352,30 @@ class WikiBootstrap extends ChangeNotifier {
         processed++;
         _changed();
       }
-      if (rows.isEmpty) {
+      cancel.check();
+      if (rows.isEmpty && original == null) {
         published = 0;
         return;
       }
       await validate();
-      await workspace.publishBootstrap(git, rows, () async {
-        for (final e in inputs.entries) {
-          check();
-          final file = await docs.resolve(e.key);
-          if (hidden(file.path) ||
-              (await sha256.bind(file.openRead()).first).toString() !=
-                  e.value) {
-            throw const AppError(AppErrorCode.fileChangedExternally);
+      await workspace.publishBootstrap(
+        git,
+        rows,
+        () async {
+          for (final e in inputs.entries) {
+            check();
+            final file = await docs.resolve(e.key);
+            if (hidden(file.path) ||
+                (await sha256.bind(file.openRead()).first).toString() !=
+                    e.value) {
+              throw const AppError(AppErrorCode.fileChangedExternally);
+            }
           }
-        }
-        await validate();
-      });
+          await validate();
+        },
+        original: original,
+        checkCancellation: check,
+      );
       published = rows.length;
     } on AppError catch (e) {
       error = e.code;
