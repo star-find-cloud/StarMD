@@ -1165,6 +1165,8 @@ extension _HomeViews on _HomeState {
           workspace: workspace,
           proposal: proposal,
           bootstrap: wikiBuild,
+          draft: (path) =>
+              sessions[path]?.dirty == true ? sessions[path]!.text : null,
         ),
       ),
     );

@@ -10,6 +10,7 @@ import 'package:sqlite3/sqlite3.dart';
 import '../core/errors/app_error.dart';
 import '../files/document_store.dart';
 import 'wiki_history.dart';
+import 'wiki_check.dart';
 
 String wikiId() {
   final random = Random.secure();
@@ -41,8 +42,20 @@ class WikiRelation {
     this.claim, {
     this.facet = 'reference',
     this.headingPath = '[]',
+    this.check,
   });
   final String id, concept, path, digest, claim, facet, headingPath;
+  final WikiCheck? check;
+  WikiRelation checked(WikiCheck value) => WikiRelation(
+    id,
+    concept,
+    path,
+    digest,
+    claim,
+    facet: facet,
+    headingPath: headingPath,
+    check: value,
+  );
   List<String> get fields => [
     id,
     concept,
@@ -51,10 +64,12 @@ class WikiRelation {
     claim,
     facet,
     headingPath,
+    if (check != null) jsonEncode(check!.json),
   ];
 
   factory WikiRelation.fromFields(List<Object?> fields) {
-    if (fields.length != 7 || fields.any((v) => v is! String)) {
+    if ((fields.length != 7 && fields.length != 8) ||
+        fields.any((v) => v is! String)) {
       throw const AppError(AppErrorCode.invalidInput);
     }
     final row = WikiRelation(
@@ -65,6 +80,9 @@ class WikiRelation {
       fields[4] as String,
       facet: fields[5] as String,
       headingPath: fields[6] as String,
+      check: fields.length == 8
+          ? WikiCheck.decode(jsonDecode(fields[7] as String))
+          : null,
     );
     row.validate();
     return row;
@@ -87,7 +105,7 @@ class WikiRelation {
 class WikiStore {
   WikiStore._(this.database);
   final Database database;
-  static const version = 2;
+  static const version = 3;
 
   static Future<WikiStore> open(
     File file, {
@@ -138,7 +156,7 @@ class WikiStore {
             for (final row in checkpoint.relations.values) {
               db.execute(
                 'INSERT INTO wiki_relations VALUES (?,?,?,?,?,?,?)',
-                row.fields,
+                row.fields.take(7).toList(),
               );
             }
           }
@@ -148,13 +166,35 @@ class WikiStore {
           if (!db.autocommit) db.execute('ROLLBACK');
           rethrow;
         }
-      } else if (schema != version && schema != 1) {
+      } else if (schema != version && schema != 1 && schema != 2) {
         throw const AppError(AppErrorCode.wikiSchemaUnsupported);
       }
       final store = WikiStore._(db);
       store.libraryId;
       if (writable || create) {
-        if (db.userVersion == 1) await WikiHistory.initialize(store);
+        if (db.userVersion < 3) {
+          final sql = await rootBundle.loadString(
+            'assets/wiki/wiki_checks.sql',
+          );
+          db.execute('BEGIN IMMEDIATE');
+          try {
+            db.execute(sql);
+            if (checkpoint != null) {
+              for (final row in checkpoint.relations.values) {
+                store.writeCheck(row);
+              }
+            }
+            if (db.userVersion == 2) db.userVersion = 3;
+            db.execute('COMMIT');
+          } catch (_) {
+            if (!db.autocommit) db.execute('ROLLBACK');
+            rethrow;
+          }
+          if (db.userVersion == 1) {
+            await WikiHistory.initialize(store);
+            db.userVersion = 3;
+          }
+        }
         db.execute('PRAGMA journal_mode=WAL');
       }
       return store;
@@ -170,12 +210,40 @@ class WikiStore {
               .single['library_id']
           as String;
 
+  String get _query {
+    const cols =
+        'r.relation_id,r.concept,r.document_path,r.excerpt_digest,r.claim,r.facet,r.heading_path';
+    if (database.userVersion < 3 &&
+        database
+            .select("SELECT 1 FROM sqlite_schema WHERE name='wiki_checks'")
+            .isEmpty) {
+      return 'SELECT $cols FROM wiki_relations r';
+    }
+    return 'SELECT $cols,c.payload FROM wiki_relations r LEFT JOIN wiki_checks c ON r.relation_id=c.relation_id';
+  }
+
+  WikiRelation? relation(String id) {
+    final row = database.select('$_query WHERE r.relation_id=?', [
+      id,
+    ]).firstOrNull;
+    return row == null
+        ? null
+        : WikiRelation.fromFields(row.values.nonNulls.toList());
+  }
+
+  void writeCheck(WikiRelation row) {
+    if (row.check != null) {
+      database.execute('INSERT INTO wiki_checks VALUES (?,?)', [
+        row.id,
+        jsonEncode(row.check!.json),
+      ]);
+    }
+  }
+
   Map<String, WikiRelation> get relations => {
-    for (final row in database.select(
-      'SELECT relation_id,concept,document_path,excerpt_digest,claim,facet,heading_path FROM wiki_relations',
-    ))
+    for (final row in database.select(_query))
       row['relation_id'] as String: WikiRelation.fromFields(
-        row.values.toList(),
+        row.values.nonNulls.toList(),
       ),
   };
 

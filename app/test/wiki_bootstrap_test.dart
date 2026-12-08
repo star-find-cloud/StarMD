@@ -2,9 +2,14 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/material.dart' show TextButton, MaterialApp, Scaffold;
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:starmd/ai/chat_session.dart';
+import 'package:starmd/ai/wiki_source_tools.dart';
+import 'package:starmd/wiki/wiki_check.dart';
+import 'package:starmd/ui/wiki_source_page.dart';
+import 'package:starmd/ui/wiki_page.dart';
 import 'package:starmd/ai/model_http_transport.dart';
 import 'package:starmd/core/errors/app_error.dart';
 import 'package:starmd/files/workspace_manager.dart';
@@ -26,6 +31,11 @@ class _Model extends ModelHttpTransport {
   final inputs = <String>[];
   Future<void> Function(String)? beforeReply;
   String? reply;
+  String finding = 'conflict';
+  bool synonyms = false;
+  bool incorrectQuote = false;
+  int comparisons = 0;
+  AppErrorCode? comparisonFailure;
   @override
   Future<String> send({
     required ModelConfig model,
@@ -34,7 +44,30 @@ class _Model extends ModelHttpTransport {
     required ChatCancellation cancellation,
     required void Function(String) onDelta,
   }) async {
-    final input = jsonDecode(messages.last['content']!) as Map;
+    final input = jsonDecode(messages.last['content']!);
+    if (input is Map && input['topics'] is List) {
+      final topics = input['topics'] as List;
+      return jsonEncode([
+        [
+          for (final t in topics)
+            if (t['subject'] != 'Armor') t['id'],
+        ],
+        for (final t in topics)
+          if (t['subject'] == 'Armor') [t['id']],
+      ]);
+    }
+    if (input is List) {
+      comparisons++;
+      if (comparisonFailure != null) throw AppError(comparisonFailure!);
+      return jsonEncode({
+        'status': finding,
+        'citations': [
+          for (final e in input)
+            {'id': e['id'], 'quote': incorrectQuote ? 'bogus' : e['passage']},
+        ],
+        'reason': 'Both claims apply in normal mode.',
+      });
+    }
     final path = input['path'] as String;
     paths.add(path);
     inputs.add(messages.last['content']!);
@@ -44,8 +77,22 @@ class _Model extends ModelHttpTransport {
         jsonEncode([
           {
             'passage': 0,
-            'concept': 'Duration',
-            'facet': 'Rule',
+            'concept': !synonyms
+                ? 'Duration'
+                : path == 'a.md'
+                ? '药水'
+                : path == 'armor.md'
+                ? 'Armor'
+                : '药剂',
+            'facet': !synonyms
+                ? 'Rule'
+                : path == 'a.md'
+                ? '持续回合'
+                : path == 'armor.md'
+                ? '防护'
+                : '生效时长',
+            'scope': 'normal',
+            'version': 'v1',
             'claim': input['passages'][0]['text'],
           },
         ]);
@@ -192,7 +239,18 @@ void wikiBootstrapUiTest() {
           await tap('Cancel background build');
           blocked.complete();
           await wikiUiStep(tester, () async {});
-          expect(find.text('Build stopped'), findsOneWidget);
+          final build = tester
+              .widget<WikiPage>(find.byType(WikiPage))
+              .bootstrap!;
+          expect(build.stopped, isTrue);
+          await tester.drag(find.byType(ListView).last, const Offset(0, 700));
+          await tester.pumpAndSettle();
+          expect(
+            find.text('Build stopped'),
+            findsOneWidget,
+            reason:
+                'running=${build.running}, published=${build.published}, error=${build.error}',
+          );
           expect(await tester.runAsync(() => ws.snapshotDigest), original);
           model.beforeReply = null;
           await tester.runAsync(() async {
@@ -229,6 +287,120 @@ void wikiBootstrapUiTest() {
       },
     );
   }
+}
+
+void wikiComparisonUiTest() {
+  testWidgets(
+    'AI Wiki opens full sources, compares independent viewports and saves a decision',
+    (tester) async {
+      tester.platformDispatcher.localesTestValue = const [Locale('en')];
+      addTearDown(tester.platformDispatcher.clearLocalesTestValue);
+      if (!tester.testTextInput.isRegistered) {
+        tester.testTextInput.register();
+        addTearDown(tester.testTextInput.unregister);
+      }
+      final f = (await tester.runAsync(IsolatedWorkspace.create))!;
+      addTearDown(f.dispose);
+      final private = WorkspaceManager(f.store).managed;
+      final model = _Model()..synonyms = true;
+      final ws = WikiWorkspace(f.store, private);
+      await tester.runAsync(() async {
+        for (final (path, claim) in [
+          ('a.md', 'Normal mode: 3 turns.'),
+          ('b.md', 'Normal mode: 5 turns.'),
+          ('armor.md', 'Shield absorbs damage.'),
+        ]) {
+          await f.store.import(
+            path,
+            utf8.encode(
+              '# Rules\n\n$claim\n\n${'Context paragraph.\n\n' * 85}End of $path',
+            ),
+          );
+        }
+        (await _configure(private)).dispose();
+      });
+      Future<void> tap(String t) => wikiTap(tester, find.text(t));
+      await wikiUiStep(
+        tester,
+        () =>
+            tester.pumpWidget(StarMdApp(store: f.store, modelTransport: model)),
+      );
+      await tap('Me');
+      await tap('LLM model management');
+      await tap('Custom');
+      await tap('Authorization');
+      await tester.enterText(
+        find.byKey(const ValueKey('modelApiKey')),
+        'fixture',
+      );
+      await tap('Confirm');
+      await wikiUiStep(tester, tester.pageBack);
+      await tap('AI');
+      await tap('Wiki knowledge base');
+      await tap('Build project Wiki');
+      await wikiTap(tester, find.textContaining('Wiki fixture · synthetic'));
+      await tap('Review claims');
+      await wikiTap(tester, find.text('Conflicting claims'));
+      await tap('View source');
+      expect(find.byType(WikiSourcePane), findsOneWidget);
+      expect(find.textContaining('End of '), findsOneWidget);
+      await tester.pumpAndSettle();
+      await wikiUiStep(tester, tester.pageBack);
+      await tap('Compare side by side');
+      expect(find.byType(WikiSourcePane), findsNWidgets(2));
+      expect(find.text('Back to citation'), findsNWidgets(2));
+      final panes = find.byType(WikiSourcePane);
+      ScrollPosition position(int i) => tester
+          .state<ScrollableState>(
+            find
+                .descendant(of: panes.at(i), matching: find.byType(Scrollable))
+                .first,
+          )
+          .position;
+      final left = position(0).pixels, right = position(1).pixels;
+      await tester.drag(
+        find
+            .descendant(of: panes.at(1), matching: find.byType(Scrollable))
+            .first,
+        const Offset(0, -190),
+      );
+      await tester.pumpAndSettle();
+      expect(position(0).pixels, left);
+      expect(position(1).pixels, greaterThan(right));
+      await wikiTap(tester, find.text('Back to citation').last);
+      await tap('Adopt this claim · a.md');
+      await tester.enterText(
+        find.byType(EditableText).last,
+        'Confirmed in ordinary mode',
+      );
+      await tap('Confirm');
+      await wikiTap(tester, find.text('Decision recorded'));
+      expect(find.text('Review claims'), findsNothing);
+      await tester.runAsync(() async {
+        await (await f.store.resolve('a.md')).writeAsString(
+          '# Rules\n\nNormal mode: 3 turns.\n\nNormal mode: 3 turns.',
+        );
+      });
+      await tap('Decision recorded');
+      await tap('Compare side by side');
+      expect(find.text('Multiple paragraphs match'), findsOneWidget);
+      final returns = tester.widgetList<TextButton>(
+        find.widgetWithText(TextButton, 'Back to citation'),
+      );
+      expect(returns.where((b) => b.onPressed != null), hasLength(1));
+
+      expect(
+        await tester.runAsync(
+          () async =>
+              WikiClaimGroup.from(await ws.relations())
+                  .singleWhere((g) => g.crossDocument)
+                  .status,
+        ),
+        WikiFinding.accepted,
+      );
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
 }
 
 void main() {
@@ -285,6 +457,89 @@ void main() {
       expect(job.error, isNull);
       expect(await ws.hasSnapshot, true);
       expect(model.inputs.where((input) => input == firstHalf), hasLength(1));
+    });
+    test('groups synonymous topics, preserves a decision and scopes both chat tools', () async {
+      model.synonyms = true;
+      final a = await f.store.resolve('a.md'),
+          b = await f.store.resolve('b.md');
+      await a.writeAsString('普通模式持续 3 回合');
+      await b.writeAsString('普通模式持续 5 回合');
+      await f.store.import('armor.md', utf8.encode('盾牌吸收伤害'));
+      Future<void> build() async {
+        await job.start(
+          authorized: models.value.models.single,
+          original: await ws.snapshotDigest,
+        );
+        expect(job.error, isNull);
+      }
+
+      await build();
+      Future<WikiClaimGroup> readGroup() async =>
+          WikiClaimGroup.from(await ws.relations())
+              .singleWhere((g) => g.crossDocument);
+      var group = await readGroup();
+      expect(group.status, WikiFinding.conflict);
+      final winner = group.rows.singleWhere((r) => r.path == 'a.md');
+      expect(
+        (await ws.relations())
+            .singleWhere((r) => r.path == 'armor.md')
+            .check!
+            .status,
+        WikiFinding.single,
+      );
+      await ws.decide((await ws.snapshotDigest)!, group, WikiFinding.accepted, {
+        for (final r in group.rows) r.id: '依据 b.md 的私有会议记录',
+      }, accepted: winner.id);
+      await build();
+      expect(model.comparisons, 1);
+      expect((await readGroup()).status, WikiFinding.accepted);
+      for (final authorized in [false, true]) {
+        final tools = WikiSourceTools(ws, {'a.md', if (authorized) 'b.md'}, {});
+        final hits = await tools.execute('wiki_find_sources', {'query': '3'});
+        final ref = jsonDecode(hits)['candidates'][0]['ref'];
+        final source = await tools.execute('wiki_read_source', {'ref': ref});
+        for (final output in [hits, source]) {
+          expect(output.contains('b.md'), authorized);
+          expect(output.contains('私有会议记录'), authorized);
+          expect(output.contains('insufficient_evidence'), !authorized);
+          if (!authorized) expect(output, isNot(contains('持续 5 回合')));
+        }
+      }
+      await b.writeAsString('普通模式持续 7 回合');
+      await build();
+      expect((await readGroup()).status, WikiFinding.conflict);
+      group = await readGroup();
+      await ws.decide(
+        (await ws.snapshotDigest)!,
+        group,
+        WikiFinding.conditional,
+        {
+          for (final r in group.rows)
+            r.id: r.path == 'a.md' ? 'arena' : 'normal',
+        },
+      );
+      await f.store.import('third.md', utf8.encode('普通模式持续 9 回合'));
+      await build();
+      expect((await readGroup()).rows, hasLength(3));
+      expect((await readGroup()).status, WikiFinding.conflict);
+      await (await f.store.resolve('third.md')).delete();
+      for (final (finding, rule) in [
+        (WikiFinding.consistent, '普通模式药剂生效三个回合'),
+        (WikiFinding.uncertain, '部分玩法延长至五回合，范围待确认'),
+        (WikiFinding.exception, '除竞技场外遵循普通模式；仅竞技场延长至五回合'),
+        (WikiFinding.superseded, 'v2 明确替代 v1 的三回合规则，普通模式改为五回合'),
+      ]) {
+        await b.writeAsString(rule);
+        model.finding = finding.code;
+        await build();
+        expect((await readGroup()).status, finding);
+      }
+      model.incorrectQuote = true;
+      await build();
+      expect((await readGroup()).status, WikiFinding.uncertain);
+      model.comparisonFailure = AppErrorCode.modelContextTooLarge;
+      await build();
+      expect((await readGroup()).status, WikiFinding.unchecked);
     });
     test(
       'opens silently, resumes only approved files and skips completed Wiki',
@@ -477,5 +732,36 @@ void main() {
       },
     );
   });
+  testWidgets('draft and saved source locate independently', (tester) async {
+    const saved = '# Rules\n\nThree turns.';
+    final p = wikiParagraphs(saved).single;
+    final row = WikiRelation(
+      'a',
+      'Rule',
+      'a.md',
+      p.digest,
+      'duration',
+      headingPath: p.heading,
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: WikiSourcePane((
+            row: row,
+            saved: saved,
+            draft: '# Rules\n\nTwo turns.',
+            matchesBuild: true,
+          )),
+        ),
+      ),
+    );
+    expect(find.textContaining('Two turns.'), findsOneWidget);
+    expect(find.text('Source needs review'), findsOneWidget);
+    await tester.tap(find.text('Saved source'));
+    await tester.pumpAndSettle();
+    expect(find.text('Three turns.'), findsOneWidget);
+    expect(find.text('Source needs review'), findsNothing);
+  });
   wikiBootstrapUiTest();
+  wikiComparisonUiTest();
 }

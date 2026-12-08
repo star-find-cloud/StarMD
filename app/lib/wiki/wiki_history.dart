@@ -199,13 +199,7 @@ class WikiHistory {
       if (merged != null) _receive(merged, otherHead!);
       final changes = <String, WikiChange>{};
       for (final e in updates.entries) {
-        final row = db.select(
-          'SELECT relation_id,concept,document_path,excerpt_digest,claim,facet,heading_path FROM wiki_relations WHERE relation_id=?',
-          [e.key],
-        ).firstOrNull;
-        final before = row == null
-            ? null
-            : WikiRelation.fromFields(row.values.toList());
+        final before = store.relation(e.key);
         final after = e.value;
         if (sameRelation(before, after)) continue;
         if (after == null) {
@@ -217,8 +211,9 @@ class WikiHistory {
           }
           db.execute(
             'INSERT OR REPLACE INTO wiki_relations VALUES (?,?,?,?,?,?,?)',
-            after.fields,
+            after.fields.take(7).toList(),
           );
+          store.writeCheck(after);
         }
         changes[e.key] = (before: before, after: after);
       }

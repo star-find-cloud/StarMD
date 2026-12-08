@@ -1,5 +1,8 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
+
+import 'package:crypto/crypto.dart';
 
 import 'package:flutter/material.dart';
 
@@ -9,11 +12,13 @@ import '../l10n/strings.dart';
 import '../models/model_config.dart';
 import '../wiki/wiki_bootstrap.dart';
 import '../wiki/wiki_evidence.dart';
+import '../wiki/wiki_check.dart';
 import '../wiki/wiki_merge.dart';
 import '../wiki/wiki_store.dart';
 import '../wiki/wiki_workspace.dart';
 import 'fields_dialog.dart';
 import 'prototype_widgets.dart';
+import 'wiki_source_page.dart';
 
 class _RotatingIcon extends StatefulWidget {
   const _RotatingIcon(this.icon);
@@ -49,6 +54,7 @@ class WikiPage extends StatefulWidget {
     super.key,
     required this.workspace,
     this.proposal,
+    this.draft,
     this.bootstrap,
     this.startReview = false,
   });
@@ -56,6 +62,7 @@ class WikiPage extends StatefulWidget {
   final WikiProposal? proposal;
   final WikiBootstrap? bootstrap;
   final bool startReview;
+  final String? Function(String)? draft;
   @override
   State<WikiPage> createState() => _WikiPageState();
 }
@@ -75,6 +82,7 @@ class _WikiPageState extends State<WikiPage> {
   String? snapshotVersion;
   bool get hasSnapshot => snapshotVersion != null;
   bool contentOpen = false;
+  String? selectedGroup;
   bool loaded = false;
   WikiProposal? get proposal => expired ? null : widget.proposal;
   @override
@@ -382,6 +390,94 @@ class _WikiPageState extends State<WikiPage> {
     await reload();
   }
 
+  Future<void> openSources(
+    List<WikiRelation> selected, [
+    WikiClaimGroup? group,
+  ]) async {
+    final original = snapshotVersion;
+    final views = <WikiSourceView>[];
+    for (final row in selected) {
+      String? saved;
+      bool? matchesBuild;
+      try {
+        final f = await ws.documents.resolve(row.path);
+        if (await f.length() <= 4 * 1024 * 1024) {
+          final bytes = await f.readAsBytes();
+          saved = utf8.decode(bytes);
+          if (row.check?.sourceDigest.isNotEmpty == true)
+            matchesBuild =
+                sha256.convert(bytes).toString() == row.check!.sourceDigest;
+        }
+      } on FileSystemException {
+        saved = null;
+      } on FormatException {
+        saved = null;
+      } on AppError {
+        saved = null;
+      }
+      views.add((
+        matchesBuild: matchesBuild,
+        row: row,
+        saved: saved,
+        draft: widget.draft?.call(row.path),
+      ));
+    }
+    if (!mounted) return;
+    final verdict = await Navigator.push<WikiVerdict>(
+      context,
+      MaterialPageRoute(
+        builder: (_) => WikiSourcePage(
+          sources: views,
+          group: group,
+          resolve: group == null
+              ? null
+              : (status, id) async {
+                  final conditional = status == WikiFinding.conditional;
+                  final labels = conditional
+                      ? [
+                          for (final r in group.rows)
+                            '${s.get('wikiScope')} · ${r.path} · ${r.claim}',
+                        ]
+                      : [s.get('wikiReason')];
+                  final notes = await showActionPanel<List<String>>(
+                    context: context,
+                    builder: (_) => FieldsDialog(
+                      labels: labels,
+                      initial: List.filled(labels.length, ''),
+                      cancel: s.get('cancel'),
+                      confirm: s.get('confirm'),
+                      validate: (v) =>
+                          v.any((t) => t.trim().isEmpty || t.length > 2000)
+                          ? s.error(AppErrorCode.invalidInput)
+                          : null,
+                    ),
+                  );
+                  if (notes == null) return null;
+                  return (
+                    status: status,
+                    winner: id,
+                    notes: {
+                      for (final (i, r) in group.rows.indexed)
+                        r.id: notes[conditional ? i : 0],
+                    },
+                  );
+                },
+        ),
+      ),
+    );
+    if (verdict != null && group != null && original != null) {
+      selectedGroup = group.signature;
+      await ws.decide(
+        original,
+        group,
+        verdict.status,
+        verdict.notes,
+        accepted: verdict.winner,
+      );
+      await reload();
+    }
+  }
+
   Widget evidence(WikiRelation row) {
     final source = sources[row.path];
     final matches =
@@ -405,6 +501,10 @@ class _WikiPageState extends State<WikiPage> {
             child: Text(source!.substring(excerpt.start, excerpt.end)),
           ),
         Text(s.get('wikiSemantic'), style: caption),
+        TextButton(
+          onPressed: busy ? null : () => run(() => openSources([row])),
+          child: Text(s.get('wikiOpenSource')),
+        ),
       ],
     );
   }
@@ -648,6 +748,11 @@ class _WikiPageState extends State<WikiPage> {
   );
 
   List<Widget> library() {
+    final groups = WikiClaimGroup.from(rows);
+    final checks = {
+      for (final g in groups)
+        for (final r in g.rows) r.id: g.status,
+    };
     final job = widget.bootstrap;
     final empty = loaded && rows.isEmpty && !busy && error == null;
     final canOfferBuild = job != null && !hasSnapshot && !job.running;
@@ -757,6 +862,68 @@ class _WikiPageState extends State<WikiPage> {
             ),
           ],
         ),
+      for (final historical in [false, true])
+        if (groups.any((g) => g.reviewable && g.status.manual == historical))
+          ExpansionTile(
+            key: PageStorageKey(('wikiChecks', historical)),
+            initiallyExpanded:
+                historical && groups.any((g) => g.signature == selectedGroup),
+            title: Text(
+              s.get(historical ? 'wikiPastDecisions' : 'wikiCheckList'),
+            ),
+            children: [
+              for (final g in groups.where(
+                (g) => g.reviewable && g.status.manual == historical,
+              ))
+                ExpansionTile(
+                  key: PageStorageKey((
+                    g.rows.first.concept,
+                    g.rows.first.facet,
+                  )),
+                  initiallyExpanded: g.signature == selectedGroup,
+                  title: Text(
+                    '${g.rows.first.concept} · ${g.rows.first.facet}',
+                  ),
+                  subtitle: Text(s.get('wiki_${g.status.code}')),
+                  children: [
+                    for (final r in g.rows)
+                      ListTile(
+                        title: Text(r.claim),
+                        subtitle: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            evidence(r),
+                            if (r.check?.signature == g.signature)
+                              Text(
+                                [
+                                  r.check!.scope,
+                                  r.check!.version,
+                                  r.check!.note,
+                                ].where((v) => v.isNotEmpty).join(' · '),
+                              ),
+                            if (r.check?.selected == true &&
+                                g.status == WikiFinding.accepted)
+                              Text(s.get('wikiSelect')),
+                            TextButton(
+                              onPressed: busy
+                                  ? null
+                                  : () => run(
+                                      () => openSources([
+                                        r,
+                                        g.rows.firstWhere(
+                                          (other) => other.path != r.path,
+                                        ),
+                                      ], g),
+                                    ),
+                              child: Text(s.get('wikiCompare')),
+                            ),
+                          ],
+                        ),
+                      ),
+                  ],
+                ),
+            ],
+          ),
       if (hasSnapshot)
         ExpansionTile(
           key: ValueKey((snapshotVersion, contentOpen)),
@@ -765,7 +932,21 @@ class _WikiPageState extends State<WikiPage> {
           title: Text(s.get('wikiViewBuild')),
           children: [
             if (rows.isEmpty) Text(s.get('wikiEmptyHint')),
-            for (final row in rows) relation(row),
+            for (final row in rows) ...[
+              Text(
+                [
+                  s.get('wiki_${checks[row.id]!.code}'),
+                  if (checks[row.id] == WikiFinding.accepted &&
+                      row.check?.selected == true)
+                    s.get('wikiSelectedClaim'),
+                  row.check?.scope ?? '',
+                  row.check?.version ?? '',
+                  if (row.check?.status == checks[row.id])
+                    row.check?.note ?? '',
+                ].where((v) => v.isNotEmpty).join(' · '),
+              ),
+              relation(row),
+            ],
           ],
         ),
       Card.outlined(

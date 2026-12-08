@@ -9,6 +9,8 @@ import 'package:path/path.dart' as p;
 import '../core/errors/app_error.dart';
 import '../files/document_store.dart';
 import 'wiki_git.dart';
+import 'wiki_check.dart';
+import 'wiki_evidence.dart';
 import 'wiki_history.dart';
 import 'wiki_merge.dart';
 import 'wiki_store.dart';
@@ -374,12 +376,68 @@ class WikiWorkspace {
     await (await _snapshot()).delete();
   });
 
+  Future<void> decide(
+    String original,
+    WikiClaimGroup selected,
+    WikiFinding status,
+    Map<String, String> notes, {
+    String? accepted,
+  }) async {
+    final git = await bootstrapState(original: original);
+    final rows = {for (final r in await relations()) r.id: r};
+    final group = WikiClaimGroup.from(rows.values)
+        .where((g) => g.signature == selected.signature)
+        .firstOrNull;
+    if (group == null || !group.reviewable) {
+      throw const AppError(AppErrorCode.mergeStale);
+    }
+    if (!status.manual ||
+        group.rows.any(
+          (r) =>
+              (notes[r.id] ?? '').trim().isEmpty || notes[r.id]!.length > 2000,
+        ) ||
+        status == WikiFinding.accepted &&
+            !group.rows.any((r) => r.id == accepted)) {
+      throw const AppError(AppErrorCode.invalidInput);
+    }
+    for (final r in group.rows) {
+      rows[r.id] = r.checked(
+        (r.check ?? const WikiCheck()).assess(
+          status,
+          group.signature,
+          notes[r.id]!.trim(),
+          chosen: status == WikiFinding.accepted && r.id == accepted,
+        ),
+      );
+    }
+    await publishBootstrap(
+      git,
+      rows,
+      () async {
+        for (final r in group.rows) {
+          final file = await documents.resolve(r.path);
+          if (!await file.exists() ||
+              await file.length() > 4 * 1024 * 1024 ||
+              (r.check?.sourceDigest.isNotEmpty == true &&
+                  await _digest(file) != r.check!.sourceDigest) ||
+              locateWikiEvidence(r, await file.readAsString()).status !=
+                  WikiLocation.located) {
+            throw const AppError(AppErrorCode.fileChangedExternally);
+          }
+        }
+      },
+      original: original,
+      reviewTogether: true,
+    );
+  }
+
   Future<void> publishBootstrap(
     WikiGitState expected,
     Map<String, WikiRelation> rows,
     Future<void> Function() validateSources, {
     String? original,
     void Function()? checkCancellation,
+    bool reviewTogether = false,
   }) => _locked(() async {
     if ((await bootstrapState(original: original)).fingerprint !=
         expected.fingerprint) {
@@ -400,7 +458,7 @@ class WikiWorkspace {
           if (original != null)
             for (final id in store.relations.keys) id: null,
           ...rows,
-        });
+        }, reviewTogether: reviewTogether);
         // A first build has a single publication step and never changes the
         // index. An interrupted pre-publication build resumes from its batches.
         final target = await _snapshot();

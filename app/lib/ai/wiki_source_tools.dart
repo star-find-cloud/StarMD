@@ -5,6 +5,7 @@ import 'package:crypto/crypto.dart';
 
 import '../core/errors/app_error.dart';
 import '../wiki/wiki_evidence.dart';
+import '../wiki/wiki_check.dart';
 import '../wiki/wiki_store.dart';
 import '../wiki/wiki_workspace.dart';
 import 'context_budget.dart';
@@ -26,6 +27,9 @@ class WikiSourceTools {
   final _digests = <String, Digest>{};
 
   Future<void> validate() async {
+    if (_ready && await workspace.snapshotDigest != _snapshot) {
+      throw const AppError(AppErrorCode.aiContextChanged);
+    }
     for (final e in _digests.entries) {
       try {
         final file = await workspace.documents.resolve(e.key);
@@ -39,6 +43,11 @@ class WikiSourceTools {
     }
   }
 
+  String? _snapshot;
+  final _checks = <String, List<Map<String, Object?>>>{};
+  String _ref(String path, String heading, String digest) => sha256
+      .convert(utf8.encode(jsonEncode([path, heading, digest])))
+      .toString();
   final _sources = <String, _Source>{};
   final _gaps = <String>{};
   bool _ready = false;
@@ -68,8 +77,12 @@ class WikiSourceTools {
     if (_ready) return;
     var size = 0;
     final hints = <(String, String, String), List<WikiRelation>>{};
+    List<WikiClaimGroup> groups = [];
+    _snapshot = await workspace.snapshotDigest;
     try {
-      for (final row in await workspace.sourceHints()) {
+      final rows = await workspace.sourceHints();
+      groups = WikiClaimGroup.from(rows);
+      for (final row in rows) {
         if (paths.contains(row.path)) {
           (hints[(row.path, row.headingPath, row.digest)] ??= []).add(row);
         }
@@ -128,11 +141,7 @@ class WikiSourceTools {
           _gaps.add('index_budget');
           break;
         }
-        final ref = sha256
-            .convert(
-              utf8.encode(jsonEncode([path, anchor.heading, anchor.digest])),
-            )
-            .toString();
+        final ref = _ref(path, anchor.heading, anchor.digest);
         if (!seen.add(ref)) {
           _sources.remove(ref);
           _gaps.add('ambiguous_anchor');
@@ -150,6 +159,41 @@ class WikiSourceTools {
         );
       }
     }
+    for (final group in groups) {
+      final refs = [
+        for (final row in group.rows)
+          _ref(row.path, row.headingPath, row.digest),
+      ];
+      final complete =
+          refs.every(_sources.containsKey) &&
+          group.rows.every(
+            (r) =>
+                r.check == null ||
+                r.check!.sourceDigest.isEmpty ||
+                _digests[r.path].toString() == r.check!.sourceDigest,
+          );
+      final assessment = <String, Object?>{
+        'status': complete ? group.status.code : 'insufficient_evidence',
+        if (complete && group.crossDocument)
+          'sources': [
+            for (final (index, r) in group.rows.indexed)
+              {
+                'ref': refs[index],
+                'path': r.path,
+                'offset_utf16': _sources[refs[index]]!.anchor.start,
+                if (r.check?.signature == group.signature) ...{
+                  'scope': r.check!.scope,
+                  'version': r.check!.version,
+                  'basis': r.check!.note,
+                  'adopted': r.check!.selected,
+                },
+              },
+          ],
+      };
+      for (final ref in refs.toSet().where(_sources.containsKey)) {
+        (_checks[ref] ??= []).add(assessment);
+      }
+    }
     if (hints.isNotEmpty) _gaps.add('stale_or_unverified_hints');
     _ready = true;
   }
@@ -163,6 +207,7 @@ class WikiSourceTools {
       return jsonEncode({
         'status': 'ok',
         'path': source.path,
+        'assessments': _checks[args['ref']] ?? [],
         'start_utf16': source.anchor.start,
         ...contextPage(source.text, offset),
       });
@@ -208,6 +253,7 @@ class WikiSourceTools {
           {
             'ref': ref,
             'path': _sources[ref]!.path,
+            'assessments': _checks[ref] ?? [],
             'start_utf16': _sources[ref]!.anchor.start,
             'preview': contextPage(
               _sources[ref]!.text,
