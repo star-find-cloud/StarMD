@@ -18,7 +18,7 @@ extension _FileActions on _HomeState {
     padding: const EdgeInsets.only(bottom: 12),
     child: Text(
       workspaceTitle,
-      style: const TextStyle(color: muted, fontSize: 13),
+      style: TextStyle(color: context.secondaryText, fontSize: 13),
     ),
   );
 

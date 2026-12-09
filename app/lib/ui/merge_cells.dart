@@ -23,14 +23,17 @@ class _MergeSide extends StatelessWidget {
                 TextSpan(
                   text: diff.text,
                   style: diff.operation == dmp.DIFF_INSERT
-                      ? const TextStyle(backgroundColor: Color(0xffffedba))
+                      ? const TextStyle(
+                          color: ink,
+                          backgroundColor: Color(0xffffedba),
+                        )
                       : null,
                 ),
           ];
     final count = logicalLines(content ?? '').split('\n').length;
     return Container(
       width: double.infinity,
-      color: const Color(0xfff5f5f5),
+      color: context.panelColor,
       padding: const EdgeInsets.all(8),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,

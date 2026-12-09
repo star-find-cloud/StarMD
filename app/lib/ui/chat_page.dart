@@ -238,7 +238,7 @@ class _ChatPageState extends State<ChatPage> {
   }
 
   Future<void> customEffort(ModelConfig model) async {
-    final values = await showDialog<List<String>>(
+    final values = await showPanelDialog<List<String>>(
       context: context,
       builder: (_) => FieldsDialog(
         labels: [s.get('effortValue')],
@@ -403,9 +403,9 @@ class _ChatPageState extends State<ChatPage> {
                                 child: Column(
                                   mainAxisSize: MainAxisSize.min,
                                   children: [
-                                    const DecoratedBox(
+                                    DecoratedBox(
                                       decoration: BoxDecoration(
-                                        color: navSurface,
+                                        color: context.panelColor,
                                         borderRadius: BorderRadius.all(
                                           Radius.circular(12),
                                         ),
@@ -434,7 +434,9 @@ class _ChatPageState extends State<ChatPage> {
                                             : 'chatFolderHint',
                                       ),
                                       textAlign: TextAlign.center,
-                                      style: const TextStyle(color: muted),
+                                      style: TextStyle(
+                                        color: context.secondaryText,
+                                      ),
                                     ),
                                   ],
                                 ),
@@ -533,12 +535,15 @@ class _ChatPageState extends State<ChatPage> {
                                           in widget.session.references)
                                         InputChip(
                                           key: ValueKey('reference:$path'),
-                                          backgroundColor: Colors.white,
-                                          side: const BorderSide(color: line),
-                                          labelStyle: const TextStyle(
-                                            color: ink,
+                                          backgroundColor: context.surfaceColor,
+                                          side: BorderSide(
+                                            color: context.ruleColor,
                                           ),
-                                          deleteIconColor: muted,
+                                          labelStyle: TextStyle(
+                                            color: context.foreground,
+                                          ),
+                                          deleteIconColor:
+                                              context.secondaryText,
                                           label: Text(
                                             widget.session.invalidReferences
                                                     .contains(path)
@@ -594,7 +599,7 @@ class _ChatPageState extends State<ChatPage> {
                                                           ),
                                                       selected: i == selected,
                                                       selectedTileColor:
-                                                          navSurface,
+                                                          context.panelColor,
                                                       title: Text(
                                                         matches[i]
                                                             .split('/')
@@ -677,8 +682,8 @@ class _ChatPageState extends State<ChatPage> {
                                         tooltip: s.get('send'),
                                         onPressed: canSend ? submit : null,
                                         style: IconButton.styleFrom(
-                                          backgroundColor: Colors.black,
-                                          foregroundColor: Colors.white,
+                                          backgroundColor: context.foreground,
+                                          foregroundColor: context.surfaceColor,
                                         ),
                                         icon: const Icon(Icons.arrow_upward),
                                       ),
@@ -770,13 +775,13 @@ class _ChatPageState extends State<ChatPage> {
         key: const ValueKey('chatContext'),
         onPressed: () => run(chooseContext),
         style: TextButton.styleFrom(
-          foregroundColor: muted,
+          foregroundColor: context.secondaryText,
           padding: const EdgeInsets.symmetric(horizontal: 8),
         ),
         icon: Badge(
           isLabelVisible: git || wiki,
-          backgroundColor: ink,
-          textColor: Colors.white,
+          backgroundColor: context.foreground,
+          textColor: context.surfaceColor,
           label: Text([if (git) 'Git', if (wiki) 'Wiki'].join(' · ')),
           child: const Icon(Icons.add),
         ),
@@ -832,18 +837,18 @@ class _ChatPageState extends State<ChatPage> {
         children: [
           Text(
             turn.request.model.name,
-            style: const TextStyle(fontSize: 12, color: muted),
+            style: TextStyle(fontSize: 12, color: context.secondaryText),
           ),
           _prompt(turn),
           if (turn.request.folder case final folder?)
             Text(
               folderName(folder),
-              style: const TextStyle(fontSize: 12, color: muted),
+              style: TextStyle(fontSize: 12, color: context.secondaryText),
             ),
           if (turn.request.paths.isNotEmpty)
             Text(
               turn.request.paths.join('\n'),
-              style: const TextStyle(fontSize: 12, color: muted),
+              style: TextStyle(fontSize: 12, color: context.secondaryText),
             ),
           if (turn.response.isNotEmpty)
             Padding(
@@ -852,16 +857,18 @@ class _ChatPageState extends State<ChatPage> {
                 data: turn.response,
                 selectable: true,
                 styleSheet: MarkdownStyleSheet(
-                  a: const TextStyle(
-                    color: ink,
+                  a: TextStyle(
+                    color: context.foreground,
                     decoration: TextDecoration.underline,
                   ),
-                  blockquoteDecoration: const BoxDecoration(
-                    color: navSurface,
-                    border: Border(left: BorderSide(color: line, width: 3)),
+                  blockquoteDecoration: BoxDecoration(
+                    color: context.panelColor,
+                    border: Border(
+                      left: BorderSide(color: context.ruleColor, width: 3),
+                    ),
                   ),
-                  codeblockDecoration: const BoxDecoration(
-                    color: navSurface,
+                  codeblockDecoration: BoxDecoration(
+                    color: context.panelColor,
                     borderRadius: BorderRadius.all(Radius.circular(8)),
                   ),
                   tableCellsPadding: const EdgeInsets.symmetric(
@@ -874,7 +881,7 @@ class _ChatPageState extends State<ChatPage> {
                   alt == null || alt.isEmpty
                       ? s.get('chatImagePlaceholder')
                       : alt,
-                  style: const TextStyle(color: muted),
+                  style: TextStyle(color: context.secondaryText),
                 ),
               ),
             ),

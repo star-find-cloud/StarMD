@@ -108,12 +108,16 @@ class _DocumentHeaderState extends State<_DocumentHeader> {
                               decoration: InputDecoration(
                                 prefixIcon: const Icon(Icons.search, size: 21),
                                 hintText: s.get('search'),
-                                hintStyle: const TextStyle(
-                                  color: Color(0xff777777),
+                                hintStyle: TextStyle(
+                                  color:
+                                      Theme.of(context).brightness ==
+                                          Brightness.dark
+                                      ? context.secondaryText
+                                      : const Color(0xff777777),
                                 ),
                                 isDense: true,
                                 filled: true,
-                                fillColor: navSurface,
+                                fillColor: context.panelColor,
                                 border: OutlineInputBorder(
                                   borderRadius: BorderRadius.circular(12),
                                   borderSide: BorderSide.none,
@@ -156,17 +160,20 @@ class _DocumentHeaderState extends State<_DocumentHeader> {
 class _BranchIcon extends StatelessWidget {
   const _BranchIcon();
   @override
-  Widget build(BuildContext context) =>
-      const CustomPaint(size: Size.square(21), painter: _BranchPainter());
+  Widget build(BuildContext context) => CustomPaint(
+    size: const Size.square(21),
+    painter: _BranchPainter(context.secondaryText),
+  );
 }
 
 class _BranchPainter extends CustomPainter {
-  const _BranchPainter();
+  const _BranchPainter(this.color);
+  final Color color;
   @override
   void paint(Canvas canvas, Size size) {
     canvas.scale(size.width / 24, size.height / 24);
     final pen = Paint()
-      ..color = muted
+      ..color = color
       ..style = PaintingStyle.stroke
       ..strokeWidth = 1.8
       ..strokeCap = StrokeCap.round;
@@ -185,5 +192,5 @@ class _BranchPainter extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(_BranchPainter oldDelegate) => false;
+  bool shouldRepaint(_BranchPainter oldDelegate) => oldDelegate.color != color;
 }

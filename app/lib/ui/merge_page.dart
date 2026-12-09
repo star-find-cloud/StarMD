@@ -5,6 +5,7 @@ import 'dart:io' show Platform;
 import '../wiki/wiki_store.dart';
 import '../wiki/wiki_workspace.dart';
 import 'wiki_page.dart';
+import 'prototype_widgets.dart';
 
 import 'dart:ui' show AppExitResponse;
 
@@ -168,7 +169,7 @@ class _MergePageState extends State<MergePage> {
   }
 
   Future<bool> confirm(String text) async =>
-      await showDialog<bool>(
+      await showPanelDialog<bool>(
         context: context,
         builder: (context) => AlertDialog(
           scrollable: true,
@@ -207,7 +208,7 @@ class _MergePageState extends State<MergePage> {
     await flush();
     final plan = await widget.repository.commitPlan();
     if (!mounted) return;
-    final values = await showDialog<List<String>>(
+    final values = await showPanelDialog<List<String>>(
       context: context,
       builder: (context) => FieldsDialog(
         labels: ['name', 'email', 'message'].map(s.get).toList(),
@@ -250,7 +251,7 @@ class _MergePageState extends State<MergePage> {
     bool markdown = false,
   }) async {
     final doc = document!;
-    final result = await showDialog<String>(
+    final result = await showPanelDialog<String>(
       context: context,
       builder: (context) => _FullResult(
         value: doc.session.preview,

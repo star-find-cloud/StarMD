@@ -9,16 +9,64 @@ const muted = Color(0xff525252);
 const line = Color(0xffdddddd);
 const navSurface = Color(0xfff5f5f5);
 
+extension StarPalette on BuildContext {
+  Color get foreground => Theme.of(this).brightness == Brightness.dark
+      ? Theme.of(this).colorScheme.onSurface
+      : ink;
+  Color get secondaryText => Theme.of(this).brightness == Brightness.dark
+      ? Theme.of(this).colorScheme.onSurfaceVariant
+      : muted;
+  Color get ruleColor => Theme.of(this).brightness == Brightness.dark
+      ? Theme.of(this).dividerColor
+      : line;
+  Color get panelColor => Theme.of(this).brightness == Brightness.dark
+      ? Theme.of(this).colorScheme.surfaceContainerLow
+      : navSurface;
+  Color get surfaceColor => Theme.of(this).colorScheme.surface;
+}
+
+// White modal surfaces need their own foreground, field and button colors.
+ThemeData panelTheme(BuildContext context) {
+  final theme = Theme.of(context);
+  if (theme.brightness == Brightness.light) return theme;
+  return ThemeData(
+    platform: theme.platform,
+    fontFamily: theme.textTheme.bodyMedium?.fontFamily,
+    colorScheme: const ColorScheme.light(
+      primary: Colors.black,
+      surface: Colors.white,
+      surfaceTint: Colors.transparent,
+    ),
+    dialogTheme: const DialogThemeData(
+      backgroundColor: Colors.white,
+      surfaceTintColor: Colors.transparent,
+    ),
+  );
+}
+
+Future<T?> showPanelDialog<T>({
+  required BuildContext context,
+  required WidgetBuilder builder,
+  bool barrierDismissible = true,
+}) => showDialog<T>(
+  context: context,
+  barrierDismissible: barrierDismissible,
+  builder: (ctx) => Theme(
+    data: panelTheme(ctx),
+    child: Builder(builder: builder),
+  ),
+);
+
 /// Present the same choices with the platform's modal placement.
 Future<T?> showActionPanel<T>({
   required BuildContext context,
   required WidgetBuilder builder,
   bool barrierDismissible = true,
 }) {
-  final theme = Theme.of(context);
+  final theme = panelTheme(context);
   if (theme.platform != TargetPlatform.android &&
       theme.platform != TargetPlatform.iOS) {
-    return showDialog<T>(
+    return showPanelDialog<T>(
       context: context,
       builder: builder,
       barrierDismissible: barrierDismissible,
@@ -63,18 +111,18 @@ class PrototypePanel extends StatelessWidget {
     required this.child,
     this.radius = 14,
     this.padding = const EdgeInsets.all(12),
-    this.color = Colors.white,
+    this.color,
   });
   final Widget child;
   final double radius;
   final EdgeInsetsGeometry padding;
-  final Color color;
+  final Color? color;
   @override
   Widget build(BuildContext context) => Container(
     padding: padding,
     decoration: BoxDecoration(
-      color: color,
-      border: Border.all(color: line),
+      color: color ?? context.surfaceColor,
+      border: Border.all(color: context.ruleColor),
       borderRadius: BorderRadius.circular(radius),
     ),
     child: child,
@@ -117,7 +165,9 @@ class PrototypeSegments extends StatelessWidget {
                   ),
                   padding: const EdgeInsets.symmetric(horizontal: 10),
                   decoration: BoxDecoration(
-                    color: selected == i ? ink : Colors.transparent,
+                    color: selected == i
+                        ? context.foreground
+                        : Colors.transparent,
                     border: i == 0
                         ? null
                         : const Border(
@@ -131,7 +181,9 @@ class PrototypeSegments extends StatelessWidget {
                         Icon(
                           icons![i],
                           size: 18,
-                          color: selected == i ? Colors.white : ink,
+                          color: selected == i
+                              ? context.surfaceColor
+                              : context.foreground,
                         ),
                         const SizedBox(width: 5),
                       ],
@@ -140,7 +192,9 @@ class PrototypeSegments extends StatelessWidget {
                         style: TextStyle(
                           fontSize: 13,
                           fontWeight: FontWeight.w600,
-                          color: selected == i ? Colors.white : ink,
+                          color: selected == i
+                              ? context.surfaceColor
+                              : context.foreground,
                         ),
                       ),
                     ],
@@ -222,9 +276,9 @@ class _NavigationState extends State<PrototypeNavigation>
 
   @override
   Widget build(BuildContext context) => DecoratedBox(
-    decoration: const BoxDecoration(
-      color: Colors.white,
-      border: Border(top: BorderSide(color: line)),
+    decoration: BoxDecoration(
+      color: context.surfaceColor,
+      border: Border(top: BorderSide(color: context.ruleColor)),
     ),
     child: SafeArea(
       top: false,
@@ -250,7 +304,7 @@ class _NavigationState extends State<PrototypeNavigation>
                         height: 32,
                         child: DecoratedBox(
                           decoration: BoxDecoration(
-                            color: ink,
+                            color: context.foreground,
                             borderRadius: BorderRadius.circular(20),
                           ),
                         ),
@@ -286,8 +340,8 @@ class _NavigationState extends State<PrototypeNavigation>
                                             color:
                                                 i >= l - width / (2 * cell) &&
                                                     i <= r + width / (2 * cell)
-                                                ? Colors.white
-                                                : muted,
+                                                ? context.surfaceColor
+                                                : context.secondaryText,
                                           ),
                                         ),
                                         const SizedBox(height: 4),
@@ -300,8 +354,8 @@ class _NavigationState extends State<PrototypeNavigation>
                                                 ? FontWeight.w600
                                                 : FontWeight.normal,
                                             color: widget.selected == i
-                                                ? ink
-                                                : muted,
+                                                ? context.foreground
+                                                : context.secondaryText,
                                           ),
                                         ),
                                       ],

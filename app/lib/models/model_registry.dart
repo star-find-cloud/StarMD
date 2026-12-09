@@ -406,12 +406,14 @@ class ModelRegistry extends ChangeNotifier {
     String? language,
     bool? cards,
     bool? foldersFirst,
+    bool? dark,
   }) => _queue.run(
     () => _save(
       Preferences(
         language: language ?? _value.language,
         chatGptHostId: _value.chatGptHostId,
         cards: cards ?? _value.cards,
+        dark: dark ?? _value.dark,
         foldersFirst: foldersFirst ?? _value.foldersFirst,
         models: _value.models,
         defaultModel: _value.defaultModel,
@@ -428,6 +430,7 @@ class ModelRegistry extends ChangeNotifier {
     language: _value.language,
     chatGptHostId: hostId ?? _value.chatGptHostId,
     cards: _value.cards,
+    dark: _value.dark,
     foldersFirst: _value.foldersFirst,
     models: list,
     efforts: Map.fromEntries(

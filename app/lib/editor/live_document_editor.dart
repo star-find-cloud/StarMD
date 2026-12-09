@@ -9,7 +9,9 @@ import 'package:flutter/services.dart';
 import '../core/errors/app_error.dart';
 import '../l10n/html_preview_strings.dart';
 import '../l10n/strings.dart';
+import '../ui/prototype_widgets.dart';
 import 'insert_block.dart';
+import 'link_controls.dart';
 import 'live_document_controller.dart';
 import 'mermaid_preview.dart';
 import 'table_edit.dart';
@@ -40,8 +42,12 @@ class LiveDocumentEditor extends StatefulWidget {
     super.key,
     required this.controller,
     this.onPreviewHtml,
+    this.surfaceKey,
+    this.onOpenLink,
   });
   final LiveDocumentController controller;
+  final GlobalKey<live.FlarkEditorWidgetState>? surfaceKey;
+  final ValueChanged<String>? onOpenLink;
 
   /// Opens a read-only preview of the current fence body. Completes on close.
   final Future<void> Function(String html)? onPreviewHtml;
@@ -124,7 +130,7 @@ class _LiveDocumentEditorState extends State<LiveDocumentEditor> {
         Overlay.of(context).context.findRenderObject()! as RenderBox;
     final media = MediaQuery.of(context);
     final languages = _languages(prefix);
-    final labelStyle = Theme.of(context).textTheme.bodyMedium;
+    final labelStyle = panelTheme(context).textTheme.bodyMedium;
     return CustomSingleChildLayout(
       delegate: live.LinkPopoverLayout(
         () => Rect.fromPoints(
@@ -228,7 +234,7 @@ class _LiveDocumentEditorState extends State<LiveDocumentEditor> {
         info != null &&
         codeInfoLanguage(info).toLowerCase() == 'html';
     final material = MaterialLocalizations.of(context);
-    final cellLabelStyle = Theme.of(context).textTheme.bodyMedium;
+    final cellLabelStyle = panelTheme(context).textTheme.bodyMedium;
     final overlay =
         Overlay.of(context).context.findRenderObject()! as RenderBox;
     final position = overlay.globalToLocal(point);
@@ -604,6 +610,17 @@ class _LiveDocumentEditorState extends State<LiveDocumentEditor> {
                   _dismissLanguages,
           },
           child: live.FlarkEditorWidget(
+            key: widget.surfaceKey,
+            linkPopoverBuilder: (_, actions) =>
+                LinkMenu(actions: actions, strings: s, open: widget.onOpenLink),
+            presentResourceEditor: (_, session) => showPanelDialog<void>(
+              context: context,
+              builder: (_) => LinkDialog(
+                session: session,
+                strings: s,
+                open: widget.onOpenLink,
+              ),
+            ),
             fencePreviewBuilder: _diagramPreview.build,
             onOpenFencePreview: (preview) => Navigator.of(context).push<void>(
               MaterialPageRoute(
@@ -627,15 +644,19 @@ class _LiveDocumentEditorState extends State<LiveDocumentEditor> {
             nextSourcePageLabel: s.get('nextSourcePage'),
             showToolbar: false,
             showImagePreviews: false,
-            style: const TextStyle(
+            style: TextStyle(
               fontSize: 16,
               height: 1.65,
-              color: Color(0xff171717),
+              color: context.foreground,
             ),
             theme: live.FlarkThemeData(
               inlineCodeDecoration: BoxDecoration(
-                color: const Color(0xfff5f5f5),
-                border: Border.all(color: Colors.black),
+                color: context.panelColor,
+                border: Border.all(
+                  color: Theme.of(context).brightness == Brightness.dark
+                      ? context.secondaryText
+                      : Colors.black,
+                ),
                 borderRadius: BorderRadius.circular(4),
               ),
               styles: {
@@ -649,18 +670,24 @@ class _LiveDocumentEditorState extends State<LiveDocumentEditor> {
                       Theme.of(context).textTheme.bodyLarge?.fontFamily ?? '',
                 ),
               },
-              colors: {
-                live.FlarkColorRole.canvas: Colors.white,
-                live.FlarkColorRole.codeBackground: const Color(0xfff5f5f5),
-                live.FlarkColorRole.caret: Colors.black,
-                live.FlarkColorRole.tableBorder: const Color(0xffdddddd),
-                live.FlarkColorRole.tableHeaderBackground: const Color(
-                  0xfff5f5f5,
-                ),
-                live.FlarkColorRole.quoteBackground: const Color(0xfff8f8f8),
-                live.FlarkColorRole.quoteRail: const Color(0xffdddddd),
-                live.FlarkColorRole.selection: const Color(0x33171717),
-              },
+              colors: Theme.of(context).brightness == Brightness.dark
+                  ? const {}
+                  : {
+                      live.FlarkColorRole.canvas: Colors.white,
+                      live.FlarkColorRole.codeBackground: const Color(
+                        0xfff5f5f5,
+                      ),
+                      live.FlarkColorRole.caret: Colors.black,
+                      live.FlarkColorRole.tableBorder: const Color(0xffdddddd),
+                      live.FlarkColorRole.tableHeaderBackground: const Color(
+                        0xfff5f5f5,
+                      ),
+                      live.FlarkColorRole.quoteBackground: const Color(
+                        0xfff8f8f8,
+                      ),
+                      live.FlarkColorRole.quoteRail: const Color(0xffdddddd),
+                      live.FlarkColorRole.selection: const Color(0x33171717),
+                    },
             ),
           ),
         ),

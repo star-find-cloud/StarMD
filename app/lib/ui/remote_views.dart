@@ -58,7 +58,7 @@ extension _RemoteViews on _HomeState {
       return;
     }
     if (!mounted) return;
-    final request = await showDialog<RemoteRequest>(
+    final request = await showPanelDialog<RemoteRequest>(
       context: context,
       builder: (_) => RemoteAccessDialog(url: plan.url, pushing: true),
     );
@@ -107,7 +107,6 @@ extension _RemoteViews on _HomeState {
     expanded.clear();
     previews.clear();
     paths = [];
-    emptyDirectories = [];
     directories = [];
     workspaceRootExpanded = true;
     search = '';
@@ -126,7 +125,7 @@ extension _RemoteViews on _HomeState {
   Future<void> importGit() async {
     await requireSavedDocuments();
     if (!mounted) return;
-    final request = await showDialog<RemoteRequest>(
+    final request = await showPanelDialog<RemoteRequest>(
       context: context,
       builder: (_) => const RemoteAccessDialog(),
     );
@@ -235,7 +234,7 @@ extension _RemoteViews on _HomeState {
   }
 
   Future<void> showBranchStashRecovery(BranchStashRecovery recovery) =>
-      showDialog<void>(
+      showPanelDialog<void>(
         context: context,
         builder: (context) => AlertDialog(
           title: Text(s.error(recovery.code)),
@@ -256,7 +255,7 @@ extension _RemoteViews on _HomeState {
     final remote = RemoteRepositoryService(activeStore);
     final url = await remote.upstreamUrl();
     if (!mounted) return;
-    final request = await showDialog<RemoteRequest>(
+    final request = await showPanelDialog<RemoteRequest>(
       context: context,
       builder: (_) => RemoteAccessDialog(url: url),
     );

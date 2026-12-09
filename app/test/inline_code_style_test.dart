@@ -122,7 +122,7 @@ void main() {
       expect(surface.sourceAt(afterCode.center), x + 2);
       expect(
         surface.caretRectAt(raw.length - 1).top,
-        greaterThan(surface.caretRectAt(raw.indexOf('long')).top),
+        closeTo(surface.caretRectAt(raw.indexOf('long')).top, 1),
       );
       expect(session.dirty, false);
       controller.input.command(const live.SetSelection.caret(6));

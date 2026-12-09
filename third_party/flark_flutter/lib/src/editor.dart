@@ -112,10 +112,20 @@ class FlarkEditorWidget extends StatefulWidget {
   /// Global bounds after layout, or null when the caret is offscreen.
   final ValueChanged<Rect?>? onCaretBoundsChanged;
   @override
-  State<FlarkEditorWidget> createState() => _FlarkEditorWidgetState();
+  State<FlarkEditorWidget> createState() => FlarkEditorWidgetState();
 }
 
-class _FlarkEditorWidgetState extends State<FlarkEditorWidget> {
+class FlarkEditorWidgetState extends State<FlarkEditorWidget> {
+  /// Align a live document position with the viewport without changing focus,
+  /// selection, composition or undo history. Offset is in logical UTF-16 units.
+  void revealSource(int utf16Offset) {
+    final surface = _surface;
+    if (surface == null || !_scroll.hasClients || c.editor.sourceMode) return;
+    final top = surface.caretRectAt(utf16Offset).top - 16;
+    _scroll.jumpTo(top.clamp(0.0, _scroll.position.maxScrollExtent));
+  }
+
+  int? _barPointer;
   final _surfaceKey = GlobalKey();
   final _scroll = ScrollController();
   late FocusNode _focus;
@@ -1928,6 +1938,17 @@ class _FlarkEditorWidgetState extends State<FlarkEditorWidget> {
                         onPointerDown: (event) {
                           _dismissLink();
                           _pressedLink = null;
+                          final surface = _surface;
+                          if (event.buttons == kPrimaryButton &&
+                              surface != null &&
+                              surface.beginHorizontalScroll(
+                                surface.globalToLocal(event.position),
+                              )) {
+                            _barPointer = event.pointer;
+                            _dragging = false;
+                            _touch = null;
+                            return;
+                          }
                           if (_isTouch(event.kind)) return;
                           if (event.buttons == kSecondaryButton &&
                               widget.onContextMenuRequested != null) {
@@ -1943,6 +1964,15 @@ class _FlarkEditorWidgetState extends State<FlarkEditorWidget> {
                           );
                         },
                         onPointerMove: (event) {
+                          if (_barPointer == event.pointer) {
+                            final surface = _surface;
+                            if (surface != null)
+                              surface.dragHorizontalScroll(
+                                surface.globalToLocal(event.position),
+                              );
+                            _scheduleGeometry();
+                            return;
+                          }
                           final touch = _touch;
                           if (touch != null &&
                               touch.pointer == event.pointer &&
@@ -1972,6 +2002,11 @@ class _FlarkEditorWidgetState extends State<FlarkEditorWidget> {
                           }
                         },
                         onPointerUp: (event) {
+                          if (_barPointer == event.pointer) {
+                            _barPointer = null;
+                            _surface?.endHorizontalScroll();
+                            return;
+                          }
                           final touch = _touch;
                           _touch = null;
                           if (touch != null && touch.pointer == event.pointer) {
@@ -1997,6 +2032,8 @@ class _FlarkEditorWidgetState extends State<FlarkEditorWidget> {
                           }
                         },
                         onPointerCancel: (_) {
+                          _barPointer = null;
+                          _surface?.endHorizontalScroll();
                           _touch = null;
                           _pressedLink = null;
                           _dragging = false;
@@ -2107,7 +2144,7 @@ bool _isTouch(PointerDeviceKind kind) =>
 /// document replacement cannot mutate the new editor through a stale closure.
 class _InputClient with TextInputClient, DeltaTextInputClient {
   _InputClient(this.state, this.epoch);
-  final _FlarkEditorWidgetState state;
+  final FlarkEditorWidgetState state;
   final int epoch;
   bool get active =>
       state.mounted && !state.widget.readOnly && state._epoch == epoch;

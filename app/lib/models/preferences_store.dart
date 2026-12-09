@@ -11,6 +11,7 @@ class Preferences {
   Preferences({
     this.language = 'system',
     this.cards = true,
+    this.dark = false,
     bool this._foldersFirst = false,
     this.chatGptHostId,
     List<ModelConfig> models = const [],
@@ -27,6 +28,7 @@ class Preferences {
   }
   final String language;
   final bool cards;
+  final bool dark;
   // Hot reload retains preference objects constructed before this field existed.
   final bool? _foldersFirst;
   bool get foldersFirst => _foldersFirst ?? false;
@@ -39,6 +41,7 @@ class Preferences {
     'version': 1,
     'language': language,
     'cards': cards,
+    if (dark) 'dark': true,
     if (foldersFirst) 'foldersFirst': true,
     if (chatGptHostId != null) 'chatGptHostId': chatGptHostId,
     'models': models.map((m) => m.toJson()).toList(),
@@ -52,6 +55,7 @@ class Preferences {
     return Preferences(
       language: data['language'] as String,
       cards: data['cards'] as bool,
+      dark: data['dark'] as bool? ?? false,
       foldersFirst: data['foldersFirst'] as bool? ?? false,
       chatGptHostId: data['chatGptHostId'] as String?,
       models: (data['models'] as List)

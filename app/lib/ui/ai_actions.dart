@@ -20,7 +20,7 @@ extension _AiActions on _HomeState {
 
   Future<void> reviewAiPatch(AiEditProposal proposal, String workspace) async {
     if (busy || proposal.applied) return;
-    final applied = await showDialog<bool>(
+    final applied = await showPanelDialog<bool>(
       context: context,
       barrierDismissible: false,
       builder: (_) => AiPatchReviewDialog(
@@ -71,7 +71,7 @@ extension _AiActions on _HomeState {
       diff = latest.stagedDiff;
     }
     if (!mounted || !identical(activeStore, store)) return;
-    final confirmed = await showDialog<bool>(
+    final confirmed = await showPanelDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
         backgroundColor: Colors.white,

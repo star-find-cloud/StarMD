@@ -341,7 +341,7 @@ class _WikiPageState extends State<WikiPage> {
   }
 
   Future<void> remove(WikiRelation row) async {
-    final yes = await showDialog<bool>(
+    final yes = await showPanelDialog<bool>(
       context: context,
       builder: (c) => AlertDialog(
         title: Text(s.get('delete')),
@@ -366,7 +366,7 @@ class _WikiPageState extends State<WikiPage> {
   Future<void> deleteBuild(WikiBootstrap job) async {
     final original = snapshotVersion;
     if (original == null) return;
-    final confirmed = await showDialog<bool>(
+    final confirmed = await showPanelDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
         title: Text(s.get('wikiDeleteBuild')),
@@ -489,7 +489,7 @@ class _WikiPageState extends State<WikiPage> {
       _ => 'wikiAmbiguous',
     };
     final caption = Theme.of(context).textTheme.bodySmall
-        ?.copyWith(color: muted);
+        ?.copyWith(color: context.secondaryText);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -539,9 +539,15 @@ class _WikiPageState extends State<WikiPage> {
           style: OutlinedButton.styleFrom(
             minimumSize: const Size(0, 48),
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-            backgroundColor: selected ? ink : Colors.white,
-            foregroundColor: selected ? Colors.white : ink,
-            side: BorderSide(color: selected ? ink : line),
+            backgroundColor: selected
+                ? context.foreground
+                : context.surfaceColor,
+            foregroundColor: selected
+                ? context.surfaceColor
+                : context.foreground,
+            side: BorderSide(
+              color: selected ? context.foreground : context.ruleColor,
+            ),
             shape: RoundedRectangleBorder(
               borderRadius: BorderRadius.circular(10),
             ),
@@ -569,7 +575,7 @@ class _WikiPageState extends State<WikiPage> {
               'wikiOurs': c.ours,
               'wikiTheirs': c.theirs,
             }.entries) ...[
-              const Divider(height: 24, color: line),
+              Divider(height: 24, color: context.ruleColor),
               Text(
                 s.get(e.key),
                 style: const TextStyle(fontWeight: FontWeight.bold),
@@ -662,7 +668,7 @@ class _WikiPageState extends State<WikiPage> {
       Padding(
         padding: const EdgeInsets.only(bottom: 12),
         child: PrototypePanel(
-          color: navSurface,
+          color: context.panelColor,
           child: Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -684,12 +690,9 @@ class _WikiPageState extends State<WikiPage> {
     VoidCallback callback,
   ) => ListTile(
     contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-    leading: Icon(icon, color: ink),
-    title: Text(
-      s.get(title),
-      style: const TextStyle(fontWeight: FontWeight.w600),
-    ),
-    subtitle: Text(s.get(hint), style: const TextStyle(color: muted)),
+    leading: Icon(icon, color: context.foreground),
+    title: Text(s.get(title), style: TextStyle(fontWeight: FontWeight.w600)),
+    subtitle: Text(s.get(hint), style: TextStyle(color: context.secondaryText)),
     trailing: const Icon(Icons.chevron_right, size: 20),
     onTap: busy ? null : callback,
   );
@@ -697,10 +700,10 @@ class _WikiPageState extends State<WikiPage> {
   Widget relation(WikiRelation row) => Padding(
     padding: const EdgeInsets.only(bottom: 10),
     child: Material(
-      color: Colors.white,
+      color: context.surfaceColor,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(14),
-        side: const BorderSide(color: line),
+        side: BorderSide(color: context.ruleColor),
       ),
       clipBehavior: Clip.antiAlias,
       child: InkWell(
@@ -731,11 +734,11 @@ class _WikiPageState extends State<WikiPage> {
                 ],
               ),
               Text(row.claim, style: Theme.of(context).textTheme.bodyLarge),
-              const Divider(height: 24, color: line),
+              Divider(height: 24, color: context.ruleColor),
               Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  const Icon(Icons.link, size: 18, color: muted),
+                  Icon(Icons.link, size: 18, color: context.secondaryText),
                   const SizedBox(width: 8),
                   Expanded(child: evidence(row)),
                 ],
@@ -794,7 +797,7 @@ class _WikiPageState extends State<WikiPage> {
         ),
       if ((empty && job?.running != true) || canOfferBuild) ...[
         PrototypePanel(
-          color: navSurface,
+          color: context.panelColor,
           padding: const EdgeInsets.all(18),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -808,7 +811,7 @@ class _WikiPageState extends State<WikiPage> {
               Text(
                 s.get(hasSnapshot ? 'wikiEmptyHint' : 'wikiIntro'),
                 style: Theme.of(context).textTheme.bodyMedium
-                    ?.copyWith(color: muted, height: 1.5),
+                    ?.copyWith(color: context.secondaryText, height: 1.5),
               ),
               if (canOfferBuild) ...[
                 const SizedBox(height: 16),
@@ -826,7 +829,7 @@ class _WikiPageState extends State<WikiPage> {
                           ? 'wikiBuildNoModel'
                           : 'wikiBuildAuthorizationHint',
                     ),
-                    style: const TextStyle(color: muted),
+                    style: TextStyle(color: context.secondaryText),
                   ),
                   const SizedBox(height: 8),
                   OutlinedButton.icon(
@@ -950,12 +953,12 @@ class _WikiPageState extends State<WikiPage> {
           ],
         ),
       Card.outlined(
-        color: Colors.white,
+        color: context.surfaceColor,
         margin: EdgeInsets.zero,
         clipBehavior: Clip.antiAlias,
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(14),
-          side: const BorderSide(color: line),
+          side: BorderSide(color: context.ruleColor),
         ),
         child: Column(
           children: [
@@ -965,7 +968,7 @@ class _WikiPageState extends State<WikiPage> {
               'wikiRegisterHint',
               () => run(edit),
             ),
-            const Divider(height: 1, color: line),
+            Divider(height: 1, color: context.ruleColor),
             action(
               Icons.difference_outlined,
               'wikiReview',
@@ -985,7 +988,7 @@ class _WikiPageState extends State<WikiPage> {
       canPop: !busy,
       child: Scaffold(
         appBar: AppBar(
-          backgroundColor: Colors.white,
+          backgroundColor: context.surfaceColor,
           scrolledUnderElevation: 0,
           title: Text(
             s.get('wikiTitle'),

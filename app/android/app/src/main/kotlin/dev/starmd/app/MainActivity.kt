@@ -88,6 +88,19 @@ class MainActivity : FlutterActivity() {
                         result.error("file_manager_unavailable", null, null)
                     }
                 }
+                "openWebLink" -> {
+                    val uri = (call.arguments as? String)?.let { Uri.parse(it) }
+                    if (uri == null || uri.scheme !in setOf("http", "https") || uri.host.isNullOrEmpty()) {
+                        result.error("invalid_link", null, null)
+                    } else try {
+                        startActivity(Intent(Intent.ACTION_VIEW, uri).addCategory(Intent.CATEGORY_BROWSABLE))
+                        result.success(null)
+                    } catch (_: android.content.ActivityNotFoundException) {
+                        result.error("unavailable", null, null)
+                    } catch (_: SecurityException) {
+                        result.error("unavailable", null, null)
+                    }
+                }
                 "openDirectory" -> {
                     val path = call.arguments as? String
                     if (path == null) {

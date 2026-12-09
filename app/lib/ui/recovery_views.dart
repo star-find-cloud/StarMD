@@ -25,7 +25,7 @@ extension _RecoveryViews on _HomeState {
       disk?.dispose();
       return null;
     }
-    final choice = await showDialog<DocumentReviewChoice>(
+    final choice = await showPanelDialog<DocumentReviewChoice>(
       context: context,
       builder: (_) => DocumentReviewDialog(
         path: displayPath(draft.path),
@@ -110,7 +110,7 @@ extension _RecoveryViews on _HomeState {
       return;
     }
     final snapshot = DocumentDraft.capture(workspace, session);
-    final choice = await showDialog<DocumentReviewChoice>(
+    final choice = await showPanelDialog<DocumentReviewChoice>(
       context: context,
       builder: (_) => DocumentReviewDialog(
         path: displayPath(session.path),

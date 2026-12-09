@@ -144,10 +144,40 @@ class FenceInputController extends live.FlarkController {
     _opening = parser.draft == text && _opener(text, editor.selection.extent);
   }
 
+  // A hidden opening delimiter is one formatting boundary, even when
+  // Markdown requires several backticks. Remove the pair in one undo step.
+  bool _unwrapCode() {
+    if (composing || editor.sourceMode || !editor.selection.isCollapsed) {
+      return false;
+    }
+    final caret = editor.selection.extent;
+    final doc = editor.document;
+    for (final owner in doc.ownersOf(doc.caretRow)) {
+      if (owner.style != live.Style.code || owner.contentStart != caret) {
+        continue;
+      }
+      super.command(live.SetSelection(owner.contentStart, owner.contentEnd));
+      if (!super.command(
+        const live.SetStyle(live.Style.code, enabled: false),
+      )) {
+        super.command(live.SetSelection.caret(caret));
+        return true;
+      }
+      super.command(live.SetSelection.caret(owner.start));
+      return true;
+    }
+    return false;
+  }
+
   @override
   bool command(live.FlarkCommand command, {int? expectedRevision}) {
     if (expectedRevision != null && expectedRevision != editor.revision) {
       return super.command(command, expectedRevision: expectedRevision);
+    }
+    if ((command is live.DeleteBackward && !command.word ||
+            command is live.DeleteForward && !command.word) &&
+        _unwrapCode()) {
+      return true;
     }
     if (command is live.Newline && _complete()) return true;
     if (command is live.InsertText && !composing) {
@@ -183,6 +213,16 @@ class FenceInputController extends live.FlarkController {
     bool resynchronized = false,
   }) {
     if (expectedRevision == null || expectedRevision == editor.revision) {
+      final caret = value.selection.start;
+      if (caret > 0 &&
+          next.composing.isCollapsed &&
+          next.selection.isCollapsed &&
+          next.selection.start == caret - 1 &&
+          text.codeUnitAt(caret - 1) == 96 &&
+          next.text == text.replaceRange(caret - 1, caret, '') &&
+          _unwrapCode()) {
+        return true;
+      }
       if (_opening &&
           next.composing.isCollapsed &&
           next.text ==

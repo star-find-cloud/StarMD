@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'dart:ui' show AppExitResponse;
 
 import 'package:flutter/material.dart';
+import 'package:flark_flutter/flark_flutter_legacy.dart' as live;
 import 'package:flutter/foundation.dart' show kDebugMode;
 import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
@@ -13,6 +14,7 @@ import 'ui/prototype_widgets.dart';
 
 import 'core/errors/app_error.dart';
 import 'files/document_store.dart';
+import 'files/document_links.dart';
 import 'files/document_drafts.dart';
 import 'files/platform_files.dart';
 import 'files/system_file_manager.dart';
@@ -51,6 +53,7 @@ import 'ai/model_http_transport.dart';
 import 'ui/ai_review_dialogs.dart';
 
 part 'ui/home_views.dart';
+part 'ui/document_outline.dart';
 part 'ui/document_header.dart';
 part 'ui/remote_views.dart';
 part 'ui/branch_picker.dart';
@@ -72,8 +75,9 @@ Future<void> main(List<String> arguments) async {
       ? Directory(previewRoot)
       : await platformWorkspaceRoot();
   final store = DocumentStore(root, WorkspaceQueue());
-  if (!await WorkspaceManager(store).metadata.exists())
+  if (!await WorkspaceManager(store).metadata.exists()) {
     await root.create(recursive: true);
+  }
   runApp(
     StarMdApp(
       store: store,
@@ -100,6 +104,7 @@ class StarMdApp extends StatefulWidget {
 
 class _StarMdAppState extends State<StarMdApp> {
   Locale? locale;
+  bool dark = false;
   static const _appearance = MethodChannel('starmd/appearance');
   String? _systemFont;
   int _fontRevision = 0;
@@ -147,6 +152,30 @@ class _StarMdAppState extends State<StarMdApp> {
     locale: locale,
     supportedLocales: const [Locale('en'), Locale('zh')],
     localizationsDelegates: GlobalMaterialLocalizations.delegates,
+    themeMode: dark ? ThemeMode.dark : ThemeMode.light,
+    darkTheme: ThemeData(
+      useMaterial3: true,
+      fontFamily: _systemFont,
+      brightness: Brightness.dark,
+      colorScheme:
+          ColorScheme.fromSeed(
+            seedColor: const Color(0xff92b7ff),
+            brightness: Brightness.dark,
+          ).copyWith(
+            surface: const Color(0xff17191d),
+            surfaceContainerLow: const Color(0xff21242a),
+            onSurface: const Color(0xffededf0),
+            surfaceTint: Colors.transparent,
+          ),
+      scaffoldBackgroundColor: const Color(0xff17191d),
+      dividerColor: const Color(0xff40434b),
+      popupMenuTheme: const PopupMenuThemeData(
+        color: Colors.white,
+        surfaceTintColor: Colors.transparent,
+        iconColor: ink,
+        labelTextStyle: WidgetStatePropertyAll(TextStyle(color: ink)),
+      ),
+    ),
     theme: ThemeData(
       useMaterial3: true,
       fontFamily: _systemFont,
@@ -155,6 +184,7 @@ class _StarMdAppState extends State<StarMdApp> {
         primary: Colors.black,
         onPrimary: Colors.white,
         surface: Colors.white,
+        surfaceContainerLow: navSurface,
         surfaceTint: Colors.transparent,
         secondaryContainer: const Color(0xffe8e8e8),
         onSecondaryContainer: Colors.black,
@@ -195,6 +225,9 @@ class _StarMdAppState extends State<StarMdApp> {
       initialDocumentPath: widget.initialDocumentPath,
       chatResponder: widget.chatResponder,
       modelTransport: widget.modelTransport,
+      onDark: (value) {
+        if (dark != value) setState(() => dark = value);
+      },
       onLocale: (value) => setState(() => locale = value),
     ),
   );
@@ -205,12 +238,14 @@ class Home extends StatefulWidget {
     super.key,
     required this.store,
     required this.onLocale,
+    this.onDark,
     this.initialDocumentPath,
     this.chatResponder,
     this.modelTransport,
   });
   final DocumentStore store;
   final ValueChanged<Locale?> onLocale;
+  final ValueChanged<bool>? onDark;
   final String? initialDocumentPath;
   final ChatResponder? chatResponder;
   final ModelHttpTransport? modelTransport;
@@ -380,7 +415,10 @@ class _HomeState extends State<Home> {
   final previews = <String, String>{};
   int navigationRevision = 0;
   List<String> paths = [];
-  List<String> emptyDirectories = [];
+  bool showEmptyFolders = false;
+  bool outlineOpen = false;
+  final homeScaffold = GlobalKey<ScaffoldState>();
+  final editorKey = GlobalKey<live.FlarkEditorWidgetState>();
   List<String> directories = [];
   Set<String> projectIds = {};
   bool workspaceRootExpanded = true;
@@ -523,6 +561,7 @@ class _HomeState extends State<Home> {
       languageChoice = models.value.language;
       cards = models.value.cards;
     });
+    widget.onDark?.call(models.value.dark);
     widget.onLocale(languageChoice == 'system' ? null : Locale(languageChoice));
   }
 
@@ -640,7 +679,6 @@ class _HomeState extends State<Home> {
           ..addEntries(links.map((entry) => MapEntry(entry.key, entry)));
         draftLoadFailure = failure;
         paths = list;
-        emptyDirectories = listing.emptyDirectories;
         directories = listing.directories;
         projectIds = projects;
         activeChat = chatForRoot(workspace.root.absolute.path);
@@ -715,7 +753,7 @@ class _HomeState extends State<Home> {
       });
 
   Future<bool> confirm(String prompt) async =>
-      await showDialog<bool>(
+      await showPanelDialog<bool>(
         context: context,
         builder: (context) => AlertDialog(
           content: Text(prompt),
@@ -738,7 +776,7 @@ class _HomeState extends State<Home> {
     List<String>? initial,
     String? Function(List<String>)? validate,
   }) async {
-    return showDialog<List<String>>(
+    return showPanelDialog<List<String>>(
       context: context,
       builder: (context) => FieldsDialog(
         prompt: prompt,

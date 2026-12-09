@@ -27,7 +27,7 @@ extension _HomeViews on _HomeState {
     ),
   );
   Future<void> experimentsInfo() async {
-    await showDialog<void>(
+    await showPanelDialog<void>(
       context: context,
       builder: (context) => AlertDialog(
         title: Text(s.get('experiments')),
@@ -46,6 +46,8 @@ extension _HomeViews on _HomeState {
     final session = selected == null ? null : sessions[selected];
     final nested = selected != null || detail != null;
 
+    final controller = liveControllers[selected];
+    final overlay = Theme.of(context).platform == TargetPlatform.android;
     final showChatControls = !nested && tab == 2;
     final title =
         (session == null ? null : displayPath(session.path).split('/').last) ??
@@ -53,10 +55,32 @@ extension _HomeViews on _HomeState {
     return PopScope(
       canPop: !nested,
       onPopInvokedWithResult: (didPop, _) {
-        if (!didPop) back();
+        if (didPop) return;
+        final scaffold = homeScaffold.currentState;
+        if (scaffold != null && scaffold.isDrawerOpen) {
+          scaffold.closeDrawer();
+          return;
+        }
+        back();
       },
       child: Scaffold(
-        drawer: showChatControls ? chatHistoryDrawer() : null,
+        key: homeScaffold,
+        drawer: showChatControls
+            ? chatHistoryDrawer()
+            : overlay && controller != null && !controller.engine.sourceMode
+            ? Drawer(
+                backgroundColor: context.panelColor,
+                surfaceTintColor: Colors.transparent,
+                child: SafeArea(
+                  child: Builder(
+                    builder: (ctx) => outline(
+                      controller,
+                      () => Scaffold.of(ctx).closeDrawer(),
+                    ),
+                  ),
+                ),
+              )
+            : null,
         appBar: PreferredSize(
           preferredSize: Size.fromHeight(nested ? 56 : 64),
           child: SafeArea(
@@ -110,13 +134,38 @@ extension _HomeViews on _HomeState {
                             onPressed: () => Scaffold.of(context).openDrawer(),
                           ),
                         ),
+                      if (controller != null)
+                        ListenableBuilder(
+                          listenable: controller.input,
+                          builder: (ctx, _) => controller.engine.sourceMode
+                              ? const SizedBox.shrink()
+                              : IconButton(
+                                  tooltip: s.get(
+                                    !overlay && outlineOpen
+                                        ? 'closeOutline'
+                                        : 'outline',
+                                  ),
+                                  icon: const Icon(Icons.toc),
+                                  onPressed: () {
+                                    if (overlay) {
+                                      Scaffold.of(ctx).openDrawer();
+                                    } else {
+                                      rebuild(() => outlineOpen = !outlineOpen);
+                                    }
+                                  },
+                                ),
+                        ),
                       if (session != null) fileMenu(session.path),
                       if (!nested && tab < 2)
                         PopupMenuButton<String>(
                           tooltip: s.get('more'),
                           icon: const Icon(Icons.more_horiz, size: 20),
                           onSelected: (key) {
-                            if (key == 'workspace') {
+                            if (key == 'emptyFolders') {
+                              rebuild(
+                                () => showEmptyFolders = !showEmptyFolders,
+                              );
+                            } else if (key == 'workspace') {
                               run(chooseWorkspace);
                             } else {
                               run(refresh);
@@ -131,6 +180,17 @@ extension _HomeViews on _HomeState {
                               value: 'refresh',
                               child: Text(s.get('refresh')),
                             ),
+                            if (tab == 0)
+                              PopupMenuItem(
+                                value: 'emptyFolders',
+                                child: Text(
+                                  s.get(
+                                    showEmptyFolders
+                                        ? 'hideEmptyFolders'
+                                        : 'showEmptyFolders',
+                                  ),
+                                ),
+                              ),
                           ],
                         ),
                       if (!nested && tab == 1)
@@ -293,8 +353,8 @@ extension _HomeViews on _HomeState {
                   builder: (context, _) => ListTile(
                     dense: true,
                     selected: identical(chat, activeChat),
-                    selectedColor: ink,
-                    selectedTileColor: const Color(0xffeceef0),
+                    selectedColor: context.foreground,
+                    selectedTileColor: context.panelColor,
                     contentPadding: const EdgeInsetsDirectional.only(
                       start: 34,
                       end: 10,
@@ -332,7 +392,7 @@ extension _HomeViews on _HomeState {
   }
 
   void showArchivedChats() {
-    showDialog<void>(
+    showPanelDialog<void>(
       context: context,
       builder: (context) => SimpleDialog(
         title: Text(s.get('chatArchived')),
@@ -420,10 +480,10 @@ extension _HomeViews on _HomeState {
     Widget action(String label, IconData icon, VoidCallback onPressed) =>
         OutlinedButton.icon(
           style: OutlinedButton.styleFrom(
-            backgroundColor: Colors.white,
-            foregroundColor: ink,
+            backgroundColor: context.surfaceColor,
+            foregroundColor: context.foreground,
             minimumSize: const Size.fromHeight(44),
-            side: const BorderSide(color: line),
+            side: BorderSide(color: context.ruleColor),
             shape: RoundedRectangleBorder(
               borderRadius: BorderRadius.circular(12),
             ),
@@ -433,7 +493,8 @@ extension _HomeViews on _HomeState {
           onPressed: busy ? null : onPressed,
         );
     return Drawer(
-      backgroundColor: const Color(0xfff8f9fa),
+      backgroundColor: context.panelColor,
+      surfaceTintColor: Colors.transparent,
       semanticLabel: s.get('chatHistory'),
       child: SafeArea(
         child: Column(
@@ -468,7 +529,7 @@ extension _HomeViews on _HomeState {
                   Expanded(
                     child: Text(
                       s.get('workspace'),
-                      style: const TextStyle(color: muted),
+                      style: TextStyle(color: context.secondaryText),
                     ),
                   ),
                   IconButton(
@@ -547,7 +608,7 @@ extension _HomeViews on _HomeState {
       builder: (context) => Dialog(
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(18),
-          side: const BorderSide(color: line),
+          side: BorderSide(color: context.ruleColor),
         ),
         backgroundColor: Colors.white,
         child: ConstrainedBox(
@@ -691,7 +752,7 @@ extension _HomeViews on _HomeState {
         : '$workspaceLabel / ${snapshot.branch}';
     final status = snapshot == null ? null : remoteCheckLabel;
     return Material(
-      color: const Color(0xfff7f7f7),
+      color: context.panelColor,
       borderRadius: BorderRadius.circular(11),
       clipBehavior: Clip.antiAlias,
       child: InkWell(
@@ -715,7 +776,11 @@ extension _HomeViews on _HomeState {
           child: Row(
             children: [
               if (snapshot == null)
-                const Icon(Icons.folder_outlined, size: 21, color: muted)
+                Icon(
+                  Icons.folder_outlined,
+                  size: 21,
+                  color: context.secondaryText,
+                )
               else
                 const _BranchIcon(),
               const SizedBox(width: 9),
@@ -740,13 +805,16 @@ extension _HomeViews on _HomeState {
                       maxLines: 2,
                       overflow: TextOverflow.ellipsis,
                       textAlign: TextAlign.end,
-                      style: const TextStyle(color: muted, fontSize: 12),
+                      style: TextStyle(
+                        color: context.secondaryText,
+                        fontSize: 12,
+                      ),
                     ),
                   ),
                 ),
               ],
               const SizedBox(width: 4),
-              const Icon(Icons.expand_more, size: 18, color: muted),
+              Icon(Icons.expand_more, size: 18, color: context.secondaryText),
             ],
           ),
         ),
@@ -789,8 +857,8 @@ extension _HomeViews on _HomeState {
               header: true,
               child: Text(
                 s.get('documentFiles'),
-                style: const TextStyle(
-                  color: muted,
+                style: TextStyle(
+                  color: context.secondaryText,
                   fontSize: 14,
                   fontWeight: FontWeight.w700,
                 ),
@@ -803,7 +871,7 @@ extension _HomeViews on _HomeState {
               child: TextButton.icon(
                 key: const ValueKey('document-group-order'),
                 style: TextButton.styleFrom(
-                  foregroundColor: muted,
+                  foregroundColor: context.secondaryText,
                   minimumSize: const Size(44, 44),
                   padding: const EdgeInsets.symmetric(horizontal: 4),
                 ),
@@ -846,7 +914,11 @@ extension _HomeViews on _HomeState {
               constraints: const BoxConstraints(minHeight: 48),
               child: Row(
                 children: [
-                  const Icon(Icons.folder_outlined, size: 21, color: muted),
+                  Icon(
+                    Icons.folder_outlined,
+                    size: 21,
+                    color: context.secondaryText,
+                  ),
                   const SizedBox(width: 10),
                   Expanded(
                     child: Text(
@@ -860,7 +932,10 @@ extension _HomeViews on _HomeState {
                   Text(
                     MaterialLocalizations.of(context)
                         .formatDecimal(entries.length),
-                    style: const TextStyle(color: muted, fontSize: 13),
+                    style: TextStyle(
+                      color: context.secondaryText,
+                      fontSize: 13,
+                    ),
                   ),
                 ],
               ),
@@ -893,11 +968,11 @@ extension _HomeViews on _HomeState {
             minTileHeight: project ? 52 : 48,
             minLeadingWidth: 24,
             horizontalTitleGap: 10,
-            shape: const Border(top: BorderSide(color: Color(0xffeeeeee))),
+            shape: Border(top: BorderSide(color: context.ruleColor)),
             leading: Icon(
               open ? Icons.folder_open_outlined : Icons.folder_outlined,
               size: 21,
-              color: muted,
+              color: context.secondaryText,
             ),
             title: Text(
               entryLabel(entry),
@@ -918,13 +993,16 @@ extension _HomeViews on _HomeState {
                       repository!.branch,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(color: muted, fontSize: 13),
+                      style: TextStyle(
+                        color: context.secondaryText,
+                        fontSize: 13,
+                      ),
                     ),
                   ),
                 Icon(
                   open ? Icons.expand_more : Icons.chevron_right,
                   size: 18,
-                  color: muted,
+                  color: context.secondaryText,
                 ),
               ],
             ),
@@ -956,7 +1034,11 @@ extension _HomeViews on _HomeState {
   }
 
   Widget documentTree() {
-    final entries = [...paths, ...emptyDirectories]..sort();
+    final entries = [
+      ...paths,
+      if (showEmptyFolders)
+        for (final dir in directories) '$dir/',
+    ]..sort();
     if (entries.isEmpty) {
       if (!Platform.isWindows &&
           linkedDocuments.isNotEmpty &&
@@ -970,7 +1052,7 @@ extension _HomeViews on _HomeState {
           child: Text(
             s.get('empty'),
             textAlign: TextAlign.center,
-            style: const TextStyle(color: muted),
+            style: TextStyle(color: context.secondaryText),
           ),
         ),
       );
@@ -1021,8 +1103,10 @@ extension _HomeViews on _HomeState {
                         if (!expanded.add(folder)) expanded.remove(folder);
                       }),
                       child: Container(
-                        decoration: const BoxDecoration(
-                          border: Border(bottom: BorderSide(color: line)),
+                        decoration: BoxDecoration(
+                          border: Border(
+                            bottom: BorderSide(color: context.ruleColor),
+                          ),
                         ),
                         padding: EdgeInsetsDirectional.fromSTEB(
                           treeIconInset,
@@ -1068,9 +1152,9 @@ extension _HomeViews on _HomeState {
                         2,
                       ),
                       child: DecoratedBox(
-                        decoration: const BoxDecoration(
+                        decoration: BoxDecoration(
                           border: BorderDirectional(
-                            start: BorderSide(color: line),
+                            start: BorderSide(color: context.ruleColor),
                           ),
                         ),
                         child: Padding(
@@ -1110,8 +1194,10 @@ extension _HomeViews on _HomeState {
                           ),
                     decoration: BoxDecoration(
                       border: cards
-                          ? Border.all(color: line)
-                          : const Border(bottom: BorderSide(color: line)),
+                          ? Border.all(color: context.ruleColor)
+                          : Border(
+                              bottom: BorderSide(color: context.ruleColor),
+                            ),
                       borderRadius: cards ? BorderRadius.circular(12) : null,
                     ),
                     child: Column(
@@ -1134,9 +1220,9 @@ extension _HomeViews on _HomeState {
                             if (repository?.unstaged.contains(path) == true)
                               Text(
                                 s.get('documentModified'),
-                                style: const TextStyle(
+                                style: TextStyle(
                                   fontSize: 12,
-                                  color: muted,
+                                  color: context.secondaryText,
                                 ),
                               ),
                             fileMenu(path),
@@ -1153,10 +1239,10 @@ extension _HomeViews on _HomeState {
                                 '',
                             maxLines: 2,
                             overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
+                            style: TextStyle(
                               fontSize: 14,
                               height: 1.5,
-                              color: muted,
+                              color: context.secondaryText,
                             ),
                           ),
                         ],
@@ -1442,8 +1528,8 @@ extension _HomeViews on _HomeState {
     child: Container(
       constraints: const BoxConstraints(minHeight: 54),
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 9),
-      decoration: const BoxDecoration(
-        border: Border(bottom: BorderSide(color: line)),
+      decoration: BoxDecoration(
+        border: Border(bottom: BorderSide(color: context.ruleColor)),
       ),
       child: Row(
         children: [
@@ -1465,10 +1551,32 @@ extension _HomeViews on _HomeState {
           onTap: () => rebuild(() => detail = 'preferences'),
         ),
         row(
+          const Icon(Icons.dark_mode_outlined, size: 22),
+          s.get('darkTheme'),
+          onTap: busy
+              ? null
+              : () => run(() => models.setDisplay(dark: !models.value.dark)),
+          trailing: Switch(
+            key: const ValueKey('dark-theme'),
+            value: models.value.dark,
+            onChanged: busy
+                ? null
+                : (value) => run(() => models.setDisplay(dark: value)),
+          ),
+        ),
+        row(
           const Icon(Icons.language, size: 22),
           s.get('language'),
           trailing: DropdownButton<String>(
             key: const ValueKey('language'),
+            dropdownColor: Colors.white,
+            selectedItemBuilder: (_) => [
+              for (final key in ['system', 'zh', 'en'])
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: Text(s.get(key), style: const TextStyle(fontSize: 14)),
+                ),
+            ],
             value: languageChoice,
             underline: const SizedBox(),
             borderRadius: BorderRadius.circular(8),
@@ -1476,7 +1584,10 @@ extension _HomeViews on _HomeState {
               for (final key in ['system', 'zh', 'en'])
                 DropdownMenuItem(
                   value: key,
-                  child: Text(s.get(key), style: const TextStyle(fontSize: 14)),
+                  child: Text(
+                    s.get(key),
+                    style: const TextStyle(fontSize: 14, color: ink),
+                  ),
                 ),
             ],
             onChanged: (value) {
@@ -1582,83 +1693,116 @@ extension _HomeViews on _HomeState {
   );
 
   Widget editor(DocumentSession session) => page(
-    Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
+    Row(
       children: [
+        if (outlineOpen &&
+            Theme.of(context).platform != TargetPlatform.android &&
+            liveControllers[session.path]?.engine.sourceMode == false)
+          SizedBox(
+            width: (MediaQuery.sizeOf(context).width * .32).clamp(100.0, 238.0),
+            child: outline(
+              liveControllers[session.path]!,
+              () => rebuild(() => outlineOpen = false),
+            ),
+          ),
         Expanded(
-          child: liveControllers[session.path] == null
-              ? TextField(
-                  key: ValueKey(session.path),
-                  controller: controllers[session.path],
-                  expands: true,
-                  minLines: null,
-                  maxLines: null,
-                  keyboardType: TextInputType.multiline,
-                  enableSuggestions: true,
-                  autocorrect: false,
-                  style: const TextStyle(fontSize: 16, height: 1.65),
-                  decoration: const InputDecoration(border: InputBorder.none),
-                )
-              : LiveDocumentEditor(
-                  key: ObjectKey(liveControllers[session.path]),
-                  controller: liveControllers[session.path]!,
-                  onPreviewHtml:
-                      kDebugMode && (Platform.isWindows || Platform.isAndroid)
-                      ? (html) => Navigator.of(context).push<void>(
-                          MaterialPageRoute(
-                            builder: (_) => HtmlPreviewPage(html: html),
-                          ),
-                        )
-                      : null,
-                ),
-        ),
-        const SizedBox(height: 8),
-        Wrap(
-          spacing: 8,
-          crossAxisAlignment: WrapCrossAlignment.center,
-          children: [
-            Text(
-              s.get(session.dirty ? 'dirty' : 'saved'),
-              style: const TextStyle(fontSize: 13, color: muted),
-            ),
-            if (session.dirty)
-              Text(
-                draftBackup.failure == null
-                    ? s.get(
-                        draftBackup.pending
-                            ? 'draftBackingUp'
-                            : 'draftBackedUp',
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Expanded(
+                child: liveControllers[session.path] == null
+                    ? TextField(
+                        key: ValueKey(session.path),
+                        controller: controllers[session.path],
+                        expands: true,
+                        minLines: null,
+                        maxLines: null,
+                        keyboardType: TextInputType.multiline,
+                        enableSuggestions: true,
+                        autocorrect: false,
+                        style: const TextStyle(fontSize: 16, height: 1.65),
+                        decoration: const InputDecoration(
+                          border: InputBorder.none,
+                        ),
                       )
-                    : s.error(draftBackup.failure!),
-                style: const TextStyle(fontSize: 13, color: muted),
+                    : LiveDocumentEditor(
+                        key: ObjectKey(liveControllers[session.path]),
+                        controller: liveControllers[session.path]!,
+                        surfaceKey: editorKey,
+                        onOpenLink: (destination) =>
+                            run(() => followLink(session, destination)),
+                        onPreviewHtml:
+                            kDebugMode &&
+                                (Platform.isWindows || Platform.isAndroid)
+                            ? (html) => Navigator.of(context).push<void>(
+                                MaterialPageRoute(
+                                  builder: (_) => HtmlPreviewPage(html: html),
+                                ),
+                              )
+                            : null,
+                      ),
               ),
-            TextButton(
-              onPressed: busy
-                  ? null
-                  : () => run(() => compareDocument(session)),
-              child: Text(s.get('compareDisk')),
-            ),
-            if (!session.path.startsWith(LinkedDocument.keyPrefix) &&
-                controllers[session.path]?.selection.isValid == true &&
-                controllers[session.path]?.selection.isCollapsed == false)
-              TextButton(
-                onPressed: busy ? null : () => referenceSelection(session),
-                child: Text(s.get('aiReferenceSelection')),
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 8,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  Text(
+                    s.get(session.dirty ? 'dirty' : 'saved'),
+                    style: TextStyle(
+                      fontSize: 13,
+                      color: context.secondaryText,
+                    ),
+                  ),
+                  if (session.dirty)
+                    Text(
+                      draftBackup.failure == null
+                          ? s.get(
+                              draftBackup.pending
+                                  ? 'draftBackingUp'
+                                  : 'draftBackedUp',
+                            )
+                          : s.error(draftBackup.failure!),
+                      style: TextStyle(
+                        fontSize: 13,
+                        color: context.secondaryText,
+                      ),
+                    ),
+                  TextButton(
+                    onPressed: busy
+                        ? null
+                        : () => run(() => compareDocument(session)),
+                    child: Text(s.get('compareDisk')),
+                  ),
+                  if (!session.path.startsWith(LinkedDocument.keyPrefix) &&
+                      controllers[session.path]?.selection.isValid == true &&
+                      controllers[session.path]?.selection.isCollapsed == false)
+                    TextButton(
+                      onPressed: busy
+                          ? null
+                          : () => referenceSelection(session),
+                      child: Text(s.get('aiReferenceSelection')),
+                    ),
+                  if (session.dirty)
+                    TextButton(
+                      onPressed: busy
+                          ? null
+                          : () => run(() => saveDraftCopy(session)),
+                      child: Text(s.get('saveDraftCopy')),
+                    ),
+                  FilledButton(
+                    onPressed: busy
+                        ? null
+                        : () => run(() => saveDocument(session)),
+                    child: Text(s.get('save')),
+                  ),
+                ],
               ),
-            if (session.dirty)
-              TextButton(
-                onPressed: busy
-                    ? null
-                    : () => run(() => saveDraftCopy(session)),
-                child: Text(s.get('saveDraftCopy')),
-              ),
-            FilledButton(
-              onPressed: busy ? null : () => run(() => saveDocument(session)),
-              child: Text(s.get('save')),
-            ),
-          ],
+            ],
+          ),
         ),
       ],
     ),
+    width: outlineOpen ? 1100 : 860,
   );
 }

@@ -639,6 +639,9 @@ void directoryTreeTests() {
       await tester.enterText(find.byType(TextField), 'Notes');
       await click(find.text('Confirm'));
       await settleIo();
+      expect(find.text('Notes'), findsNothing);
+      await click(find.byTooltip('More'));
+      await click(find.text('Show folders without Markdown'));
       expect(find.text('Notes'), findsOneWidget);
       await click(find.byTooltip('Search filenames'));
       await tester.enterText(find.byType(TextField), '0.m');

@@ -43,7 +43,7 @@ class _ModelsPageState extends State<ModelsPage> {
   }
 
   Future<void> edit([ModelConfig? config]) async {
-    await showDialog<void>(
+    await showPanelDialog<void>(
       context: context,
       barrierDismissible: false,
       builder: (_) => _ModelForm(config: config, save: widget.registry.put),
@@ -101,7 +101,7 @@ class _ModelsPageState extends State<ModelsPage> {
   }
 
   Future<void> remove(ModelConfig config) async {
-    final confirmed = await showDialog<bool>(
+    final confirmed = await showPanelDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
         backgroundColor: Colors.white,
@@ -126,7 +126,7 @@ class _ModelsPageState extends State<ModelsPage> {
 
   Future<void> authorize(ModelConfig config) => config.chatGptSubscription
       ? signIn(config: config)
-      : showDialog<void>(
+      : showPanelDialog<void>(
           context: context,
           barrierDismissible: false,
           builder: (_) => ModelAuthorizationDialog(
@@ -135,7 +135,7 @@ class _ModelsPageState extends State<ModelsPage> {
           ),
         );
 
-  Future<void> signIn({ModelConfig? config}) => showDialog<void>(
+  Future<void> signIn({ModelConfig? config}) => showPanelDialog<void>(
     context: context,
     barrierDismissible: false,
     builder: (_) =>
@@ -216,6 +216,19 @@ class _ModelsPageState extends State<ModelsPage> {
                   if (widget.registry.catalogFor(config).isNotEmpty)
                     DropdownButton<String>(
                       key: ValueKey('catalog:${config.id}'),
+                      dropdownColor: Colors.white,
+                      selectedItemBuilder: (_) => [
+                        for (final entry in widget.registry.catalogFor(config))
+                          Align(
+                            alignment: Alignment.centerLeft,
+                            child: Text(
+                              entry.name == entry.id
+                                  ? entry.id
+                                  : '${entry.name} · ${entry.id}',
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                      ],
                       hint: Text(s.get('chatChooseModel')),
                       isExpanded: true,
                       value:
@@ -232,6 +245,7 @@ class _ModelsPageState extends State<ModelsPage> {
                               entry.name == entry.id
                                   ? entry.id
                                   : '${entry.name} · ${entry.id}',
+                              style: const TextStyle(color: ink),
                               overflow: TextOverflow.ellipsis,
                             ),
                           ),
@@ -250,7 +264,10 @@ class _ModelsPageState extends State<ModelsPage> {
                   SelectableText(
                     config.endpoint,
                     key: const PageStorageKey('endpoint'),
-                    style: const TextStyle(fontSize: 12, color: muted),
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: context.secondaryText,
+                    ),
                   ),
                   Semantics(
                     liveRegion: true,

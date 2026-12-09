@@ -14,6 +14,8 @@ import 'theme.dart';
 import 'source_window.dart';
 import 'image_previews.dart';
 
+part 'horizontal_overflow.dart';
+
 /// Emitted from actual paint, after all visible rows and the caret are drawn.
 /// Tests can distinguish a current, styled frame from a settled text transcript.
 class FlarkPaintObservation {
@@ -150,7 +152,8 @@ class FlarkSurface extends LeafRenderObjectWidget {
 }
 
 class _InlineCodeGap extends TextSpan {
-  _InlineCodeGap(TextStyle style) : super(text: ' ', style: style);
+  _InlineCodeGap(TextStyle style, {bool wrap = false})
+    : super(text: wrap ? '\n' : ' ', style: style);
 }
 
 // Paint tabs as normal text so caret height and baseline match adjacent glyphs.
@@ -253,6 +256,8 @@ class _RowLayout {
   }
 
   final TextPainter painter;
+  _HorizontalOverflow? overflow;
+  double minimumCodeWidth = 0;
   double width;
   final String codeInfo;
   TextPainter? languageLabel;
@@ -348,6 +353,37 @@ class RenderFlarkSurface extends RenderBox
   @override
   bool get alwaysNeedsCompositing => handles != null;
   List<_RowLayout> _rows = [];
+  final _overflows = <(bool, int), _HorizontalOverflow>{};
+  _HorizontalOverflow? _dragBar;
+  double _grab = 0;
+
+  bool beginHorizontalScroll(Offset point) {
+    for (final bar in _overflows.values) {
+      if (!bar.track.contains(point)) continue;
+      _dragBar = bar;
+      _grab = bar.thumb.contains(point)
+          ? point.dx - bar.thumb.left
+          : bar.thumb.width / 2;
+      dragHorizontalScroll(point);
+      return true;
+    }
+    return false;
+  }
+
+  void dragHorizontalScroll(Offset point) {
+    final bar = _dragBar;
+    if (bar == null) return;
+    bar.scrollTo(
+      (point.dx - bar.track.left - _grab) *
+          bar.maximum /
+          (bar.track.width - bar.thumb.width),
+    );
+    markNeedsPaint();
+    markNeedsSemanticsUpdate();
+  }
+
+  void endHorizontalScroll() => _dragBar = null;
+
   // Keep one layout per mode. A temporary Source excursion must not discard
   // every shaped live paragraph. Both lists remain bounded by admission/page
   // limits, and every reused row is checked against the current presentation.
@@ -502,6 +538,8 @@ class RenderFlarkSurface extends RenderBox
 
   void _clearRows() {
     _layoutContent = null;
+    _overflows.clear();
+    _dragBar = null;
     for (final row in [..._rows, ..._otherRows]) {
       row.dispose();
     }
@@ -659,6 +697,18 @@ class RenderFlarkSurface extends RenderBox
       Size(constraints.maxWidth, math.max(viewportHeight, _contentHeight)),
     );
     if (_needsReveal && focused && !readOnly && revealDuringLayout != null) {
+      final selection = _snapshot.selection;
+      final row =
+          _rows[_display(selection.extent, tableCell: selection.tableCell).$1];
+      final bar = row.overflow;
+      if (bar != null && _dragBar == null) {
+        final caret = caretRect;
+        if (caret.left < bar.track.left + 4) {
+          bar.scrollTo(bar.offset + caret.left - bar.track.left - 4);
+        } else if (caret.right > bar.track.right - 4) {
+          bar.scrollTo(bar.offset + caret.right - bar.track.right + 4);
+        }
+      }
       scrollOffset = revealDuringLayout!(
         caretRect,
         _contentHeight,
@@ -674,15 +724,19 @@ class RenderFlarkSurface extends RenderBox
     ProjectedRow row,
     TextStyle base,
     List<int> gaps,
-    Map<TextStyle, (double, double)> widths,
-  ) {
+    Map<TextStyle, (double, double)> widths, [
+    Set<int> breaks = const {},
+  ]) {
     final spans = <InlineSpan>[];
     bool? previousCode;
     for (final segment in row.segments) {
       final start = segment.displayStart;
       if (start == segment.displayEnd) continue;
       final code = segment.styles & Style.code != 0;
-      if (theme.inlineCodeDecoration != null &&
+      if (breaks.contains(start)) {
+        gaps.add(start);
+        spans.add(_InlineCodeGap(base, wrap: true));
+      } else if (theme.inlineCodeDecoration != null &&
           previousCode != null &&
           previousCode != code) {
         final (letter, space) = widths.putIfAbsent(base, () {
@@ -836,9 +890,65 @@ class RenderFlarkSurface extends RenderBox
         reusable(old.length - 1 - tail, count - 1 - tail)) {
       tail++;
     }
+    int previousIndex(int i) => i < head
+        ? i
+        : i >= count - tail
+        ? i - count + old.length
+        : i < old.length - tail && reusable(i, i)
+        ? i
+        : -1;
     final kept = List<bool>.filled(old.length, false);
     final inlineWidths = <TextStyle, (double, double)>{};
 
+    final previousOffsets = _overflows.map(
+      (key, bar) => MapEntry(key, bar.offset),
+    );
+    _overflows.clear();
+    _dragBar = null;
+    final minimums = <int, double>{};
+    final measured = <(TextStyle, String), double>{};
+    final tableMinimums = <int, Map<int, double>>{};
+    if (projected != null && theme.inlineCodeDecoration != null) {
+      for (final row in projected) {
+        if (row.kind == RowKind.codeBlock) continue;
+        final previous = previousIndex(row.index);
+        if (previous >= 0) {
+          final cached = old[previous].minimumCodeWidth;
+          if (cached > 0) minimums[row.index] = cached;
+        } else {
+          for (final segment in row.segments) {
+            if (segment.styles & Style.code == 0) continue;
+            final style = _inlineStyle(_rowStyle(row), segment.styles);
+            final code = row.text.substring(
+              segment.displayStart,
+              segment.displayEnd,
+            );
+            final width = measured.putIfAbsent((style, code), () {
+              final sample = TextPainter(
+                text: TextSpan(text: code, style: style),
+                textDirection: TextDirection.ltr,
+                textScaler: textScaler,
+              )..layout();
+              final width =
+                  sample.maxIntrinsicWidth.ceilToDouble() +
+                  2 * _inlineCodeInset;
+              sample.dispose();
+              return width;
+            });
+            minimums[row.index] = math.max(minimums[row.index] ?? 0.0, width);
+          }
+        }
+        if (row.kind == RowKind.tableCell && minimums.containsKey(row.index)) {
+          final widths = tableMinimums[row.tableBlock] ??= <int, double>{};
+          widths[row.column] = math.max(
+            widths[row.column] ?? 0.0,
+            minimums[row.index]!,
+          );
+        }
+      }
+    }
+    var firstCell = 0;
+    final tables = <int, _ColumnLayout>{};
     var sourceOffset = window?.start ?? 0, y = _padding;
     var tableRow = -1, tableTop = 0.0, tableHeight = 0.0;
     for (var i = 0; i < count; i++) {
@@ -877,14 +987,24 @@ class RenderFlarkSurface extends RenderBox
           : 0.0;
       var x = contentLeft;
       var width = math.max(24.0, available - (contentLeft - _padding));
+      final viewportWidth = width;
+      var contentWidth = math.max(width, minimums[i] ?? 0.0);
+      width = contentWidth;
       if (row?.kind == RowKind.tableCell) {
         final model = (_snapshot as FlarkLiveSnapshot).document.model;
         final columns = model.blockAttr(row!.tableBlock);
-        width = math.max(24, width / columns - 2 * tablePadding);
-        x =
-            contentLeft +
-            row.column * (width + 2 * tablePadding) +
-            tablePadding;
+        final table = tables.putIfAbsent(row.tableBlock, () {
+          firstCell = i;
+          return _ColumnLayout(
+            columns,
+            viewportWidth,
+            tablePadding,
+            tableMinimums[row.tableBlock],
+          );
+        });
+        width = table.widths[row.column];
+        contentWidth = table.total;
+        x = contentLeft + table.lefts[row.column] + tablePadding;
         if (tableRow != row.tableRowBlock) {
           y += tableHeight;
           tableTop = y;
@@ -898,15 +1018,10 @@ class RenderFlarkSurface extends RenderBox
       }
       x += codePadding;
       width = math.max(24.0, width - 2 * codePadding);
-      final previous = i < head
-          ? i
-          : i >= count - tail
-          ? i - count + old.length
-          : i < old.length - tail && reusable(i, i)
-          ? i
-          : -1;
+      final previous = previousIndex(i);
       _RowLayout layout;
-      if (previous >= 0) {
+      final hasCode = minimums.containsKey(i);
+      if (previous >= 0 && (!hasCode || old[previous].width == width)) {
         kept[previous] = true;
         layout = old[previous];
         layout.row = row;
@@ -959,6 +1074,35 @@ class RenderFlarkSurface extends RenderBox
           codeInfo,
           base,
         );
+        if (hasCode && row != null) {
+          // Insert line breaks only into the paint projection. The spacer
+          // mapping keeps selection, hits and Markdown offsets unchanged.
+          final breaks = <int>{};
+          while (true) {
+            final previousCount = breaks.length;
+            for (final segment in row.segments) {
+              if (segment.styles & Style.code == 0 ||
+                  segment.displayStart == 0 ||
+                  breaks.contains(segment.displayStart))
+                continue;
+              final boxes = layout.boxes(
+                segment.displayStart,
+                segment.displayEnd,
+              );
+              if (boxes.length > 1 &&
+                  (boxes.first.top - boxes.last.top).abs() > 1) {
+                breaks.add(segment.displayStart);
+              }
+            }
+            if (breaks.length == previousCount) break;
+            gaps.clear();
+            painter.text = TextSpan(
+              style: base,
+              children: _inlineSpans(row, base, gaps, inlineWidths, breaks),
+            );
+            painter.layout(maxWidth: width);
+          }
+        }
         final language = codeInfoLanguage(codeInfo);
         if (row?.fenced == true) {
           layout.preview = fencePreviewBuilder?.call(
@@ -1071,7 +1215,29 @@ class RenderFlarkSurface extends RenderBox
       } else {
         y += totalHeight;
       }
+      layout.minimumCodeWidth = minimums[i] ?? 0;
+      layout.overflow = null;
       next.add(layout);
+      final cell = row?.kind == RowKind.tableCell;
+      if (contentWidth > viewportWidth + .5 &&
+          (!cell ||
+              i + 1 == count ||
+              projected![i + 1].tableBlock != row!.tableBlock)) {
+        final key = (cell, cell ? row!.tableBlock : i);
+        final bottom = y + tableHeight;
+        final bar = _HorizontalOverflow(
+          next.sublist(cell ? firstCell : i),
+          Rect.fromLTWH(contentLeft, bottom, viewportWidth, 20),
+          contentWidth,
+        );
+        _overflows[key] = bar;
+        bar.scrollTo(previousOffsets[key] ?? 0);
+        if (cell) {
+          tableHeight += bar.track.height;
+        } else {
+          y += bar.track.height;
+        }
+      }
       sourceOffset += (sourceLines?[i].length ?? 0) + 1;
     }
     for (var i = 0; i < old.length; i++) {
@@ -1669,6 +1835,18 @@ class RenderFlarkSurface extends RenderBox
     for (var i = 0; i < _rows.length; i++) {
       final layout = _rows[i];
       if (!layout.rect.overlaps(visible)) continue;
+      final bar = layout.overflow;
+      if (bar != null) {
+        canvas.save();
+        canvas.clipRect(
+          Rect.fromLTRB(
+            bar.track.left,
+            visible.top,
+            bar.track.right,
+            visible.bottom,
+          ).shift(offset),
+        );
+      }
       if (layout.row?.shells.any((s) => s.kind == ShellKind.blockQuote) ==
           true) {
         canvas.drawRect(
@@ -1890,7 +2068,10 @@ class RenderFlarkSurface extends RenderBox
           }
         }
       }
-      if (!layout.showSource) continue;
+      if (!layout.showSource) {
+        if (bar != null) canvas.restore();
+        continue;
+      }
       _paintInlineCode(canvas, layout, offset);
       if (!selected.isCollapsed && i >= baseRow && i <= endRow) {
         final boxes = layout.boxes(
@@ -1907,6 +2088,7 @@ class RenderFlarkSurface extends RenderBox
         }
       }
       layout.painter.paint(canvas, offset + layout.origin);
+      if (bar != null) canvas.restore();
       if (!observed) continue;
       painted.add(layout.text);
       styles.add(List.unmodifiable(layout.styles));
@@ -1928,6 +2110,11 @@ class RenderFlarkSurface extends RenderBox
       painter.dispose();
     }
     _markers = markers;
+    for (final bar in _overflows.values) {
+      if (bar.track.overlaps(visible)) {
+        bar.paint(canvas, offset, color(FlarkColorRole.caret));
+      }
+    }
     final candidateCaret =
         focused && !readOnly && (selected.isCollapsed || _atTrailingParagraph)
         ? caretRect
