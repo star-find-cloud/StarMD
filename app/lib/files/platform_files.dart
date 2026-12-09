@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
 
@@ -9,7 +10,7 @@ const filesChannel = MethodChannel('dev.starmd/files');
 /// Resolve only that trusted parent; the workspace itself still gets checked.
 Future<Directory> platformWorkspaceRoot() async {
   final root = Directory((await filesChannel.invokeMethod<String>('root'))!);
-  if (!Platform.isAndroid) return root;
+  if (defaultTargetPlatform != TargetPlatform.android) return root;
   final parent = await root.parent.resolveSymbolicLinks();
   return Directory(p.join(parent, p.basename(root.path)));
 }

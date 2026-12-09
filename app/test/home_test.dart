@@ -9,7 +9,60 @@ import 'package:starmd/ui/prototype_widgets.dart';
 import 'package:starmd/editor/live_document_editor.dart';
 import 'package:flark_flutter/flark_flutter_legacy.dart' as live;
 
+import 'support/isolated_workspace.dart';
+
 void main() {
+  testWidgets('Android document actions stay visible on the filled button', (
+    tester,
+  ) async {
+    final fixture = (await tester.runAsync(IsolatedWorkspace.create))!;
+    addTearDown(fixture.dispose);
+    tester.view.physicalSize = const Size(360, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    await tester.runAsync(() async {
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: ThemeData(
+            platform: TargetPlatform.android,
+            colorScheme: const ColorScheme.light(
+              primary: Colors.black,
+              onPrimary: Colors.white,
+            ),
+          ),
+          home: IconTheme(
+            data: const IconThemeData(color: Colors.black),
+            child: Home(store: fixture.store, onLocale: (_) {}),
+          ),
+        ),
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 150));
+    });
+    await tester.pumpAndSettle();
+    void expectVisibleGlyph(IconData glyph, String tooltip) {
+      final button = find.byTooltip(tooltip);
+      final label = find.descendant(
+        of: button,
+        matching: find.byType(RichText),
+      );
+      final span = tester.widget<RichText>(label).text as TextSpan;
+      expect(span.text, String.fromCharCode(glyph.codePoint));
+      expect(span.style!.color, Colors.white);
+    }
+
+    expectVisibleGlyph(Icons.add, 'Import document');
+    await tester.tap(find.byTooltip('Import document'));
+    await tester.pumpAndSettle();
+    expect(find.text('Local import'), findsOneWidget);
+    expect(find.text('New document'), findsOneWidget);
+    await tester.tap(find.byTooltip('Cancel'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Search filenames'));
+    await tester.pumpAndSettle();
+    expectVisibleGlyph(Icons.check, 'Confirm search');
+    await tester.pumpWidget(const SizedBox());
+  });
   testWidgets('action panels follow the platform at the same narrow width', (
     tester,
   ) async {

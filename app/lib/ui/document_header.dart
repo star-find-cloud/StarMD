@@ -136,6 +136,9 @@ class _DocumentHeaderState extends State<_DocumentHeader> {
         const SizedBox(width: 6),
         IconButton.filled(
           style: IconButton.styleFrom(
+            foregroundColor: Theme.of(context).colorScheme.onPrimary,
+            disabledForegroundColor: Theme.of(context).colorScheme.onSurface
+                .withValues(alpha: .38),
             fixedSize: const Size.square(44),
             shape: RoundedRectangleBorder(
               borderRadius: BorderRadius.circular(11),
