@@ -21,4 +21,4 @@ Ours 与 Theirs 只读，Result 可编辑。视图分别维护源码范围、虚
 
 ## 验证
 
-使用[产品基线](../flutter_markdown_git_product_plan.md) §10.2 的固定样例，再创建真实分叉。通过 `git ls-files -u -- <path>` 核对输入条目，逐块选择、撤销、重做和手动编辑后比较 Result 字节。应用后相同命令须无该路径的未合并条目；普通双分支合并用 `git rev-list --parents -n 1 HEAD` 检查两个预期父 OID。另测进程重启、外部改写及 Index 更新失败。
+使用[产品基线](../README.md) §10.2 的固定样例，再创建真实分叉。通过 `git ls-files -u -- <path>` 核对输入条目，逐块选择、撤销、重做和手动编辑后比较 Result 字节。应用后相同命令须无该路径的未合并条目；普通双分支合并用 `git rev-list --parents -n 1 HEAD` 检查两个预期父 OID。另测进程重启、外部改写及 Index 更新失败。
