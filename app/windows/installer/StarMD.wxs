@@ -1,0 +1,115 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs" xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
+  <Package Name="StarMD" Manufacturer="dev.starmd" Version="!(bind.fileVersion.StarMDExecutable)"
+           UpgradeCode="DEFD9C60-C74A-42EF-B9D1-07426A510A8D" Scope="perMachine" Language="2052" Codepage="936">
+    <MajorUpgrade AllowSameVersionUpgrades="yes" IgnoreLanguage="yes" DowngradeErrorMessage="此电脑已安装更新版本的 StarMD。" />
+    <ui:WixUI Id="WixUI_InstallDir" InstallDirectory="INSTALLFOLDER" />
+    <WixVariable Id="WixUILicenseRtf" Value="$(LicenseRtf)" />
+    <Property Id="ARPSYSTEMCOMPONENT" Value="1" />
+    <Property Id="StarMDDataChoice" Value="keep" />
+    <CustomAction Id="SetInstallSummary" Property="WIXUI_EXITDIALOGOPTIONALTEXT"
+                  Value="安装目录：[INSTALLFOLDER]。可从桌面或开始菜单打开 StarMD。" />
+    <Binary Id="CleanupTool" SourceFile="$(CleanupTool)" />
+    <CustomAction Id="CleanCurrentUserData" BinaryRef="CleanupTool"
+                  ExeCommand="--clean-after-remove [ProductCode]" Execute="immediate" Return="ignore" />
+    <UI>
+      <Dialog Id="StarMDDataDlg" Width="370" Height="215" Title="卸载 StarMD">
+        <Control Id="Title" Type="Text" X="18" Y="14" Width="334" Height="20" Text="{\WixUI_Font_Title}卸载时如何处理个人数据？" />
+        <Control Id="Scope" Type="Text" X="18" Y="38" Width="334" Height="28" Text="两种方式都保留你在 StarMD 创建或引用的 Markdown 文档、工作区、回收站内容和草稿。清理范围仅限当前 Windows 用户。" />
+        <Control Id="Options" Type="RadioButtonGroup" Property="StarMDDataChoice" X="20" Y="72" Width="330" Height="50">
+          <RadioButtonGroup Property="StarMDDataChoice">
+            <RadioButton Value="keep" X="0" Y="0" Width="325" Height="18" Text="保留数据并卸载（推荐）" />
+            <RadioButton Value="clean" X="0" Y="26" Width="325" Height="18" Text="清理数据并卸载" />
+          </RadioButtonGroup>
+        </Control>
+        <Control Id="Details" Type="Text" X="20" Y="129" Width="328" Height="38" Text="清理会删除 StarMD 的 SQLite 运行缓存、模型配置、偏好设置和本机记住的 API Key、登录及 Git 凭据。请先关闭正在运行的 StarMD。" />
+        <Control Id="Line" Type="Line" X="0" Y="177" Width="370" Height="1" />
+        <Control Id="Uninstall" Type="PushButton" X="201" Y="188" Width="74" Height="17" Text="确认卸载">
+          <Publish Property="StarMDCleanConfirmed" Value="1" Condition="StarMDDataChoice = &quot;clean&quot;" Order="1" />
+          <Publish Property="WixUI_InstallMode" Value="Remove" Order="2" />
+          <Publish Event="EndDialog" Value="Return" Order="3" />
+        </Control>
+        <Control Id="Cancel" Type="PushButton" X="282" Y="188" Width="70" Height="17" Default="yes" Cancel="yes" Text="取消">
+          <Publish Event="EndDialog" Value="Exit" />
+        </Control>
+      </Dialog>
+    </UI>
+    <InstallUISequence>
+      <Show Dialog="override WelcomeDlg" Before="StarMDDataDlg" Condition="NOT Installed OR PATCH" />
+      <Show Dialog="override MaintenanceWelcomeDlg" Before="StarMDDataDlg" Condition="Installed AND NOT RESUME AND NOT Preselected AND NOT PATCH AND NOT (REMOVE~=&quot;ALL&quot;)" />
+      <Show Dialog="override ResumeDlg" Before="StarMDDataDlg" Condition="Installed AND (RESUME OR Preselected) AND NOT (REMOVE~=&quot;ALL&quot;)" />
+      <Show Dialog="StarMDDataDlg" Sequence="1390" Condition="Installed AND (REMOVE~=&quot;ALL&quot; OR WixUI_InstallMode = &quot;Remove&quot;) AND NOT UPGRADINGPRODUCTCODE" />
+      <Custom Action="SetInstallSummary" Sequence="1395" Condition="NOT Installed" />
+      <ExecuteAction Sequence="1400" />
+      <Custom Action="CleanCurrentUserData" After="ExecuteAction" Condition="StarMDCleanConfirmed = &quot;1&quot; AND NOT UPGRADINGPRODUCTCODE" />
+    </InstallUISequence>
+    <SetProperty Id="ARPINSTALLLOCATION" Value="[INSTALLFOLDER]" After="CostFinalize" Sequence="execute" />
+    <MediaTemplate EmbedCab="yes" />
+    <Icon Id="StarMD.ico" SourceFile="$(sys.SOURCEFILEDIR)..\runner\resources\app_icon.ico" />
+    <Property Id="ARPPRODUCTICON" Value="StarMD.ico" />
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="StarMD" />
+    </StandardDirectory>
+    <StandardDirectory Id="ProgramMenuFolder" />
+    <StandardDirectory Id="DesktopFolder" />
+
+    <Feature Id="Application" Title="StarMD">
+      <Component Directory="INSTALLFOLDER">
+        <File Id="StarMDExecutable" Source="$(ReleaseDir)\starmd.exe" KeyPath="yes">
+          <Shortcut Id="StartMenuShortcut" Directory="ProgramMenuFolder" Name="StarMD"
+                    WorkingDirectory="INSTALLFOLDER" Advertise="no" Icon="StarMD.ico" />
+          <Shortcut Id="DesktopShortcut" Directory="DesktopFolder" Name="StarMD"
+                    WorkingDirectory="INSTALLFOLDER" Advertise="no" Icon="StarMD.ico" />
+        </File>
+      </Component>
+      <Component Directory="INSTALLFOLDER">
+        <File Name="StarMD-License.txt" Source="$(sys.SOURCEFILEDIR)..\..\..\LICENSE.md" />
+      </Component>
+      <Component Directory="INSTALLFOLDER">
+        <File Id="StarMDUninstaller" Name="Uninstall.exe" Source="$(Uninstaller)" KeyPath="yes">
+          <Shortcut Id="RemoveShortcut" Directory="ProgramMenuFolder" Name="卸载 StarMD"
+                    WorkingDirectory="INSTALLFOLDER" Advertise="no" Icon="StarMD.ico" />
+        </File>
+      </Component>
+      <Component Id="UninstallRegistration" Directory="INSTALLFOLDER" Guid="182B84B1-549A-45A0-8C41-9C2BD15AF7A3">
+        <RegistryKey Root="HKLM" Key="Software\Microsoft\Windows\CurrentVersion\Uninstall\StarMD">
+          <RegistryValue Name="ProductCode" Type="string" Value="[ProductCode]" KeyPath="yes" />
+          <RegistryValue Name="DisplayName" Type="string" Value="StarMD" />
+          <RegistryValue Name="DisplayVersion" Type="string" Value="[ProductVersion]" />
+          <RegistryValue Name="Publisher" Type="string" Value="[Manufacturer]" />
+          <RegistryValue Name="DisplayIcon" Type="string" Value="&quot;[#StarMDExecutable]&quot;,0" />
+          <RegistryValue Name="InstallLocation" Type="string" Value="[INSTALLFOLDER]" />
+          <RegistryValue Name="UninstallString" Type="string" Value="&quot;[#StarMDUninstaller]&quot;" />
+          <RegistryValue Name="NoModify" Type="integer" Value="1" />
+        </RegistryKey>
+      </Component>
+      <Files Directory="INSTALLFOLDER" Include="$(ReleaseDir)\**">
+        <Exclude Files="$(ReleaseDir)\starmd.exe" />
+      </Files>
+      <Files Directory="INSTALLFOLDER" Include="$(CrtDir)\*.dll" />
+
+      <Component Id="MarkdownAssociation" Directory="INSTALLFOLDER" Guid="1E57027F-E81B-48F9-AB42-8E4FD1DB6BCB">
+        <RegistryKey Root="HKLM" Key="Software\dev.starmd\StarMD\Capabilities">
+          <RegistryValue Name="ApplicationName" Type="string" Value="StarMD" KeyPath="yes" />
+          <RegistryValue Name="ApplicationDescription" Type="string" Value="Markdown editor" />
+          <RegistryValue Name="ApplicationIcon" Type="string" Value="&quot;[#StarMDExecutable]&quot;,0" />
+          <RegistryKey Key="FileAssociations">
+            <RegistryValue Name=".md" Type="string" Value="StarMD.Markdown" />
+            <RegistryValue Name=".markdown" Type="string" Value="StarMD.Markdown" />
+          </RegistryKey>
+        </RegistryKey>
+        <RegistryValue Root="HKLM" Key="Software\RegisteredApplications" Name="StarMD"
+                       Type="string" Value="Software\dev.starmd\StarMD\Capabilities" />
+        <RegistryKey Root="HKLM" Key="Software\Classes\StarMD.Markdown">
+          <RegistryValue Type="string" Value="Markdown document" />
+          <RegistryValue Key="DefaultIcon" Type="string" Value="&quot;[#StarMDExecutable]&quot;,0" />
+          <RegistryValue Key="shell\open\command" Type="string" Value="&quot;[#StarMDExecutable]&quot; &quot;%1&quot;" />
+        </RegistryKey>
+        <RegistryValue Root="HKLM" Key="Software\Classes\.md\OpenWithProgids"
+                       Name="StarMD.Markdown" Type="string" Value="" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\.markdown\OpenWithProgids"
+                       Name="StarMD.Markdown" Type="string" Value="" />
+      </Component>
+    </Feature>
+  </Package>
+</Wix>
