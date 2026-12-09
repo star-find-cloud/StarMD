@@ -59,7 +59,7 @@ part 'ui/directory_actions.dart';
 part 'ui/recovery_views.dart';
 part 'ui/ai_actions.dart';
 
-Future<void> main() async {
+Future<void> main(List<String> arguments) async {
   WidgetsFlutterBinding.ensureInitialized();
   // Explicit Debug-only isolation for a connected preview while another
   // session owns the user's ordinary workspace. No startup sample data.
@@ -74,17 +74,24 @@ Future<void> main() async {
   final store = DocumentStore(root, WorkspaceQueue());
   if (!await WorkspaceManager(store).metadata.exists())
     await root.create(recursive: true);
-  runApp(StarMdApp(store: store));
+  runApp(
+    StarMdApp(
+      store: store,
+      initialDocumentPath: Platform.isWindows ? arguments.firstOrNull : null,
+    ),
+  );
 }
 
 class StarMdApp extends StatefulWidget {
   const StarMdApp({
     super.key,
     required this.store,
+    this.initialDocumentPath,
     this.chatResponder,
     this.modelTransport,
   });
   final DocumentStore store;
+  final String? initialDocumentPath;
   final ChatResponder? chatResponder;
   final ModelHttpTransport? modelTransport;
   @override
@@ -185,6 +192,7 @@ class _StarMdAppState extends State<StarMdApp> {
     ),
     home: Home(
       store: widget.store,
+      initialDocumentPath: widget.initialDocumentPath,
       chatResponder: widget.chatResponder,
       modelTransport: widget.modelTransport,
       onLocale: (value) => setState(() => locale = value),
@@ -197,11 +205,13 @@ class Home extends StatefulWidget {
     super.key,
     required this.store,
     required this.onLocale,
+    this.initialDocumentPath,
     this.chatResponder,
     this.modelTransport,
   });
   final DocumentStore store;
   final ValueChanged<Locale?> onLocale;
+  final String? initialDocumentPath;
   final ChatResponder? chatResponder;
   final ModelHttpTransport? modelTransport;
   @override
@@ -441,11 +451,24 @@ class _HomeState extends State<Home> {
           }
           activeStore = await workspaces.load();
           if (!mounted) return;
+          if (Platform.isWindows) await migrateLinkedDirectories();
+          if (!mounted) return;
           bindWikiBuild();
           try {
             await refresh();
           } finally {
             await expireDirectories();
+          }
+          if (!mounted) return;
+          final path = widget.initialDocumentPath;
+          if (path != null) {
+            final source = p.normalize(p.absolute(path));
+            await openDocumentReference(
+              LinkedDocument.fromMap({
+                'name': p.basename(source),
+                'path': source,
+              }),
+            );
           }
         });
       }
@@ -539,6 +562,34 @@ class _HomeState extends State<Home> {
       }
     } finally {
       if (mounted) setState(() => busy = false);
+    }
+  }
+
+  Future<void> migrateLinkedDirectories() async {
+    for (final entry in workspaces.entries) {
+      try {
+        final links = await linkedIndex.list(entry.id);
+        if (links.isEmpty) continue;
+        final drafts = await draftStore.list(workspaces.store(entry.id));
+        for (final link in links) {
+          if (link.isContentUri || workspaces.isHidden(link.source)) continue;
+          final file = File(link.source);
+          if (!await file.exists()) continue;
+          try {
+            if (workspaces.entryForRoot(file.parent.path) == null) {
+              await workspaces.openDirectory(file.parent.path, activate: false);
+            }
+            // Recovery still needs the original locator for a legacy draft.
+            if (!drafts.any((draft) => draft.path == link.key)) {
+              await linkedIndex.forget(entry.id, link);
+            }
+          } on AppError catch (e) {
+            if (mounted) showMessage(s.error(e.code));
+          }
+        }
+      } on AppError catch (e) {
+        if (mounted) showMessage(s.error(e.code));
+      }
     }
   }
 

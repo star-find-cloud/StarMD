@@ -1,7 +1,6 @@
 part of 'document_store.dart';
 
-/// The picker grants access to one document. Its parent is never registered as
-/// a workspace or scanned for other files.
+/// Locator for a picked Markdown document or a saved single-document reference.
 class LinkedDocument {
   LinkedDocument._(this.name, this.source, this.isContentUri);
   final String name;
@@ -183,6 +182,15 @@ class LinkedDocumentIndex {
 
   Directory get _folder =>
       Directory(p.join(directory.path, 'linked-documents'));
+
+  Future<void> forget(String workspace, LinkedDocument document) =>
+      _withIndexLock(() async {
+        final entries = await list(workspace);
+        final kept = entries
+            .where((entry) => !entry.sameSource(document))
+            .toList();
+        if (kept.length != entries.length) await _write(workspace, kept);
+      });
 
   Future<T> _withIndexLock<T>(Future<T> Function() action) =>
       queue.run(() async {

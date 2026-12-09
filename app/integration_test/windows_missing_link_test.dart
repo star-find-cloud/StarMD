@@ -41,14 +41,15 @@ void main() {
     }
     await tester.pumpWidget(StarMdApp(store: fixture.store));
     await tester.pumpAndSettle();
-    expect(find.text(valid.source), findsOneWidget);
+    expect(find.text(valid.source), findsNothing);
+    expect(find.text('available'), findsWidgets);
     expect(find.text(missing.source), findsNothing);
     expect(find.text(removed.source), findsNothing);
-    for (final workspace in ['local', 'repo-other']) {
-      expect((await index.list(workspace)).map((e) => e.source), [
-        valid.source,
-      ]);
-    }
+    expect(await index.list('local'), isEmpty);
+    final catalog = WorkspaceManager(fixture.store);
+    await catalog.load();
+    expect(catalog.activeId, 'local');
+    expect(catalog.entryForRoot(file.parent.path), isNotNull);
     expect(await file.readAsString(), 'Keep these bytes');
     await tester.pumpWidget(const SizedBox());
     await file.delete();

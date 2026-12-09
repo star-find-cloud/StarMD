@@ -323,7 +323,10 @@ class WorkspaceManager {
   }
 
   /// Registers an existing directory without copying or owning its contents.
-  Future<DocumentStore> openDirectory(String path) => _transaction(() async {
+  Future<DocumentStore> openDirectory(
+    String path, {
+    bool activate = true,
+  }) => _transaction(() async {
     if (!p.isAbsolute(path)) throw const AppError(AppErrorCode.invalidPath);
     final directory = Directory(p.normalize(path));
     if (await FileSystemEntity.type(directory.path, followLinks: false) !=
@@ -351,8 +354,8 @@ class WorkspaceManager {
         .firstOrNull;
     if (clone != null && p.equals(directory.path, canonical)) {
       await _validateSelection(DocumentStore(directory, local.queue));
-      await _write(clone.id, _entries, catalog: revealed);
-      activeId = clone.id;
+      await _write(activate ? clone.id : activeId, _entries, catalog: revealed);
+      if (activate) activeId = clone.id;
       return store(clone.id);
     }
     if (!p.equals(canonical, directory.path) ||
@@ -363,8 +366,8 @@ class WorkspaceManager {
       throw const AppError(AppErrorCode.invalidPath);
     }
     if (p.equals(local.root.absolute.path, canonical)) {
-      await _write('local', _entries, catalog: revealed);
-      activeId = 'local';
+      await _write(activate ? 'local' : activeId, _entries, catalog: revealed);
+      if (activate) activeId = 'local';
       return local;
     }
     final matches = _entries.where(
@@ -378,11 +381,11 @@ class WorkspaceManager {
             externalPath: canonical,
           );
     final next = matches.isNotEmpty ? _entries.toList() : [..._entries, entry];
-    await _write(entry.id, next, catalog: revealed);
+    await _write(activate ? entry.id : activeId, next, catalog: revealed);
     _entries
       ..clear()
       ..addAll(next);
-    activeId = entry.id;
+    if (activate) activeId = entry.id;
     return store(entry.id);
   });
   Future<DocumentStore> importRepository(

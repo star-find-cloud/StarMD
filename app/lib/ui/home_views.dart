@@ -600,32 +600,52 @@ extension _HomeViews on _HomeState {
     await addDocumentEntry(choice);
   }
 
+  Future<void> openDocumentReference(LinkedDocument picked) async {
+    final workspace = activeStore;
+    if (Platform.isWindows && !picked.isContentUri) {
+      final parent = File(picked.source).parent;
+      final store = DocumentStore(parent, workspace.queue);
+      final file = await store.resolve(picked.name);
+      if (!await file.exists()) {
+        throw const AppError(AppErrorCode.linkAccessLost);
+      }
+      if (!mounted || workspace != activeStore) return;
+      if (p.equals(parent.path, workspace.root.absolute.path)) {
+        await refresh();
+      } else {
+        await requireSavedDocuments();
+        if (!mounted || !await activateDirectory(parent.path)) return;
+      }
+      if (mounted) await open(picked.name, reread: true);
+      return;
+    }
+    if (!picked.isContentUri &&
+        p.isWithin(workspace.root.absolute.path, picked.source)) {
+      final relative = p
+          .split(p.relative(picked.source, from: workspace.root.absolute.path))
+          .join('/');
+      await refresh();
+      if (!mounted || workspace != activeStore) return;
+      revealParents(relative);
+      await open(relative, reread: true);
+      return;
+    }
+    final existing = linkedDocuments.values
+        .where(picked.sameSource)
+        .firstOrNull;
+    if (existing != null) {
+      await open(existing.key);
+    } else {
+      await open(picked.key, register: picked);
+    }
+  }
+
   Future<void> addDocumentEntry(String choice) => run(() async {
     if (choice == 'localImport') {
       final workspace = activeStore;
       final picked = await LinkedDocument.pick();
       if (picked == null || !mounted || workspace != activeStore) return;
-      if (!picked.isContentUri &&
-          p.isWithin(workspace.root.absolute.path, picked.source)) {
-        final relative = p
-            .split(
-              p.relative(picked.source, from: workspace.root.absolute.path),
-            )
-            .join('/');
-        await refresh();
-        if (!mounted || workspace != activeStore) return;
-        revealParents(relative);
-        await open(relative, reread: true);
-        return;
-      }
-      final existing = linkedDocuments.values
-          .where(picked.sameSource)
-          .firstOrNull;
-      if (existing != null) {
-        await open(existing.key);
-      } else {
-        await open(picked.key, register: picked);
-      }
+      await openDocumentReference(picked);
       return;
     }
     final directory = await chooseTargetDirectory();
@@ -800,7 +820,7 @@ extension _HomeViews on _HomeState {
             ),
           ],
         ),
-        if (linkedDocuments.isNotEmpty) ...[
+        if (!Platform.isWindows && linkedDocuments.isNotEmpty) ...[
           heading('linkedDocuments'),
           for (final link in linkedDocuments.values.where(
             (link) => link.name.toLowerCase().contains(search.toLowerCase()),
@@ -938,8 +958,11 @@ extension _HomeViews on _HomeState {
   Widget documentTree() {
     final entries = [...paths, ...emptyDirectories]..sort();
     if (entries.isEmpty) {
-      if (linkedDocuments.isNotEmpty && directories.isEmpty)
+      if (!Platform.isWindows &&
+          linkedDocuments.isNotEmpty &&
+          directories.isEmpty) {
         return const SizedBox.shrink();
+      }
       return Align(
         alignment: Alignment.topCenter,
         child: Padding(
