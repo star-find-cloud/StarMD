@@ -36,15 +36,59 @@ class ConversationNote {
     ).hasMatch(text);
   }
 
-  static String? from(ChatRequest request) {
-    if (request.audit != null || request.prompt.length > 512) return null;
-    var text = request.prompt.trim();
+  static final _statusQuestion = RegExp(
+    r'^(?:请|帮我)?(?:现在|当前|目前)?(?:还)?(?:列出|列一下|总结|汇总|查看|有哪些|剩下)?(?:本次|当前)?(?:对话|会话)?(?:的)?(?:有效的?|所有|未完成的?)?(?:决定|约定|待办事项|待办)(?:[、,，和及与](?:有效的?|未完成的?)?(?:决定|约定|待办事项|待办))*(?:还剩|有哪些|是什么|有哪几项)?[?？]?$',
+  );
+  static final _close = RegExp(
+    r'^(?:请)?(?:(?:撤销|取消|撤回|作废)(?:保留)?(?:所有)?(?:命令|代码)原样(?:的)?(?:要求|约定|决定)?|(?:待办)?[a-zA-Z0-9一二三四五六七八九十]{1,12}(?:已完成|已办结))$',
+  );
+
+  static String _compact(String text) =>
+      text.trim().replaceAll(RegExp(r'[ \t]+|[。.!！]+$'), '');
+
+  static bool _update(String text) =>
+      text.split(RegExp(r'[,，;；、]')).every(_close.hasMatch);
+
+  static bool needsHistory(String raw) {
+    final text = _compact(raw);
+    return _update(text) || _statusQuestion.hasMatch(text);
+  }
+
+  /// Earlier model answers and file questions are not evidence of a decision.
+  static List<String> changes(ChatRequest request) {
+    final notes = <String>[];
+    for (final message in request.history) {
+      if (message.role != ChatRole.user) continue;
+      final value = _stripMentions(request, message.text);
+      if (excludedExample(value)) continue;
+      final compact = _compact(value);
+      if (_preference.hasMatch(compact) ||
+          _style.hasMatch(compact) ||
+          _english.hasMatch(value.replaceFirst(RegExp(r'[.!]$'), '')) ||
+          _todo.hasMatch(value) ||
+          _update(compact) ||
+          RegExp(r'^(?:决定|约定|只记录|仅记录)').hasMatch(value)) {
+        notes.add(value);
+      }
+    }
+    return notes;
+  }
+
+  static String _stripMentions(ChatRequest request, String raw) {
+    var text = raw.trim();
     for (final path in request.paths) {
       final token = ChatSession.referenceToken(path);
       if (text.startsWith('$token ')) {
         text = text.substring(token.length).trimLeft();
       }
     }
+    return text;
+  }
+
+  static String? from(ChatRequest request) {
+    if (request.audit != null || request.prompt.length > 512) return null;
+    final text = _stripMentions(request, request.prompt);
+    if (needsHistory(text)) return text;
     final note = text.replaceFirst(RegExp(r'[。.!！]+$'), '').trim();
     final compact = note.replaceAll(RegExp(r'[ \t]+'), '');
     if (_preference.hasMatch(compact) ||

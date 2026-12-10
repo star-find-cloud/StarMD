@@ -146,6 +146,62 @@ void aiRequestTests({bool native = false}) {
     },
   );
   check(
+    'B3-02 conversation updates and recall do not reopen earlier documents',
+    () async {
+      for (final prompt in [
+        '撤销命令原样要求,待办1已完成',
+        '撤销命令原样要求，A 已完成',
+        '列出有效决定和待办',
+        '目前还有哪些待办？',
+      ]) {
+        final before = transport.calls;
+        await send(
+          ChatRequest(
+            workspace: fixture.store.root.absolute.path,
+            model: models.selected!,
+            prompt: prompt,
+            paths: ['a.md'],
+            folder: '',
+            folderPaths: ['a.md', 'private.md'],
+            history: const [
+              ChatMessage(ChatRole.user, '用英文简单回答'),
+              ChatMessage(ChatRole.assistant, 'file contents'),
+              ChatMessage(ChatRole.user, '待办1,核对安装链接,只记录'),
+              ChatMessage(ChatRole.assistant, 'ok'),
+              ChatMessage(ChatRole.user, '对话待办2,补充卸载说明,不读文件'),
+              ChatMessage(ChatRole.assistant, 'ok'),
+              ChatMessage(ChatRole.user, '决定该用简体中文,替代英文'),
+              ChatMessage(ChatRole.assistant, 'ok'),
+              ChatMessage(ChatRole.user, '决定保留所有命令原样'),
+              ChatMessage(ChatRole.assistant, 'ok'),
+              ChatMessage(ChatRole.user, '列出有效决定,待办,代号和桌面指南安装末端原文'),
+              ChatMessage(ChatRole.assistant, 'earlier quote'),
+              ChatMessage(ChatRole.user, '撤销命令原样要求,待办1已完成'),
+              ChatMessage(ChatRole.assistant, 'ok'),
+            ],
+          ),
+        );
+        expect(transport.calls, before + 1);
+        expect(controllers, isEmpty);
+        expect(transport.availableTools, isEmpty);
+        final wire = jsonEncode(transport.sent);
+        for (final hidden in [
+          'a.md',
+          'private.md',
+          '桌面指南',
+          'earlier quote',
+          'file contents',
+          'workspace_folder',
+        ]) {
+          expect(wire, isNot(contains(hidden)));
+        }
+        for (final included in ['简体中文', '待办1已完成', '补充卸载说明', prompt]) {
+          expect(wire, contains(included));
+        }
+      }
+    },
+  );
+  check(
     'B3-01 unsolicited tool in a note cannot read authorized files',
     () async {
       transport.next = (_) => const ModelTurn(
@@ -181,6 +237,8 @@ void aiRequestTests({bool native = false}) {
         '蓝色举例,不采用，请引用原文',
         '列出有效决定、待办和安装末段原句',
         '待办清单在哪里？',
+        '撤销命令原样要求，并修改指南',
+        '列出文件中的有效决定和待办',
       ]) {
         await send(
           ChatRequest(

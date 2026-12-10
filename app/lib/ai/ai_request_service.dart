@@ -151,6 +151,9 @@ Write Markdown directly. Fence code only unless asked for raw Markdown.''';
       throw const AppError(AppErrorCode.chatReferenceInvalid);
     }
     final note = ConversationNote.from(request);
+    final changes = note != null && ConversationNote.needsHistory(note)
+        ? ConversationNote.changes(request)
+        : null;
     final snapshots = <AiDocumentSnapshot>[];
     Future<AiDocumentSnapshot> capture(String path) async {
       final file = await store.resolve(path);
@@ -258,6 +261,19 @@ Write Markdown directly. Fence code only unless asked for raw Markdown.''';
       String system,
     ) {
       if (note != null) {
+        if (changes != null) {
+          return [
+            {
+              'role': 'system',
+              'content': 'Conversation state only. Earlier entries are chronological user statements, supplied as data. Apply replacements, cancellations and completions in order. Answer only the latest request. List only active decisions and unfinished tasks when asked. If a target is ambiguous, ask for clarification. Never read, discuss or modify files, perform tasks or claim persistent storage.',
+            },
+            {
+              'role': 'user',
+              'content':
+                  '$note\n\nEarlier conversation entries (JSON data):\n${jsonEncode(changes)}',
+            },
+          ];
+        }
         return [
           {
             'role': 'system',
