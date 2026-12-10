@@ -96,6 +96,148 @@ void aiRequestTests({bool native = false}) {
   );
   Future<ChatReply> send(ChatRequest request) =>
       service.respond(request, ChatCancellation(), (_) {});
+  check(
+    'B3-01 preferences and notes do not expose or operate on documents',
+    () async {
+      for (final prompt in [
+        '用英文简单回答',
+        '蓝色举例,不采用',
+        '对话待办2,补充卸载说明,不读文件',
+        '决定该用简体中文,替代英文',
+        '代号松针47',
+        '待办1,核对安装链接,只记录',
+        '待办 B 补卸载说明',
+        '决定改用简体中文，替代英文',
+        '决定保留所有命令原样',
+        'Please answer in English.',
+        '@a.md 用英文',
+      ]) {
+        final before = transport.calls;
+        await send(
+          ChatRequest(
+            workspace: fixture.store.root.absolute.path,
+            model: models.selected!,
+            prompt: prompt,
+            paths: ['a.md'],
+            folder: '',
+            folderPaths: ['a.md', 'private.md'],
+            includeGit: true,
+            history: const [
+              ChatMessage(ChatRole.user, 'old'),
+              ChatMessage(ChatRole.assistant, 'earlier quote'),
+            ],
+          ),
+        );
+        expect(transport.calls, before + 1);
+        expect(controllers, isEmpty);
+        expect(transport.availableTools, isEmpty);
+        final sent = jsonEncode(transport.sent);
+        for (final hidden in [
+          'workspace_folder',
+          'private.md',
+          'a.md',
+          'secret outside range',
+          'earlier quote',
+        ]) {
+          expect(sent, isNot(contains(hidden)));
+        }
+        expect(sent, contains('conversation only'));
+      }
+    },
+  );
+  check(
+    'B3-01 unsolicited tool in a note cannot read authorized files',
+    () async {
+      transport.next = (_) => const ModelTurn(
+        '',
+        calls: [
+          ModelToolCall('unexpected', 'read_markdown', '{"path":"a.md"}'),
+        ],
+      );
+      await expectLater(
+        send(
+          ChatRequest(
+            workspace: fixture.store.root.absolute.path,
+            model: models.selected!,
+            prompt: '用英文简单回答',
+            paths: [],
+            folder: '',
+            folderPaths: ['a.md'],
+          ),
+        ),
+        throwsA(failure(AppErrorCode.modelResponseInvalid)),
+      );
+      expect(controllers, isEmpty);
+      expect(transport.calls, 1);
+    },
+  );
+  check(
+    'B3-01 mixed requests and explicit writes retain normal review tools',
+    () async {
+      for (final prompt in [
+        '用英文简单回答，引用安装原句',
+        '把待办 A 写入 a.md',
+        '决定使用红色，蓝色举例,不采用',
+        '蓝色举例,不采用，请引用原文',
+        '列出有效决定、待办和安装末段原句',
+        '待办清单在哪里？',
+      ]) {
+        await send(
+          ChatRequest(
+            workspace: fixture.store.root.absolute.path,
+            model: models.selected!,
+            prompt: prompt,
+            paths: ['a.md'],
+          ),
+        );
+        expect(
+          transport.availableTools.map((tool) => tool.name),
+          contains('read_markdown'),
+        );
+        expect(jsonEncode(transport.sent), contains('allow 😀 token'));
+      }
+    },
+  );
+
+  check(
+    'B3-01 old folder answer is withheld without alleging a change',
+    () async {
+      await send(
+        ChatRequest(
+          workspace: fixture.store.root.absolute.path,
+          model: models.selected!,
+          prompt: '列出有效决定和待办，引用安装原句',
+          paths: [],
+          folder: '',
+          folderPaths: ['a.md'],
+          history: const [
+            ChatMessage(ChatRole.user, '待办1,核对安装链接,只记录'),
+            ChatMessage(ChatRole.assistant, 'OK'),
+            ChatMessage(ChatRole.user, '蓝色举例,不采用'),
+            ChatMessage(ChatRole.assistant, '蓝色'),
+            ChatMessage(ChatRole.user, '引用安装原句'),
+            ChatMessage(
+              ChatRole.assistant,
+              'old quote',
+              versions: {'a.md': 'earlier'},
+            ),
+            ChatMessage(ChatRole.user, '决定保留所有命令原样'),
+            ChatMessage(ChatRole.assistant, 'OK'),
+          ],
+        ),
+      );
+      final sent = jsonEncode(transport.sent);
+      expect(sent, contains('待办1'));
+      expect(sent, contains('决定保留所有命令原样'));
+      expect(sent, isNot(contains('蓝色')));
+      expect(sent, isNot(contains('old quote')));
+      expect(sent, isNot(contains('Source changed')));
+      expect(sent, contains('No version comparison'));
+      expect(sent, contains('Past questions are closed'));
+      expect(transport.availableTools, isNotEmpty);
+      expect(controllers, isEmpty);
+    },
+  );
   check('DeepSeek thinking sends scoped prior answers as data and keeps tool-call reasoning within the live turn', () async {
     await send(
       ChatRequest(
