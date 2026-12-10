@@ -97,6 +97,43 @@ void aiRequestTests({bool native = false}) {
   Future<ChatReply> send(ChatRequest request) =>
       service.respond(request, ChatCancellation(), (_) {});
   check(
+    'B2-04 explicit section edits cannot inherit a previous unrelated lookup',
+    () async {
+      await fixture.store.import('heading.md', utf8.encode('## 迁移 备用版'));
+      for (final path in ['heading.md', 'a.md']) {
+        for (final prompt in [
+          '只修改迁移章节的最后一段',
+          '@$path 只修改迁移章节的最后一段',
+          '请润色「迁移」小节正文',
+          '继续上轮问题',
+          '继续修改之前提到的章节',
+        ]) {
+          await send(
+            ChatRequest(
+              workspace: fixture.store.root.absolute.path,
+              model: models.selected!,
+              prompt: prompt,
+              paths: [path],
+              history: const [
+                ChatMessage(ChatRole.user, '决定保留所有命令原样'),
+                ChatMessage(ChatRole.assistant, 'ok'),
+                ChatMessage(ChatRole.user, '应用迁移章节最后一段原文 是什么?'),
+                ChatMessage(ChatRole.assistant, '请提供应用迁移文档'),
+                ChatMessage(ChatRole.user, '待办1,检查示例,只记录'),
+                ChatMessage(ChatRole.assistant, 'ok'),
+              ],
+            ),
+          );
+          final packet = jsonEncode(transport.sent);
+          expect(packet, contains(prompt));
+          expect(packet, contains('保留所有命令原样'));
+          expect(packet, contains('检查示例'));
+          expect(packet.contains('应用迁移'), prompt.startsWith('继续'));
+        }
+      }
+    },
+  );
+  check(
     'B2-04 only a full attachment with one real heading has no body',
     () async {
       var index = 0;

@@ -25,6 +25,32 @@ class ConversationNote {
     caseSensitive: false,
   );
 
+  /// A fresh named-section edit replaces prior one-off lookups. Follow-ups
+  /// and mixed turns containing decisions keep their normal history.
+  static bool namesEditTarget(ChatRequest request) {
+    if (request.audit != null ||
+        request.paths.isEmpty && request.folder == null ||
+        request.prompt.length > 1024) {
+      return false;
+    }
+    final text = _stripMentions(request, request.prompt);
+    return !RegExp(r'上轮|上一|之前|刚才|上述|前面|前文|刚刚|继续|该章|该节|那个|这个|此章')
+            .hasMatch(text) &&
+        RegExp(
+          r'(?:修改|编辑|润色|改写|重写|调整|替换|删除|更新)[^，。,；;？?\n]{1,128}(?:章节|小节|一章|一节)',
+        ).hasMatch(text);
+  }
+
+  static bool pastLookup(String text) {
+    if (text.length > 1024 ||
+        RegExp(r'决定|约定|待办|要求|记住|以后|始终|代号|撤销|已完成|修改|编辑|润色|替换|改写|[；;\n]')
+            .hasMatch(text)) {
+      return false;
+    }
+    return RegExp(r'章节|小节|标题|段落|末段|最后一段').hasMatch(text) &&
+        RegExp(r'原文|原句|是什么|在哪里|在哪儿|[?？]$').hasMatch(text);
+  }
+
   static bool excludedExample(String text) {
     if (text.length > 512 ||
         RegExp(r'[。；;？?\n].+|决定|待办|改用|写入|修改|删除|读取|引用').hasMatch(text)) {

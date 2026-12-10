@@ -328,7 +328,7 @@ Write Markdown directly. Fence code only unless asked for raw Markdown.''';
         {
           'role': 'system',
           'content': headingOnlyPath != null
-              ? '$system\nThe entire attached file is present and contains only a heading. There is no body paragraph. For a missing paragraph, ask the user to check the file and heading or add body text. Do not ask for broader access, assume hidden text or resume earlier questions.'
+              ? '$system\nThe entire attached file is present and contains only a heading. There is no body paragraph. For a missing paragraph, ask the user to check the file and heading or add body text. Use only the heading requested in the latest message. Never substitute a prior target, ask for broader access or assume hidden text.'
               : request.selections.isEmpty
               ? system
               : '$system\n$selectionInstructions',
@@ -430,9 +430,30 @@ Write Markdown directly. Fence code only unless asked for raw Markdown.''';
     final versions = {for (final doc in snapshots) doc.path: version(doc)};
     // Folder-only sources require a fresh tool read. Never open historical
     // paths merely to rebuild a summary or replay an old assistant answer.
+    final namedEdit = ConversationNote.namesEditTarget(request);
+    final superseded = <int>{};
+    if (namedEdit) {
+      for (final (i, message) in request.history.indexed) {
+        if (message.role != ChatRole.user ||
+            !ConversationNote.pastLookup(message.text)) {
+          continue;
+        }
+        superseded.add(i);
+        if (i + 1 < request.history.length &&
+            request.history[i + 1].role == ChatRole.assistant) {
+          superseded.add(i + 1);
+        }
+      }
+    }
     final history = [
       for (final (i, message) in request.history.indexed)
-        if (message.role == ChatRole.user &&
+        if (superseded.contains(i))
+          ChatMessage(
+            message.role,
+            '[Closed lookup omitted.]',
+            review: message.review,
+          )
+        else if (message.role == ChatRole.user &&
                 ConversationNote.excludedExample(message.text) ||
             message.role == ChatRole.assistant &&
                 i > 0 &&
