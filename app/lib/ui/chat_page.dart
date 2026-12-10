@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 
 import '../ai/chat_session.dart';
+import '../ai/debug_usage.dart';
 import '../ai/document_audit.dart';
 import '../l10n/audit_strings.dart';
 import 'audit_panel.dart';
@@ -417,6 +418,16 @@ class _ChatPageState extends State<ChatPage> {
       return Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
+          if (DebugUsage.active case final meter?)
+            ValueListenableBuilder<UsageCounts>(
+              valueListenable: meter,
+              builder: (_, n, _) => Text(
+                s.zh
+                    ? 'Debug · 请求 ${n.requests} · 输入 ${n.input} · 总量 ${n.total} · 未知 ${n.unknown}'
+                    : 'Debug · Requests ${n.requests} · Input ${n.input} · Total ${n.total} · Unknown ${n.unknown}',
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
+            ),
           Row(
             children: [
               Expanded(

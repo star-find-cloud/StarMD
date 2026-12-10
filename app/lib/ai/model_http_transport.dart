@@ -8,6 +8,7 @@ import '../models/model_config.dart';
 import '../oauth/chatgpt_evidence.dart';
 import '../oauth/chatgpt_http_client.dart';
 import 'chat_session.dart';
+import 'debug_usage.dart';
 import 'model_tool_protocol.dart';
 
 /// One short-lived client per request, exact HTTPS endpoint, no redirects.
@@ -197,6 +198,9 @@ class ModelHttpTransport {
       request.headers.set(HttpHeaders.authorizationHeader, 'Bearer $key');
       request.headers.set(HttpHeaders.acceptHeader, 'text/event-stream');
       if (subscription) request.contentLength = payload.length;
+      final settle = DebugUsage.active != null && DebugUsage.covers(model)
+          ? DebugUsage.active!.begin()
+          : null;
       request.add(payload);
       final response = await request.close().timeout(idleTimeout);
       cancellation.check();
@@ -270,6 +274,7 @@ class ModelHttpTransport {
         onDelta,
         identity,
         subscription ? tools.map((t) => t.name).toSet() : null,
+        settle,
       );
       cancellation.check();
       if (timedOut) throw const AppError(AppErrorCode.modelTimeout);
@@ -506,6 +511,7 @@ class ModelHttpTransport {
     void Function(String) onDelta,
     _IdentityFields? identity,
     Set<String>? subscriptionTools,
+    void Function(int?, int?)? settle,
   ) async {
     final output = StringBuffer();
     final reasoning = StringBuffer();
@@ -562,6 +568,12 @@ class ModelHttpTransport {
         identity?.read(value);
         inputTokens =
             (value['usage'] as Map?)?['prompt_tokens'] as int? ?? inputTokens;
+        // DeepSeek includes usage on the finish chunk, including tool turns.
+        // Capture it before output-limit or protocol errors abandon the turn.
+        if (value['usage'] != null) {
+          final total = (value['usage'] as Map)['total_tokens'];
+          settle?.call(inputTokens, total is int ? total : null);
+        }
         final choices = value['choices'] as List;
         if (choices.isEmpty) {
           return; // Usage-only events are legal for compatible providers.
