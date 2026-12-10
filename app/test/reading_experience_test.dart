@@ -36,7 +36,7 @@ void main() {
 
       final root = fixture.store.root.path;
       final source =
-          '# Start 📝\r\n\r\n~~~\r\n# Fake\r\n~~~\r\n\r\n${'body\r\n\r\n' * 60}## Finish\r\n';
+          '# Start 📝\r\n\r\n~~~\r\n# Fake\r\n~~~\r\n\r\n${'body\r\n\r\n' * 600}## Finish\r\n';
       await interact(() async {
         await fixture.store.import('read.md', utf8.encode(source));
         await Directory('$root/hidden/empty').create(recursive: true);

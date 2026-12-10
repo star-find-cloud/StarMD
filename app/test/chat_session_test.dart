@@ -135,16 +135,100 @@ void main() {
       ),
     );
     expect(query('hi@example.invalid'), isNull);
-    expect(query('read @ab')!.search(['a/b.md', 'ab.md', 'abc.md', 'x.md']), [
-      'ab.md',
-      'abc.md',
-      'a/b.md',
-    ]);
-    expect(query('＠中文')!.search(['notes/中间文.md', '中文.md']), [
-      '中文.md',
-      'notes/中间文.md',
-    ]);
-    expect(query('@notes/b')!.search(['b.md', 'notes/b.md']), ['notes/b.md']);
+    const middle = TextEditingValue(
+      text: '查看 @doc/.rule/ 后文',
+      selection: TextSelection.collapsed(offset: 8),
+    );
+    final partial = MentionQuery.from(middle)!;
+    expect(partial.query, 'doc/');
+    expect(partial.replace(middle, '').text, '查看  后文');
+    expect(partial.replace(middle, '@doc/other/').text, '查看 @doc/other/ 后文');
+    expect(
+      partial.replace(middle, '@doc/topic.md').text,
+      '查看 @doc/topic.md 后文',
+    );
+    expect(
+      MentionQuery.from(
+        const TextEditingValue(
+          text: '查看 @doc/a.md 后文',
+          selection: TextSelection.collapsed(offset: 8),
+        ),
+        references: ['doc/a.md'],
+      ),
+      isNull,
+    );
+    final docs = [for (var i = 0; i < 20; i++) 'doc/.rule/doc$i.md'];
+    for (final term in ['@doc', '@DOC']) {
+      final options = query(term)!
+          .search(docs, directories: ['other/doc', 'doc/.rule', 'doc']);
+      expect(options.length, 8);
+      expect(options.first, (path: 'doc', folder: true));
+      expect(options.any((option) => !option.folder), isTrue);
+    }
+    expect(
+      query('＠doc/')!.search(
+        [...docs, 'doc/readme.md', 'docs/a.md'],
+        directories: ['doc', 'doc/.rule', 'doc/.rule/deeper', 'docs'],
+      ),
+      [
+        (path: 'doc', folder: true),
+        (path: 'doc/.rule', folder: true),
+        (path: 'doc/readme.md', folder: false),
+      ],
+    );
+    expect(
+      query('@doc/.rule/')!.search(docs, directories: ['doc/.rule']).length,
+      21,
+    );
+    expect(
+      query('@doc/missing')!.search(['docs/missing.md', 'doc/sub/missing.md']),
+      isEmpty,
+    );
+    expect(
+      query('@doc/.r')!
+          .search(docs, directories: ['doc/.rule', 'doc'])
+          .single
+          .path,
+      'doc/.rule',
+    );
+    final quoted = ChatSession.referenceToken('my docs/');
+    expect(
+      MentionQuery.from(
+        TextEditingValue(
+          text: quoted,
+          selection: TextSelection.collapsed(offset: quoted.length - 1),
+        ),
+      )!.query,
+      'my docs/',
+    );
+    expect(
+      MentionQuery.pendingPath('keep @doc/ after', ['doc'], [])!.query,
+      'doc/',
+    );
+    expect(
+      MentionQuery.pendingPath('read @doc/a.md after', ['doc'], ['doc/a.md']),
+      isNull,
+    );
+    expect(
+      query('@doc/.rule')!.search(docs, directories: ['doc/.rule']).first,
+      (path: 'doc/.rule', folder: true),
+    );
+    expect(
+      query('read @ab')!
+          .search(['a/b.md', 'ab.md', 'abc.md', 'x.md'])
+          .map((item) => item.path),
+      ['ab.md', 'abc.md', 'a/b.md'],
+    );
+    expect(
+      query('＠中文')!.search(['notes/中间文.md', '中文.md']).map((item) => item.path),
+      ['中文.md', 'notes/中间文.md'],
+    );
+    expect(
+      query('@notes/b')!
+          .search(['b.md', 'notes/b.md'])
+          .map((item) => item.path),
+      ['notes/b.md'],
+    );
     expect(
       MentionQuery.from(
         const TextEditingValue(

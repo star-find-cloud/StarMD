@@ -40,8 +40,11 @@ class ChatPage extends StatefulWidget {
     this.contextLabel,
     this.openWorkspace,
     required this.switchFolder,
+    this.focusDraft = false,
   });
-  final ValueChanged<String?> switchFolder;
+  final void Function(String? folder, {TextEditingValue? composer})
+  switchFolder;
+  final bool focusDraft;
   final ChatSession session;
   final ModelRegistry models;
   final VoidCallback configure;
@@ -69,7 +72,7 @@ class _ChatPageState extends State<ChatPage> {
   ChatTurnState? _lastState;
   bool _scrollScheduled = false;
   MentionQuery? mention;
-  List<String> matches = [];
+  List<MentionCandidate> matches = [];
   int selected = 0;
   Strings get s =>
       Strings(Localizations.localeOf(context).languageCode == 'zh');
@@ -118,32 +121,128 @@ class _ChatPageState extends State<ChatPage> {
   }
 
   void updateMention({bool notify = true}) {
-    mention = MentionQuery.from(widget.session.draft.value);
-    matches = mention?.search(widget.session.index) ?? [];
+    final value = widget.session.draft.value;
+    mention = MentionQuery.from(value, references: widget.session.references);
+    if (mention == null && value.composing.isCollapsed) {
+      mention = MentionQuery.pendingPath(
+        value.text,
+        widget.directories,
+        widget.session.references,
+      );
+    }
+    matches =
+        mention?.search(
+          widget.session.index,
+          directories: widget.directories.where(_inScope),
+        ) ??
+        [];
     selected = 0;
+    if (suggestions.hasClients && suggestions.offset > 0) {
+      suggestions.jumpTo(0);
+    }
     if (notify && mounted) setState(() {});
   }
 
-  void chooseMention(String path) {
+  bool _inScope(String path) =>
+      path == widget.session.folder ||
+      ChatSession.inside(path, widget.session.folder);
+
+  void chooseMention(MentionCandidate candidate) {
+    final path = candidate.path;
     final query = mention;
-    if (query == null) return;
+    if (query == null || !matches.contains(candidate)) return;
     final value = widget.session.draft.value;
     // A composing range is never rewritten by the completion UI.
     if (value.composing.isValid && !value.composing.isCollapsed) return;
+    if (candidate.folder) {
+      if (!widget.enabled ||
+          widget.session.sending ||
+          !_inScope(path) ||
+          !widget.directories.contains(path)) {
+        updateMention();
+        return;
+      }
+      if (!query.confirms(path)) {
+        final token = ChatSession.referenceToken('$path/');
+        widget.session.draft.value = query.replace(
+          value,
+          token,
+          insideQuotes: token.endsWith('"'),
+        );
+        inputFocus.requestFocus();
+        return;
+      }
+      final composer = query.replace(value, '');
+      widget.session.draft.value = composer;
+      if (path == widget.session.folder) {
+        inputFocus.requestFocus();
+      } else {
+        widget.switchFolder(path, composer: composer);
+      }
+      return;
+    }
     if (!widget.session.index.contains(path)) {
       updateMention();
       return;
     }
-    widget.session.attach(path);
-    final token = '${ChatSession.referenceToken(path)} ';
+    // Mentioning an existing excerpt must not expand it to the whole file.
+    if (!widget.session.references.contains(path)) widget.session.attach(path);
+    final suffix = value.text.substring(query.endUtf16);
+    final hasSpace = RegExp(r'^\s').hasMatch(suffix);
+    final token = ChatSession.referenceToken(path);
     widget.session.draft.value = TextEditingValue(
-      text: value.text.replaceRange(query.startUtf16, query.endUtf16, token),
+      text: value.text.replaceRange(
+        query.startUtf16,
+        query.endUtf16,
+        hasSpace ? token : '$token ',
+      ),
       selection: TextSelection.collapsed(
-        offset: query.startUtf16 + token.length,
+        offset: query.startUtf16 + token.length + 1,
       ),
     );
-    setState(() => mention = null);
     inputFocus.requestFocus();
+  }
+
+  void cancelMention() {
+    final query = mention;
+    if (query == null) return;
+    if (query.navigating) {
+      widget.session.draft.value = query.replace(
+        widget.session.draft.value,
+        '',
+      );
+    } else {
+      setState(() => mention = null);
+    }
+    inputFocus.requestFocus();
+  }
+
+  Widget _mentionTile(MentionCandidate candidate, bool highlighted) {
+    final path = candidate.path;
+    final confirm = candidate.folder && mention!.confirms(path);
+    return Semantics(
+      selected: highlighted,
+      button: true,
+      child: Material(
+        color: Colors.transparent,
+        child: ListTile(
+          key: _optionKeys.putIfAbsent(candidate, GlobalKey.new),
+          selected: highlighted,
+          selectedTileColor: context.panelColor,
+          leading: candidate.folder
+              ? Icon(Icons.folder_outlined, semanticLabel: s.get('chatFolder'))
+              : null,
+          title: Text(confirm ? s.get('chatUseFolder') : path.split('/').last),
+          subtitle: Text(candidate.folder ? '$path/' : path),
+          trailing: confirm
+              ? const Icon(Icons.check)
+              : candidate.folder
+              ? const Icon(Icons.chevron_right)
+              : null,
+          onTap: () => chooseMention(candidate),
+        ),
+      ),
+    );
   }
 
   KeyEventResult key(FocusNode node, KeyEvent event) {
@@ -177,8 +276,8 @@ class _ChatPageState extends State<ChatPage> {
           selection: TextSelection.collapsed(offset: start + 1),
         );
       } else if (event is KeyDownEvent) {
-        if (mention != null && matches.isNotEmpty) {
-          chooseMention(matches[selected]);
+        if (mention != null) {
+          if (matches.isNotEmpty) chooseMention(matches[selected]);
         } else {
           submit();
         }
@@ -189,7 +288,7 @@ class _ChatPageState extends State<ChatPage> {
       return KeyEventResult.ignored;
     }
     if (event.logicalKey == LogicalKeyboardKey.escape) {
-      setState(() => mention = null);
+      cancelMention();
       return KeyEventResult.handled;
     }
     if (matches.isEmpty) return KeyEventResult.ignored;
@@ -204,6 +303,12 @@ class _ChatPageState extends State<ChatPage> {
             matches.length,
       );
       final selectedPath = matches[selected];
+      if (suggestions.hasClients &&
+          (selected == 0 || selected == matches.length - 1)) {
+        suggestions.jumpTo(
+          selected == 0 ? 0 : suggestions.position.maxScrollExtent,
+        );
+      }
       // Keep a keyboard-selected row visible, including at large text sizes.
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted) return;
@@ -220,7 +325,7 @@ class _ChatPageState extends State<ChatPage> {
     return KeyEventResult.ignored;
   }
 
-  final _optionKeys = <String, GlobalKey>{};
+  final _optionKeys = <MentionCandidate, GlobalKey>{};
   ModelConfig? get selectedModel {
     final choice = widget.session.pickedModel ?? widget.models.selected;
     return choice == null ? null : widget.models.resolve(choice);
@@ -272,6 +377,7 @@ class _ChatPageState extends State<ChatPage> {
     final session = widget.session;
     final composing = session.draft.value.composing;
     return widget.enabled &&
+        mention == null &&
         !session.sending &&
         session.invalidReferences.isEmpty &&
         (!composing.isValid || composing.isCollapsed);
@@ -650,45 +756,14 @@ class _ChatPageState extends State<ChatPage> {
                                     ),
                                     child: matches.isEmpty
                                         ? Text(s.get('chatNoMatches'))
-                                        : ListView(
+                                        : ListView.builder(
                                             shrinkWrap: true,
                                             controller: suggestions,
-                                            children: [
-                                              for (
-                                                var i = 0;
-                                                i < matches.length;
-                                                i++
-                                              )
-                                                Semantics(
-                                                  selected: i == selected,
-                                                  button: true,
-                                                  child: Material(
-                                                    color: Colors.transparent,
-                                                    child: ListTile(
-                                                      key: _optionKeys
-                                                          .putIfAbsent(
-                                                            matches[i],
-                                                            GlobalKey.new,
-                                                          ),
-                                                      selected: i == selected,
-                                                      selectedTileColor:
-                                                          context.panelColor,
-                                                      title: Text(
-                                                        matches[i]
-                                                            .split('/')
-                                                            .last,
-                                                      ),
-                                                      subtitle: Text(
-                                                        matches[i],
-                                                      ),
-                                                      onTap: () =>
-                                                          chooseMention(
-                                                            matches[i],
-                                                          ),
-                                                    ),
-                                                  ),
-                                                ),
-                                            ],
+                                            itemCount: matches.length,
+                                            itemBuilder: (_, i) => _mentionTile(
+                                              matches[i],
+                                              i == selected,
+                                            ),
                                           ),
                                   ),
                                 Focus(
@@ -697,10 +772,18 @@ class _ChatPageState extends State<ChatPage> {
                                     key: const ValueKey('chatInput'),
                                     controller: widget.session.draft,
                                     focusNode: inputFocus,
+                                    autofocus: widget.focusDraft,
                                     textInputAction: TextInputAction.newline,
                                     minLines: 2,
                                     maxLines: 4,
                                     decoration: InputDecoration(
+                                      suffixIcon: mention?.navigating == true
+                                          ? IconButton(
+                                              tooltip: s.get('chatCancelPath'),
+                                              onPressed: cancelMention,
+                                              icon: const Icon(Icons.close),
+                                            )
+                                          : null,
                                       hintText: s.get('chatPlaceholder'),
                                       border: InputBorder.none,
                                     ),
@@ -1059,13 +1142,21 @@ class _ChatPageState extends State<ChatPage> {
           if (turn.state == ChatTurnState.pending) ...[
             const LinearProgressIndicator(),
             Text(
-              s.get(
-                turn.compressed
-                    ? 'chatCompressed'
-                    : turn.response.isEmpty
-                    ? 'chatSending'
-                    : 'chatStreaming',
-              ),
+              s.get(switch (turn.progress) {
+                AgentProgress.reading => 'agentReading',
+                AgentProgress.inspectingGit => 'agentGit',
+                AgentProgress.preparingReview => 'agentReview',
+                AgentProgress.usingTool => 'agentTool',
+                AgentProgress.continuing => 'agentContinue',
+                AgentProgress.repairing => 'agentRepair',
+                AgentProgress.finishing => 'agentFinish',
+                null =>
+                  turn.compressed
+                      ? 'chatCompressed'
+                      : turn.response.isEmpty
+                      ? 'chatSending'
+                      : 'chatStreaming',
+              }),
             ),
           ],
           if (turn.state == ChatTurnState.cancelled)

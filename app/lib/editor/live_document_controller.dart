@@ -22,6 +22,36 @@ class LiveDocumentController {
   final FlarkBackendLease lease;
   final live.FlarkEditor engine;
   final FenceInputController input;
+  // The mounted editor owns geometry and focus. A replacement controller
+  // consumes this one-shot anchor after the new projection has been laid out.
+  ({int offset, double y, bool focused})? Function()? readViewport;
+  ({int offset, double y, bool focused})? pendingViewport;
+  bool _editingFenceLanguage = false;
+  void Function()? inputStateChanged;
+  bool get editingFenceLanguage => _editingFenceLanguage;
+  set editingFenceLanguage(bool value) {
+    if (_editingFenceLanguage == value) return;
+    _editingFenceLanguage = value;
+    inputStateChanged?.call();
+  }
+
+  final _outlines = Expando<List<live.ProjectedRow>>();
+
+  /// Document-wide navigation in logical source coordinates. A selection
+  /// change can reuse the immutable projection without rescanning its rows.
+  List<live.ProjectedRow> get outlineRows {
+    if (engine.sourceMode) return const [];
+    final rows = engine.document.projection.rows;
+    final cached = _outlines[rows];
+    if (cached != null) return cached;
+    Iterable<live.ProjectedRow> entries(live.RowKind kind) =>
+        rows.where((row) => row.kind == kind && row.text.trim().isNotEmpty);
+    final headings = entries(live.RowKind.heading).toList();
+    return _outlines[rows] = List.unmodifiable(
+      headings.isEmpty ? entries(live.RowKind.paragraph) : headings,
+    );
+  }
+
   bool _updating = false;
   String? _compositionSource;
   static Future<LiveDocumentController> create(
@@ -37,7 +67,9 @@ class LiveDocumentController {
           parser,
           text: logicalLines(source.text),
           codeEditing: FlarkCodeMirror(),
-          syncLimit: 128 * 1024,
+          // The surface lays out a bounded source-line window. Keep the
+          // kernel's writable UTF-8 ceiling and independent parse limits.
+          syncLimit: live.FlarkEditor.defaultSourceLimit,
           liveLimits: const live.FlarkLiveLimits(
             lines: 12000,
             blocks: 12000,
@@ -88,6 +120,7 @@ class LiveDocumentController {
   }
 
   void dispose() {
+    inputStateChanged = null;
     source.removeListener(_fromSource);
     input.removeListener(_fromLive);
     input.dispose();

@@ -15,6 +15,7 @@ import 'source_window.dart';
 import 'image_previews.dart';
 
 part 'horizontal_overflow.dart';
+part 'viewport_rows.dart';
 
 /// Emitted from actual paint, after all visible rows and the caret are drawn.
 /// Tests can distinguish a current, styled frame from a settled text transcript.
@@ -113,6 +114,7 @@ class FlarkSurface extends LeafRenderObjectWidget {
         scrollOffset,
         onPaint,
         revealDuringLayout,
+        position: Scrollable.maybeOf(context, axis: Axis.vertical)?.position,
         onFocus: onFocus,
         selectable: selectable,
         onCopy: onCopy,
@@ -138,6 +140,7 @@ class FlarkSurface extends LeafRenderObjectWidget {
     scrollOffset,
     onPaint,
     revealDuringLayout,
+    position: Scrollable.maybeOf(context, axis: Axis.vertical)?.position,
     onFocus: onFocus,
     selectable: selectable,
     onCopy: onCopy,
@@ -302,6 +305,7 @@ class RenderFlarkSurface extends RenderBox
     this.scrollOffset,
     this.onPaint,
     this.revealDuringLayout, {
+    this.position,
     this.onFocus,
     this.selectable = false,
     this.onCopy,
@@ -353,6 +357,30 @@ class RenderFlarkSurface extends RenderBox
   @override
   bool get alwaysNeedsCompositing => handles != null;
   List<_RowLayout> _rows = [];
+  ScrollPosition? position;
+  _ViewportRows? _heights;
+  int _firstRow = 0;
+  bool _prefetch = false, _scheduled = false, _windowDirty = true;
+  static const _lineMargin = 100;
+
+  /// Inclusive Markdown line bounds of resident painters, for diagnostics.
+  (int, int)? get laidOutLines {
+    if (_rows.isEmpty || _rows.first.row == null) return null;
+    final last = _rows.last.row!;
+    return (_rows.first.row!.firstLine, last.firstLine + last.lineCount - 1);
+  }
+
+  void _schedulePrefetch() {
+    if (_scheduled) return;
+    _scheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _scheduled = false;
+      if (!attached || _heights == null) return;
+      _prefetch = _windowDirty = true;
+      markNeedsLayout();
+    });
+  }
+
   final _overflows = <(bool, int), _HorizontalOverflow>{};
   _HorizontalOverflow? _dragBar;
   double _grab = 0;
@@ -412,6 +440,7 @@ class RenderFlarkSurface extends RenderBox
     double scroll,
     ValueChanged<FlarkPaintObservation>? observer,
     double Function(Rect, double, double)? reveal, {
+    ScrollPosition? position,
     VoidCallback? onFocus,
     bool selectable = false,
     VoidCallback? onCopy,
@@ -427,6 +456,7 @@ class RenderFlarkSurface extends RenderBox
     // Edits already reach this object through its controller listener, so only
     // mark the work that a changed argument requires. Invalidating layout and
     // semantics unconditionally rebuilt the document's semantic text each time.
+    this.position = position;
     var layout = false, paint = false, semantics = false;
     if (this.onFocus != onFocus) {
       this.onFocus = onFocus;
@@ -511,11 +541,11 @@ class RenderFlarkSurface extends RenderBox
     if (semantics) markNeedsSemanticsUpdate();
   }
 
-  /// The enclosing viewport moved. Only the painted rows and the fences that
-  /// deserve colors change; layout and semantics do not.
+  /// Scrolling never changes the editing snapshot or input connection.
   void scrolled(double offset) {
     if (offset == scrollOffset) return;
     scrollOffset = offset;
+    if (_heights != null) markNeedsLayout();
     markNeedsPaint();
   }
 
@@ -537,6 +567,9 @@ class RenderFlarkSurface extends RenderBox
   bool get _composingOnWeb => kIsWeb && controller.composing;
 
   void _clearRows() {
+    _heights = null;
+    _firstRow = 0;
+    _prefetch = false;
     _layoutContent = null;
     _overflows.clear();
     _dragBar = null;
@@ -689,10 +722,24 @@ class RenderFlarkSurface extends RenderBox
       ? before == after
       : before.samePresentation(after);
 
+  FlarkEditorSnapshot? _restoringFocus;
+
+  /// A replacement view may regain focus a frame after restoring a reading
+  /// position. Do not scroll to its offscreen caret unless input has changed.
+  void keepViewportOnFocus() {
+    _restoringFocus = controller.editor.snapshot;
+    markNeedsLayout();
+  }
+
   @override
   void performLayout() {
     if (_layoutWidth != constraints.maxWidth) _needsReveal = true;
-    _prepareRows();
+    if (identical(_restoringFocus, controller.editor.snapshot)) {
+      _needsReveal = false;
+    }
+    _restoringFocus = null;
+    _windowDirty = true;
+    _prepareRows(duringLayout: true);
     size = constraints.constrain(
       Size(constraints.maxWidth, math.max(viewportHeight, _contentHeight)),
     );
@@ -811,7 +858,7 @@ class RenderFlarkSurface extends RenderBox
 
   // Input can arrive several times before Flutter lays out the next frame.
   // Geometry must use the current source and selection, including in that burst.
-  void _prepareRows() {
+  void _prepareRows({bool duringLayout = false}) {
     _snapshot = controller.editor.snapshot;
     _revision = controller.editor.revision;
     final sourceMode = _snapshot is FlarkSourceSnapshot;
@@ -836,11 +883,67 @@ class RenderFlarkSurface extends RenderBox
     final content = _snapshot is FlarkLiveSnapshot
         ? ((_snapshot as FlarkLiveSnapshot).projection, activePreviewRow)
         : (_snapshot.source, window!.start, window.end);
-    if (content == _layoutContent &&
-        constraints.maxWidth == _layoutWidth &&
-        _rows.isNotEmpty) {
+    final sameWidth = constraints.maxWidth == _layoutWidth;
+    final sameContent =
+        content == _layoutContent && sameWidth && _rows.isNotEmpty;
+    if (sameContent && !_windowDirty) {
       return;
     }
+    _windowDirty = false;
+    final all = _snapshot is FlarkLiveSnapshot
+        ? (_snapshot as FlarkLiveSnapshot).projection.rows
+        : null;
+    final oldFirst = _firstRow;
+    final oldHeights = _heights;
+    var start = 0, end = all?.length ?? 0, anchor = 0;
+    var anchorTop = 0.0;
+    if (all != null &&
+        all.isNotEmpty &&
+        viewportHeight.isFinite &&
+        viewportHeight > 0) {
+      if (!sameWidth || !identical(oldHeights?.rows, all)) {
+        final line = textScaler.scale(style.fontSize!) * (style.height ?? 1.4);
+        _heights = _ViewportRows(
+          all,
+          line + metric(FlarkMetric.rowSpacing),
+          sameWidth ? oldHeights : null,
+        );
+      }
+      final heights = _heights!;
+      final y = math.max(0.0, scrollOffset - _padding);
+      anchor = heights.at(y);
+      anchorTop = heights.top(anchor);
+      var first = anchor, last = heights.at(y + viewportHeight);
+      if (_needsReveal && focused && !readOnly && revealDuringLayout != null) {
+        final selection = _snapshot.selection;
+        final target = (_snapshot as FlarkLiveSnapshot).projection
+            .displayForSource(selection.extent, tableCell: selection.tableCell)!
+            .row;
+        if (target < first || target > last) {
+          first = heights.at(
+            math.max(0.0, heights.top(target) - viewportHeight),
+          );
+          last = heights.at(heights.top(target) + viewportHeight);
+        }
+      }
+      // A jump has no reusable neighbourhood. Paint it before warming the
+      // adjacent source lines on the next frame.
+      if (oldHeights == null ||
+          !sameWidth ||
+          last < oldFirst ||
+          first >= oldFirst + _rows.length) {
+        _prefetch = false;
+      }
+      (start, end) = heights.range(first, last, _prefetch ? _lineMargin : 0);
+      if (!_prefetch && (start > 0 || end < all.length)) _schedulePrefetch();
+    } else {
+      _heights = null;
+    }
+    if (sameContent &&
+        start == oldFirst &&
+        (all == null || end - start == _rows.length))
+      return;
+    _firstRow = start;
     _layoutContent = content;
     _layoutWidth = constraints.maxWidth;
     final available = math.max(40.0, constraints.maxWidth - 2 * _padding);
@@ -849,17 +952,14 @@ class RenderFlarkSurface extends RenderBox
     final sourceLines = _snapshot is FlarkSourceSnapshot
         ? _snapshot.source.substring(window!.start, window.end).split('\n')
         : null;
-    final projected = _snapshot is FlarkLiveSnapshot
-        ? (_snapshot as FlarkLiveSnapshot).projection.rows
-        : null;
+    final projected = all?.sublist(start, end);
     final imageRows = <int, List<InlineResource>>{};
     if (showImagePreviews && _snapshot is FlarkLiveSnapshot) {
       final doc = (_snapshot as FlarkLiveSnapshot).document;
       for (final resource in doc.images) {
         if (resource.isImage) {
-          (imageRows[doc.displayOf(resource.contentStart).row] ??= []).add(
-            resource,
-          );
+          (imageRows[doc.displayOf(resource.contentStart).row - start] ??= [])
+              .add(resource);
         }
       }
     }
@@ -882,21 +982,33 @@ class RenderFlarkSurface extends RenderBox
     // unchanged rows from both ends so a row inserted or removed near the top
     // does not misalign, and reshape, every layout after it.
     var head = 0, tail = 0;
-    while (head < count && head < old.length && reusable(head, head)) {
+    final sameRows = all != null && identical(oldHeights, _heights);
+    while (!sameRows &&
+        head < count &&
+        head < old.length &&
+        reusable(head, head)) {
       head++;
     }
-    while (tail < count - head &&
+    while (!sameRows &&
+        tail < count - head &&
         tail < old.length - head &&
         reusable(old.length - 1 - tail, count - 1 - tail)) {
       tail++;
     }
-    int previousIndex(int i) => i < head
-        ? i
-        : i >= count - tail
-        ? i - count + old.length
-        : i < old.length - tail && reusable(i, i)
-        ? i
-        : -1;
+    int previousIndex(int i) {
+      if (sameRows) {
+        final prior = i + start - oldFirst;
+        return prior >= 0 && prior < old.length ? prior : -1;
+      }
+      return i < head
+          ? i
+          : i >= count - tail
+          ? i - count + old.length
+          : i < old.length - tail && reusable(i, i)
+          ? i
+          : -1;
+    }
+
     final kept = List<bool>.filled(old.length, false);
     final inlineWidths = <TextStyle, (double, double)>{};
 
@@ -911,10 +1023,11 @@ class RenderFlarkSurface extends RenderBox
     if (projected != null && theme.inlineCodeDecoration != null) {
       for (final row in projected) {
         if (row.kind == RowKind.codeBlock) continue;
-        final previous = previousIndex(row.index);
+        final local = row.index - start;
+        final previous = previousIndex(local);
         if (previous >= 0) {
           final cached = old[previous].minimumCodeWidth;
-          if (cached > 0) minimums[row.index] = cached;
+          if (cached > 0) minimums[local] = cached;
         } else {
           for (final segment in row.segments) {
             if (segment.styles & Style.code == 0) continue;
@@ -935,21 +1048,22 @@ class RenderFlarkSurface extends RenderBox
               sample.dispose();
               return width;
             });
-            minimums[row.index] = math.max(minimums[row.index] ?? 0.0, width);
+            minimums[local] = math.max(minimums[local] ?? 0.0, width);
           }
         }
-        if (row.kind == RowKind.tableCell && minimums.containsKey(row.index)) {
+        if (row.kind == RowKind.tableCell && minimums.containsKey(local)) {
           final widths = tableMinimums[row.tableBlock] ??= <int, double>{};
           widths[row.column] = math.max(
             widths[row.column] ?? 0.0,
-            minimums[row.index]!,
+            minimums[local]!,
           );
         }
       }
     }
     var firstCell = 0;
     final tables = <int, _ColumnLayout>{};
-    var sourceOffset = window?.start ?? 0, y = _padding;
+    var sourceOffset = window?.start ?? 0,
+        y = _padding + (_heights?.top(start) ?? 0);
     var tableRow = -1, tableTop = 0.0, tableHeight = 0.0;
     for (var i = 0; i < count; i++) {
       final row = projected?[i];
@@ -1159,7 +1273,7 @@ class RenderFlarkSurface extends RenderBox
             : FlarkMetric.rowSpacing,
       );
       final preview = layout.preview;
-      layout.showSource = preview == null || i == activePreviewRow;
+      layout.showSource = preview == null || i + start == activePreviewRow;
       final sourceHeight = layout.showSource ? labelHeight + height : 0.0;
       final scaleToFit = preview == null
           ? 0.0
@@ -1223,7 +1337,7 @@ class RenderFlarkSurface extends RenderBox
           (!cell ||
               i + 1 == count ||
               projected![i + 1].tableBlock != row!.tableBlock)) {
-        final key = (cell, cell ? row!.tableBlock : i);
+        final key = (cell, cell ? row!.tableBlock : i + start);
         final bottom = y + tableHeight;
         final bar = _HorizontalOverflow(
           next.sublist(cell ? firstCell : i),
@@ -1263,11 +1377,22 @@ class RenderFlarkSurface extends RenderBox
       start = end;
     }
     _rows = next;
+    final heights = _heights;
+    if (heights != null) {
+      for (var i = 0; i < next.length; i++) {
+        final top = next[i].rect.top;
+        final bottom = i + 1 == next.length
+            ? y + tableHeight
+            : next[i + 1].rect.top;
+        if (bottom > top) heights.measure(start + i, bottom - top);
+      }
+    }
     _trailingParagraph = null;
     final last = next.lastOrNull;
     if (!readOnly &&
         controller is FlarkController &&
         last != null &&
+        end == all?.length &&
         last.preview != null &&
         !controller.text.endsWith('\n') &&
         (_snapshot as FlarkLiveSnapshot).document.model.blockFlags(
@@ -1282,8 +1407,31 @@ class RenderFlarkSurface extends RenderBox
         textScaler.scale(style.fontSize!) * (style.height ?? 1.4),
       );
     }
-    _contentHeight =
-        (_trailingParagraph?.bottom ?? (y + tableHeight)) + _padding;
+    final bottom = heights == null
+        ? y + tableHeight
+        : _padding + heights.top(heights.rows.length);
+    final previousHeight = _contentHeight;
+    _contentHeight = (_trailingParagraph?.bottom ?? bottom) + _padding;
+    if (duringLayout &&
+        heights != null &&
+        position != null &&
+        anchor >= start &&
+        anchor < end) {
+      // Pin a scrollbar dragged to the end even when the newly measured
+      // paragraphs wrap. Otherwise preserve the top source row.
+      final atEnd =
+          sameRows &&
+          end == all.length &&
+          previousHeight > viewportHeight &&
+          scrollOffset + viewportHeight >= previousHeight - .5;
+      final delta = atEnd
+          ? _contentHeight - previousHeight
+          : heights.top(anchor) - anchorTop;
+      if (delta.abs() > .01) {
+        position!.correctBy(delta);
+        scrollOffset = position!.pixels;
+      }
+    }
   }
 
   (int, int) _display(int source, {int? tableCell}) {
@@ -1292,7 +1440,7 @@ class RenderFlarkSurface extends RenderBox
         source,
         tableCell: tableCell,
       )!;
-      return (p.row, p.offset);
+      return (p.row - _firstRow, p.offset);
     }
     for (var i = _rows.length - 1; i >= 0; i--) {
       if (source >= _rows[i].sourceStart) {
@@ -1324,7 +1472,9 @@ class RenderFlarkSurface extends RenderBox
   Rect lineRectAt(int source) {
     final caret = caretRectAt(source);
     if (_layoutWidth == null) return caret;
-    final row = _rows[_display(source).$1].rect;
+    final index = _display(source).$1;
+    if (index < 0 || index >= _rows.length) return caret;
+    final row = _rows[index].rect;
     return Rect.fromLTRB(row.left, caret.top, row.right, caret.bottom);
   }
 
@@ -1386,6 +1536,15 @@ class RenderFlarkSurface extends RenderBox
       return _trailingParagraph!;
     }
     final (index, offset) = _display(source, tableCell: tableCell);
+    if (index < 0 || index >= _rows.length) {
+      final top = _padding + _heights!.top(index + _firstRow);
+      return Rect.fromLTWH(
+        _padding,
+        top,
+        1.5,
+        textScaler.scale(style.fontSize!),
+      );
+    }
     final row = _rows[index];
     final position = TextPosition(
       offset: row.caretOffset(offset, source),
@@ -1428,6 +1587,7 @@ class RenderFlarkSurface extends RenderBox
   /// Editable header in surface coordinates, excluding the code body.
   Rect? codeLanguageRect(int rowIndex) {
     _prepareRows();
+    rowIndex -= _firstRow;
     if (rowIndex < 0 || rowIndex >= _rows.length) return null;
     final layout = _rows[rowIndex];
     final label = layout.languageLabel;
@@ -1657,7 +1817,9 @@ class RenderFlarkSurface extends RenderBox
         end = doc.displayOf(resource.contentEnd);
     final near = doc.displayOf(nearSource);
     final rowIndex = near.row.clamp(start.row, end.row);
-    final row = _rows[rowIndex];
+    final local = rowIndex - _firstRow;
+    if (local < 0 || local >= _rows.length) return null;
+    final row = _rows[local];
     final boxes = row.boxes(
       rowIndex == start.row ? start.offset : 0,
       rowIndex == end.row ? end.offset : row.text.length,
@@ -1687,7 +1849,17 @@ class RenderFlarkSurface extends RenderBox
     return (controller as FlarkController).placeAfterPreview();
   }
 
+  void _prepareKeyboardTarget() {
+    _prepareRows();
+    final i = _display(_snapshot.selection.extent).$1;
+    if (i >= 0 && i < _rows.length) return;
+    _needsReveal = _windowDirty = true;
+    _prepareRows();
+    markNeedsLayout();
+  }
+
   bool vertical(bool down, {bool extend = false, double? goalX}) {
+    _prepareKeyboardTarget();
     final caret = caretRect;
     if (_atTrailingParagraph) {
       if (down) return false;
@@ -1700,6 +1872,7 @@ class RenderFlarkSurface extends RenderBox
       _snapshot.selection.extent,
       tableCell: _snapshot.selection.tableCell,
     );
+    if (index < 0 || index >= _rows.length) return false;
     final row = _rows[index];
     final lines = row.painter.computeLineMetrics();
     final localY = caret.top - row.origin.dy;
@@ -1741,11 +1914,12 @@ class RenderFlarkSurface extends RenderBox
   /// display offset. Null for a caret in a missing table cell, which has no
   /// source of its own to move within.
   ({int target, _RowLayout row, int at})? _lineEdge(bool end) {
-    _prepareRows();
+    _prepareKeyboardTarget();
     if (_atTrailingParagraph) return null;
     final selection = _snapshot.selection;
     if (selection.tableCell != null) return null;
     final (index, offset) = _display(selection.extent);
+    if (index < 0 || index >= _rows.length) return null;
     final row = _rows[index];
     final line = row.painter.getLineBoundary(
       TextPosition(

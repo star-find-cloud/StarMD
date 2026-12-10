@@ -84,8 +84,12 @@ class ModelTurn {
     this.calls = const [],
     this.continuation = const [],
     this.inputTokens,
+    this.totalTokens,
   });
   final int? inputTokens;
+
+  /// Provider-reported input and output combined, when usage is available.
+  final int? totalTokens;
   final String text;
   final List<ModelToolCall> calls;
   final List<Map<String, Object?>> continuation;

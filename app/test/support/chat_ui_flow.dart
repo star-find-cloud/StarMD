@@ -20,8 +20,10 @@ import 'package:starmd/ui/prototype_widgets.dart';
 
 import '../chat_session_test.dart' show ControlledChatResponder;
 import 'isolated_workspace.dart';
+import 'folder_mention_flow.dart';
 
 void chatUiTests() {
+  folderMentionTests();
   testWidgets('formal AI mentions, multi-reference, drafts, cancel and retry', (
     tester,
   ) async {
@@ -370,10 +372,10 @@ void chatUiTests() {
     await tap('nested/a.md');
     expect(session.references.length, 2);
     await type(input, '${session.draft.text}@missing');
-    expect(find.text('No matching documents'), findsOneWidget);
+    expect(find.text('No matching documents or folders'), findsOneWidget);
     await tester.sendKeyEvent(LogicalKeyboardKey.escape);
     await tester.pump();
-    expect(find.text('No matching documents'), findsNothing);
+    expect(find.text('No matching documents or folders'), findsNothing);
     await type(input, 'Review these two references');
     final before = session.draft.value;
     session.draft.value = const TextEditingValue(

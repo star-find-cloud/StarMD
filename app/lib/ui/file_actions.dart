@@ -39,6 +39,28 @@ extension _FileActions on _HomeState {
     );
   }
 
+  Future<void> protectFileDrafts(String path, [String? destination]) async {
+    await draftBackup.flush();
+    final drafts = await draftStore.list(activeStore);
+    final root = activeStore.root.absolute.path;
+    final from = p.join(root, path);
+    final to = destination == null ? null : p.join(root, destination);
+    bool affected(String? file) =>
+        file != null &&
+        (p.equals(file, from) || (to != null && p.equals(file, to)));
+    if (drafts.any((draft) => affected(draft.localPath)) ||
+        sessions.values.any(
+          (session) =>
+              session.dirty &&
+              affected(
+                linkedDocuments[session.path]?.source ??
+                    p.join(root, session.path),
+              ),
+        )) {
+      throw const AppError(AppErrorCode.unsavedDocuments);
+    }
+  }
+
   Future<void> fileAction(String path, String action) async {
     if (action == openLocationAction) {
       final link = linkedDocuments[path];
@@ -67,12 +89,16 @@ extension _FileActions on _HomeState {
         if (!await confirm(s.get('saveBeforeFileAction'))) return;
         await activeStore.save(session);
       }
-      await draftBackup.flush();
       if (!mounted) return;
       if (action == 'rename' || action == 'moveFile') {
         final next =
             destination ?? (await form(['filename'], initial: [path]))?.single;
         if (next == null || !mounted) return;
+        await protectFileDrafts(path, next);
+        if (!mounted) return;
+        if (next != path && sessions.containsKey(next)) {
+          throw const AppError(AppErrorCode.pathAlreadyExists);
+        }
         await activeStore.rename(session, next);
         if (!mounted) return;
         if (cached && next != path) {
@@ -85,14 +111,14 @@ extension _FileActions on _HomeState {
         revealParents(next);
       } else if (action == 'deleteFile') {
         if (!await confirm(s.fileDeletePrompt(path)) || !mounted) return;
+        await protectFileDrafts(path);
+        if (!mounted) return;
         await activeStore.delete(session);
         if (!mounted) return;
-        draftBackup.unbind(session);
-        liveControllers.remove(path)?.dispose();
-        controllers.remove(path)?.dispose();
-        sessions.remove(path)?.dispose();
-        if (selected == path) selected = null;
-        navigationRevision++;
+        rebuild(() {
+          releaseDocument(path);
+          navigationRevision++;
+        });
       }
       await refresh();
     } finally {

@@ -27,6 +27,8 @@ void main() {
     if (phase == 'write') {
       final fixture = await IsolatedWorkspace.create();
       store = fixture.store;
+      // Explicitly exercise an upgraded manual-save workspace.
+      await WorkspaceManager(store).load();
       await marker.writeAsString(store.root.path);
       await store.import('restart.md', [
         239,
@@ -58,8 +60,8 @@ void main() {
     await tester.pumpAndSettle();
     await click(find.text('restart.md').first);
     if (phase == 'read') {
-      expect(label('Restore draft', '恢复草稿'), findsOneWidget);
-      await click(label('Restore draft', '恢复草稿'));
+      expect(label('Unsaved changes restored', '已恢复未保存的修改'), findsOneWidget);
+      expect(label('Restore draft', '恢复草稿'), findsNothing);
     }
     await tester.pumpAndSettle();
     final source = tester

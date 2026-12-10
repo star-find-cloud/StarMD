@@ -83,9 +83,12 @@ extension _DirectoryActions on _HomeState {
         }
       }
       await draftBackup.flush();
-      if ((await draftStore.list(store)).any(
-        (d) => d.path.startsWith('$relative/') || d.path.startsWith('$next/'),
-      )) {
+      final from = p.join(store.root.absolute.path, relative);
+      final to = p.join(store.root.absolute.path, next);
+      if ((await draftStore.list(store)).any((draft) {
+        final file = draft.localPath;
+        return file != null && (p.isWithin(from, file) || p.isWithin(to, file));
+      })) {
         throw const AppError(AppErrorCode.unsavedDocuments);
       }
       await store.renameDirectory(relative, name, affected.values);
@@ -229,7 +232,9 @@ extension _DirectoryActions on _HomeState {
           final root = store.root.absolute.path;
           if (!includes(root) && !p.isWithin(root, path)) continue;
           final drafts = await draftStore.list(store);
-          if (drafts.any((d) => includes(p.join(root, d.path)))) {
+          if (drafts.any(
+            (d) => d.localPath != null && includes(d.localPath!),
+          )) {
             throw const AppError(AppErrorCode.unsavedDocuments);
           }
         }
@@ -252,15 +257,12 @@ extension _DirectoryActions on _HomeState {
           if (!activeChat.available) {
             activeChat = chatForRoot(activeStore.root.absolute.path);
           }
-          for (final key in affectedKeys) {
-            final session = sessions.remove(key)!;
-            draftBackup.unbind(session);
-            liveControllers.remove(key)?.dispose();
-            controllers.remove(key)?.dispose();
-            session.dispose();
-            if (selected == key) selected = null;
-          }
-          navigationRevision++;
+          rebuild(() {
+            for (final key in affectedKeys) {
+              releaseDocument(key);
+            }
+            navigationRevision++;
+          });
         }
         scheduleTrashCleanup();
         await refresh();

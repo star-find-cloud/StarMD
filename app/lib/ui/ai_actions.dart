@@ -2,9 +2,12 @@ part of '../main.dart';
 
 extension _AiActions on _HomeState {
   Future<LiveDocumentController> aiDocument(String path) async {
+    path = sessionPath(path);
     if (!sessions.containsKey(path)) {
       final workspace = activeStore, navigation = navigationRevision;
-      final pending = recoverable.where((d) => d.path == path).firstOrNull;
+      final pending = recoverable
+          .where((d) => d.identifies(workspace, path))
+          .firstOrNull;
       if (pending != null) {
         throw const AppError(AppErrorCode.aiDraftRecoveryRequired);
       }
@@ -35,10 +38,19 @@ extension _AiActions on _HomeState {
       builder: (_) => AiPatchReviewDialog(
         proposal: proposal,
         apply: () async {
-          await aiService.apply(proposal, workspace, authorized: authorized);
-          if (mounted && workspace == activeStore.root.absolute.path) {
-            final session = sessions[proposal.snapshot.path];
-            if (session != null) _holdReview(session, proposal.snapshot.raw);
+          final path = sessionPath(proposal.snapshot.path);
+          final previous = sessions[path];
+          if (previous != null) manualActions.add(previous);
+          try {
+            await aiService.apply(proposal, workspace, authorized: authorized);
+            if (mounted && workspace == activeStore.root.absolute.path) {
+              final session = sessions[path];
+              if (session != null) {
+                _holdReview(session, proposal.snapshot.raw);
+              }
+            }
+          } finally {
+            if (previous != null) manualActions.remove(previous);
           }
         },
       ),
@@ -46,7 +58,7 @@ extension _AiActions on _HomeState {
     if (!mounted) return;
     if (applied == true) {
       rebuild(() {
-        selected = proposal.snapshot.path;
+        selected = sessionPath(proposal.snapshot.path);
         tab = 0;
         detail = null;
       });
@@ -191,7 +203,7 @@ extension _AiActions on _HomeState {
 
   void referenceSelection(DocumentSession session) {
     final source = controllers[session.path];
-    if (source is! SourceTextController ||
+    if (source == null ||
         !source.selection.isValid ||
         source.selection.isCollapsed ||
         (source.value.composing.isValid &&

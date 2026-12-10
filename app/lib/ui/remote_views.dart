@@ -89,20 +89,27 @@ extension _RemoteViews on _HomeState {
     }
   }
 
-  void releaseSessions() {
-    for (final c in liveControllers.values) {
-      c.dispose();
-    }
-    liveControllers.clear();
-    for (final c in controllers.values) {
-      c.dispose();
-    }
-    controllers.clear();
-    for (final session in sessions.values) {
-      draftBackup.unbind(session);
+  void releaseDocument(String path) {
+    final session = sessions.remove(path);
+    if (session == null) return;
+    detachSaving(session);
+    externalStates.remove(session);
+    draftBackup.unbind(session);
+    final live = liveControllers.remove(path);
+    final source = controllers.remove(path);
+    // Let the old editor detach its listeners before disposing their owners.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      live?.dispose();
+      source?.dispose();
       session.dispose();
+    });
+    if (selected == path) selected = null;
+  }
+
+  void releaseSessions() {
+    for (final path in sessions.keys.toList()) {
+      releaseDocument(path);
     }
-    sessions.clear();
     linkedDocuments.clear();
     expanded.clear();
     previews.clear();
@@ -130,25 +137,48 @@ extension _RemoteViews on _HomeState {
     navigationRevision++;
   }
 
+  Future<bool> changeWorkspace(
+    Future<DocumentStore> Function() select, {
+    bool authorizeRoot = false,
+    RepositorySnapshot? inspected,
+  }) async {
+    final previous = workspaces.activeId;
+    await flushAutoSaves();
+    await draftBackup.flush();
+    if (!mounted) return false;
+    final next = await select();
+    if (!mounted) return false;
+    // The manifest write (or clone) can overlap another edit. Never detach
+    // the old editor until even that revision has reached the journal.
+    try {
+      await flushAutoSaves();
+      await draftBackup.flush();
+    } catch (_) {
+      if (previous != workspaces.activeId) await workspaces.select(previous);
+      rethrow;
+    }
+    if (!mounted) return false;
+    releaseSessions();
+    activateStore(next, authorizeRoot: authorizeRoot);
+    await refresh(inspected: inspected);
+    return true;
+  }
+
   Future<void> importGit() async {
-    await requireSavedDocuments();
-    if (!mounted) return;
     final request = await showPanelDialog<RemoteRequest>(
       context: context,
       builder: (_) => const RemoteAccessDialog(),
     );
     if (request == null || !mounted) return;
-    final imported = await withRemoteCancellation(
-      (token) => workspaces.importRepository(
-        request.url,
-        request.access,
-        cancellation: token,
+    await changeWorkspace(
+      () => withRemoteCancellation(
+        (token) => workspaces.importRepository(
+          request.url,
+          request.access,
+          cancellation: token,
+        ),
       ),
     );
-    if (!mounted) return;
-    releaseSessions();
-    activateStore(imported);
-    await refresh();
   }
 
   Future<void> createGitBranch() async {
@@ -167,8 +197,6 @@ extension _RemoteViews on _HomeState {
           : null,
     );
     if (values == null || !mounted || activeStore != workspace) return;
-    await draftBackup.flush();
-    if (!mounted || activeStore != workspace) return;
     await completeBranchSwitch(
       () => git.createAndSwitchBranch(values.single, snapshot),
     );
@@ -202,7 +230,6 @@ extension _RemoteViews on _HomeState {
           _BranchPicker(projects: projects, initialId: initialId, strings: s),
     );
     if (choice == null || !mounted || activeStore != original) return;
-    await draftBackup.flush();
     if (choice.project.id != initialId) {
       await selectWorkspace(choice.project.id);
       if (!mounted) return;
@@ -224,6 +251,8 @@ extension _RemoteViews on _HomeState {
 
   Future<void> completeBranchSwitch(Future<void> Function() action) async {
     final workspace = activeStore;
+    await requireSavedDocuments();
+    if (!mounted || workspace != activeStore) return;
     BranchStashRecovery? recovery;
     try {
       await action();
@@ -234,7 +263,9 @@ extension _RemoteViews on _HomeState {
       rethrow;
     }
     if (!mounted || workspace != activeStore) return;
-    releaseSessions();
+    await draftBackup.flush();
+    if (!mounted || workspace != activeStore) return;
+    rebuild(releaseSessions);
     await refresh();
     if (recovery != null && mounted && workspace == activeStore) {
       await showBranchStashRecovery(recovery);
@@ -259,7 +290,8 @@ extension _RemoteViews on _HomeState {
       );
 
   Future<void> pullGit() async {
-    await draftBackup.flush();
+    await requireSavedDocuments();
+    if (!mounted) return;
     final remote = RemoteRepositoryService(activeStore);
     final url = await remote.upstreamUrl();
     if (!mounted) return;
@@ -289,7 +321,9 @@ extension _RemoteViews on _HomeState {
       );
     } on BranchStashRecovery catch (error) {
       if (!mounted) return;
-      releaseSessions();
+      await draftBackup.flush();
+      if (!mounted || store != activeStore) return;
+      rebuild(releaseSessions);
       await refresh();
       if (mounted) await showBranchStashRecovery(error);
       return;
@@ -303,7 +337,9 @@ extension _RemoteViews on _HomeState {
       return;
     }
     if (!mounted) return;
-    releaseSessions();
+    await draftBackup.flush();
+    if (!mounted || store != activeStore) return;
+    rebuild(releaseSessions);
     await refresh();
     if (mounted) {
       final resultKey = switch (outcome) {
@@ -318,7 +354,8 @@ extension _RemoteViews on _HomeState {
   }
 
   Future<void> mergeGit() async {
-    await draftBackup.flush();
+    await requireSavedDocuments();
+    if (!mounted) return;
     final merge = MergeRepository(
       activeStore,
       MergeDraftStore(File('${workspaces.managed.path}/merges.json')),
@@ -339,7 +376,9 @@ extension _RemoteViews on _HomeState {
       await merge.start(plan);
     }
     if (!mounted) return;
-    releaseSessions();
+    await draftBackup.flush();
+    if (!mounted) return;
+    rebuild(releaseSessions);
     await Navigator.of(context).push<bool>(
       MaterialPageRoute(builder: (_) => MergePage(repository: merge)),
     );
@@ -347,8 +386,6 @@ extension _RemoteViews on _HomeState {
   }
 
   Future<void> chooseWorkspace() async {
-    await requireSavedDocuments();
-    if (!mounted) return;
     final id = await pickWorkspace();
     if (id == null || !mounted) return;
     if (id == 'openDirectory') {
@@ -387,11 +424,8 @@ extension _RemoteViews on _HomeState {
       );
 
   Future<void> selectWorkspace(String id) async {
-    final selected = await workspaces.select(id);
-    if (!mounted) return;
-    releaseSessions();
-    activateStore(selected);
-    await refresh();
+    if (id == workspaces.activeId) return;
+    await changeWorkspace(() => workspaces.select(id));
   }
 
   Future<bool> openWorkspaceDirectory({bool authorizeRoot = false}) async {
@@ -407,7 +441,6 @@ extension _RemoteViews on _HomeState {
         !mounted) {
       return false;
     }
-    await draftBackup.flush();
     return activateDirectory(root, inspectRepository: true);
   }
 
@@ -423,11 +456,10 @@ extension _RemoteViews on _HomeState {
           ).execute(RepositoryCommand.status)
         : null;
     if (!mounted) return false;
-    final opened = await workspaces.openDirectory(path);
-    if (!mounted) return false;
-    releaseSessions();
-    activateStore(opened, authorizeRoot: authorizeRoot);
-    await refresh(inspected: snapshot);
-    return true;
+    return changeWorkspace(
+      () => workspaces.openDirectory(path),
+      authorizeRoot: authorizeRoot,
+      inspected: snapshot,
+    );
   }
 }

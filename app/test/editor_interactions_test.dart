@@ -50,6 +50,70 @@ Future<LiveDocumentController> mount(
 }
 
 void main() {
+  testWidgets('dragging to the bottom keeps the last wrapped row visible', (
+    tester,
+  ) async {
+    final raw = '${'长段落换行 ' * 18}\n\n' * 400 + '末尾';
+    final doc = await mount(tester, raw);
+    final surface = tester.renderObject<RenderFlarkSurface>(
+      find.byType(FlarkSurface),
+    );
+    final scroll = tester
+        .state<ScrollableState>(find.byType(Scrollable).first)
+        .position;
+    scroll.jumpTo(scroll.maxScrollExtent);
+    await tester.pumpAndSettle();
+    expect(
+      surface.visibleRect.overlaps(surface.caretRectAt(raw.length)),
+      isTrue,
+    );
+    expect(doc.source.session.dirty, isFalse);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets(
+    'long tables and fenced code use global hit coordinates after jumps',
+    (tester) async {
+      final raw = [
+        '# Top',
+        '',
+        '| Key | Value |',
+        '| --- | --- |',
+        for (var i = 0; i < 600; i++) '| key$i | value$i |',
+        '',
+        '```dart',
+        for (var i = 0; i < 40; i++) 'final x$i = $i;',
+        '```',
+        '',
+        '## End',
+        for (var i = 0; i < 250; i++) 'tail $i\n',
+      ].join('\n');
+      final doc = await mount(tester, raw, width: 600);
+      final surface = tester.renderObject<RenderFlarkSurface>(
+        find.byType(FlarkSurface),
+      );
+      final editor = tester.state<live.FlarkEditorWidgetState>(
+        find.byType(live.FlarkEditorWidget),
+      );
+      for (final token in ['value320', 'final x39', 'value210', 'value590']) {
+        final offset = raw.indexOf(token);
+        editor.revealSource(offset);
+        await tester.pumpAndSettle();
+        final caret = surface.caretRectAt(offset);
+        expect(surface.visibleRect.overlaps(caret), isTrue, reason: token);
+        expect(surface.sourceAt(caret.center), offset);
+        if (token.startsWith('value')) {
+          final left = surface.caretRectAt(raw.lastIndexOf('key', offset));
+          expect(left.top, closeTo(caret.top, 1));
+          expect(left.left, lessThan(caret.left));
+        }
+        expect(doc.outlineRows.last.text, 'End');
+        expect(doc.source.session.dirty, isFalse);
+      }
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+
   test('document links stay within workspace', () async {
     expect(
       linkedMarkdownPath('docs/a.md', Uri.parse('../中文%20名称.md#test')),

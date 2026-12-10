@@ -393,7 +393,15 @@ class ModelRegistry extends ChangeNotifier {
   }
 
   Future<void> load() => _queue.run(() async {
-    _value = await store.load();
+    try {
+      _value = await store.load();
+    } on AppError {
+      if (_value.autoSave) {
+        _value = _display(autoSave: false);
+        _notify();
+      }
+      rethrow;
+    }
     _notify();
   });
   Future<void> _save(Preferences next) async {
@@ -407,19 +415,35 @@ class ModelRegistry extends ChangeNotifier {
     bool? cards,
     bool? foldersFirst,
     bool? dark,
+    bool? autoSave,
   }) => _queue.run(
     () => _save(
-      Preferences(
-        language: language ?? _value.language,
-        chatGptHostId: _value.chatGptHostId,
-        cards: cards ?? _value.cards,
-        dark: dark ?? _value.dark,
-        foldersFirst: foldersFirst ?? _value.foldersFirst,
-        models: _value.models,
-        defaultModel: _value.defaultModel,
-        efforts: _value.efforts,
+      _display(
+        language: language,
+        cards: cards,
+        foldersFirst: foldersFirst,
+        dark: dark,
+        autoSave: autoSave,
       ),
     ),
+  );
+
+  Preferences _display({
+    String? language,
+    bool? cards,
+    bool? foldersFirst,
+    bool? dark,
+    bool? autoSave,
+  }) => Preferences(
+    language: language ?? _value.language,
+    chatGptHostId: _value.chatGptHostId,
+    cards: cards ?? _value.cards,
+    dark: dark ?? _value.dark,
+    autoSave: autoSave ?? _value.autoSave,
+    foldersFirst: foldersFirst ?? _value.foldersFirst,
+    models: _value.models,
+    defaultModel: _value.defaultModel,
+    efforts: _value.efforts,
   );
   Preferences _models(
     List<ModelConfig> list, {
@@ -431,6 +455,7 @@ class ModelRegistry extends ChangeNotifier {
     chatGptHostId: hostId ?? _value.chatGptHostId,
     cards: _value.cards,
     dark: _value.dark,
+    autoSave: _value.autoSave,
     foldersFirst: _value.foldersFirst,
     models: list,
     efforts: Map.fromEntries(

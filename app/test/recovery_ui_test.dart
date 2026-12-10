@@ -65,6 +65,7 @@ void main() {
       expect(source.session.dirty, isTrue);
       await click(find.text('Compare with disk'));
       await click(find.text('Discard draft and use disk'));
+      await click(find.text('Confirm'));
       final replacement = tester
           .widget<LiveDocumentEditor>(find.byType(LiveDocumentEditor))
           .controller
@@ -117,7 +118,7 @@ void main() {
         await File('${fixture.store.root.path}/missing.md').delete();
         await tester.pumpWidget(StarMdApp(store: fixture.store));
       });
-      expect(find.text('Drafts available to recover'), findsOneWidget);
+      await click(find.byKey(const ValueKey('draft-hub')));
       await click(find.text('missing.md'));
       expect(find.text('The file no longer exists on disk.'), findsOneWidget);
       await click(find.text('Restore draft'));
@@ -161,6 +162,7 @@ void main() {
       }
 
       await io(() async {
+        await WorkspaceManager(fixture.store).load();
         await fixture.store.import('exit.md', utf8.encode('original'));
         await tester.pumpWidget(StarMdApp(store: fixture.store));
       });

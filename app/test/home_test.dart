@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:starmd/files/document_store.dart';
+import 'package:starmd/files/workspace_manager.dart';
 import 'package:starmd/main.dart';
 import 'package:starmd/ui/prototype_widgets.dart';
 import 'package:starmd/editor/live_document_editor.dart';
@@ -220,6 +221,8 @@ void main() {
       final store = DocumentStore(root, WorkspaceQueue());
       await tester.runAsync(() => store.import('a.md', [65]));
       await tester.runAsync(() async {
+        // Exercise an existing installation's manual-save workflow.
+        await WorkspaceManager(store).load();
         await tester.pumpWidget(StarMdApp(store: store));
         await Future<void>.delayed(const Duration(milliseconds: 100));
       });

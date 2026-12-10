@@ -57,6 +57,43 @@ class LiveDocumentEditor extends StatefulWidget {
 
 class _LiveDocumentEditorState extends State<LiveDocumentEditor> {
   final focus = FocusNode();
+  final _localSurface = GlobalKey<live.FlarkEditorWidgetState>();
+  GlobalKey<live.FlarkEditorWidgetState> get _surface =>
+      widget.surfaceKey ?? _localSurface;
+
+  @override
+  void initState() {
+    super.initState();
+    _bindViewport();
+  }
+
+  void _bindViewport() {
+    final controller = widget.controller;
+    controller.readViewport = () => _surface.currentState?.viewportAnchor;
+    final anchor = controller.pendingViewport;
+    if (anchor == null) return;
+    controller.pendingViewport = null;
+    if (anchor.focused) focus.requestFocus();
+    final snapshot = controller.engine.snapshot;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted ||
+          widget.controller != controller ||
+          !identical(controller.engine.snapshot, snapshot)) {
+        return;
+      }
+      _surface.currentState?.revealSource(
+        anchor.offset,
+        viewportY: anchor.y,
+        restoringFocus: anchor.focused,
+      );
+    });
+  }
+
+  void _unbindViewport(LiveDocumentController controller) {
+    controller.readViewport = null;
+    controller.editingFenceLanguage = false;
+  }
+
   bool showing = false;
   final _languagePopup = OverlayPortalController();
   Rect? _languageAnchor;
@@ -202,6 +239,8 @@ class _LiveDocumentEditorState extends State<LiveDocumentEditor> {
   void didUpdateWidget(covariant LiveDocumentEditor oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.controller != widget.controller) {
+      _unbindViewport(oldWidget.controller);
+      _bindViewport();
       _languagePopup.hide();
       _dismissedRevision = null;
       _headerPopup.hide();
@@ -214,6 +253,7 @@ class _LiveDocumentEditorState extends State<LiveDocumentEditor> {
       Strings(Localizations.localeOf(context).languageCode == 'zh');
   @override
   void dispose() {
+    _unbindViewport(widget.controller);
     _headerText.dispose();
     _headerFocus.dispose();
     focus.dispose();
@@ -404,6 +444,7 @@ class _LiveDocumentEditorState extends State<LiveDocumentEditor> {
 
   void _startLanguage(live.ProjectedRow row) {
     if (!row.fenced) return;
+    widget.controller.editingFenceLanguage = true;
     final engine = widget.controller.engine;
     final language = codeInfoLanguage(engine.document.codeInfo(row)!);
     _hideLanguages();
@@ -419,6 +460,7 @@ class _LiveDocumentEditorState extends State<LiveDocumentEditor> {
   }
 
   void _closeHeader({bool focusBody = false}) {
+    widget.controller.editingFenceLanguage = false;
     _headerPopup.hide();
     setState(() {
       _editing = null;
@@ -610,7 +652,7 @@ class _LiveDocumentEditorState extends State<LiveDocumentEditor> {
                   _dismissLanguages,
           },
           child: live.FlarkEditorWidget(
-            key: widget.surfaceKey,
+            key: _surface,
             linkPopoverBuilder: (_, actions) =>
                 LinkMenu(actions: actions, strings: s, open: widget.onOpenLink),
             presentResourceEditor: (_, session) => showPanelDialog<void>(

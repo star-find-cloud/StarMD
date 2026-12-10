@@ -27,7 +27,20 @@ class IsolatedWorkspace {
         !p.basename(target).startsWith('starmd-test-')) {
       throw StateError('Refusing to remove a non-test workspace');
     }
-    if (await container.exists()) await container.delete(recursive: true);
+    // Windows can release a cancelled directory watcher asynchronously.
+    for (var attempt = 0; await container.exists(); attempt++) {
+      try {
+        await container.delete(recursive: true);
+        return;
+      } on FileSystemException catch (error) {
+        if (!Platform.isWindows ||
+            error.osError?.errorCode != 32 ||
+            attempt >= 10) {
+          rethrow;
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+      }
+    }
   }
 
   /// Attach only to the temporary fixture left by a separate acceptance process.

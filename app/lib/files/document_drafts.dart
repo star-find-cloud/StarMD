@@ -8,6 +8,18 @@ import 'package:path/path.dart' as p;
 import '../core/errors/app_error.dart';
 import 'document_store.dart';
 
+/// On-demand status for a visible recovery entry. Never persisted.
+enum DraftAccess {
+  /// The disk still matches the baseline captured before editing.
+  unchanged,
+  changed,
+
+  /// The disk already contains the draft's text, even if the BOM differs.
+  identical,
+  missing,
+  unavailable,
+}
+
 /// Immutable recovery data. Baseline bytes are the identity of the disk version.
 class DocumentDraft {
   DocumentDraft(
@@ -15,22 +27,116 @@ class DocumentDraft {
     this.path,
     List<int> baseline,
     this.text,
-    this.revision,
-  ) : baseline = List.unmodifiable(baseline);
-  factory DocumentDraft.capture(DocumentStore store, DocumentSession session) =>
-      DocumentDraft(
-        p.normalize(store.root.absolute.path),
-        session.path,
-        session.baselineBytes,
-        session.text,
-        session.revision,
-      );
+    this.revision, {
+    DateTime? editedAt,
+  }) : editedAt = editedAt?.toUtc(),
+       baseline = List.unmodifiable(baseline);
+  factory DocumentDraft.capture(
+    DocumentStore store,
+    DocumentSession session, {
+    DateTime? editedAt,
+  }) => DocumentDraft(
+    p.normalize(store.root.absolute.path),
+    session.path,
+    session.baselineBytes,
+    session.text,
+    session.revision,
+    editedAt: editedAt ?? DateTime.now().toUtc(),
+  );
+  DocumentDraft._mapped(this.root, this.path, DocumentDraft original)
+    : baseline = original.baseline,
+      text = original.text,
+      revision = original.revision,
+      editedAt = original.editedAt;
   final String root;
   final String path;
   final List<int> baseline;
   final String text;
   final int revision;
-  String get key => jsonEncode([root, path]);
+
+  /// UTC edit time, unknown for records written before this field existed.
+  final DateTime? editedAt;
+  // Local paths are already symlink-checked by DocumentStore. Identity must
+  // also work when the file (or one of its parents) has since disappeared.
+  static String? _localPath(String root, String path) {
+    if (!path.startsWith(LinkedDocument.keyPrefix)) {
+      if (!DocumentStore.validRelativePath(path, markdownOnly: true)) {
+        throw const AppError(AppErrorCode.draftIncompatible);
+      }
+      return p.normalize(p.join(root, path));
+    }
+    final source = utf8.decode(
+      base64Url.decode(path.substring(LinkedDocument.keyPrefix.length)),
+    );
+    if (source.startsWith('content://')) {
+      final uri = Uri.parse(source);
+      if (uri.host.isEmpty) {
+        throw const AppError(AppErrorCode.draftIncompatible);
+      }
+      return null;
+    }
+    try {
+      return LinkedDocument.fromMap({
+        'path': source,
+        'name': p.basename(source),
+      }).source;
+    } on AppError {
+      throw const AppError(AppErrorCode.draftIncompatible);
+    }
+  }
+
+  static String _identity(String root, String path) {
+    final file = _localPath(root, path);
+    return file == null
+        ? jsonEncode([p.canonicalize(root), path])
+        : p.canonicalize(file);
+  }
+
+  /// Workspace-independent for local files, workspace-scoped for provider URIs.
+  late final String key = _identity(root, path);
+
+  /// Absolute path of a local document, or null for a provider URI.
+  String? get localPath => _localPath(root, path);
+
+  bool identifies(DocumentStore workspace, String path) =>
+      key == _identity(workspace.root.absolute.path, path);
+
+  /// Rebase a local document into a containing workspace without moving it.
+  DocumentDraft? inWorkspace(DocumentStore workspace) {
+    final target = p.normalize(workspace.root.absolute.path);
+    if (p.equals(root, target)) return this;
+    final file = _localPath(root, path);
+    if (file == null || !p.isWithin(target, file)) return null;
+    final relative = p.relative(file, from: target).replaceAll('\\', '/');
+    if (!DocumentStore.validRelativePath(relative, markdownOnly: true)) {
+      return null;
+    }
+    return DocumentDraft._mapped(target, relative, this);
+  }
+
+  /// Read only this draft's original document. Never follow a symlink or use
+  /// a provider URI without the corresponding workspace permission.
+  Future<DraftAccess> inspect() async {
+    try {
+      final source = localPath;
+      if (source == null) return DraftAccess.unavailable;
+      final linked = path.startsWith(LinkedDocument.keyPrefix);
+      final directory = Directory(linked ? p.dirname(source) : root);
+      final relative = linked ? p.basename(source) : path;
+      final workspace = DocumentStore(directory, WorkspaceQueue());
+      await workspace.validateRepositoryPath(relative);
+      final bytes = await File(source).readAsBytes();
+      if (utf8.decode(bytes) == text) return DraftAccess.identical;
+      return listEquals(bytes, baseline)
+          ? DraftAccess.unchanged
+          : DraftAccess.changed;
+    } on PathNotFoundException {
+      return DraftAccess.missing;
+    } on Exception {
+      return DraftAccess.unavailable;
+    }
+  }
+
   bool matches(DocumentSession? disk) =>
       disk != null && listEquals(baseline, disk.baselineBytes);
   DocumentSession restore() {
@@ -46,6 +152,9 @@ class DocumentDraft {
       bom,
     );
     session.edit(text);
+    // Undo can return to the old baseline before an external change or
+    // deletion. Choosing this version still leaves an unsaved document.
+    if (!session.dirty) session.revision++;
     return session;
   }
 
@@ -55,6 +164,7 @@ class DocumentDraft {
     'baseline': base64Encode(baseline),
     'text': text,
     'revision': revision,
+    if (editedAt != null) 'editedAt': editedAt!.toIso8601String(),
   };
   factory DocumentDraft.fromJson(Map<String, dynamic> value) {
     final draft = DocumentDraft(
@@ -63,6 +173,9 @@ class DocumentDraft {
       base64Decode(value['baseline'] as String),
       value['text'] as String,
       value['revision'] as int,
+      editedAt: value.containsKey('editedAt')
+          ? DateTime.parse(value['editedAt'] as String)
+          : null,
     );
     if (!p.isAbsolute(draft.root) || draft.revision < 0) {
       throw const AppError(AppErrorCode.draftIncompatible);
@@ -79,12 +192,24 @@ class DraftStore {
   final File file;
   final Future<void> Function(File, File) replace;
   final _queue = WorkspaceQueue();
+  List<DocumentDraft> _entries = const [];
+
+  /// Immutable snapshot of the last successful journal read or replacement.
+  /// Owned by the store, independent of the currently selected workspace.
+  List<DocumentDraft> get entries => _entries;
   static Future<void> _replace(File temporary, File target) =>
       temporary.rename(target.path);
 
   Future<List<DocumentDraft>> _read() async {
     try {
-      if (!await file.exists()) return [];
+      final type = await FileSystemEntity.type(file.path, followLinks: false);
+      if (type == FileSystemEntityType.notFound) {
+        _entries = const [];
+        return [];
+      }
+      if (type != FileSystemEntityType.file) {
+        throw const AppError(AppErrorCode.draftStorageFailed);
+      }
       final data =
           jsonDecode(await file.readAsString()) as Map<String, dynamic>;
       if (data['version'] != 1) {
@@ -96,6 +221,7 @@ class DraftStore {
       if (drafts.map((d) => d.key).toSet().length != drafts.length) {
         throw const AppError(AppErrorCode.draftIncompatible);
       }
+      _entries = List.unmodifiable(drafts);
       return drafts;
     } on AppError {
       rethrow;
@@ -106,9 +232,18 @@ class DraftStore {
     }
   }
 
+  /// Refresh the immutable catalog without reading any original document.
+  Future<List<DocumentDraft>> listAll() => _queue.run(() async {
+    await _read();
+    return entries;
+  });
+
+  /// Project local drafts into the requesting workspace without migrating
+  /// the journal. Legacy links retain their lookup key in their owning root.
   Future<List<DocumentDraft>> list(DocumentStore workspace) => _queue.run(
     () async => (await _read())
-        .where((d) => p.equals(d.root, workspace.root.absolute.path))
+        .map((d) => d.inWorkspace(workspace))
+        .whereType<DocumentDraft>()
         .toList(),
   );
   Future<void> put(DocumentDraft draft) => _change(draft, false);
@@ -128,12 +263,11 @@ class DraftStore {
     final entries = await _read();
     final previous = entries.where((e) => e.key == draft.key).firstOrNull;
     if (remove && previous == null) return;
-    if (exact &&
+    final same =
         previous != null &&
-        (previous.text != draft.text ||
-            !listEquals(previous.baseline, draft.baseline))) {
-      return;
-    }
+        previous.text == draft.text &&
+        listEquals(previous.baseline, draft.baseline);
+    if ((exact && !same) || (!remove && same)) return;
     entries.removeWhere((e) => e.key == draft.key);
     if (!remove) entries.add(draft);
     Directory? temporary;
@@ -149,6 +283,7 @@ class DraftStore {
         flush: true,
       );
       await replace(output, file);
+      _entries = List.unmodifiable(entries);
     } on FileSystemException {
       throw const AppError(AppErrorCode.draftStorageFailed);
     } finally {
@@ -171,21 +306,68 @@ class DraftBackup extends ChangeNotifier {
   final DraftStore store;
   final _bindings = <DocumentSession, (DocumentStore, VoidCallback)>{};
   final _pending = <String, (DocumentDraft, bool)>{};
-  final _failed = <String, AppErrorCode>{};
+  final _failed = <String, (AppErrorCode, DocumentDraft, bool)>{};
   Future<void>? _running;
+  String? _activeKey;
   bool _disposed = false;
   bool get pending => _running != null || _pending.isNotEmpty;
-  AppErrorCode? get failure => _failed.values.firstOrNull;
-  void bind(DocumentStore workspace, DocumentSession session) {
+  AppErrorCode? get failure => _failed.values.firstOrNull?.$1;
+
+  String? _keyFor(DocumentSession session) {
+    final binding = _bindings[session];
+    if (binding == null) return null;
+    return DocumentDraft._identity(binding.$1.root.absolute.path, session.path);
+  }
+
+  /// True for the active write and queued revisions of this session only.
+  bool isPending(DocumentSession session) {
+    final key = _keyFor(session);
+    return key != null && (key == _activeKey || _pending.containsKey(key));
+  }
+
+  /// A retry in progress supersedes the previous failure in the editor UI.
+  AppErrorCode? failureFor(DocumentSession session) {
+    final key = _keyFor(session);
+    if (key == null || key == _activeKey || _pending.containsKey(key)) {
+      return null;
+    }
+    return _failed[key]?.$1;
+  }
+
+  /// Pass [alreadyBackedUp] when restoring an existing journal entry. Saving
+  /// it immediately must still clear that entry even without further edits.
+  void bind(
+    DocumentStore workspace,
+    DocumentSession session, {
+    bool alreadyBackedUp = false,
+  }) {
+    var hadDraft = alreadyBackedUp;
+    int? lastRevision;
+    DateTime? lastEdit;
     void capture() {
-      final draft = DocumentDraft.capture(workspace, session);
+      if (!session.dirty && !hadDraft) return;
+      hadDraft = session.dirty;
+      // A completed save may update only the baseline of a later revision.
+      // Its original edit time must survive that second notification.
+      final draft = DocumentDraft.capture(
+        workspace,
+        session,
+        editedAt: lastRevision == session.revision ? lastEdit : null,
+      );
+      lastRevision = session.revision;
+      lastEdit = draft.editedAt;
+      final newlyPending =
+          _running != null &&
+          _activeKey != draft.key &&
+          !_pending.containsKey(draft.key);
       _pending[draft.key] = (draft, !session.dirty);
       _start();
+      if (newlyPending) _notify();
     }
 
     _bindings[session] = (workspace, capture);
     session.addListener(capture);
-    if (session.dirty) capture();
+    if (session.dirty && !alreadyBackedUp) capture();
   }
 
   void unbind(DocumentSession session) {
@@ -207,26 +389,36 @@ class DraftBackup extends ChangeNotifier {
   Future<void> _drain() async {
     while (_pending.isNotEmpty) {
       final key = _pending.keys.first;
+      _activeKey = key;
       final (draft, remove) = _pending.remove(key)!;
+      _failed.remove(key);
       try {
         if (remove) {
           await store.remove(draft);
         } else {
           await store.put(draft);
         }
-        _failed.remove(key);
       } catch (e) {
-        _failed[key] = e is AppError ? e.code : AppErrorCode.draftStorageFailed;
+        _failed[key] = (
+          e is AppError ? e.code : AppErrorCode.draftStorageFailed,
+          draft,
+          remove,
+        );
       }
+      _activeKey = null;
+      if (_pending.isNotEmpty && !_pending.containsKey(key)) _notify();
     }
     _running = null;
     _notify();
   }
 
   Future<void> flush() async {
-    for (final binding in _bindings.values.toList()) {
-      binding.$2();
+    // Only retry failed writes. Recapturing every clean session here could
+    // erase a pending recovery record when navigating between aliases.
+    for (final entry in _failed.entries) {
+      _pending.putIfAbsent(entry.key, () => (entry.value.$2, entry.value.$3));
     }
+    if (_pending.isNotEmpty) _start();
     while (_running != null) {
       await _running;
     }

@@ -12,6 +12,7 @@ class Preferences {
     this.language = 'system',
     this.cards = true,
     this.dark = false,
+    bool this._autoSave = false,
     bool this._foldersFirst = false,
     this.chatGptHostId,
     List<ModelConfig> models = const [],
@@ -32,6 +33,8 @@ class Preferences {
   // Hot reload retains preference objects constructed before this field existed.
   final bool? _foldersFirst;
   bool get foldersFirst => _foldersFirst ?? false;
+  final bool? _autoSave;
+  bool get autoSave => _autoSave ?? false;
   final String? chatGptHostId;
   final List<ModelConfig> models;
   final Map<String, String>? _efforts;
@@ -41,6 +44,7 @@ class Preferences {
     'version': 1,
     'language': language,
     'cards': cards,
+    'autoSave': autoSave,
     if (dark) 'dark': true,
     if (foldersFirst) 'foldersFirst': true,
     if (chatGptHostId != null) 'chatGptHostId': chatGptHostId,
@@ -49,12 +53,14 @@ class Preferences {
     if (efforts.isNotEmpty) 'efforts': efforts,
   };
   factory Preferences.fromJson(Map<String, dynamic> data) {
-    if (data['version'] != 1) {
+    if (data['version'] != 1 ||
+        (data.containsKey('autoSave') && data['autoSave'] is! bool)) {
       throw const AppError(AppErrorCode.preferencesIncompatible);
     }
     return Preferences(
       language: data['language'] as String,
       cards: data['cards'] as bool,
+      autoSave: data['autoSave'] as bool? ?? false,
       dark: data['dark'] as bool? ?? false,
       foldersFirst: data['foldersFirst'] as bool? ?? false,
       chatGptHostId: data['chatGptHostId'] as String?,
@@ -70,26 +76,32 @@ class Preferences {
 /// Application-owned, outside the worktree. Atomic replacement with a private
 /// advisory lock and a byte baseline rejects competing application writers.
 class PreferencesStore {
-  PreferencesStore(this.file);
+  PreferencesStore(this.file, {this.initializeEditor = false});
   final File file;
+
+  /// Only the editor startup owns first-launch detection. It must load before
+  /// the workspace manager creates its manifest lock in this private folder.
+  final bool initializeEditor;
   final _queue = WorkspaceQueue();
   String? _baseline;
   bool _loaded = false;
   Future<void> _checkPath() async {
     var parent = file.parent.absolute;
     while (!await parent.exists()) {
-      if (await FileSystemEntity.type(parent.path, followLinks: false) !=
-          FileSystemEntityType.notFound) {
+      if (p.equals(parent.path, parent.parent.path) ||
+          await FileSystemEntity.type(parent.path, followLinks: false) !=
+              FileSystemEntityType.notFound) {
         throw const AppError(AppErrorCode.preferencesStorageFailed);
       }
       parent = parent.parent;
     }
+    final type = await FileSystemEntity.type(file.path, followLinks: false);
     if (!p.equals(
           p.normalize(await parent.resolveSymbolicLinks()),
           p.normalize(parent.path),
         ) ||
-        await FileSystemEntity.type(file.path, followLinks: false) ==
-            FileSystemEntityType.link) {
+        (type != FileSystemEntityType.file &&
+            type != FileSystemEntityType.notFound)) {
       throw const AppError(AppErrorCode.preferencesStorageFailed);
     }
   }
@@ -106,18 +118,34 @@ class PreferencesStore {
   Future<String?> _read() async =>
       await file.exists() ? file.readAsString() : null;
   Future<Preferences> load() => _queue.run(() async {
+    _loaded = false;
     try {
       await _checkPath();
       final raw = await _read();
-      final value = _decode(raw);
+      // Old installations can have no settings but still own a workspace
+      // lock, a draft journal or other private application data. Never infer
+      // first launch from Markdown files in the user's working directory.
+      final firstLaunch =
+          initializeEditor &&
+          raw == null &&
+          (!await file.parent.exists() ||
+              await file.parent.list(followLinks: false).isEmpty);
+      final value = firstLaunch ? Preferences(autoSave: true) : _decode(raw);
       _baseline = raw;
       _loaded = true;
+      if (firstLaunch) {
+        // Commit the new-install default before the first workspace lock exists.
+        // Never expose it in memory if the guarded write fails.
+        await _write(value);
+      }
       return value;
     } on FileSystemException {
       throw const AppError(AppErrorCode.preferencesStorageFailed);
     }
   });
-  Future<void> save(Preferences value) => _queue.run(() async {
+  Future<void> save(Preferences value) => _queue.run(() => _write(value));
+
+  Future<void> _write(Preferences value) async {
     Directory? temporary;
     RandomAccessFile? lock;
     try {
@@ -156,5 +184,5 @@ class PreferencesStore {
         }
       }
     }
-  });
+  }
 }

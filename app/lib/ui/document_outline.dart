@@ -27,13 +27,13 @@ extension _DocumentOutline on _HomeState {
       }
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted || selected != target || store != activeStore) return;
-        final engine = liveControllers[target]?.engine;
-        if (engine == null || engine.sourceMode) return;
+        final controller = liveControllers[target];
+        if (controller == null || controller.engine.sourceMode) return;
         if (anchor.isEmpty) {
           editorKey.currentState?.revealSource(0);
           return;
         }
-        for (final row in engine.document.projection.rows) {
+        for (final row in controller.outlineRows) {
           if (row.kind != live.RowKind.heading) continue;
           final title = row.text.trim().toLowerCase();
           if (title == anchor ||
@@ -82,25 +82,7 @@ extension _DocumentOutline on _HomeState {
               builder: (context, _) {
                 final engine = controller.engine;
                 final revision = engine.revision;
-                final rows = engine.sourceMode
-                    ? const <live.ProjectedRow>[]
-                    : engine.document.projection.rows;
-                final entries = rows
-                    .where(
-                      (r) =>
-                          r.kind == live.RowKind.heading &&
-                          r.text.trim().isNotEmpty,
-                    )
-                    .toList();
-                if (entries.isEmpty) {
-                  entries.addAll(
-                    rows.where(
-                      (r) =>
-                          r.kind == live.RowKind.paragraph &&
-                          r.text.trim().isNotEmpty,
-                    ),
-                  );
-                }
+                final entries = controller.outlineRows;
                 if (entries.isEmpty) {
                   return Padding(
                     padding: const EdgeInsets.all(12),

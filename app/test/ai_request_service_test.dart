@@ -878,7 +878,7 @@ void aiRequestTests({bool native = false}) {
   });
 
   for (final batches in [
-    [1, 1, 1, 1],
+    [1, 1, 1, 1, 1, 1],
     [8, 7, 3],
   ]) {
     check('folder analysis finishes after tool batches $batches', () async {
@@ -887,21 +887,15 @@ void aiRequestTests({bool native = false}) {
       transport.next = (messages) {
         final round = transport.calls - 1;
         if (round == batches.length) {
-          expect(transport.availableTools, isEmpty);
+          expect(transport.availableTools, isNotEmpty);
           final outputs = messages
               .where((message) => message['role'] == 'tool')
               .map((message) => jsonDecode(message['content'] as String));
           final total = batches.reduce((a, b) => a + b);
           expect(outputs.length, total);
-          expect(
-            outputs.where((o) => o['status'] == 'ok').length,
-            total.clamp(0, 16),
-          );
-          expect(
-            outputs.last['status'],
-            total > 16 ? 'tool_budget_exhausted' : 'ok',
-          );
-          expect(jsonEncode(messages), contains('Design notes'));
+          expect(outputs.where((o) => o['status'] == 'ok').length, total);
+          expect(outputs.last['status'], 'ok');
+          expect(jsonEncode(messages), contains('notes'));
           return const ModelTurn('Analysis based on the design notes.');
         }
         expect(transport.availableTools, isNotEmpty);
@@ -910,7 +904,7 @@ void aiRequestTests({bool native = false}) {
             ModelToolCall(
               'read-$round-$index',
               'read_markdown',
-              '{"path":"doc/design.md"}',
+              jsonEncode({'path': 'doc/design.md', 'offset': round}),
             ),
         ];
         return ModelTurn(
@@ -1145,7 +1139,7 @@ void aiRequestTests({bool native = false}) {
     () async {
       final chat = ChatSession(fixture.store.root.absolute.path);
       addTearDown(chat.dispose);
-      final prompt = 'question' * 6000;
+      final prompt = 'question' * 130000;
       chat.draft.text = prompt;
       await chat.send(models.selected!, service);
       expect(chat.turns.last.error, AppErrorCode.modelContextTooLarge);

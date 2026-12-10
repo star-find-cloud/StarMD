@@ -44,6 +44,10 @@ void aiUiTests({bool autoSave = true}) {
       final heading = 'Setup-$suffix';
       final old = 'Address-$suffix';
       final next = 'Updated-$suffix';
+      final retry = Completer<void>();
+      addTearDown(() {
+        if (!retry.isCompleted) retry.complete();
+      });
       final finishReply = Completer<void>();
       final (f, server) = (await tester.runAsync(() async {
         final f = await IsolatedWorkspace.create();
@@ -77,11 +81,23 @@ void aiUiTests({bool autoSave = true}) {
             protocol: ModelProtocol.chatCompletions,
           ),
         );
-        if (!autoSave) await registry.setDisplay(dark: true);
+        if (!autoSave || Platform.environment['STARMDS_TEST_DARK'] == '1') {
+          await registry.setDisplay(dark: true);
+        }
         registry.dispose();
         server.handler = (request) async {
           final response = request.response;
           startModelSse(response);
+          if (server.bodies.length == 1) {
+            writeChatDelta(response, '<｜｜D');
+            writeChatDelta(
+              response,
+              'SML｜｜ calls><｜｜DSML｜｜ invoke name="read_markdown">',
+            );
+            finishChatSse(response);
+            return;
+          }
+          if (server.bodies.length == 2) await retry.future;
           final input = server.bodies.last['messages'] as List;
           if ((input.last as Map)['role'] == 'tool') {
             writeChatDelta(response, 'The edit is ready for review.');
@@ -235,6 +251,13 @@ void aiUiTests({bool autoSave = true}) {
       );
       await click(find.byKey(const ValueKey('chatSend')));
       expect(find.byType(AlertDialog), findsNothing);
+      for (var i = 0; i < 15 && server.bodies.length < 2; i++) {
+        await io(() async {});
+      }
+      expect(chat.turns.last.response, isEmpty);
+      expect(find.text('Requesting a corrected tool call…'), findsOneWidget);
+      await capture('agent-retry');
+      await io(() async => retry.complete());
       for (var i = 0; i < 15 && chat.turns.last.response.isEmpty; i++) {
         await io(() async {});
       }
@@ -278,7 +301,10 @@ void aiUiTests({bool autoSave = true}) {
         findsOneWidget,
       );
       await capture('markdown-reply');
-      expect(server.bodies.length, 2);
+      expect(server.bodies.length, 3);
+      expect(chat.turns.last.response, isNot(contains('DSML')));
+      expect(jsonEncode(server.bodies[1]), contains('invalid tool markup'));
+      expect(jsonEncode(server.bodies[1]), isNot(contains('DSML')));
       final messages = server.bodies.first['messages'] as List;
       expect(messages.first, {
         'role': 'system',
@@ -312,6 +338,7 @@ void aiUiTests({bool autoSave = true}) {
       expect(server.authorizations, [
         'Bearer synthetic-ui-only',
         'Bearer synthetic-ui-only',
+        'Bearer synthetic-ui-only',
       ]);
       expect(controller.source.session.text, original);
       expect(
@@ -339,6 +366,12 @@ void aiUiTests({bool autoSave = true}) {
       );
       final expected = original.replaceFirst('😀 token', '😃 reviewed');
       expect(controller.source.session.text, expected);
+      expect(controller.source.session.dirty, true);
+      await tester.runAsync(() async {
+        await Future<void>.delayed(const Duration(milliseconds: 1200));
+        await tester.binding.handleRequestAppExit();
+        expect((await f.store.resolve('a.md')).readAsStringSync(), original);
+      });
       expect(controller.source.session.dirty, true);
       await io(() async {
         expect(controller.input.command(const live.Undo()), true);

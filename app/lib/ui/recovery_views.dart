@@ -15,15 +15,36 @@ extension _RecoveryViews on _HomeState {
       }
     }
     if (path.startsWith(LinkedDocument.keyPrefix)) return null;
-    final file = await activeStore.resolve(path);
-    return await file.exists() ? activeStore.open(path) : null;
+    final workspace = activeStore;
+    // A whole parent directory can disappear together with a draft's file.
+    await workspace.validateRepositoryPath(path);
+    if (!await File(p.join(workspace.root.path, path)).exists()) return null;
+    return workspace.open(path);
   }
 
   Future<DocumentSession?> reviewRecovery(DocumentDraft draft) async {
+    final workspace = activeStore;
+    final navigation = navigationRevision;
+    bool current() =>
+        mounted && workspace == activeStore && navigation == navigationRevision;
     final disk = await diskVersion(draft.path);
-    if (!mounted) {
+    if (!mounted || !current()) {
       disk?.dispose();
       return null;
+    }
+    if (disk != null && draft.text == disk.text) {
+      try {
+        await draftStore.discard(draft);
+        if (current()) recoverable.remove(draft);
+        return disk;
+      } catch (_) {
+        disk.dispose();
+        rethrow;
+      }
+    }
+    if (draft.matches(disk)) {
+      disk!.dispose();
+      return draft.restore();
     }
     final choice = await showPanelDialog<DocumentReviewChoice>(
       context: context,
@@ -31,22 +52,46 @@ extension _RecoveryViews on _HomeState {
         path: displayPath(draft.path),
         draft: draft.text,
         disk: disk?.text,
-        stale: !draft.matches(disk),
+        stale: true,
         recovering: true,
       ),
     );
+    if (!current()) {
+      disk?.dispose();
+      return null;
+    }
     if (choice == DocumentReviewChoice.keepDraft) {
       disk?.dispose();
       return draft.restore();
     }
+    if (choice == DocumentReviewChoice.discardMissing &&
+        disk == null &&
+        await confirm(s.get('discardMissingPrompt')) &&
+        current()) {
+      await draftStore.discard(draft);
+      if (current()) rebuild(() => recoverable.remove(draft));
+      return null;
+    }
     if (choice == DocumentReviewChoice.useDisk && disk != null) {
       try {
-        await draftStore.discard(draft);
-        return disk;
+        if (!await confirm(s.get('reloadPrompt')) || !current()) {
+          disk.dispose();
+          return null;
+        }
+        final latest = await diskVersion(draft.path);
+        final unchanged = latest != null && disk.sameBaseline(latest);
+        latest?.dispose();
+        if (current() && unchanged) {
+          await draftStore.discard(draft);
+          if (current()) recoverable.remove(draft);
+          return disk;
+        }
       } catch (_) {
         disk.dispose();
         rethrow;
       }
+      disk.dispose();
+      return current() ? reviewRecovery(draft) : null;
     }
     disk?.dispose();
     return null;
@@ -58,6 +103,9 @@ extension _RecoveryViews on _HomeState {
     int navigation, {
     DocumentSession? expected,
     int? expectedRevision,
+    bool alreadyBackedUp = false,
+    bool Function()? stillCurrent,
+    bool verifyDisk = false,
   }) async {
     final source = sourceController(session);
     LiveDocumentController? live;
@@ -66,11 +114,27 @@ extension _RecoveryViews on _HomeState {
     } catch (_) {
       // Keep the same source/session available when live parsing cannot load.
     }
+    if (verifyDisk && mounted && activeStore == workspace) {
+      try {
+        final latest = await diskVersion(session.path);
+        final matches = latest != null && session.sameBaseline(latest);
+        latest?.dispose();
+        if (!matches) throw const AppError(AppErrorCode.fileChangedExternally);
+      } catch (_) {
+        live?.dispose();
+        source.dispose();
+        session.dispose();
+        rethrow;
+      }
+    }
     if (!mounted ||
         !identical(workspace, activeStore) ||
         navigation != navigationRevision ||
+        (stillCurrent != null && !stillCurrent()) ||
         (expected != null &&
-            (!identical(sessions[session.path], expected) ||
+            (!identical(sessions[expected.path], expected) ||
+                (expected.path != session.path &&
+                    sessions.containsKey(session.path)) ||
                 expected.revision != expectedRevision))) {
       live?.dispose();
       source.dispose();
@@ -78,11 +142,25 @@ extension _RecoveryViews on _HomeState {
       throw const AppError(AppErrorCode.editorChanged);
     }
     final path = session.path;
-    final previous = sessions[path];
-    final previousSource = controllers[path];
-    final previousLive = liveControllers[path];
-    if (previous != null) draftBackup.unbind(previous);
+    final oldPath = expected?.path ?? path;
+    final previous = sessions[oldPath];
+    final previousSource = controllers[oldPath];
+    final previousLive = liveControllers[oldPath];
+    if (previous != null) {
+      if (previousSource != null) {
+        transferExternalPosition(previousSource, previousLive, source, live);
+      }
+      draftBackup.unbind(previous);
+      detachSaving(previous);
+      externalStates.remove(previous);
+    }
     rebuild(() {
+      if (oldPath != path) {
+        sessions.remove(oldPath);
+        controllers.remove(oldPath);
+        liveControllers.remove(oldPath);
+        if (selected == oldPath) selected = path;
+      }
       sessions[path] = session;
       controllers[path] = source;
       if (live == null) {
@@ -91,7 +169,8 @@ extension _RecoveryViews on _HomeState {
         liveControllers[path] = live;
       }
     });
-    draftBackup.bind(workspace, session);
+    draftBackup.bind(workspace, session, alreadyBackedUp: alreadyBackedUp);
+    attachSaving(workspace, session);
     // The old editor first removes its subscriptions during this frame.
     WidgetsBinding.instance.addPostFrameCallback((_) {
       previousLive?.dispose();
@@ -100,87 +179,195 @@ extension _RecoveryViews on _HomeState {
     });
   }
 
-  Future<void> compareDocument(DocumentSession session) async {
+  Future<void> compareDocument(DocumentSession session) =>
+      withManualAction(session, () => reviewVersions(session));
+
+  Future<void> reviewVersions(DocumentSession session) async {
     final workspace = activeStore;
-    final revision = session.revision;
     final navigation = navigationRevision;
-    final disk = await diskVersion(session.path);
-    if (!mounted) {
-      disk?.dispose();
-      return;
+    final revision = session.revision;
+    bool current() =>
+        mounted &&
+        activeStore == workspace &&
+        navigation == navigationRevision &&
+        sessions[session.path] == session &&
+        revision == session.revision &&
+        !composing(session);
+    while (current()) {
+      final disk = await diskVersion(session.path);
+      var transferred = false;
+      try {
+        if (!mounted || !current()) return;
+        final stale = disk == null || !session.sameBaseline(disk);
+        if (disk == null) {
+          markExternal(session, _ExternalState.missing);
+        } else if (stale && session.acceptMatchingDisk(disk)) {
+          markExternal(session, null);
+          return;
+        } else if (stale && session.dirty) {
+          markExternal(session, _ExternalState.conflict);
+        }
+        final choice = await showPanelDialog<DocumentReviewChoice>(
+          context: context,
+          builder: (_) => DocumentReviewDialog(
+            path: displayPath(session.path),
+            draft: session.text,
+            disk: disk?.text,
+            stale: stale,
+            recovering: false,
+          ),
+        );
+        if (!current()) return;
+        if (choice == DocumentReviewChoice.saveCopy) {
+          await saveDraftCopy(session);
+          return;
+        }
+        final overwrite = choice == DocumentReviewChoice.overwrite;
+        if (disk == null ||
+            (!overwrite && choice != DocumentReviewChoice.useDisk)) {
+          return;
+        }
+        if (stale &&
+            !await confirm(
+              s.get(overwrite ? 'externalOverwritePrompt' : 'reloadPrompt'),
+            )) {
+          return;
+        }
+        if (!current()) return;
+        if (overwrite) {
+          await writeDocument(session, reviewedDisk: disk);
+        } else {
+          await draftBackup.flush();
+          if (!current()) return;
+          final snapshot = DocumentDraft.capture(workspace, session);
+          transferred = true;
+          await installSession(
+            disk,
+            workspace,
+            navigation,
+            expected: session,
+            expectedRevision: revision,
+            stillCurrent: current,
+            verifyDisk: true,
+          );
+          await draftStore.discard(snapshot);
+          await refresh();
+        }
+        return;
+      } on AppError catch (error) {
+        if (error.code != AppErrorCode.fileChangedExternally) rethrow;
+        // A reviewed version expired. Repeat the comparison with a fresh read.
+      } finally {
+        if (!transferred) disk?.dispose();
+        monitor?.recheck();
+      }
     }
-    final snapshot = DocumentDraft.capture(workspace, session);
-    final choice = await showPanelDialog<DocumentReviewChoice>(
-      context: context,
-      builder: (_) => DocumentReviewDialog(
-        path: displayPath(session.path),
-        draft: session.text,
-        disk: disk?.text,
-        stale: !snapshot.matches(disk),
-        recovering: false,
-      ),
-    );
-    if (!mounted ||
-        !identical(workspace, activeStore) ||
-        session.revision != revision ||
-        navigation != navigationRevision) {
-      disk?.dispose();
-      throw const AppError(AppErrorCode.editorChanged);
-    }
-    if (choice != DocumentReviewChoice.useDisk || disk == null) {
-      disk?.dispose();
-      return;
-    }
-    try {
-      await draftBackup.flush();
-    } catch (_) {
-      disk.dispose();
-      rethrow;
-    }
-    await installSession(
-      disk,
-      workspace,
-      navigation,
-      expected: session,
-      expectedRevision: revision,
-    );
-    await draftStore.discard(snapshot);
-    await refresh();
   }
 
-  Future<void> saveDocument(DocumentSession session) async {
+  Future<void> writeDocument(
+    DocumentSession session, {
+    DocumentSession? reviewedDisk,
+  }) async {
+    rebuild(() => manualWrites.add(session));
     try {
-      if (session.path.startsWith(LinkedDocument.keyPrefix) &&
-          !linkedDocuments.containsKey(session.path)) {
-        throw const AppError(AppErrorCode.linkAccessLost);
+      await persistDocument(session, reviewedDisk: reviewedDisk);
+    } catch (error) {
+      final code = error is AppError ? error.code : AppErrorCode.storageFailed;
+      if (code == AppErrorCode.fileChangedExternally ||
+          code == AppErrorCode.operationCancelled) {
+        rethrow;
       }
-      final outcome =
-          await (linkedDocuments[session.path]?.save(
-                session,
-                activeStore.queue,
-              ) ??
-              activeStore.save(session));
-      await draftBackup.flush();
-      await refresh();
-      if (outcome.cleanupFailed && mounted) {
-        showMessage(s.get('saveCleanupWarning'));
+      if (mounted && sessions[session.path] == session && session.dirty) {
+        saveFailures[session] = code;
+        monitor?.recheck();
+      } else {
+        rethrow;
       }
+    } finally {
+      if (mounted) rebuild(() => manualWrites.remove(session));
+    }
+  }
+
+  Future<void> persistDocument(
+    DocumentSession session, {
+    DocumentSession? reviewedDisk,
+  }) async {
+    final workspace = activeStore;
+    final link = linkedDocuments[session.path];
+    if (session.path.startsWith(LinkedDocument.keyPrefix) && link == null) {
+      throw const AppError(AppErrorCode.linkAccessLost);
+    }
+    final outcome =
+        await (link?.save(
+              session,
+              workspace.queue,
+              reviewedDisk: reviewedDisk,
+            ) ??
+            workspace.save(session, reviewedDisk: reviewedDisk));
+    if (!mounted ||
+        workspace != activeStore ||
+        sessions[session.path] != session) {
+      return;
+    }
+    markExternal(session, null);
+    saveFailures.remove(session);
+    await draftBackup.flush();
+    await refresh();
+    if (outcome.cleanupFailed && mounted) {
+      showMessage(s.get('saveCleanupWarning'));
+    } else if (mounted && selected == session.path && !session.dirty) {
+      transientNotice(s.get('saved'));
+    }
+  }
+
+  Future<void> saveDocument(DocumentSession session) =>
+      withManualAction(session, () => saveManually(session));
+
+  Future<void> saveManually(DocumentSession session) async {
+    if (composing(session)) return;
+    if (!session.dirty && monitor != null) {
+      monitor!.recheck();
+      return;
+    }
+    final state = externalStates[session];
+    if (state != null) {
+      await reviewVersions(session);
+      return;
+    }
+    try {
+      await writeDocument(session);
     } on AppError catch (e) {
+      monitor?.recheck();
       if (e.code == AppErrorCode.fileChangedExternally && mounted) {
-        await compareDocument(session);
+        await reviewVersions(session);
       } else {
         rethrow;
       }
     }
   }
 
-  Future<void> saveDraftCopy(DocumentSession session) async {
+  Future<void> saveDraftCopy(
+    DocumentSession session, {
+    String? detachedName,
+  }) async {
+    final workspace = activeStore;
+    final name = detachedName ?? p.basename(displayPath(session.path));
     final values = await form(
       ['filename'],
-      initial: [displayPath(session.path)],
+      prompt: detachedName == null
+          ? null
+          : s
+                .get('draftCopyLocation')
+                .replaceAll('{workspace}', workspaceLabel),
+      initial: ['${p.basenameWithoutExtension(name)} (1)${p.extension(name)}'],
     );
-    if (values == null || !mounted) return;
-    final path = await activeStore.import(values.single, [
+    if (values == null ||
+        !mounted ||
+        activeStore != workspace ||
+        (detachedName == null && sessions[session.path] != session)) {
+      return;
+    }
+    final path = await workspace.import(values.single, [
       if (session.hasBom) ...[239, 187, 191],
       ...utf8.encode(session.text),
     ]);
@@ -188,26 +375,5 @@ extension _RecoveryViews on _HomeState {
     if (mounted) {
       showMessage(s.get('draftCopySaved').replaceAll('{path}', path));
     }
-  }
-
-  Widget recoveryNotice() {
-    final pending = recoverable.where((d) => !sessions.containsKey(d.path));
-    final failure = draftLoadFailure ?? draftBackup.failure;
-    if (pending.isEmpty && failure == null) return const SizedBox();
-    return ConstrainedBox(
-      constraints: const BoxConstraints(maxHeight: 150),
-      child: ListView(
-        shrinkWrap: true,
-        children: [
-          if (failure != null) Text(s.error(failure)),
-          if (pending.isNotEmpty) Text(s.get('recoverableDrafts')),
-          for (final draft in pending)
-            TextButton(
-              onPressed: busy ? null : () => run(() => open(draft.path)),
-              child: Text(displayPath(draft.path)),
-            ),
-        ],
-      ),
-    );
   }
 }

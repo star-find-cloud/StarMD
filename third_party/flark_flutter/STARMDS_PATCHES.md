@@ -8,6 +8,8 @@ The application owns menu localization and insertion. `app/tool/build_verified.p
 
 The text input connection passes the editor's Flutter view ID. Windows uses this ID to route native keyboard and IME events to the owning window.
 
+For external document reloads, `viewportAnchor` reports a visible source position independently of the caret. `revealSource` can restore its vertical offset after layout. Focus restoration suppresses one automatic caret reveal only while the editor snapshot is unchanged.
+
 The optional table-cell menu callback receives the projected cell under the pointer. The surface checks the painted cell bounds and uses its usual caret placement for secondary clicks, including virtual cells in short rows.
 
 The optional `showSourceModeNotice` flag defaults to true. StarMD sets it to false so a transient source projection does not expose a mode banner in its single editor. This does not change editing or document bytes.

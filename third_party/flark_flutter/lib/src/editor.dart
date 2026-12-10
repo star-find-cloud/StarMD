@@ -116,13 +116,52 @@ class FlarkEditorWidget extends StatefulWidget {
 }
 
 class FlarkEditorWidgetState extends State<FlarkEditorWidget> {
+  int _scrollGeneration = 0;
+
+  /// Logical UTF-16 source near the top edge and its vertical position in
+  /// viewport pixels. Independent of the selection, which can be offscreen.
+  ({int offset, double y, bool focused})? get viewportAnchor {
+    final surface = _surface;
+    if (surface == null || !surface.hasSize || !_scroll.hasClients) return null;
+    // A revealed paragraph starts at y=16. Sample inside its first line,
+    // not on the edge where fractional row heights can hit the prior newline.
+    final offset = surface.sourceAt(Offset(16, _scroll.offset + 24));
+    return (
+      offset: offset,
+      y: surface.caretRectAt(offset).top - _scroll.offset,
+      focused: _focus.hasPrimaryFocus,
+    );
+  }
+
   /// Align a live document position with the viewport without changing focus,
   /// selection, composition or undo history. Offset is in logical UTF-16 units.
-  void revealSource(int utf16Offset) {
+  void revealSource(
+    int utf16Offset, {
+    double viewportY = 16,
+    bool restoringFocus = false,
+  }) {
     final surface = _surface;
-    if (surface == null || !_scroll.hasClients || c.editor.sourceMode) return;
-    final top = surface.caretRectAt(utf16Offset).top - 16;
-    _scroll.jumpTo(top.clamp(0.0, _scroll.position.maxScrollExtent));
+    if (surface == null || !_scroll.hasClients) return;
+    double target() => (surface.caretRectAt(utf16Offset).top - viewportY).clamp(
+      0.0,
+      _scroll.position.maxScrollExtent,
+    );
+    final snapshot = c.editor.snapshot;
+    if (restoringFocus) surface.keepViewportOnFocus();
+    _scroll.jumpTo(target());
+    // A distant row initially only has a height estimate. Once shaped,
+    // align the actual line inside a wrapped paragraph or multiline fence.
+    final generation = ++_scrollGeneration;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted ||
+          generation != _scrollGeneration ||
+          !_scroll.hasClients ||
+          surface != _surface ||
+          !identical(snapshot, c.editor.snapshot))
+        return;
+      final exact = target();
+      if ((exact - _scroll.offset).abs() > .5) _scroll.jumpTo(exact);
+    });
   }
 
   int? _barPointer;
@@ -250,6 +289,7 @@ class FlarkEditorWidgetState extends State<FlarkEditorWidget> {
   }
 
   void _scrolled() {
+    _scrollGeneration++;
     _dismissLink();
     if (!mounted) return;
     final overlay = _touchSelection;

@@ -2,7 +2,13 @@ import 'package:flutter/material.dart';
 
 import '../l10n/strings.dart';
 
-enum DocumentReviewChoice { keepDraft, useDisk }
+enum DocumentReviewChoice {
+  keepDraft,
+  useDisk,
+  discardMissing,
+  overwrite,
+  saveCopy,
+}
 
 /// Comparison is read-only. The caller rechecks identity before applying a choice.
 class DocumentReviewDialog extends StatelessWidget {
@@ -40,7 +46,15 @@ class DocumentReviewDialog extends StatelessWidget {
             if (stale)
               Padding(
                 padding: const EdgeInsets.only(bottom: 12),
-                child: Text(s.get('draftStale')),
+                child: Text(
+                  s.get(
+                    recovering
+                        ? 'draftStale'
+                        : disk == null
+                        ? 'externalMissing'
+                        : 'externalConflict',
+                  ),
+                ),
               ),
             Expanded(
               child: LayoutBuilder(
@@ -69,17 +83,37 @@ class DocumentReviewDialog extends StatelessWidget {
           onPressed: () => Navigator.pop(context),
           child: Text(s.get('cancel')),
         ),
-        TextButton(
-          onPressed: disk == null
-              ? null
-              : () => Navigator.pop(context, DocumentReviewChoice.useDisk),
-          child: Text(s.get('useDisk')),
-        ),
-        FilledButton(
-          onPressed: () =>
-              Navigator.pop(context, DocumentReviewChoice.keepDraft),
-          child: Text(s.get(recovering ? 'restoreDraft' : 'keepDraft')),
-        ),
+        if (disk == null && recovering)
+          TextButton(
+            onPressed: () =>
+                Navigator.pop(context, DocumentReviewChoice.discardMissing),
+            child: Text(s.get('discardMissing')),
+          )
+        else
+          TextButton(
+            onPressed: disk == null
+                ? null
+                : () => Navigator.pop(context, DocumentReviewChoice.useDisk),
+            child: Text(s.get('useDisk')),
+          ),
+        if (!recovering && stale)
+          TextButton(
+            onPressed: () =>
+                Navigator.pop(context, DocumentReviewChoice.saveCopy),
+            child: Text(s.get('saveDraftCopy')),
+          ),
+        if (!recovering && stale && disk != null)
+          FilledButton(
+            onPressed: () =>
+                Navigator.pop(context, DocumentReviewChoice.overwrite),
+            child: Text(s.get('externalOverwrite')),
+          )
+        else
+          FilledButton(
+            onPressed: () =>
+                Navigator.pop(context, DocumentReviewChoice.keepDraft),
+            child: Text(s.get(recovering ? 'restoreDraft' : 'keepDraft')),
+          ),
       ],
     );
   }

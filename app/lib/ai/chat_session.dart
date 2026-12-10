@@ -14,6 +14,16 @@ import 'wiki_tools.dart';
 
 enum ChatTurnState { pending, complete, failed, cancelled }
 
+enum AgentProgress {
+  reading,
+  inspectingGit,
+  preparingReview,
+  usingTool,
+  continuing,
+  repairing,
+  finishing,
+}
+
 enum ChatRole { user, assistant }
 
 class ChatMessage {
@@ -33,7 +43,8 @@ class ChatMessage {
 
 /// Cooperative cancellation also prevents late UI updates from old attempts.
 class ChatCancellation {
-  ChatCancellation({this.onCompressed});
+  ChatCancellation({this.onCompressed, this.onProgress});
+  final ValueChanged<AgentProgress>? onProgress;
   final VoidCallback? onCompressed;
 
   final _cancelled = Completer<void>();
@@ -178,6 +189,8 @@ class ChatTurn {
   ChatRequest _request;
   ChatRequest get request => _request;
   bool compressed = false;
+  AgentProgress? _progress;
+  AgentProgress? get progress => _progress;
   ChatTurnState _state = ChatTurnState.pending;
   String _response = '';
   AppErrorCode? _error;
@@ -383,7 +396,7 @@ class ChatSession extends ChangeNotifier {
   }
 
   static String referenceToken(String path) =>
-      '@${RegExp(r'[\s@"\\,;!?，。；！？]').hasMatch(path) ? jsonEncode(path) : path}';
+      '@${RegExp(r'[\s@"\\,;!?，。；！？：:）)】\]]').hasMatch(path) ? jsonEncode(path) : path}';
   Future<void> send(
     ModelConfig? model,
     ChatResponder responder, {
@@ -419,7 +432,8 @@ class ChatSession extends ChangeNotifier {
     if (prompt.isEmpty && audit?.local != true) {
       throw const AppError(AppErrorCode.invalidInput);
     }
-    if (invalidReferences.isNotEmpty) {
+    if (invalidReferences.isNotEmpty ||
+        MentionQuery.pendingPath(prompt, const [], _references) != null) {
       throw const AppError(AppErrorCode.chatReferenceInvalid);
     }
     final prior = _turns.lastOrNull;
@@ -580,6 +594,12 @@ class ChatSession extends ChangeNotifier {
   }) async {
     late final ChatCancellation token;
     token = ChatCancellation(
+      onProgress: (value) {
+        if (!_disposed && !token.cancelled && identical(_pending, turn)) {
+          turn._progress = value;
+          _notify();
+        }
+      },
       onCompressed: () {
         if (!_disposed &&
             !token.cancelled &&
@@ -600,6 +620,7 @@ class ChatSession extends ChangeNotifier {
         responder
             .respond(turn.request, token, (text) {
               if (!_disposed && identical(_active, token) && !token.cancelled) {
+                turn._progress = null;
                 turn._response += text;
                 _notify();
               }
@@ -698,24 +719,83 @@ class ChatSession extends ChangeNotifier {
   }
 }
 
+typedef MentionCandidate = ({String path, bool folder});
+
 class MentionQuery {
   const MentionQuery(this.startUtf16, this.endUtf16, this.query);
   final int startUtf16, endUtf16;
   final String query;
-  static MentionQuery? from(TextEditingValue value) {
+
+  /// Filter on the prefix at the caret, but replace the entire unfinished
+  /// path. A previously attached document remains ordinary editable text.
+  static MentionQuery? from(
+    TextEditingValue value, {
+    List<String> references = const [],
+  }) {
     if (!value.selection.isValid ||
         !value.selection.isCollapsed ||
         (value.composing.isValid && !value.composing.isCollapsed)) {
       return null;
     }
-    final end = value.selection.extentOffset;
-    if (end > value.text.length) return null;
-    final match = RegExp(r'(?:^|[^\w@＠./+\-])[@＠]([^\s@＠,;!?，。；！？]*)$')
-        .firstMatch(value.text.substring(0, end));
-    return match == null
-        ? null
-        : MentionQuery(end - match[1]!.length - 1, end, match[1]!);
+    final caret = value.selection.extentOffset;
+    if (caret > value.text.length) return null;
+    for (final match in _paths.allMatches(value.text)) {
+      if (match.end < caret) continue;
+      final quoted = match[2] != null;
+      final start = match.end - match[1]!.length;
+      final content = start + (quoted ? 2 : 1);
+      if (caret < content || (quoted && caret == match.end)) return null;
+      final path = match[2] ?? match[3]!;
+      if (references.contains(path)) return null;
+      return MentionQuery(
+        start,
+        match.end,
+        value.text.substring(content, caret),
+      );
+    }
+    return null;
   }
+
+  static final _paths = RegExp(
+    r'(?:^|[^\w@＠./+\-])([@＠](?:"([^"\n]+)"|([^\s"@＠,;!?，。；！？：:）)】\]]*)))',
+  );
+
+  bool get navigating =>
+      query.contains('/') || endUtf16 > startUtf16 + query.length + 1;
+
+  /// Keep unfinished navigation accessible when the caret leaves the path.
+  static MentionQuery? pendingPath(
+    String text,
+    Iterable<String> folders,
+    List<String> references,
+  ) {
+    for (final match in _paths.allMatches(text)) {
+      final path = match[2] ?? match[3]!;
+      if (!path.contains('/') ||
+          references.contains(path) ||
+          RegExp(r'\.(md|markdown)$', caseSensitive: false).hasMatch(path)) {
+        continue;
+      }
+      final parent = path.substring(0, path.lastIndexOf('/'));
+      if (folders.contains(parent) || path.endsWith('/')) {
+        return MentionQuery(match.end - match[1]!.length, match.end, path);
+      }
+    }
+    return null;
+  }
+
+  bool confirms(String path) => query.toLowerCase() == '${path.toLowerCase()}/';
+
+  TextEditingValue replace(
+    TextEditingValue value,
+    String token, {
+    bool insideQuotes = false,
+  }) => TextEditingValue(
+    text: value.text.replaceRange(startUtf16, endUtf16, token),
+    selection: TextSelection.collapsed(
+      offset: startUtf16 + token.length - (insideQuotes ? 1 : 0),
+    ),
+  );
 
   static int? _score(String candidate, String query) {
     final text = candidate.toLowerCase();
@@ -732,24 +812,63 @@ class MentionQuery {
     return 100 + start + end - start + 1 - term.length;
   }
 
-  List<String> search(List<String> paths) {
-    final ranked = <(String, int)>[];
-    for (final path in paths) {
-      final filename = _score(path.split('/').last, query);
-      final full = _score(path, query);
-      if (filename != null || full != null) {
-        final score = filename == null
-            ? full! + 40
-            : full == null
-            ? filename
-            : (filename < full + 40 ? filename : full + 40);
-        ranked.add((path, score));
+  List<MentionCandidate> search(
+    List<String> paths, {
+    Iterable<String> directories = const [],
+  }) {
+    final ranked = <(MentionCandidate, int)>[];
+    final slash = query.lastIndexOf('/');
+    final parent = slash < 0 ? null : query.substring(0, slash).toLowerCase();
+    final term = query.substring(slash + 1).toLowerCase();
+    void rank(String path, bool folder) {
+      final candidate = (path: path, folder: folder);
+      if (folder && confirms(path)) {
+        ranked.add((candidate, -3));
+        return;
       }
+      final split = path.lastIndexOf('/');
+      final name = path.substring(split + 1);
+      if (parent != null) {
+        if (split < 0 || path.substring(0, split).toLowerCase() != parent) {
+          return;
+        }
+        final score = _score(name, term);
+        if (score == null) return;
+        ranked.add((candidate, name.toLowerCase() == term ? -1 : score));
+        return;
+      }
+      final filename = _score(name, term);
+      final full = _score(path, term);
+      if (filename == null && full == null) return;
+      final score = filename == null
+          ? full! + 40
+          : full == null || filename < full + 40
+          ? filename
+          : full + 40;
+      ranked.add((
+        candidate,
+        path.toLowerCase() == term
+            ? -2
+            : name.toLowerCase() == term
+            ? -1
+            : score,
+      ));
+    }
+
+    for (final path in paths) {
+      rank(path, false);
+    }
+    for (final directory in directories) {
+      if (directory.isNotEmpty) rank(directory, true);
     }
     ranked.sort((a, b) {
       final score = a.$2.compareTo(b.$2);
-      return score != 0 ? score : a.$1.compareTo(b.$1);
+      if (score != 0) return score;
+      if (parent != null && a.$1.folder != b.$1.folder) {
+        return a.$1.folder ? -1 : 1;
+      }
+      return a.$1.path.compareTo(b.$1.path);
     });
-    return ranked.take(8).map((e) => e.$1).toList();
+    return (parent == null ? ranked.take(8) : ranked).map((e) => e.$1).toList();
   }
 }

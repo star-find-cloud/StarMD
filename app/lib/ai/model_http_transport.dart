@@ -480,6 +480,7 @@ class ModelHttpTransport {
     return ModelTurn(
       text.toString(),
       inputTokens: (value['usage'] as Map?)?['input_tokens'] as int?,
+      totalTokens: (value['usage'] as Map?)?['total_tokens'] as int?,
       calls: _checkedCalls(calls),
       continuation: [
         for (final item in items)
@@ -519,7 +520,7 @@ class ModelHttpTransport {
     final data = <String>[];
     var done = false;
     String? finishReason;
-    int? inputTokens;
+    int? inputTokens, totalTokens;
     ModelTurn? complete;
     void event() {
       if (data.isEmpty) return;
@@ -568,12 +569,11 @@ class ModelHttpTransport {
         identity?.read(value);
         inputTokens =
             (value['usage'] as Map?)?['prompt_tokens'] as int? ?? inputTokens;
+        final total = (value['usage'] as Map?)?['total_tokens'];
+        if (total is int) totalTokens = total;
         // DeepSeek includes usage on the finish chunk, including tool turns.
         // Capture it before output-limit or protocol errors abandon the turn.
-        if (value['usage'] != null) {
-          final total = (value['usage'] as Map)['total_tokens'];
-          settle?.call(inputTokens, total is int ? total : null);
-        }
+        if (value['usage'] != null) settle?.call(inputTokens, totalTokens);
         final choices = value['choices'] as List;
         if (choices.isEmpty) {
           return; // Usage-only events are legal for compatible providers.
@@ -626,6 +626,7 @@ class ModelHttpTransport {
     return ModelTurn(
       text,
       inputTokens: inputTokens,
+      totalTokens: totalTokens,
       calls: calls,
       continuation: [
         if (calls.isNotEmpty)

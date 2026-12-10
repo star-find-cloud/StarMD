@@ -126,6 +126,27 @@ extension _HomeViews on _HomeState {
                           ),
                         ),
                       ),
+                      if (session != null &&
+                          (automaticWrites.contains(session) ||
+                              manualWrites.contains(session)))
+                        SizedBox.square(
+                          dimension: 15,
+                          child: CircularProgressIndicator(
+                            key: const ValueKey('document-saving'),
+                            strokeWidth: 2,
+                            semanticsLabel: s.get('savingDocument'),
+                          ),
+                        )
+                      else if (session != null && session.dirty)
+                        Icon(
+                          Icons.circle,
+                          key: const ValueKey('document-dirty'),
+                          size: 8,
+                          semanticLabel: s.get('dirty'),
+                        ),
+                      if (session != null &&
+                          externalStates.containsKey(session))
+                        externalIndicator(session),
                       if (showChatControls)
                         Builder(
                           builder: (context) => IconButton(
@@ -267,8 +288,6 @@ extension _HomeViews on _HomeState {
     if (chat.workspace != activeChat.workspace) {
       final entry = workspaces.entryForRoot(chat.workspace);
       if (entry == null) return;
-      await requireSavedDocuments();
-      if (!mounted) return;
       await selectWorkspace(entry.id);
       if (!mounted) return;
     }
@@ -425,8 +444,7 @@ extension _HomeViews on _HomeState {
     final id = create ? workspaces.activeId : await pickWorkspace();
     if (id == null || !mounted) return;
     if (id == 'openDirectory') {
-      await requireSavedDocuments();
-      if (mounted) await openWorkspaceDirectory(authorizeRoot: true);
+      await openWorkspaceDirectory(authorizeRoot: true);
       return;
     }
     final current = id == workspaces.activeId;
@@ -464,8 +482,6 @@ extension _HomeViews on _HomeState {
       await store.createDirectory(target);
       await refresh();
     } else if (!current) {
-      await requireSavedDocuments();
-      if (!mounted) return;
       await selectWorkspace(id);
     }
     if (mounted) switchChatFolder(target);
@@ -674,7 +690,6 @@ extension _HomeViews on _HomeState {
       if (p.equals(parent.path, workspace.root.absolute.path)) {
         await refresh();
       } else {
-        await requireSavedDocuments();
         if (!mounted || !await activateDirectory(parent.path)) return;
       }
       if (mounted) await open(picked.name, reread: true);
@@ -1014,10 +1029,7 @@ extension _HomeViews on _HomeState {
                         () => workspaceRootExpanded = !workspaceRootExpanded,
                       );
                     } else {
-                      run(() async {
-                        await requireSavedDocuments();
-                        if (mounted) await selectWorkspace(entry.id);
-                      });
+                      run(() => selectWorkspace(entry.id));
                     }
                   },
           ),
@@ -1285,8 +1297,7 @@ extension _HomeViews on _HomeState {
   Future<void> pickGitWorkspace() async {
     final id = await pickWorkspace(browse: false);
     if (!mounted || id == null || id == workspaces.activeId) return;
-    await draftBackup.flush();
-    if (mounted) await selectWorkspace(id);
+    await selectWorkspace(id);
   }
 
   Widget gitPage() => page(
@@ -1625,6 +1636,19 @@ extension _HomeViews on _HomeState {
             trailing: cards == useCards ? const Icon(Icons.check) : null,
             onTap: () => changeDisplay(useCards: useCards),
           ),
+        if (Platform.isWindows) ...[
+          sectionLabel('editorSettings'),
+          SwitchListTile(
+            key: const ValueKey('auto-save'),
+            secondary: const Icon(Icons.save_outlined),
+            title: Text(s.get('autoSave')),
+            subtitle: Text(s.get('autoSaveDescription')),
+            value: models.value.autoSave,
+            onChanged: busy
+                ? null
+                : (value) => run(() => models.setDisplay(autoSave: value)),
+          ),
+        ],
       ],
     ),
   );
@@ -1663,9 +1687,9 @@ extension _HomeViews on _HomeState {
             ].join(' · ')
           : null,
       switchFolder: switchChatFolder,
+      focusDraft: focusChatDraft,
       openWorkspace: Platform.isWindows
           ? () => run(() async {
-              await requireSavedDocuments();
               if (!mounted) return;
               await openWorkspaceDirectory(authorizeRoot: true);
             })
@@ -1713,6 +1737,14 @@ extension _HomeViews on _HomeState {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
+              if (externalStates.containsKey(session)) externalBanner(session),
+              if (session.dirty &&
+                  !externalStates.containsKey(session) &&
+                  saveFailures.containsKey(session))
+                Text(
+                  "${s.get('saveFailed')} · ${s.error(saveFailures[session]!)}",
+                  style: TextStyle(color: Theme.of(context).colorScheme.error),
+                ),
               Expanded(
                 child: liveControllers[session.path] == null
                     ? TextField(
@@ -1751,22 +1783,23 @@ extension _HomeViews on _HomeState {
                 spacing: 8,
                 crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
-                  Text(
-                    s.get(session.dirty ? 'dirty' : 'saved'),
-                    style: TextStyle(
-                      fontSize: 13,
-                      color: context.secondaryText,
-                    ),
-                  ),
                   if (session.dirty)
                     Text(
-                      draftBackup.failure == null
+                      s.get('dirty'),
+                      style: TextStyle(
+                        fontSize: 13,
+                        color: context.secondaryText,
+                      ),
+                    ),
+                  if (session.dirty)
+                    Text(
+                      draftBackup.failureFor(session) == null
                           ? s.get(
-                              draftBackup.pending
+                              draftBackup.isPending(session)
                                   ? 'draftBackingUp'
                                   : 'draftBackedUp',
                             )
-                          : s.error(draftBackup.failure!),
+                          : s.error(draftBackup.failureFor(session)!),
                       style: TextStyle(
                         fontSize: 13,
                         color: context.secondaryText,
@@ -1798,7 +1831,15 @@ extension _HomeViews on _HomeState {
                     onPressed: busy
                         ? null
                         : () => run(() => saveDocument(session)),
-                    child: Text(s.get('save')),
+                    child: Text(
+                      s.get(
+                        session.dirty &&
+                                saveFailures.containsKey(session) &&
+                                !externalStates.containsKey(session)
+                            ? 'retrySave'
+                            : 'save',
+                      ),
+                    ),
                   ),
                 ],
               ),

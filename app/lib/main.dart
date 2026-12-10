@@ -16,6 +16,9 @@ import 'core/errors/app_error.dart';
 import 'files/document_store.dart';
 import 'files/document_links.dart';
 import 'files/document_drafts.dart';
+import 'files/external_monitor.dart';
+import 'editor/external_position.dart';
+import 'editor/auto_save.dart';
 import 'files/platform_files.dart';
 import 'files/system_file_manager.dart';
 export 'files/platform_files.dart' show filesChannel;
@@ -33,6 +36,7 @@ import 'git/remote_cancellation.dart';
 import 'ui/remote_access_dialog.dart';
 import 'ui/fields_dialog.dart';
 import 'ui/document_review_dialog.dart';
+import 'ui/draft_list.dart';
 import 'ui/merge_page.dart';
 import 'merge/merge_repository.dart';
 import 'l10n/strings.dart';
@@ -53,6 +57,9 @@ import 'ai/model_http_transport.dart';
 import 'ui/ai_review_dialogs.dart';
 
 part 'ui/home_views.dart';
+part 'ui/external_changes.dart';
+part 'ui/document_saving.dart';
+part 'ui/draft_hub.dart';
 part 'ui/document_outline.dart';
 part 'ui/document_header.dart';
 part 'ui/remote_views.dart';
@@ -273,15 +280,51 @@ class _HomeState extends State<Home> {
   Iterable<ChatSession> get workspaceChats =>
       rootChats.where((chat) => chat.folder == activeChat.folder);
 
-  void switchChatFolder(String? folder) {
+  bool focusChatDraft = false;
+
+  void switchChatFolder(String? folder, {TextEditingValue? composer}) {
     if (activeChat.folder == folder) return;
-    final target = rootChats.where((chat) => chat.folder == folder).firstOrNull;
-    selectChat(
-      target ??
-          (ChatSession(activeChat.workspace)
+    final source = activeChat;
+    final existing = rootChats
+        .where((chat) => chat.folder == folder)
+        .firstOrNull;
+    final carryDraft =
+        composer != null &&
+        (composer.text.isNotEmpty ||
+            source.references.any((path) => ChatSession.inside(path, folder)));
+    // A typed mention must not overwrite another conversation's draft or
+    // silently combine its attachments and permissions with this question.
+    final target =
+        existing == null ||
+            (carryDraft &&
+                (existing.sending ||
+                    existing.draft.text.isNotEmpty ||
+                    existing.references.isNotEmpty ||
+                    existing.includeGit ||
+                    existing.wikiScope != null))
+        ? (ChatSession(source.workspace)
             ..chooseFolder(folder)
-            ..updateIndex(paths)),
-    );
+            ..updateIndex(paths))
+        : existing;
+    if (composer != null) {
+      if (carryDraft) target.draft.value = composer;
+      for (final path in source.references) {
+        if (!ChatSession.inside(path, folder) || !paths.contains(path)) {
+          continue;
+        }
+        final selection = source.selectionFor(path);
+        if (selection == null) {
+          target.attach(path);
+        } else {
+          target.attachSelection(path, selection);
+        }
+      }
+      focusChatDraft = true;
+      WidgetsBinding.instance.addPostFrameCallback(
+        (_) => focusChatDraft = false,
+      );
+    }
+    selectChat(target);
     workspaceNotice(folder == null || folder.isEmpty ? workspaceLabel : folder);
   }
 
@@ -293,9 +336,12 @@ class _HomeState extends State<Home> {
     _workspaceNotice = null;
   }
 
-  void workspaceNotice(String name) {
+  void workspaceNotice(String name) => transientNotice(
+    s.get('chatWorkspaceSwitched').replaceAll('{name}', name),
+  );
+
+  void transientNotice(String text) {
     clearWorkspaceNotice();
-    final text = s.get('chatWorkspaceSwitched').replaceAll('{name}', name);
     final entry = OverlayEntry(
       builder: (context) => Positioned(
         top: MediaQuery.paddingOf(context).top + 64,
@@ -401,7 +447,25 @@ class _HomeState extends State<Home> {
   RemoteCancellation? remoteCancellation;
   bool cancellingRemote = false;
   String search = '';
-  String? selected;
+  String? _selected;
+  String? get selected => _selected;
+  set selected(String? value) {
+    if (value != _selected) {
+      unawaited(autoSaves[sessions[_selected]]?.flush());
+    }
+    _selected = value;
+    watchVisibleDocument();
+  }
+
+  ExternalMonitor? monitor;
+  bool checkAfterAction = false;
+  final externalStates = <DocumentSession, _ExternalState>{};
+  final autoSaves = <DocumentSession, AutoSave>{};
+  late final saveShortcut = handleSaveShortcut;
+  final automaticWrites = <DocumentSession>{};
+  final manualWrites = <DocumentSession>{};
+  final manualActions = <DocumentSession>{};
+  final saveFailures = <DocumentSession, AppErrorCode>{};
   final sessions = <String, DocumentSession>{};
   final linkedDocuments = <String, LinkedDocument>{};
   late final linkedIndex = LinkedDocumentIndex(
@@ -409,7 +473,7 @@ class _HomeState extends State<Home> {
     widget.store.queue,
   );
   String displayPath(String path) => linkedDocuments[path]?.name ?? path;
-  final controllers = <String, TextEditingController>{};
+  final controllers = <String, SourceTextController>{};
   final liveControllers = <String, LiveDocumentController>{};
   final expanded = <String>{};
   final previews = <String, String>{};
@@ -447,7 +511,10 @@ class _HomeState extends State<Home> {
 
   late final workspaces = WorkspaceManager(widget.store);
   late final models = ModelRegistry(
-    PreferencesStore(File('${workspaces.managed.path}/preferences.json')),
+    PreferencesStore(
+      File('${workspaces.managed.path}/preferences.json'),
+      initializeEditor: Platform.isWindows,
+    ),
     transport: widget.modelTransport,
   );
   late final draftStore = DraftStore(
@@ -515,12 +582,16 @@ class _HomeState extends State<Home> {
       if (mounted) setState(() {});
     });
     models.addListener(applyPreferences);
+    HardwareKeyboard.instance.addHandler(saveShortcut);
     lifecycle = AppLifecycleListener(
+      onInactive: () => unawaited(flushAutoSaves()),
       onResume: () {
+        monitor?.recheck();
         if (workspaces.trash.isNotEmpty) scheduleTrashCleanup();
       },
       onExitRequested: () async {
         try {
+          await flushAutoSaves();
           await draftBackup.flush();
           return AppExitResponse.exit;
         } catch (_) {
@@ -542,6 +613,11 @@ class _HomeState extends State<Home> {
     }
     trashTimer?.cancel();
     lifecycle.dispose();
+    HardwareKeyboard.instance.removeHandler(saveShortcut);
+    for (final save in autoSaves.values) {
+      save.dispose();
+    }
+    monitor?.dispose();
     draftBackup.dispose();
     for (final controller in liveControllers.values) {
       controller.dispose();
@@ -557,6 +633,9 @@ class _HomeState extends State<Home> {
 
   void applyPreferences() {
     if (!mounted) return;
+    for (final save in autoSaves.values) {
+      save.preferencesChanged();
+    }
     setState(() {
       languageChoice = models.value.language;
       cards = models.value.cards;
@@ -600,7 +679,13 @@ class _HomeState extends State<Home> {
         );
       }
     } finally {
-      if (mounted) setState(() => busy = false);
+      if (mounted) {
+        setState(() => busy = false);
+        if (checkAfterAction) {
+          checkAfterAction = false;
+          monitor?.recheck();
+        }
+      }
     }
   }
 
@@ -697,6 +782,17 @@ class _HomeState extends State<Home> {
     }
   }
 
+  String sessionPath(String path) {
+    if (!Platform.isWindows || sessions.containsKey(path)) return path;
+    String source(String key) =>
+        linkedDocuments[key]?.source ?? p.join(activeStore.root.path, key);
+    final requested = source(path);
+    return sessions.keys
+            .where((key) => p.equals(source(key), requested))
+            .firstOrNull ??
+        path;
+  }
+
   Future<void> open(
     String path, {
     bool reread = false,
@@ -704,16 +800,24 @@ class _HomeState extends State<Home> {
   }) async {
     final navigation = navigationRevision;
     final workspace = activeStore;
+    // Explorer may use a different spelling of an already indexed Windows path.
+    path = sessionPath(path);
     final previous = sessions[path];
     final revision = previous?.revision;
     final link = register ?? linkedDocuments[path];
     final workspaceId = workspaces.activeId;
-    if (previous == null || (!previous.dirty && (link != null || reread))) {
-      final pending = recoverable.where((d) => d.path == path).firstOrNull;
+    if (previous == null ||
+        (!Platform.isWindows && !previous.dirty && (link != null || reread))) {
+      final pending = recoverable
+          .where((d) => d.identifies(workspace, path))
+          .firstOrNull;
       DocumentSession? session;
+      var restored = false;
       if (previous == null && pending != null) {
+        path = pending.path;
         session = await reviewRecovery(pending);
         if (session == null) return;
+        restored = session.dirty;
       } else {
         session = await (link?.open(workspace.queue) ?? workspace.open(path));
       }
@@ -737,8 +841,10 @@ class _HomeState extends State<Home> {
         navigation,
         expected: previous,
         expectedRevision: revision,
+        alreadyBackedUp: restored,
       );
       if (register != null) linkedDocuments[path] = register;
+      if (restored && mounted) transientNotice(s.get('draftRestored'));
     }
     if (mounted && navigation == navigationRevision) {
       setState(() {
@@ -747,10 +853,23 @@ class _HomeState extends State<Home> {
     }
   }
 
-  SourceTextController sourceController(DocumentSession session) =>
-      SourceTextController(session)..addListener(() {
-        if (mounted) setState(() {});
-      });
+  SourceTextController sourceController(DocumentSession session) {
+    final source = SourceTextController(session);
+    var revision = session.revision;
+    source.addListener(() {
+      if (!mounted || sessions[session.path] != session) return;
+      autoSaves[session]?.inputChanged();
+      final changed = revision != session.revision;
+      revision = session.revision;
+      if (selected == session.path &&
+          changed &&
+          externalStates.containsKey(session)) {
+        monitor?.recheck();
+      }
+      setState(() {});
+    });
+    return source;
+  }
 
   Future<bool> confirm(String prompt) async =>
       await showPanelDialog<bool>(

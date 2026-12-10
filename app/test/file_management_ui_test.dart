@@ -89,9 +89,10 @@ void main() {
         await tester.pump(const Duration(milliseconds: 350));
       }
 
-      await tester.runAsync(
-        () => fixture.store.import('a.md', utf8.encode('# A\r\n')),
-      );
+      await tester.runAsync(() async {
+        await WorkspaceManager(fixture.store).load();
+        await fixture.store.import('a.md', utf8.encode('# A\r\n'));
+      });
       Future<void> click(Finder finder) async {
         await tester.runAsync(() async {
           await tester.tap(finder);
@@ -496,6 +497,25 @@ void directoryTreeTests() {
     expect(find.text('Local branches in Example'), findsOneWidget);
     expect(find.text('Remote branches in Example'), findsOneWidget);
     await choose(find.text('docs-review'));
+    expect(find.textContaining('Save or resolve'), findsOneWidget);
+    expect(
+      await tester.runAsync(() => git(['branch', '--show-current'])),
+      'main\n',
+    );
+    ScaffoldMessenger.of(tester.element(branchMenu)).hideCurrentSnackBar();
+    await tester.pumpAndSettle();
+    await choose(find.byKey(const ValueKey('draft-hub')));
+    await choose(find.text('README.MD'));
+    expect(find.text('Unsaved changes restored'), findsOneWidget);
+    await tester.pumpAndSettle();
+    await choose(find.text('Compare with disk'));
+    expect(find.text('# Unsaved draft'), findsOneWidget);
+    expect(find.text('# Guide'), findsWidgets);
+    await choose(find.text('Discard draft and use disk'));
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    await choose(branchMenu);
+    await choose(find.text('docs-review'));
     expect(
       find.descendant(
         of: branchMenu,
@@ -503,13 +523,6 @@ void directoryTreeTests() {
       ),
       findsOneWidget,
     );
-    expect(find.text('Drafts available to recover'), findsOneWidget);
-    await choose(find.text('docs/guide/README.MD'));
-    expect(find.text('# Unsaved draft'), findsOneWidget);
-    expect(find.text('# Guide'), findsWidgets);
-    await choose(find.text('Discard draft and use disk'));
-    await tester.binding.handlePopRoute();
-    await tester.pumpAndSettle();
     await choose(branchMenu);
     await choose(find.text('Update branch'));
     expect(find.textContaining('no usable upstream'), findsOneWidget);

@@ -22,7 +22,8 @@ class WorkspaceQueue {
 }
 
 class DocumentSession extends ChangeNotifier {
-  DocumentSession(this._path, this._text, this._bytes, this.hasBom);
+  DocumentSession(this._path, this._text, this._bytes, this._hasBom)
+    : _baselineText = _text;
   factory DocumentSession._decode(String path, Uint8List bytes) {
     final bom =
         bytes.length >= 3 &&
@@ -47,25 +48,46 @@ class DocumentSession extends ChangeNotifier {
   String _path;
   String get path => _path;
   String _text;
+  String _baselineText;
   String get text => _text;
   Uint8List _bytes;
 
   /// Copy of the exact disk baseline; caller owns this recovery snapshot.
   Uint8List get baselineBytes => Uint8List.fromList(_bytes);
-  final bool hasBom;
+  bool _hasBom;
+  int _externalGeneration = 0;
+  bool get hasBom => _hasBom;
   int revision = 0;
   int savedRevision = 0;
   bool get dirty => revision != savedRevision;
+
+  /// Compare exact on-disk versions, including BOM and original newlines.
+  bool sameBaseline(DocumentSession disk) => listEquals(_bytes, disk._bytes);
+
+  /// Adopt a verified on-disk version without editing or writing the document.
+  /// Returns false if the snapshot is edited, unrelated or differs in text.
+  bool acceptMatchingDisk(DocumentSession disk) {
+    if (disk.path != path || disk.dirty || disk.text != text) return false;
+    if (dirty || !sameBaseline(disk)) {
+      _externalGeneration++;
+      _hasBom = disk.hasBom;
+      _saved(disk.baselineBytes, revision, disk.text);
+    }
+    return true;
+  }
+
   void edit(String value) {
     if (value == text) return;
     _text = value;
     revision++;
+    if (value == _baselineText) savedRevision = revision;
     notifyListeners();
   }
 
-  void _saved(Uint8List bytes, int revision) {
+  void _saved(Uint8List bytes, int writtenRevision, String writtenText) {
     _bytes = bytes;
-    savedRevision = revision;
+    _baselineText = writtenText;
+    savedRevision = text == writtenText ? revision : writtenRevision;
     notifyListeners();
   }
 
@@ -73,6 +95,46 @@ class DocumentSession extends ChangeNotifier {
     _path = path;
     notifyListeners();
   }
+}
+
+/// Freeze user intent before entering the shared file/Git queue. Session
+/// baselines are replaced on save, never mutated in place.
+class _SaveSnapshot {
+  _SaveSnapshot(DocumentSession session, DocumentSession? reviewedDisk)
+    : path = session.path,
+      text = session.text,
+      revision = session.revision,
+      generation = session._externalGeneration,
+      reviewed = reviewedDisk?._bytes,
+      bytes = session._encode() {
+    if (reviewedDisk != null &&
+        (reviewedDisk.path != path || reviewedDisk.dirty)) {
+      throw const AppError(AppErrorCode.editorChanged);
+    }
+  }
+
+  final String path;
+  final String text;
+  final int revision;
+  final int generation;
+  final Uint8List? reviewed;
+  final Uint8List bytes;
+
+  // Earlier saves on the same queue can advance the local baseline. A disk
+  // adoption, unlike those writes, invalidates requests made before it.
+  Uint8List verify(DocumentSession session, Uint8List? disk) {
+    if (session.path != path || session._externalGeneration != generation) {
+      throw const AppError(AppErrorCode.editorChanged);
+    }
+    final expected = reviewed ?? session._bytes;
+    if (!listEquals(disk, expected)) {
+      throw const AppError(AppErrorCode.fileChangedExternally);
+    }
+    return expected;
+  }
+
+  bool needsWrite(DocumentSession session) =>
+      reviewed != null || text != session._baselineText;
 }
 
 class WorkspaceListing {
@@ -293,56 +355,73 @@ class DocumentStore {
     }
   }
 
-  Future<SaveOutcome> save(DocumentSession session) =>
-      _save(session, session.path);
+  /// Save the revision requested now. After explicit overwrite confirmation,
+  /// [reviewedDisk] replaces the expected bytes for this operation only.
+  Future<SaveOutcome> save(
+    DocumentSession session, {
+    DocumentSession? reviewedDisk,
+    bool Function()? stillCurrent,
+  }) => _save(
+    session,
+    session.path,
+    reviewedDisk: reviewedDisk,
+    stillCurrent: stillCurrent,
+  );
 
   Future<SaveOutcome> _save(
     DocumentSession session,
     String relative, {
     int? limitBytes,
-  }) => queue.run(() async {
-    final bytes = session._encode();
-    if (limitBytes != null && bytes.length > limitBytes) {
-      throw const AppError(AppErrorCode.linkedDocumentTooLarge);
+    DocumentSession? reviewedDisk,
+    bool Function()? stillCurrent,
+  }) async {
+    final snapshot = _SaveSnapshot(session, reviewedDisk);
+    void checkRequest() {
+      if (stillCurrent != null && !stillCurrent()) {
+        throw const AppError(AppErrorCode.operationCancelled);
+      }
     }
-    final revision = session.revision;
-    final dirty = session.dirty;
-    File? temporary;
-    var cleanupFailed = false;
-    try {
-      final file = await resolve(relative);
-      if (!listEquals(await file.readAsBytes(), session._bytes)) {
-        throw const AppError(AppErrorCode.fileChangedExternally);
+
+    return queue.run(() async {
+      checkRequest();
+      final bytes = snapshot.bytes;
+      if (limitBytes != null && bytes.length > limitBytes) {
+        throw const AppError(AppErrorCode.linkedDocumentTooLarge);
       }
-      if (!dirty) return const SaveOutcome();
-      // Exclusive temporary directory prevents clobbering a pre-existing file.
-      final tempDir = await file.parent.createTemp('.starmd-save-');
-      temporary = File(p.join(tempDir.path, 'content'));
-      await temporary.writeAsBytes(bytes, flush: true);
-      await resolve(relative);
-      if (!listEquals(await file.readAsBytes(), session._bytes)) {
-        throw const AppError(AppErrorCode.fileChangedExternally);
-      }
-      // Android/POSIX rename replaces atomically; never delete the target first.
-      await replace(temporary, file);
-      session._saved(bytes, revision);
-    } on AppError {
-      rethrow;
-    } on FileSystemException {
-      throw const AppError(AppErrorCode.storageFailed);
-    } finally {
-      if (temporary != null) {
-        try {
-          await cleanup(temporary.parent);
-        } on FileSystemException {
-          // Keep the original failure, or report cleanup separately after a
-          // successful replacement. The saved revision remains authoritative.
-          cleanupFailed = true;
+      File? temporary;
+      var cleanupFailed = false;
+      try {
+        final file = await resolve(relative);
+        snapshot.verify(session, await file.readAsBytes());
+        if (!snapshot.needsWrite(session)) return const SaveOutcome();
+        // Exclusive temporary directory prevents clobbering a pre-existing file.
+        final tempDir = await file.parent.createTemp('.starmd-save-');
+        temporary = File(p.join(tempDir.path, 'content'));
+        await temporary.writeAsBytes(bytes, flush: true);
+        await resolve(relative);
+        snapshot.verify(session, await file.readAsBytes());
+        checkRequest();
+        // Android/POSIX rename replaces atomically; never delete the target first.
+        await replace(temporary, file);
+        session._saved(bytes, snapshot.revision, snapshot.text);
+      } on AppError {
+        rethrow;
+      } on FileSystemException {
+        throw const AppError(AppErrorCode.storageFailed);
+      } finally {
+        if (temporary != null) {
+          try {
+            await cleanup(temporary.parent);
+          } on FileSystemException {
+            // Keep the original failure, or report cleanup separately after a
+            // successful replacement. The saved revision remains authoritative.
+            cleanupFailed = true;
+          }
         }
       }
-    }
-    return SaveOutcome(cleanupFailed: cleanupFailed);
-  });
+      return SaveOutcome(cleanupFailed: cleanupFailed);
+    });
+  }
 
   Future<List<String>> list() async => (await scan()).files;
 

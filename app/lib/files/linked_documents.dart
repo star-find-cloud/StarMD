@@ -120,29 +120,41 @@ class LinkedDocument {
     return DocumentSession._decode(key, await file.readAsBytes());
   }
 
-  Future<SaveOutcome> save(DocumentSession session, WorkspaceQueue queue) {
+  /// Only overwrite the exact [reviewedDisk] version the user confirmed.
+  Future<SaveOutcome> save(
+    DocumentSession session,
+    WorkspaceQueue queue, {
+    DocumentSession? reviewedDisk,
+    bool Function()? stillCurrent,
+  }) async {
     if (session.path != key) throw const AppError(AppErrorCode.invalidPath);
     if (!isContentUri) {
-      return _fileStore(queue)
-          ._save(session, name, limitBytes: 16 * 1024 * 1024);
+      return _fileStore(queue)._save(
+        session,
+        name,
+        limitBytes: 16 * 1024 * 1024,
+        reviewedDisk: reviewedDisk,
+        stillCurrent: stillCurrent,
+      );
     }
+    final snapshot = _SaveSnapshot(session, reviewedDisk);
     return queue.run(() async {
-      final revision = session.revision;
-      final bytes = session._encode();
+      final bytes = snapshot.bytes;
       if (bytes.length > 16 * 1024 * 1024) {
         throw const AppError(AppErrorCode.linkedDocumentTooLarge);
       }
-      if (session.dirty) {
+      final current = await _provider<Uint8List>('readLinkedDocument');
+      final expected = snapshot.verify(session, current);
+      if (snapshot.needsWrite(session)) {
+        if (stillCurrent != null && !stillCurrent()) {
+          throw const AppError(AppErrorCode.operationCancelled);
+        }
+        // The provider checks the expected bytes again before writing.
         await _provider<void>('writeLinkedDocument', {
-          'baseline': session._bytes,
+          'baseline': expected,
           'bytes': bytes,
         });
-        session._saved(bytes, revision);
-      } else {
-        final current = await _provider<Uint8List>('readLinkedDocument');
-        if (!listEquals(current, session._bytes)) {
-          throw const AppError(AppErrorCode.fileChangedExternally);
-        }
+        session._saved(bytes, snapshot.revision, snapshot.text);
       }
       return const SaveOutcome();
     });

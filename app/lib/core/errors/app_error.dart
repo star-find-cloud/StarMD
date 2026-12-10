@@ -103,6 +103,9 @@ enum AppErrorCode {
   /// The model exceeded the number of tool calls allowed in one request.
   aiToolLimit,
 
+  /// The provider returned tool markup as text even after one correction.
+  aiToolProtocol,
+
   /// Git stage would ignore unsaved changes in the attached document.
   aiGitSaveFirst,
 
