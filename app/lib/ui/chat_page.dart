@@ -264,19 +264,20 @@ class _ChatPageState extends State<ChatPage> {
         (localQuestion || model != null && widget.models.isAuthorized(model));
   }
 
-  bool get ready {
+  bool get ready => localReady && widget.session.draft.text.trim().isNotEmpty;
+
+  bool get localReady {
     final session = widget.session;
     final composing = session.draft.value.composing;
     return widget.enabled &&
         !session.sending &&
-        session.draft.text.trim().isNotEmpty &&
         session.invalidReferences.isEmpty &&
         (!composing.isValid || composing.isCollapsed);
   }
 
   Future<void> startAudit({required bool local}) async {
     final model = selectedModel;
-    if (!ready ||
+    if (!(local ? localReady : ready) ||
         !local && (model == null || !widget.models.isAuthorized(model))) {
       return;
     }
@@ -293,7 +294,7 @@ class _ChatPageState extends State<ChatPage> {
     );
     if (!await confirmAudit(context, request, local: local) || !mounted) return;
     if (!identical(widget.session, session) ||
-        !ready ||
+        !(local ? localReady : ready) ||
         selectedModel?.fingerprint != model?.fingerprint ||
         model != null &&
             (selectedEffort(model) != effort ||
@@ -786,7 +787,10 @@ class _ChatPageState extends State<ChatPage> {
           ListTile(
             leading: const Icon(Icons.link),
             title: Text(localAuditMenuLabel(s)),
-            onTap: ready ? () => Navigator.pop(context, 'localAudit') : null,
+            enabled: localReady,
+            onTap: localReady
+                ? () => Navigator.pop(context, 'localAudit')
+                : null,
           ),
           ListTile(
             leading: const Icon(Icons.fact_check_outlined),
@@ -923,7 +927,7 @@ class _ChatPageState extends State<ChatPage> {
             turn.request.modelOrNull?.name ?? s.auditLocal,
             style: TextStyle(fontSize: 12, color: context.secondaryText),
           ),
-          _prompt(turn),
+          if (turn.request.prompt.isNotEmpty) _prompt(turn),
           if (turn.request.folder case final folder?)
             Text(
               folderName(folder),

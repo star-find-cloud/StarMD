@@ -406,7 +406,9 @@ class ChatSession extends ChangeNotifier {
     DocumentAudit? audit,
   }) {
     final prompt = draft.text.trim();
-    if (prompt.isEmpty) throw const AppError(AppErrorCode.invalidInput);
+    if (prompt.isEmpty && audit?.local != true) {
+      throw const AppError(AppErrorCode.invalidInput);
+    }
     if (invalidReferences.isNotEmpty) {
       throw const AppError(AppErrorCode.chatReferenceInvalid);
     }

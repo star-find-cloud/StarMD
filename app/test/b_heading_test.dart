@@ -337,7 +337,7 @@ void main() {
     });
   }
 
-  test('oversize Chinese document never opens, dispatches or writes', () async {
+  test('oversize Chinese source remains readable but AI stops before loading or dispatch', () async {
     const start = '## start\nBEGIN\n';
     const middle = '\n## middle\nMIDDLE\n';
     const end = '\n## target\nEND-4827\n';
@@ -355,13 +355,16 @@ void main() {
       source.dispose();
       source.session.dispose();
     });
+    // MD can fall back to SourceTextController when the live kernel refuses
+    // a large UTF-8 source. The AI service must stop before loading either.
+    expect(source.text, raw);
     final transport = _Replay(
       (_, _) => throw StateError('Unexpected dispatch'),
     );
     final service = AiRequestService(
       models: models,
       currentStore: () => fixture.store,
-      document: (_) => LiveDocumentController.create(source),
+      document: (_) => throw StateError('AI must preflight before loading'),
       transport: transport,
     );
     await expectLater(

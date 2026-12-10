@@ -209,6 +209,33 @@ void main() {
   final semanticText =
       '# First\n${'a' * 15000}\n# Middle\n${'b' * 15000}\n# End\n${'c' * 12000}';
 
+  test('B4-07 blank prompt is reserved for explicit offline checks', () async {
+    final f = await _Fixture.create(localText);
+    f.chat.draft.text = '  ';
+    for (final audit in [null, DocumentAudit(local: false)]) {
+      await expectLater(
+        f.chat.send(f.model, f.service, audit: audit),
+        throwsA(
+          isA<AppError>().having(
+            (e) => e.code,
+            'code',
+            AppErrorCode.invalidInput,
+          ),
+        ),
+      );
+    }
+    expect(f.chat.turns, isEmpty);
+    await f.chat.send(null, f.service, audit: DocumentAudit(local: true));
+    final turn = f.chat.turns.single;
+    expect(turn.request.prompt, isEmpty);
+    await f.next(turn);
+    await f.next(turn);
+    expect(turn.request.audit!.complete, isTrue);
+    expect(f.transport.packets, isEmpty);
+    expect(f.registry.keyRequests, 0);
+    await f.expectReadOnly();
+  });
+
   test('B5-03 offline reference check needs neither model nor key', () async {
     final f = await _Fixture.create(localText);
     f.chat.draft.text = '检查全文所有交叉引用';
