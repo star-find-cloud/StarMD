@@ -20,6 +20,7 @@ import 'chat_session.dart';
 import 'context_budget.dart';
 import 'conversation_note.dart';
 import 'heading_index.dart';
+import 'heading_choices.dart';
 import 'model_tool_protocol.dart';
 import 'model_http_transport.dart';
 
@@ -37,6 +38,8 @@ class AiChatReply extends ChatReply {
     List<AiEditProposal> proposals,
     this.proposalError, {
     this.headingOnlyPath,
+    this.headingChoices,
+    this.reselect = false,
     List<AiGitProposal> gitProposals = const [],
     this.wikiProposal,
     this.versions = const {},
@@ -46,6 +49,11 @@ class AiChatReply extends ChatReply {
   final List<AiEditProposal> proposals;
   @override
   final String? headingOnlyPath;
+  @override
+  final HeadingChoices? headingChoices;
+  final bool? reselect;
+  @override
+  bool get reselectHeading => reselect == true;
   @override
   final Map<String, String> versions;
   @override
@@ -188,6 +196,21 @@ Write Markdown directly. Fence code only unless asked for raw Markdown.''';
         snapshots.add(await capture(path));
       }
     }
+    String version(AiDocumentSnapshot doc) =>
+        '${doc.revision}:${doc.start}:${doc.end}:${sha256.convert(utf8.encode(doc.content))}';
+    final prior = request.headingChoices;
+    final chosen = prior?.resolve(request.prompt);
+    AiChatReply reselect() => AiChatReply('', const [], null, reselect: true);
+    if (request.choiceExpired == true) return reselect();
+    if (prior != null) {
+      if (chosen == null) return reselect();
+      var doc = snapshots.where((d) => d.path == prior.path).firstOrNull;
+      if (doc == null && folderPaths.contains(prior.path)) {
+        doc = await capture(prior.path);
+        snapshots.add(doc);
+      }
+      if (doc == null || version(doc) != prior.version) return reselect();
+    }
     if (audit != null && audit.local) {
       final source = snapshots.single;
       audit.bind(source);
@@ -306,6 +329,8 @@ Write Markdown directly. Fence code only unless asked for raw Markdown.''';
               },
           ],
         'documents': initialDocuments,
+        if (prior != null && chosen != null)
+          'confirmed_heading': {'path': prior.path, ...chosen.toJson()},
         'earlier_turns': ?summary,
         if (history.any((m) => m.review.isNotEmpty && m.review != 'none'))
           'recent_reviews': [
@@ -408,6 +433,7 @@ Write Markdown directly. Fence code only unless asked for raw Markdown.''';
     final evidence = model.chatGptSubscription && sink != null
         ? ChatGptEvidence(sink)
         : null;
+    final explicitEdit = ConversationNote.namesEditTarget(request);
     final tools = AiTools(
       snapshots,
       git,
@@ -417,7 +443,17 @@ Write Markdown directly. Fence code only unless asked for raw Markdown.''';
       sources: sources,
       load: capture,
       onMarkdownRead: evidence?.succeeded,
+      choice: prior != null && chosen != null
+          ? (path: prior.path, heading: chosen)
+          : null,
+      requestedTitle: explicitEdit && prior == null
+          ? ConversationNote.editTitle(request)
+          : null,
+      requireLocator: explicitEdit,
     );
+    for (final doc in snapshots) {
+      tools.bindTarget(doc);
+    }
     final replies = <String>[];
     final callIds = <String>{};
     const maxToolRounds = 4;
@@ -425,8 +461,6 @@ Write Markdown directly. Fence code only unless asked for raw Markdown.''';
     final limits =
         budget ?? ContextBudget.forModel(models.metadata(model).contextTokens);
     final continuation = <Map<String, Object?>>[];
-    String version(AiDocumentSnapshot doc) =>
-        '${doc.revision}:${doc.start}:${doc.end}:${sha256.convert(utf8.encode(doc.content))}';
     final versions = {for (final doc in snapshots) doc.path: version(doc)};
     // Folder-only sources require a fresh tool read. Never open historical
     // paths merely to rebuild a summary or replay an old assistant answer.
@@ -736,6 +770,14 @@ Write Markdown directly. Fence code only unless asked for raw Markdown.''';
     for (final doc in snapshots) {
       versions.putIfAbsent(doc.path, () => version(doc));
     }
+    final options = tools.alternatives;
+    final choices = options == null
+        ? null
+        : HeadingChoices(
+            options.doc.path,
+            versions[options.doc.path]!,
+            options.items,
+          );
     tools.edits.removeWhere((edit) => !tools.allowsHeadingEdit(edit));
     for (final proposal in tools.edits) {
       _reviewOwners[proposal] = (model, epoch);
@@ -760,6 +802,7 @@ Write Markdown directly. Fence code only unless asked for raw Markdown.''';
         ],
         null,
         headingOnlyPath: headingOnlyPath,
+        headingChoices: choices,
         versions: Map.unmodifiable(versions),
         gitProposals: tools.gitProposals,
         wikiProposal: wiki?.proposal,
@@ -770,6 +813,7 @@ Write Markdown directly. Fence code only unless asked for raw Markdown.''';
         tools.edits,
         e.code,
         headingOnlyPath: headingOnlyPath,
+        headingChoices: choices,
         versions: Map.unmodifiable(versions),
         gitProposals: tools.gitProposals,
         wikiProposal: wiki?.proposal,

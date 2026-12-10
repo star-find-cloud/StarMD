@@ -9,6 +9,7 @@ import '../models/model_config.dart';
 import 'ai_scope.dart';
 import 'document_audit.dart';
 import 'ai_tools.dart';
+import 'heading_choices.dart';
 import 'wiki_tools.dart';
 
 enum ChatTurnState { pending, complete, failed, cancelled }
@@ -71,6 +72,8 @@ class ChatRequest {
     this.wikiScope,
     this.audit,
     this.authorizationEpoch,
+    this.headingChoices,
+    this.choiceExpired = false,
     this.effort,
   }) : modelOrNull = model,
        paths = List.unmodifiable(paths),
@@ -97,6 +100,8 @@ class ChatRequest {
   final bool includeGit;
   final DocumentAudit? audit;
   final int? authorizationEpoch;
+  final HeadingChoices? headingChoices;
+  final bool? choiceExpired;
   final String? effort;
 
   _Submission _submission = _Submission();
@@ -118,12 +123,16 @@ class ChatRequest {
         wikiScope: wikiScope,
         audit: audit,
         authorizationEpoch: authorizationEpoch,
+        headingChoices: headingChoices,
+        choiceExpired: choiceExpired,
         effort: value,
       ).._submission = _submission;
 }
 
 class ChatReply {
   const ChatReply(this.text);
+  HeadingChoices? get headingChoices => null;
+  bool get reselectHeading => false;
   String? get headingOnlyPath => null;
   Map<String, String> get versions => const {};
   final String text;
@@ -413,7 +422,24 @@ class ChatSession extends ChangeNotifier {
     if (invalidReferences.isNotEmpty) {
       throw const AppError(AppErrorCode.chatReferenceInvalid);
     }
+    final prior = _turns.lastOrNull;
+    final options = prior?.reply?.headingChoices;
+    final following =
+        audit == null && options != null && options.refersTo(prompt);
+    final stillAllowed =
+        following &&
+        prior != null &&
+        !prior.request._submission.revoked &&
+        prior.request.modelOrNull?.fingerprint == model?.fingerprint &&
+        prior.request.authorizationEpoch == epoch &&
+        _allowsContext(prior.request);
     return ChatRequest(
+      headingChoices: stillAllowed ? options : null,
+      choiceExpired:
+          following && !stillAllowed ||
+          audit == null &&
+              prior?.reply?.reselectHeading == true &&
+              HeadingChoices.ordinal(prompt) != null,
       workspace: workspace,
       model: model,
       effort: effort,
@@ -434,6 +460,7 @@ class ChatSession extends ChangeNotifier {
                 (t) =>
                     t.state == ChatTurnState.complete &&
                     t.request.audit == null &&
+                    t.reply?.reselectHeading != true &&
                     !t.request._submission.revoked &&
                     t.request.authorizationEpoch == epoch &&
                     t.request.model.fingerprint == model?.fingerprint &&

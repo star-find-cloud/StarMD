@@ -971,6 +971,21 @@ class _ChatPageState extends State<ChatPage> {
               turn.request.paths.join('\n'),
               style: TextStyle(fontSize: 12, color: context.secondaryText),
             ),
+          if (turn.reply?.reselectHeading == true)
+            Text(s.get('aiReselectHeading')),
+          if (turn.reply?.headingChoices case final choices?) ...[
+            Text(s.get('aiHeadingChoices')),
+            for (final (index, h) in choices.items.indexed)
+              Text(
+                s.headingOption(
+                  index + 1,
+                  choices.path,
+                  [...h.parents, h.title].join(' › '),
+                  h.line,
+                ),
+              ),
+            if (choices.more) Text(s.get('aiMoreHeadings')),
+          ],
           if (turn.reply?.headingOnlyPath != null)
             Text(
               s.get('aiHeadingOnly'),

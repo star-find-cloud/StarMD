@@ -42,6 +42,9 @@ class AiTools {
     this.sources,
     this.load,
     this.onMarkdownRead,
+    this.requestedTitle,
+    this.choice,
+    this.requireLocator = false,
   });
   final List<AiDocumentSnapshot> documents;
   final Map<String, Object>? git;
@@ -51,7 +54,33 @@ class AiTools {
   final Set<String> folderPaths;
   final Future<AiDocumentSnapshot> Function(String path)? load;
   final void Function(String callId)? onMarkdownRead;
+  final String? requestedTitle;
+  final ({String path, HeadingCandidate heading})? choice;
+  final bool requireLocator;
+  final _targets = Map<AiDocumentSnapshot, List<HeadingCandidate>>.identity();
   final edits = <AiEditProposal>[];
+
+  /// Resolve the user's named target from the authorized snapshot even when
+  /// the model calls the edit tool first or only returns a legacy proposal.
+  void bindTarget(AiDocumentSnapshot doc) {
+    final title = requestedTitle;
+    if (title == null || _targets.containsKey(doc)) return;
+    try {
+      final index = _headingIndexes.putIfAbsent(doc, () => HeadingIndex(doc));
+      final matches = index.find(title);
+      _targets[doc] = matches;
+      if (matches.length != 1) _unresolved.add(doc);
+    } on FlarkParseException {
+      _unresolved.add(doc);
+    }
+  }
+
+  ({AiDocumentSnapshot doc, List<HeadingCandidate> items})? get alternatives {
+    final ambiguous = _targets.entries.where((e) => e.value.length > 1);
+    if (ambiguous.length != 1) return null;
+    return (doc: ambiguous.single.key, items: ambiguous.single.value);
+  }
+
   final gitProposals = <AiGitProposal>[];
   final _headingIndexes = Map<AiDocumentSnapshot, HeadingIndex>.identity();
   final _located = Map<AiDocumentSnapshot, List<HeadingCandidate>>.identity();
@@ -70,7 +99,23 @@ class AiTools {
   bool allowsHeadingEdit(AiEditProposal proposal) {
     final doc = proposal.snapshot;
     if (_unresolved.contains(doc)) return false;
+    final bound = choice;
+    if (bound != null && doc.path != bound.path) return false;
+    final required = bound?.heading ?? _targets[doc]?.singleOrNull;
+    if (required != null &&
+        !proposal.edits.every(
+          (edit) =>
+              edit.start >= doc.start + required.start &&
+              edit.end <= doc.start + required.end,
+        )) {
+      return false;
+    }
     final sections = _located[doc];
+    if (required == null &&
+        (requireLocator || requestedTitle != null) &&
+        sections == null) {
+      return false;
+    }
     return sections == null ||
         proposal.edits.every(
           (edit) => sections.any(
@@ -191,6 +236,7 @@ class AiTools {
           if (doc == null && folderPaths.contains(path)) {
             doc = await load!(path);
             documents.add(doc);
+            bindTarget(doc);
           }
           if (doc == null) return result('path_not_authorized');
           doc.validateMemory(doc.controller);
@@ -324,8 +370,16 @@ class AiTools {
       return {'status': 'heading_index_unavailable', 'body_read': false};
     }
     final all = index.find(title);
+    if (all.length > 1 && choice == null && parent == null && line == null) {
+      _targets.putIfAbsent(doc, () => all);
+    }
+    final bound = choice;
+    final selected =
+        bound != null &&
+        bound.path == doc.path &&
+        all.any((h) => h.start == bound.heading.start);
     final matches = line == null && parent == null
-        ? all
+        ? (selected ? [bound.heading] : all)
         : all.where((heading) {
             if (line != null && heading.line != line) return false;
             if (parent == null) return true;

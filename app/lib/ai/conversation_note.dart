@@ -41,6 +41,14 @@ class ConversationNote {
         ).hasMatch(text);
   }
 
+  static String? editTitle(ChatRequest request) {
+    final text = _stripMentions(request, request.prompt);
+    final match = RegExp(
+      r'(?:修改|编辑|润色|改写|重写|调整|替换|删除|更新)\s*[「“《"]?([^，。,；;？?\n]{1,128}?)[」”》"]?\s*(?:章节|小节)',
+    ).firstMatch(text);
+    return match?[1]?.trim();
+  }
+
   static bool pastLookup(String text) {
     if (text.length > 1024 ||
         RegExp(r'决定|约定|待办|要求|记住|以后|始终|代号|撤销|已完成|修改|编辑|润色|替换|改写|[；;\n]')

@@ -6,6 +6,9 @@ class Strings {
   final bool zh;
   String get(String key) => (zh ? _zh : _en)[key] ?? _en[key]!;
   String error(AppErrorCode code) => get('error_${code.name}');
+  String headingOption(int number, String path, String title, int line) => zh
+      ? '$number. $path · $title（第 $line 行）'
+      : '$number. $path · $title (line $line)';
   String replyError(AppErrorCode code, ModelStreamFormatError? detail) {
     if (detail == null) return error(code);
     return get('chatGptStreamFormat')
@@ -284,6 +287,11 @@ class Strings {
     'chatRecall': 'Recall',
     'chatStreaming': 'Receiving response…',
     'aiHeadingOnly': 'At send time, the entire attached file contained only a heading. Check the file and heading, or add the missing body text and send again.',
+    'aiReselectHeading': 'This choice is no longer valid. Check the file and select the heading again. Nothing was sent.',
+    'aiHeadingChoices':
+        'Reply with a number from this list or select the target passage.',
+    'aiMoreHeadings':
+        'More matches exist. Specify the parent heading or select the passage.',
     'showReadOffset': 'Show original with read offset',
     'hideReadOffset': 'Hide read offset',
     'chatImagePlaceholder': 'Image',
@@ -861,6 +869,9 @@ class Strings {
     'chatRecall': '撤回',
     'chatStreaming': '正在接收回复…',
     'aiHeadingOnly': '发送时已引用整份文件，其中只有标题，没有正文。请核对文件和标题，或补充正文后再发送。',
+    'aiReselectHeading': '原选项已失效。请核对文件并重新选择标题。本次未发送。',
+    'aiHeadingChoices': '请按以下编号回复，或重新选中目标段落。',
+    'aiMoreHeadings': '还有其他匹配，请指定上级标题或选中目标段落。',
     'showReadOffset': '查看含读取位置的原回答',
     'hideReadOffset': '收起读取位置',
     'chatImagePlaceholder': '图片',
