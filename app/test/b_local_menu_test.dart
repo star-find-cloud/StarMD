@@ -1,6 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:starmd/ai/chat_session.dart';
+import 'package:starmd/ai/document_audit.dart';
+import 'package:starmd/core/errors/app_error.dart';
+import 'package:starmd/ui/audit_panel.dart';
 import 'package:starmd/models/model_config.dart';
 import 'package:starmd/models/model_registry.dart';
 import 'package:starmd/ui/chat_page.dart';
@@ -21,11 +24,67 @@ class _Recorder implements ChatResponder {
     void Function(String) onDelta,
   ) async {
     requests.add(request);
+    if (request.paths.single == 'large.md') {
+      throw const AppError(AppErrorCode.aiEditorLimit);
+    }
     return const ChatReply('');
   }
 }
 
 void main() {
+  testWidgets(
+    'B5-04 size rejection preserves only the earlier revoked warning',
+    (tester) async {
+      tester.view.physicalSize = const Size(1100, 1600);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final models = _Offline();
+      final responder = _Recorder();
+      final chat = ChatSession('synthetic')
+        ..updateIndex(['a.md', 'large.md'])
+        ..attach('a.md');
+      addTearDown(chat.dispose);
+      addTearDown(models.dispose);
+      await chat.send(null, responder, audit: DocumentAudit(local: true));
+      chat
+        ..detach('a.md')
+        ..attach('large.md');
+      await chat.send(null, responder, audit: DocumentAudit(local: true));
+      expect(chat.turns.last.error, AppErrorCode.aiEditorLimit);
+      expect(chat.turns.last.request.audit!.canContinue, isFalse);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: ChatPage(
+              session: chat,
+              models: models,
+              responder: responder,
+              configure: () {},
+              switchFolder: (_, {composer}) {},
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final panels = find.byType(AuditPanel);
+      expect(panels, findsNWidgets(2));
+      final invalid = find.textContaining('Progress is no longer valid');
+      expect(
+        find.descendant(of: panels.first, matching: invalid),
+        findsOneWidget,
+      );
+      expect(find.descendant(of: panels.last, matching: invalid), findsNothing);
+      expect(
+        find.textContaining('1 MiB limit for AI processing'),
+        findsOneWidget,
+      );
+      expect(find.text('Check complete'), findsNothing);
+      expect(find.text('Continue to the next section'), findsNothing);
+      expect(find.text('Local check · 0 model requests'), findsNWidgets(2));
+    },
+  );
+
   for (final count in [1, 0, 2]) {
     testWidgets('B4-07 empty local menu with $count attachments', (
       tester,

@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import '../ai/chat_session.dart';
 import '../ai/reference_audit.dart';
 import '../ai/semantic_audit.dart';
+import '../core/errors/app_error.dart';
 import '../l10n/audit_strings.dart';
 import '../l10n/strings.dart';
 import 'prototype_widgets.dart';
@@ -106,7 +107,9 @@ class AuditPanel extends StatelessWidget {
             style: Theme.of(context).textTheme.titleSmall,
           ),
           Text(_scope(context, s, request)),
-          Text(status),
+          // ChatPage shows the specific size error. Preflight never created
+          // progress that could expire, even though continuation is blocked.
+          if (turn.error != AppErrorCode.aiEditorLimit) Text(status),
           if (!expired) ...[
             if (active) const LinearProgressIndicator(),
             if (active && nextEnd > next)
