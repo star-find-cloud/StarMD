@@ -26,6 +26,7 @@ class _Recorder implements ChatResponder {
     void Function(String) onDelta,
   ) async {
     requests.add(request);
+    if (request.paths.single == 'terms.md') return const ChatReply('');
     if (request.audit?.local == false) {
       final task = request.audit!.semantic!;
       await task.advance(
@@ -45,6 +46,75 @@ class _Recorder implements ChatResponder {
 }
 
 void main() {
+  testWidgets(
+    'B5-03 read coverage and provisional summary do not imply a verdict',
+    (tester) async {
+      final chat = ChatSession('synthetic')
+        ..updateIndex(['terms.md'])
+        ..attach('terms.md');
+      addTearDown(chat.dispose);
+      chat.draft.text = 'Check terminology';
+      final model = ModelConfig(
+        id: ModelConfig.newId(),
+        provider: ModelProvider.custom,
+        name: 'Fixture',
+        model: 'fixture',
+        endpoint: 'https://example.invalid/v1',
+        protocol: ModelProtocol.chatCompletions,
+      );
+      final task = SemanticAudit(
+        'term=alpha\nterm=beta',
+        inputLimit: 11,
+        estimate: (_) => 1,
+      );
+      final audit = DocumentAudit(local: false)..semantic = task;
+      await task.advance(
+        (_) async => const ModelTurn(
+          '{"start":0,"end":11,"facts":["term=alpha"],"pending":["Check later terms"]}',
+        ),
+      );
+      await task.advance(
+        (_) async => const ModelTurn(
+          '{"start":11,"end":20,"facts":["term=beta"],"pending":[],"summary":"More context needed."}',
+        ),
+      );
+      await chat.send(model, _Recorder(), audit: audit);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SingleChildScrollView(
+              child: AuditPanel(turn: chat.turns.single, valid: true),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        find.textContaining('Conclusions still need verification'),
+        findsOneWidget,
+      );
+      expect(find.text('Check complete'), findsNothing);
+      for (final title in [
+        'Semantic check summary',
+        'Evidence across sections',
+        'Pending items: 1',
+      ]) {
+        final tile = find.text(title);
+        await tester.ensureVisible(tile);
+        await tester.tap(tile);
+        await tester.pumpAndSettle();
+      }
+      for (final text in [
+        'term=alpha',
+        'term=beta',
+        'Check later terms',
+        'More context needed.',
+      ]) {
+        expect(find.text(text), findsOneWidget);
+      }
+      expect(task.requests, 2);
+    },
+  );
   testWidgets(
     'B5-03 unsuccessful segment retries the same range with cost warning',
     (tester) async {

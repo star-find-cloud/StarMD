@@ -106,13 +106,17 @@ class _Transport extends ModelHttpTransport {
       throw const AppError(AppErrorCode.modelRequestFailed);
     }
     final last = packet['final'] as bool;
+    final quote = (packet['text'] as String).split('\n').last;
+    final evidence = quote.length <= 5 ? quote : quote.substring(0, 5);
+    final answering = last && (packet['pending'] as List).isNotEmpty;
     return ModelTurn(
       jsonEncode({
         'start': packet['start'],
         'end': packet['end'],
         'facts': [...packet['facts'] as List, 'evidence-${packet['start']}'],
         'pending': [if (!last) 'compare with end'],
-        if (last) 'summary': 'checked the supplied evidence',
+        if (answering) 'resolved': [evidence],
+        if (last) 'summary': 'checked the supplied evidence: $evidence',
       }),
       inputTokens: 100,
       totalTokens: 120,
@@ -332,7 +336,7 @@ void main() {
       expect(packets, hasLength(before + 1));
     }
     expect(audit.complete, isTrue);
-    expect(semantic.summary, 'checked the supplied evidence');
+    expect(semantic.summary, startsWith('checked the supplied evidence'));
     expect(semantic.nextOffset, semanticText.length);
     expect(semantic.requests, packets.length);
     expect(semantic.unknownUsage, 1);

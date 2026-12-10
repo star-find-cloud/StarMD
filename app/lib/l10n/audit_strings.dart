@@ -54,6 +54,13 @@ extension AuditStrings on Strings {
       zh ? '正在汇总已核查内容…' : 'Summarizing the checked content…';
   String get auditIncomplete => zh ? '核查未完成' : 'Check incomplete';
   String get auditComplete => zh ? '核查完成' : 'Check complete';
+  String get auditReadWithReport => zh
+      ? '全文已读，汇总可查看。请对照原文核对结论。'
+      : 'Reading finished. Summary available. Verify conclusions against the source.';
+  String get auditReadPending => zh
+      ? '全文已读，汇总可查看。结论仍待核实。'
+      : 'Reading finished. Summary available. Conclusions still need verification.';
+  String get auditEvidence => zh ? '各段观察与依据' : 'Evidence across sections';
   String get auditSummaryIncomplete =>
       zh ? '已读完，汇总未完成。' : 'Reading finished. The summary is incomplete.';
   String get auditStopped => zh

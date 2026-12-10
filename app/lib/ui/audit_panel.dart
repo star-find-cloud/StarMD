@@ -85,13 +85,15 @@ class AuditPanel extends StatelessWidget {
     final path = request.paths.single;
     final selected = request.selections.containsKey(path);
     final pending = local?.pendingCount ?? semantic?.pending.length ?? 0;
-    final summary = semantic?.summary;
+    final summary = semantic?.summary ?? semantic?.provisional;
     final number = MaterialLocalizations.of(context).formatDecimal;
     final nextEnd = expired ? next : semantic?.nextEnd ?? next;
     final status = switch ((expired, active, audit.complete, allRead)) {
       (true, _, _, _) => s.auditInvalid,
       (_, true, _, true) => s.auditSummarizing,
       (_, true, _, _) => s.auditReading,
+      (_, _, _, true) when semantic?.provisional != null => s.auditReadPending,
+      (_, _, true, _) when semantic != null => s.auditReadWithReport,
       (_, _, true, _) => s.auditComplete,
       (_, _, _, true) => s.auditSummaryIncomplete,
       _ => s.auditIncomplete,
@@ -127,7 +129,8 @@ class AuditPanel extends StatelessWidget {
             if (!active && exhausted) Text(s.auditLimit),
             if (total != null)
               Text(s.auditCoverage(number(covered), number(total))),
-            if (pending > 0) Text(s.auditPending(number(pending))),
+            if (local != null && pending > 0)
+              Text(s.auditPending(number(pending))),
             if (!audit.complete && !active && !allRead && audit.canContinue)
               Text(
                 covered == 0 ? s.auditNoCoverage : s.auditNext(number(next)),
@@ -175,7 +178,7 @@ class AuditPanel extends StatelessWidget {
               ),
             if (semantic != null && semantic.facts.isNotEmpty)
               _PagedAuditReport(
-                title: s.auditObservations,
+                title: allRead ? s.auditEvidence : s.auditObservations,
                 count: semantic.facts.length,
                 item: (index) => SelectableText(semantic.facts[index]),
               ),

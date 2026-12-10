@@ -53,15 +53,28 @@ class SemanticAudit {
       'numbers, tuples or null. Use [] if empty. Put offsets or source quotes '
       'inside each fact string. Group repeated evidence, aim for at most 8 '
       'concise strings per array and 600 words overall. Compare earlier facts; '
-      'return only new findings. Keep in pending only questions requiring '
-      'later sections. When final=true, add summary as one nonempty string '
+      'return only new findings. Write EVERY observation, pending question '
+      'and summary in the language of the user question, preserving exact '
+      'source quotes. This is a running review of ONE document. The input '
+      'facts and pending are the checkpoint for ALL earlier ranges. For each '
+      'input pending item return a string at the SAME index in resolved: '
+      'an exact short quote from current text that answers it, also cited in '
+      'facts or summary, or "" if unresolved. Use resolved=[] for no previous '
+      'items. Omission is never resolution. Put NEW open questions in pending. '
+      'When final=true, compare the earlier evidence WITH the current text, '
+      'quote both sides of differences and answer for the entire document, '
+      'not merely the last section. Do not assume earlier sections are missing. '
+      'If a decision cannot be made, use uncertain=true and explain in pending. '
+      'Otherwise use uncertain=false. Keep unresolved questions even on the '
+      'last section. '
+      'When final=true, add summary as one nonempty string '
       'in the user language with evidence and limitations. Report issues and '
       'uncertainties there, never invent missing evidence. If start=end, '
       'summarize the checkpoint only. Otherwise when final=false omit summary. '
       'Never assert coverage or completion. No extra keys. Shape example for '
       'a final packet (replace all example values): '
       '{"start":7,"end":19,"facts":["7: observation"],"pending":[],'
-      '"summary":"Finding and limitation."}';
+      '"resolved":[],"uncertain":false,"summary":"Finding and limitation."}';
 
   AuditRejection? rejection;
   int? responseUnits;
@@ -74,6 +87,8 @@ class SemanticAudit {
   bool _busy = false, _failed = false, _stalled = false, _truncated = false;
   List<String> _facts = const [], _pending = const [];
   String? _summary;
+  String? _provisional;
+  String? get provisional => _provisional;
   _Packet? _planned;
 
   /// All ranges are half-open UTF-16 offsets. Out-of-order turns are rejected,
@@ -276,15 +291,39 @@ class SemanticAudit {
       return reject(AuditRejection.range);
     }
     final observations = _items(result['facts']),
-        pending = _items(result['pending']);
+        newPending = _items(result['pending']);
     if (observations == null) return reject(AuditRejection.facts);
-    if (pending == null) return reject(AuditRejection.pending);
+    if (newPending == null) return reject(AuditRejection.pending);
     final facts = List<String>.unmodifiable({..._facts, ...observations});
     final report = result['summary'];
     if (end != totalUnits && report != null ||
         report != null && report is! String) {
       return reject(AuditRejection.summary);
     }
+    if (result.containsKey('uncertain') && result['uncertain'] is! bool) {
+      return reject(AuditRejection.summary);
+    }
+    final uncertain = result['uncertain'] == true;
+    final resolved = result['resolved'];
+    // An empty or shortened list must never erase previous questions. Only
+    // accept a positional answer backed by an exact quote in this range.
+    final retained = <String>{..._pending};
+    if (!uncertain &&
+        resolved is List &&
+        resolved.length == _pending.length &&
+        resolved.every((v) => v is String)) {
+      final current = _text.substring(_offset, end);
+      for (var i = 0; i < resolved.length; i++) {
+        final quote = (resolved[i] as String).trim();
+        if (quote.isNotEmpty &&
+            current.contains(quote) &&
+            (observations.any((fact) => fact.contains(quote)) ||
+                report is String && report.contains(quote))) {
+          retained.remove(_pending[i]);
+        }
+      }
+    }
+    final pending = List<String>.unmodifiable({...retained, ...newPending});
     if (facts.isEmpty &&
         pending.isEmpty &&
         (report is! String || report.trim().isEmpty)) {
@@ -300,7 +339,21 @@ class SemanticAudit {
       _failed = false;
       return true;
     }
-    if (pending.isEmpty && report is String && report.trim().isNotEmpty) {
+    if (report is String &&
+        report.trim().isNotEmpty &&
+        (pending.isNotEmpty || uncertain)) {
+      _provisional = report.trim();
+      _pending = pending;
+      _facts = facts;
+      _failed = false;
+      if (!progressed) _stalled = true;
+      return progressed;
+    }
+    if (!uncertain &&
+        pending.isEmpty &&
+        report is String &&
+        report.trim().isNotEmpty) {
+      _provisional = null;
       _summary = report.trim();
       _facts = facts;
       _pending = pending;
@@ -311,7 +364,15 @@ class SemanticAudit {
     return progressed;
   }
 
-  static const _fields = {'start', 'end', 'facts', 'pending', 'summary'};
+  static const _fields = {
+    'start',
+    'end',
+    'facts',
+    'pending',
+    'summary',
+    'resolved',
+    'uncertain',
+  };
 
   List<String>? _items(Object? value) {
     if (value is! List) return null;

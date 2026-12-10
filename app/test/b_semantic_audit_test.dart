@@ -13,6 +13,7 @@ ModelTurn _turn(
   String data, {
   List<String> facts = const ['finding'],
   List<String> pending = const [],
+  List<String>? resolved,
   String? report = 'report',
   int? input,
   int? total,
@@ -24,6 +25,7 @@ ModelTurn _turn(
       'end': packet['end'],
       'facts': facts,
       'pending': pending,
+      if (resolved != null) 'resolved': resolved,
       if (packet['final'] && report != null) 'summary': report,
     }),
     inputTokens: input,
@@ -32,6 +34,48 @@ ModelTurn _turn(
 }
 
 void main() {
+  test(
+    'B5-03 a last-section report cannot silently drop earlier evidence',
+    () async {
+      final source =
+          'term=alpha\n${'x' * 31988}\n# Closing\n${'y' * 1480}term=beta';
+      for (final proof in [
+        null,
+        <String>[],
+        ['invented'],
+        ['term=alpha'],
+        ['term=beta'],
+      ]) {
+        final audit = SemanticAudit(source, inputLimit: 65536);
+        await audit.advance(
+          (data) async =>
+              _turn(data, facts: ['首段 term=alpha'], pending: ['后文是否沿用首段术语？']),
+        );
+        expect(audit.nextOffset, 32000);
+        await audit.advance((data) async {
+          final packet = _data(data);
+          expect(packet['facts'], ['首段 term=alpha']);
+          expect(packet['pending'], ['后文是否沿用首段术语？']);
+          expect(packet['text'], endsWith('term=beta'));
+          return _turn(
+            data,
+            facts: ['末段 term=beta'],
+            resolved: proof,
+            report: proof?.lastOrNull == 'term=beta'
+                ? 'term=alpha 与 term=beta 不一致'
+                : '仅凭末段无法确定',
+          );
+        });
+        final verified = proof?.lastOrNull == 'term=beta';
+        expect(audit.requests, 2);
+        expect(audit.allRead, isTrue);
+        expect(audit.facts, ['首段 term=alpha', '末段 term=beta']);
+        expect(audit.complete, verified);
+        expect(audit.pending, verified ? isEmpty : ['后文是否沿用首段术语？']);
+        expect(audit.provisional, verified ? isNull : '仅凭末段无法确定');
+      }
+    },
+  );
   test(
     'B5-03 failed contracts preserve range and charge before a fenced retry',
     () async {
@@ -173,6 +217,7 @@ void main() {
           return _turn(
             data,
             facts: ['ID=target'],
+            resolved: ['ID=target'],
             report: 'target matched',
             input: 21,
             total: 30,
