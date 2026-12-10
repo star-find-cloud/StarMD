@@ -15,6 +15,7 @@ import '../core/errors/app_error.dart';
 import '../l10n/strings.dart';
 import '../models/model_registry.dart';
 import 'chat_model_picker.dart';
+import 'chat_reply_view.dart';
 import 'chat_folder_dialog.dart';
 import 'fields_dialog.dart';
 import '../models/model_config.dart';
@@ -993,35 +994,45 @@ class _ChatPageState extends State<ChatPage> {
           if (turn.response.isNotEmpty)
             Padding(
               padding: const EdgeInsets.symmetric(vertical: 8),
-              child: MarkdownBody(
-                data: turn.response,
-                selectable: true,
-                styleSheet: MarkdownStyleSheet(
-                  a: TextStyle(
-                    color: context.foreground,
-                    decoration: TextDecoration.underline,
-                  ),
-                  blockquoteDecoration: BoxDecoration(
-                    color: context.panelColor,
-                    border: Border(
-                      left: BorderSide(color: context.ruleColor, width: 3),
+              child: ChatReplyView(
+                key: ObjectKey(turn),
+                text: turn.response,
+                prompt: turn.request.prompt,
+                strings: s,
+                enabled:
+                    turn.state == ChatTurnState.complete &&
+                    (turn.request.paths.isNotEmpty ||
+                        turn.request.folder != null),
+                render: (value) => MarkdownBody(
+                  data: value,
+                  selectable: true,
+                  styleSheet: MarkdownStyleSheet(
+                    a: TextStyle(
+                      color: context.foreground,
+                      decoration: TextDecoration.underline,
+                    ),
+                    blockquoteDecoration: BoxDecoration(
+                      color: context.panelColor,
+                      border: Border(
+                        left: BorderSide(color: context.ruleColor, width: 3),
+                      ),
+                    ),
+                    codeblockDecoration: BoxDecoration(
+                      color: context.panelColor,
+                      borderRadius: BorderRadius.all(Radius.circular(8)),
+                    ),
+                    tableCellsPadding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 6,
                     ),
                   ),
-                  codeblockDecoration: BoxDecoration(
-                    color: context.panelColor,
-                    borderRadius: BorderRadius.all(Radius.circular(8)),
+                  // Model output must not load a local file or make a request.
+                  imageBuilder: (_, _, alt) => Text(
+                    alt == null || alt.isEmpty
+                        ? s.get('chatImagePlaceholder')
+                        : alt,
+                    style: TextStyle(color: context.secondaryText),
                   ),
-                  tableCellsPadding: const EdgeInsets.symmetric(
-                    horizontal: 8,
-                    vertical: 6,
-                  ),
-                ),
-                // Model output must not load a local file or make a request.
-                imageBuilder: (_, _, alt) => Text(
-                  alt == null || alt.isEmpty
-                      ? s.get('chatImagePlaceholder')
-                      : alt,
-                  style: TextStyle(color: context.secondaryText),
                 ),
               ),
             ),
