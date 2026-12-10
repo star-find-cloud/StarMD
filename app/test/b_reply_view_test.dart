@@ -22,6 +22,22 @@ void main() {
     expect(ChatReplyView.display(status, '请说明偏移字段'), status);
     expect(ChatReplyView.display('正文\n$status', '读完了吗'), '正文\n$prose');
   });
+  test(
+    'B3-01 later quotes do not turn a prior diagnostic into quoted material',
+    () {
+      const after = '\n\n**决定**\n\n> “原句”\n> $status';
+      expect(
+        ChatReplyView.display('检查\n\n$status$after', '列出决定和原句'),
+        '检查\n\n$prose$after',
+      );
+      for (final prefix in ['> 引文\n', '原话是“\n', '「\n', '~~~\n']) {
+        expect(
+          ChatReplyView.display('$prefix$status', '列出待办'),
+          '$prefix$status',
+        );
+      }
+    },
+  );
   testWidgets(
     'B3-01 the complete original remains available without a request',
     (tester) async {

@@ -31,17 +31,23 @@ class ChatReplyView extends StatefulWidget {
         RegExp(
           r'next_offset|UTF-?16|偏移|字段|参数|逐字|照抄|原样输出|verbatim',
           caseSensitive: false,
-        ).hasMatch(prompt) ||
-        RegExp(
-          r'`{3}|~{3}|^\s*>|<[^>]*>|《|「|“',
-          multiLine: true,
-        ).hasMatch(text)) {
+        ).hasMatch(prompt)) {
       return text;
     }
-    return text.replaceAllMapped(
-      _status,
-      (match) => match[0]!.replaceFirst(match[1]!, ''),
-    );
+    // A quote after a status paragraph cannot make the paragraph a quote.
+    // Protect code fences, HTML and lazy blockquote continuation conservatively.
+    return text.replaceAllMapped(_status, (match) {
+      final before = text.substring(0, match.start);
+      final paragraph = before.substring(before.lastIndexOf('\n\n') + 1);
+      if (RegExp(r'`{3}|~{3}|<[^>]*>').hasMatch(before) ||
+          RegExp(r'^\s*>', multiLine: true).hasMatch(paragraph) ||
+          before.lastIndexOf('“') > before.lastIndexOf('”') ||
+          before.lastIndexOf('「') > before.lastIndexOf('」') ||
+          before.lastIndexOf('《') > before.lastIndexOf('》')) {
+        return match[0]!;
+      }
+      return match[0]!.replaceFirst(match[1]!, '');
+    });
   }
 
   @override
