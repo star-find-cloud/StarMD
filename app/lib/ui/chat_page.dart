@@ -1031,7 +1031,7 @@ class _ChatPageState extends State<ChatPage> {
                   : () => run(() => widget.reviewPatch!(proposal)),
               child: Text(
                 s
-                    .get(proposal.applied ? 'aiDraftApplied' : 'aiReviewPatch')
+                    .get(proposal.applied ? 'aiDraftHistory' : 'aiReviewPatch')
                     .replaceAll('{path}', proposal.snapshot.path),
               ),
             ),

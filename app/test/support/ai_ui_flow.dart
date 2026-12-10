@@ -282,7 +282,8 @@ void aiUiTests({bool autoSave = true}) {
       final messages = server.bodies.first['messages'] as List;
       expect(messages.first, {
         'role': 'system',
-        'content': AiRequestService.instructions,
+        'content':
+            '${AiRequestService.instructions}\n${AiRequestService.selectionInstructions}',
       });
       final definitions = (server.bodies.first['tools'] as List).map(
         (tool) => tool['function']['name'],
@@ -313,6 +314,7 @@ void aiUiTests({bool autoSave = true}) {
         'Bearer synthetic-ui-only',
       ]);
       expect(controller.source.session.text, original);
+      expect(find.text('Open Git to review and commit'), findsNothing);
       await tap('Review proposed Diff');
       await capture('proposal-diff-narrow');
       await tap('Cancel');
@@ -376,7 +378,13 @@ void aiUiTests({bool autoSave = true}) {
       if (controller.source.session.dirty) await tap('Save');
       await io(tester.pageBack);
       await tap('AI');
-      await tap('Open Git to review and commit');
+      expect(find.text('Open Git to review and commit'), findsNothing);
+      expect(
+        find.text('Applied to draft. Check the editor for save status.'),
+        findsOneWidget,
+      );
+      expect(find.textContaining('Ctrl+S'), findsNothing);
+      await tap('Git');
       await tap('Init');
       await tap('Confirm');
       await git(['config', 'core.autocrlf', 'false']);
@@ -398,6 +406,8 @@ void aiUiTests({bool autoSave = true}) {
           finishChatSse(response, tools: true);
         }
       };
+      await tap('AI');
+      await tap('Open Git to review and commit');
       await tap('AI');
       await click(find.byTooltip('Attachments and context'));
       await tap('Choose Markdown document');

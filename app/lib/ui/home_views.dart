@@ -1681,11 +1681,15 @@ extension _HomeViews on _HomeState {
           : null,
       reviewGit: (proposal) =>
           run(() => reviewAiGit(proposal, activeChat.workspace)),
-      openGit: () => rebuild(() {
-        selected = null;
-        detail = null;
-        tab = 1;
-      }),
+      openGit:
+          repository == null ||
+              !p.equals(activeChat.workspace, activeStore.root.absolute.path)
+          ? null
+          : () => rebuild(() {
+              selected = null;
+              detail = null;
+              tab = 1;
+            }),
       configure: () => rebuild(() => detail = 'models'),
     ),
     width: 680,
