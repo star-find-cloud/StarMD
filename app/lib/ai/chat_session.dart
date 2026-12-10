@@ -15,8 +15,16 @@ enum ChatTurnState { pending, complete, failed, cancelled }
 enum ChatRole { user, assistant }
 
 class ChatMessage {
-  const ChatMessage(this.role, this.text, {this.review = 'none'});
+  const ChatMessage(
+    this.role,
+    this.text, {
+    this.review = 'none',
+    this.versions = const {},
+  });
   final String review;
+
+  /// Local source fingerprints only. Never included in wire payloads.
+  final Map<String, String> versions;
   final ChatRole role;
   final String text;
 }
@@ -107,6 +115,7 @@ class ChatRequest {
 
 class ChatReply {
   const ChatReply(this.text);
+  Map<String, String> get versions => const {};
   final String text;
   WikiProposal? get wikiProposal => null;
   List<AiEditProposal> get proposals => const [];
@@ -287,8 +296,9 @@ class ChatSession extends ChangeNotifier {
 
   void _scopeChanged() {
     for (final turn in _turns) {
-      if (!_allowsContext(turn.request))
+      if (!_allowsContext(turn.request)) {
         turn.request._submission.revoked = true;
+      }
     }
     _notify();
   }
@@ -344,7 +354,7 @@ class ChatSession extends ChangeNotifier {
       final selection = _selections.remove(path);
       if (selection != null) _selections[next] = selection;
     }
-    _notify();
+    _scopeChanged();
   }
 
   static String referenceToken(String path) =>
@@ -380,6 +390,7 @@ class ChatSession extends ChangeNotifier {
         for (final turn in _turns.where(
           (t) =>
               t.state == ChatTurnState.complete &&
+              !t.request._submission.revoked &&
               t.request.authorizationEpoch == epoch &&
               t.request.model.fingerprint == model.fingerprint &&
               _allowsContext(t.request),
@@ -388,9 +399,10 @@ class ChatSession extends ChangeNotifier {
           ChatMessage(
             ChatRole.assistant,
             turn.response,
+            versions: turn.reply?.versions ?? const {},
             review: [
               for (final edit in turn.reply?.proposals ?? <AiEditProposal>[])
-                edit.applied ? 'edit executed' : 'edit proposed',
+                '${edit.snapshot.path}: ${edit.applied ? "edit applied to draft" : "edit proposed"}',
               for (final git in turn.reply?.gitProposals ?? <AiGitProposal>[])
                 git.applied ? 'git executed' : 'git proposed',
             ].join(', '),

@@ -123,8 +123,8 @@ void main() {
     chat.setIncludeGit(false);
     final withoutGit = await send();
     expect(withoutGit.includeGit, false);
-    // Only the first whole-file, non-Git exchange remains eligible.
-    expect(withoutGit.history, hasLength(2));
+    // Reattaching the whole file cannot revive a revoked earlier grant.
+    expect(withoutGit.history, isEmpty);
     expect(withoutGit.selections, isEmpty);
   });
   test('fuzzy mentions match filename and full path; composing and email are excluded', () {

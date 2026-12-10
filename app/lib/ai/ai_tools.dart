@@ -82,7 +82,7 @@ class AiTools {
   static const _string = {'type': 'string'};
   static const _read = ModelTool(
     'read_markdown',
-    'Read an authorized Markdown page. Set offset and end_offset to the located section bounds in UTF-16 units. Pass next_offset_utf16 as offset until -1.',
+    'Read a page within authorized UTF-16 bounds [offset,end_offset).',
     {
       'path': _string,
       'offset': {'type': 'integer', 'minimum': 0},
@@ -92,7 +92,7 @@ class AiTools {
   );
   static const _locate = ModelTool(
     'locate_heading',
-    'Find exact Markdown heading titles in an authorized path before reading section body text. If ambiguous, ask the user which candidate they mean. Use confirmed parent_path or line in a fresh lookup.',
+    'Locate an exact title. Narrow by confirmed parent_path or line.',
     {
       'path': _string,
       'title': {'type': 'string', 'minLength': 1, 'maxLength': 512},
@@ -104,7 +104,7 @@ class AiTools {
   );
   static const _edit = ModelTool(
     'propose_markdown_edit',
-    'Queue exact replacements in an authorized Markdown file or range for review. Does not save or modify it immediately.',
+    'Propose exact replacements for review, without writing.',
     {
       'path': _string,
       'edits': {

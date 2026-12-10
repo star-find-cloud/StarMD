@@ -1,5 +1,7 @@
 import 'dart:convert';
 
+import 'package:crypto/crypto.dart';
+
 import '../core/errors/app_error.dart';
 import '../editor/live_document_controller.dart';
 import '../files/document_store.dart';
@@ -32,10 +34,13 @@ class AiChatReply extends ChatReply {
     this.proposalError, {
     List<AiGitProposal> gitProposals = const [],
     this.wikiProposal,
+    this.versions = const {},
   }) : proposals = List.unmodifiable(proposals),
        _gitProposals = List.unmodifiable(gitProposals);
   @override
   final List<AiEditProposal> proposals;
+  @override
+  final Map<String, String> versions;
   @override
   final WikiProposal? wikiProposal;
   @override
@@ -75,6 +80,7 @@ class AiRequestService implements ChatResponder, ChatAuthorization {
 For named sections use locate_heading first (no body). If ambiguous list parent_path and line, note next_cursor and ask. Re-locate with user-confirmed qualifiers. Ask for selection if target or boundaries missing. Never guess.
 read_markdown reads attachments or workspace_folder.files. Use relative UTF-16 offset and exclusive end_offset. Follow next_offset_utf16 until -1, including diffs. following_context is lookahead. State unread ranges. For requested edits use propose_markdown_edit with exact text, preserving unrelated content and line endings.
 Only stage or commit saved files on explicit request. Edits and Git writes queue reviews, not execution. Report failures honestly.
+Honor reversals. Drafts are unsaved. Re-read stale or omitted evidence before quoting.
 Write Markdown directly. Fence code only unless asked for raw Markdown.''';
 
   DocumentStore _workspace(ChatRequest request) {
@@ -201,6 +207,16 @@ Write Markdown directly. Fence code only unless asked for raw Markdown.''';
           ],
         'documents': initialDocuments,
         'earlier_turns': ?summary,
+        if (history.any((m) => m.review.isNotEmpty && m.review != 'none'))
+          'recent_reviews': [
+            for (final (i, message) in history.indexed)
+              if (message.review.isNotEmpty && message.review != 'none')
+                {
+                  'turn':
+                      (request.history.length - history.length + i) ~/ 2 + 1,
+                  'status': message.review,
+                },
+          ],
         if (folder != null)
           'workspace_folder': {
             'path': folder.isEmpty ? '.' : folder,
@@ -300,35 +316,54 @@ Write Markdown directly. Fence code only unless asked for raw Markdown.''';
     final limits =
         budget ?? ContextBudget.forModel(models.metadata(model).contextTokens);
     final continuation = <Map<String, Object?>>[];
+    String version(AiDocumentSnapshot doc) =>
+        '${doc.revision}:${doc.start}:${doc.end}:${sha256.convert(utf8.encode(doc.content))}';
+    final versions = {for (final doc in snapshots) doc.path: version(doc)};
+    // Folder-only sources require a fresh tool read. Never open historical
+    // paths merely to rebuild a summary or replay an old assistant answer.
+    final history = [
+      for (final message in request.history)
+        if (message.versions.entries.every((e) => versions[e.key] == e.value))
+          message
+        else
+          ChatMessage(
+            ChatRole.assistant,
+            '[Source changed or not revalidated. Read again.]',
+            review: message.review,
+          ),
+    ];
+    final digest = HistoryDigest(history, prompt: request.prompt);
     double calibration = 1;
     List<Map<String, Object?>> fit(String system, List<ModelTool> definitions) {
-      final history = request.history;
       List<Map<String, Object?>> build(int skip, {bool compact = false}) => [
         ...assemble(
           history.sublist(skip),
-          skip == 0 ? null : historyDigest(history, skip, compact: compact),
+          skip == 0 ? null : digest.summarize(skip, compact: compact),
           system,
         ),
         ...continuation,
       ];
-      int count(List<Map<String, Object?>> items) =>
-          (calibration *
-                  limits.estimate(
-                    ModelHttpTransport.wirePayload(
-                      model,
-                      items,
-                      definitions,
-                      request.effort,
-                    ),
-                  ))
-              .ceil();
+      int count(List<Map<String, Object?>> items) {
+        final bytes = limits.estimate(
+          ModelHttpTransport.wirePayload(
+            model,
+            items,
+            definitions,
+            request.effort,
+          ),
+        );
+        return bytes > ModelHttpTransport.maxRequestBytes
+            ? limits.inputTokens + 1
+            : (calibration * bytes).ceil();
+      }
+
       var items = build(0);
-      if (count(items) <= limits.inputTokens * .85 || history.length < 2) {
+      if (count(items) <= limits.inputTokens * .85 || history.length <= 2) {
         limits.check(count(items));
         return items;
       }
       // Search only complete pairs, preserving the newest exchange when possible.
-      var low = 1, high = history.length ~/ 2;
+      var low = 1, high = history.length ~/ 2 - 1;
       while (low < high) {
         final mid = (low + high) ~/ 2;
         if (count(build(mid * 2)) > limits.inputTokens * .85) {
@@ -339,13 +374,8 @@ Write Markdown directly. Fence code only unless asked for raw Markdown.''';
       }
       final full = items;
       items = build(low * 2);
-      if (low == history.length ~/ 2 || count(items) > limits.inputTokens) {
-        final recent = build(low > 1 ? (low - 1) * 2 : low * 2, compact: true);
-        if (count(recent) <= limits.inputTokens) {
-          items = recent;
-        } else {
-          items = build(low * 2, compact: true);
-        }
+      if (count(items) > limits.inputTokens) {
+        items = build(low * 2, compact: true);
       }
       if (count(items) >= count(full) && count(full) <= limits.inputTokens) {
         return full;
@@ -492,6 +522,9 @@ Write Markdown directly. Fence code only unless asked for raw Markdown.''';
     final text = replies.join('\n\n');
     cancel.check();
     checkAuthorization();
+    for (final doc in snapshots) {
+      versions.putIfAbsent(doc.path, () => version(doc));
+    }
     tools.edits.removeWhere((edit) => !tools.allowsHeadingEdit(edit));
     for (final proposal in tools.edits) {
       _reviewOwners[proposal] = (model, epoch);
@@ -515,6 +548,7 @@ Write Markdown directly. Fence code only unless asked for raw Markdown.''';
               proposal,
         ],
         null,
+        versions: Map.unmodifiable(versions),
         gitProposals: tools.gitProposals,
         wikiProposal: wiki?.proposal,
       );
@@ -523,6 +557,7 @@ Write Markdown directly. Fence code only unless asked for raw Markdown.''';
         text,
         tools.edits,
         e.code,
+        versions: Map.unmodifiable(versions),
         gitProposals: tools.gitProposals,
         wikiProposal: wiki?.proposal,
       );

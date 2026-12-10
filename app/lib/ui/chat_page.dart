@@ -905,6 +905,9 @@ class _ChatPageState extends State<ChatPage> {
             Text(s.replyError(turn.error!, turn.streamFormat)),
           if (turn.reply?.proposalError != null)
             Text(s.error(turn.reply!.proposalError!)),
+          if (turn.reply?.proposals.any((p) => !p.applied) == true &&
+              !widget.session.allowsReview(turn, widget.responder))
+            Text(s.get('chatScopeExpired')),
           for (final proposal in turn.reply?.proposals ?? <AiEditProposal>[])
             TextButton(
               onPressed:

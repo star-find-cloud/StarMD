@@ -41,52 +41,167 @@ class ContextBudget {
   }
 }
 
-/// Extractive, request-local summary with one-based eligible turn numbers.
+/// A request-local index over authorized, successful pairs. Scan once, even
+/// when fitting many candidate prefixes across multiple tool rounds.
+class HistoryDigest {
+  HistoryDigest(this._history, {this.prompt = ''});
+
+  final List<ChatMessage> _history;
+  final String prompt;
+  late final _points = _collect();
+
+  static final _kinds = {
+    'open': RegExp(
+      r'待办|待验|未完成|\b(todo|pending|remaining)\b',
+      caseSensitive: false,
+    ),
+    'decision': RegExp(
+      r'约定|确认|决定|改用|\b(agreed|decision|decided)\b',
+      caseSensitive: false,
+    ),
+    'goal': RegExp(
+      r'目标|要求|\b(goal|require|requirement)\b',
+      caseSensitive: false,
+    ),
+  };
+  static final _source = RegExp(
+    r'引用|@\S+|\.md\b|\b(reference|cite)\b',
+    caseSensitive: false,
+  );
+  static final _locator = RegExp(
+    r'(?:^|[\s，,。；;()（）])([^\s，,。；;()（）]+?\.md\b(?:#[^\s，,。；;()（）]+)?|@[^\s，,。；;()（）]+)',
+    caseSensitive: false,
+  );
+  static final _ignore = RegExp(
+    r'仅举例|不采用|仅供参考|\b(example only|not adopted)\b',
+    caseSensitive: false,
+  );
+  static final _update = RegExp(
+    r'^(?:请)?(?:撤销|撤回|取消|作废|替代|取代|revoke\s+|cancel\s+|supersede\s+)(.+)$',
+    caseSensitive: false,
+  );
+  static final _done = RegExp(
+    r'^(?:待办)?(.+?)(?:已完成|已办结| done)$',
+    caseSensitive: false,
+  );
+  static final _ending = RegExp(r'(?:的)?(?:要求|决定|约定)$');
+  static final _lines = RegExp(r'[\n\r。；;]+');
+  static final _clauses = RegExp(
+    r'[，,](?=\s*(?:撤销|撤回|取消|作废|替代|取代|待办|决定|约定|\S+\s*已完成))',
+  );
+
+  List<_Point> _collect() {
+    final points = <_Point>[];
+    for (var i = 0; i <= _history.length; i++) {
+      final current = i == _history.length;
+      final message = current
+          ? ChatMessage(ChatRole.user, prompt)
+          : _history[i];
+      final user = message.role == ChatRole.user;
+      for (final line in message.text.split(_lines)) {
+        if (_ignore.hasMatch(line)) continue;
+        for (final raw in line.split(_clauses)) {
+          final clause = raw.trim();
+          if (clause.isEmpty) continue;
+          if (user) {
+            final done = _done.firstMatch(clause);
+            final change = done ?? _update.firstMatch(clause);
+            if (change != null) {
+              final target = change[1]!.trim().replaceFirst(_ending, '').trim();
+              final matches = points
+                  .where((p) => p.matches(target, todo: done != null))
+                  .take(2)
+                  .toList();
+              if (matches.length == 1) {
+                final old = matches.single;
+                points.remove(old);
+                // A citation can share a sentence with the superseded rule.
+                // Preserve the locator alone, never the obsolete instruction.
+                for (final match in _locator.allMatches(old.text)) {
+                  points.add(_Point(old.index, 'reference', match[1]!));
+                }
+              } else if (!current) {
+                points.add(_Point(i, 'unresolved_update', clause));
+              }
+              continue;
+            }
+          }
+          if (current) continue;
+          final kind = user
+              ? _kinds.entries
+                    .where((e) => e.value.hasMatch(clause))
+                    .firstOrNull
+                    ?.key
+              : null;
+          if (kind != null) {
+            points.add(_Point(i, kind, clause));
+          } else if (_source.hasMatch(clause)) {
+            points.add(_Point(i, 'reference', clause));
+          }
+        }
+      }
+    }
+    return points;
+  }
+
+  /// [end] is an exclusive message index at a complete pair boundary.
+  /// Compact mode may discard incidental prose, never an indexed item.
+  Map<String, Object> summarize(int end, {bool compact = false}) {
+    final points = _points;
+    return {
+      'covered_turns': [1, end ~/ 2],
+      'key_points': [
+        for (final point in points)
+          if (point.index < end)
+            {
+              'turn': point.index ~/ 2 + 1,
+              'role': _history[point.index].role.name,
+              'kind': point.kind,
+              'excerpt': point.text,
+            },
+      ],
+      'reviews': [
+        for (var i = 1; i < end; i += 2)
+          if (_history[i].review.isNotEmpty && _history[i].review != 'none')
+            {'turn': i ~/ 2 + 1, 'status': _history[i].review},
+      ],
+      if (end > 0 &&
+          !_ignore.hasMatch(_history.first.text) &&
+          !_kinds.values.any((re) => re.hasMatch(_history.first.text)) &&
+          !_source.hasMatch(_history.first.text))
+        'first_question_excerpt': contextPage(
+          _history.first.text,
+          0,
+          limit: compact ? 48 : 140,
+        )['content']!,
+    };
+  }
+}
+
+class _Point {
+  const _Point(this.index, this.kind, this.text);
+  final int index;
+  final String kind, text;
+
+  bool matches(String target, {required bool todo}) {
+    if (target.isEmpty ||
+        (todo && kind != 'open') ||
+        kind == 'reference' ||
+        kind == 'unresolved_update') {
+      return false;
+    }
+    if (RegExp(r'^[a-zA-Z0-9_-]+$').hasMatch(target)) {
+      return RegExp(
+        '\\b${RegExp.escape(target)}\\b',
+        caseSensitive: false,
+      ).hasMatch(text);
+    }
+    return text.contains(target);
+  }
+}
+
 Map<String, Object> historyDigest(
   List<ChatMessage> history,
   int end, {
   bool compact = false,
-}) {
-  String excerpt(String value) =>
-      contextPage(value, 0, limit: compact ? 48 : 140)['content'] as String;
-  final important = <String, Map<String, Object>>{};
-  final fields = {
-    'goal': RegExp(r'目标|要求|goal|require', caseSensitive: false),
-    'decision': RegExp(
-      r'约定|确认|决定|agreed|decision|decided',
-      caseSensitive: false,
-    ),
-    'open': RegExp(r'待办|待验|未完成|todo|pending|remaining', caseSensitive: false),
-  };
-  for (var i = 0; i < end; i++) {
-    final message = history[i];
-    for (final field in fields.entries) {
-      final match = field.value.firstMatch(message.text);
-      if (match == null) continue;
-      final start = message.text.lastIndexOf('\n', match.start) + 1;
-      final from = match.start - start > 80 ? match.start : start;
-      important[field.key] = {
-        'turn': i ~/ 2 + 1,
-        'role': message.role.name,
-        'excerpt': excerpt(message.text.substring(from)),
-      };
-    }
-    if (message.review.isNotEmpty && message.review != 'none') {
-      important['review'] = {'turn': i ~/ 2 + 1, 'status': message.review};
-    }
-  }
-  return {
-    'covered_turns': [1, end ~/ 2],
-    'key_points': important,
-    'excerpts': [
-      for (var i = 0; i + 1 < end; i += 2)
-        if (compact ? i == 0 : i < 8 || i >= end - 8)
-          {
-            'turn': i ~/ 2 + 1,
-            'user': excerpt(history[i].text),
-            'assistant': excerpt(history[i + 1].text),
-            'review': history[i + 1].review,
-          },
-    ],
-  };
-}
+}) => HistoryDigest(history).summarize(end, compact: compact);
