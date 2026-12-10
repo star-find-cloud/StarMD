@@ -57,6 +57,8 @@ class AiTools {
   final _located = Map<AiDocumentSnapshot, List<HeadingCandidate>>.identity();
   final _unresolved = Set<AiDocumentSnapshot>.identity();
 
+  bool get hasUnresolvedHeading => _unresolved.isNotEmpty;
+
   @visibleForTesting
   int get cachedHeadingIndexes => _headingIndexes.length;
 

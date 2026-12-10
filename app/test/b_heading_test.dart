@@ -57,6 +57,7 @@ class _Replay extends ModelHttpTransport {
   _Replay(this.next);
   final ModelTurn Function(int, Map<String, dynamic>?) next;
   final calls = <String>[];
+  final systems = <String>[];
   int requests = 0, wireBytes = 0;
 
   @override
@@ -72,6 +73,7 @@ class _Replay extends ModelHttpTransport {
   }) async {
     final wire = ModelHttpTransport.wirePayload(model, messages, tools, effort);
     wireBytes += utf8.encode(jsonEncode(wire)).length;
+    systems.add(messages.first['content'] as String);
     final output = messages.where((item) => item['role'] == 'tool').lastOrNull;
     final turn = next(
       ++requests,
@@ -562,6 +564,15 @@ void main() {
         );
       });
       expect((await replay(transport, folder: true)).proposals, isEmpty);
+      expect(transport.requests, 3);
+      expect(transport.systems[0], isNot(contains('For unresolved headings')));
+      expect(transport.systems[1], isNot(contains('For unresolved headings')));
+      final guidance = transport.systems.last;
+      expect(guidance, contains('For unresolved headings'));
+      expect(guidance, contains('active language preference'));
+      expect(guidance, contains('language of the latest question'));
+      expect(guidance, contains('no code blocks or tool names'));
+      expect(guidance, isNot(contains('Old deploy.')));
     },
   );
 }
