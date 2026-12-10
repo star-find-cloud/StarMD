@@ -111,8 +111,16 @@ extension _RemoteViews on _HomeState {
     workspaceRootExpanded = true;
     search = '';
     selected = null;
-    for (final chat in rootChats) {
-      chat.cancel();
+    // The manifest may already refer to the new workspace. Include hidden
+    // chats belonging to the outgoing root, even if they are later restored.
+    final outgoing = {
+      activeChat,
+      ...inactiveChats.where(
+        (chat) => p.equals(chat.workspace, activeChat.workspace),
+      ),
+    };
+    for (final chat in outgoing) {
+      chat.releaseWorkspace();
     }
     repository = null;
     repositoryReadError = null;

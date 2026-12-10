@@ -352,6 +352,44 @@ void main() {
     await f.expectReadOnly();
   });
 
+  test('B4-05 release keeps billed progress but blocks old actions', () async {
+    final f = await _Fixture.create(semanticText);
+    final turn = await f.start(local: false);
+    final audit = turn.request.audit!;
+    final offset = audit.semantic!.nextOffset;
+    final keys = f.registry.keyRequests;
+    f.chat.releaseWorkspace();
+    expect(audit.invalid, isTrue);
+    expect(audit.canContinue, isFalse);
+    await f.next(turn);
+    expect(f.registry.keyRequests, keys);
+    expect(f.transport.packets, hasLength(1));
+    expect(audit.semantic!.nextOffset, offset);
+    expect(audit.semantic!.requests, 1);
+    await f.expectReadOnly();
+  });
+
+  test('B4-05 release during first load cannot resume on a new root', () async {
+    final f = await _Fixture.create(localText);
+    final gate = f.loadGate = _Gate();
+    final audit = DocumentAudit(local: true);
+    final sending = f.chat.send(null, f.service, audit: audit);
+    await gate.entered.future.timeout(const Duration(seconds: 5));
+    f.chat.releaseWorkspace();
+    gate.release.complete();
+    await sending;
+    await Future<void>.delayed(Duration.zero);
+    final turn = f.chat.turns.single;
+    expect(turn.state, ChatTurnState.cancelled);
+    expect(audit.invalid, isTrue);
+    expect(audit.canContinue, isFalse);
+    await f.next(turn);
+    expect(audit.references?.coveredUnits ?? 0, 0);
+    expect(f.registry.keyRequests, 0);
+    expect(f.transport.packets, isEmpty);
+    await f.expectReadOnly();
+  });
+
   test('B4-06 network failure preserves the gap and cumulative cost', () async {
     final f = await _Fixture.create(semanticText);
     final turn = await f.start(local: false);

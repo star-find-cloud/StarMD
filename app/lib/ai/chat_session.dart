@@ -670,6 +670,16 @@ class ChatSession extends ChangeNotifier {
     return true;
   }
 
+  /// A released editor cannot be the baseline for a later continuation.
+  /// Ordinary cancellation in the same workspace remains resumable.
+  void releaseWorkspace() {
+    for (final turn in _turns) {
+      final audit = turn.request.audit;
+      if (audit != null) audit.invalid = true;
+    }
+    cancel();
+  }
+
   void cancel() {
     _active?.cancel();
     _pending?._state = ChatTurnState.cancelled;
