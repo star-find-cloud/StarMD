@@ -4,6 +4,9 @@ import 'package:flutter/services.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 
 import '../ai/chat_session.dart';
+import '../ai/document_audit.dart';
+import '../l10n/audit_strings.dart';
+import 'audit_panel.dart';
 import '../ai/ai_scope.dart';
 import '../ai/ai_tools.dart';
 import '../ai/wiki_tools.dart';
@@ -268,8 +271,53 @@ class _ChatPageState extends State<ChatPage> {
         (!composing.isValid || composing.isCollapsed);
   }
 
+  Future<void> startAudit({required bool local}) async {
+    if (!canSend) return;
+    final session = widget.session;
+    final model = selectedModel!;
+    final effort = selectedEffort(model);
+    final epoch = widget.models.authorizationEpoch(model.id);
+    final request = session.prepareRequest(
+      model,
+      effort: effort,
+      epoch: epoch,
+      audit: DocumentAudit(local: local),
+    );
+    if (!await confirmAudit(context, request, local: local) || !mounted) return;
+    if (!identical(widget.session, session) ||
+        !canSend ||
+        selectedModel?.fingerprint != model.fingerprint ||
+        selectedEffort(model) != effort ||
+        widget.models.authorizationEpoch(model.id) != epoch ||
+        session.references.length != 1 ||
+        request.paths.length != 1 ||
+        session.references.single != request.paths.single ||
+        session.folder != request.folder ||
+        session.draft.text.trim() != request.prompt ||
+        !identical(
+          session.selectionFor(request.paths.single),
+          request.selections[request.paths.single],
+        )) {
+      throw const AppError(AppErrorCode.aiContextChanged);
+    }
+    await session.send(
+      model,
+      widget.responder,
+      effort: effort,
+      audit: request.audit,
+    );
+  }
+
   void submit() {
     if (canSend) {
+      final prompt = widget.session.draft.text;
+      if (RegExp(
+        r'(全文|整篇|全篇|所有|全部).{0,25}(交叉引用|链接|锚点|断链)|(交叉引用|链接|锚点|断链).{0,25}(全文|整篇|全篇|所有|全部)|(?:check|audit|verify).{0,40}(?:cross[- ]references|internal links)',
+        caseSensitive: false,
+      ).hasMatch(prompt)) {
+        run(() => startAudit(local: true));
+        return;
+      }
       final model = selectedModel!;
       run(
         () => widget.session.send(
@@ -725,6 +773,16 @@ class _ChatPageState extends State<ChatPage> {
             title: Text(s.get('chooseDocument')),
             onTap: () => Navigator.pop(context, 'attach'),
           ),
+          ListTile(
+            leading: const Icon(Icons.link),
+            title: Text(localAuditMenuLabel(s)),
+            onTap: canSend ? () => Navigator.pop(context, 'localAudit') : null,
+          ),
+          ListTile(
+            leading: const Icon(Icons.fact_check_outlined),
+            title: Text(auditMenuLabel(s)),
+            onTap: canSend ? () => Navigator.pop(context, 'audit') : null,
+          ),
           if (widget.wikiAuthorization != null)
             CheckboxListTile(
               value: widget.session.wikiScope != null,
@@ -751,6 +809,10 @@ class _ChatPageState extends State<ChatPage> {
     );
     if (!mounted) return;
     switch (choice) {
+      case 'localAudit':
+        await run(() => startAudit(local: true));
+      case 'audit':
+        await run(() => startAudit(local: false));
       case 'folder':
         await chooseFolder();
       case 'attach':
@@ -851,6 +913,21 @@ class _ChatPageState extends State<ChatPage> {
             Text(
               turn.request.paths.join('\n'),
               style: TextStyle(fontSize: 12, color: context.secondaryText),
+            ),
+          if (turn.request.audit case final audit?)
+            AuditPanel(
+              turn: turn,
+              valid: widget.session.auditValid(turn, widget.responder),
+              onContinue:
+                  widget.enabled &&
+                      !widget.session.sending &&
+                      audit.canContinue &&
+                      widget.session.auditValid(turn, widget.responder)
+                  ? () => run(
+                      () =>
+                          widget.session.continueAudit(turn, widget.responder),
+                    )
+                  : null,
             ),
           if (turn.response.isNotEmpty)
             Padding(
@@ -962,7 +1039,8 @@ class _ChatPageState extends State<ChatPage> {
               onPressed: widget.openGit,
               child: Text(s.get('aiOpenGit')),
             ),
-          if (widget.session.isLatestAttempt(turn) &&
+          if (turn.request.audit == null &&
+              widget.session.isLatestAttempt(turn) &&
               [
                 ChatTurnState.failed,
                 ChatTurnState.cancelled,

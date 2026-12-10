@@ -8,6 +8,8 @@ import '../files/document_store.dart';
 import '../models/model_registry.dart';
 import '../models/model_config.dart';
 import '../oauth/chatgpt_evidence.dart';
+import 'reference_audit.dart';
+import 'semantic_audit.dart';
 import 'ai_git_context.dart';
 import 'ai_scope.dart';
 import 'ai_tools.dart';
@@ -123,6 +125,14 @@ Write Markdown directly. Fence code only unless asked for raw Markdown.''';
       }
     }
 
+    final audit = request.audit;
+    if (audit != null &&
+        (request.paths.length != 1 ||
+            !audit.canContinue ||
+            request.includeGit ||
+            request.wikiScope != null)) {
+      throw const AppError(AppErrorCode.chatReferenceInvalid);
+    }
     final folder = request.folder;
     final folderPaths = request.folderPaths.toSet();
     if (folder == null && folderPaths.isNotEmpty ||
@@ -160,6 +170,11 @@ Write Markdown directly. Fence code only unless asked for raw Markdown.''';
       return snapshot;
     }
 
+    if (audit != null) {
+      await audit.validateBaseline((snapshot) async {
+        await snapshot.validate(store, await document(snapshot.path));
+      });
+    }
     for (final path in request.paths) {
       snapshots.add(await capture(path));
     }
@@ -397,6 +412,76 @@ Write Markdown directly. Fence code only unless asked for raw Markdown.''';
 
     models.addListener(authorizationChanged);
     try {
+      if (audit != null) {
+        final source = snapshots.single;
+        audit.bind(source);
+        await Future<void>.delayed(Duration.zero);
+        await validateScope();
+        if (audit.local) {
+          final local = audit.references ??= ReferenceAudit(source.content);
+          if (!local.allRead && !local.readNext()) {
+            throw const AppError(AppErrorCode.aiToolLimit);
+          }
+          if (local.allRead) {
+            await Future<void>.delayed(Duration.zero);
+            await validateScope();
+            local.summarize();
+          }
+        } else {
+          final question = request.prompt;
+          List<Map<String, Object?>> packet(String data) => [
+            {'role': 'system', 'content': SemanticAudit.instructions},
+            {'role': 'user', 'content': '$question\n\nAuthorized data:\n$data'},
+          ];
+          final effort = request.effort;
+          int estimate(String data) => limits.estimate(
+            ModelHttpTransport.wirePayload(
+              model,
+              packet(data),
+              const [],
+              effort,
+            ),
+          );
+          final task = audit.semantic ??= SemanticAudit(
+            source.content,
+            inputLimit: limits.inputTokens,
+            estimate: estimate,
+          );
+          var dispatched = false;
+          final progressed = await task.advance((data) async {
+            final bytes = estimate(data);
+            limits.check(bytes);
+            if (bytes > ModelHttpTransport.maxRequestBytes) {
+              throw const AppError(AppErrorCode.modelContextTooLarge);
+            }
+            key = await models.requestKey(model);
+            await validateScope();
+            evidence?.beginRound();
+            dispatched = true;
+            final answer = await transport.sendTurn(
+              model: model,
+              effort: effort,
+              key: key,
+              messages: packet(data),
+              cancellation: cancel,
+              evidence: evidence,
+              tools: const [],
+              onDelta: (_) {},
+            );
+            await validateScope();
+            return answer;
+          }, dispatched: () => dispatched);
+          if (!progressed && !task.exhausted && !task.noProgress) {
+            throw const AppError(AppErrorCode.modelResponseInvalid);
+          }
+          if (dispatched) {
+            models.recordResult(model, key, success: true, epoch: epoch);
+          }
+        }
+        cancel.check();
+        checkAuthorization();
+        return const ChatReply('');
+      }
       for (var round = 0; ; round++) {
         final finalAnswerOnly =
             round >= maxToolRounds || executedCalls >= maxToolCalls;
@@ -510,7 +595,7 @@ Write Markdown directly. Fence code only unless asked for raw Markdown.''';
       }
       models.recordResult(model, key, success: true, epoch: epoch);
     } on AppError catch (e) {
-      if (e.code != AppErrorCode.operationCancelled) {
+      if (audit?.local != true && e.code != AppErrorCode.operationCancelled) {
         models.recordResult(model, key, success: false, epoch: epoch);
       }
       rethrow;

@@ -52,7 +52,9 @@ void aiUiTests({bool autoSave = true}) {
         ]);
         await f.store.import(
           'private.md',
-          utf8.encode('PRIVATE_FILE_SENTINEL'),
+          utf8.encode(
+            'PRIVATE_FILE_SENTINEL\n[Go](#install) [Old](#legacy) [Help][help]\n${'extra text\n' * 6200}\n<a id="install"></a>\n[help]: #install\n',
+          ),
         );
         final registry = ModelRegistry(
           PreferencesStore(
@@ -458,6 +460,35 @@ void aiUiTests({bool autoSave = true}) {
       expect(await git(['status', '--porcelain=v1']), '?? private.md\n');
       expect(await git(['rev-list', '--count', 'HEAD']), '1\n');
       await git(['fsck', '--full']);
+      final beforeAudit = server.bodies.length;
+      await click(find.byTooltip('Remove reference a.md'));
+      await click(find.byTooltip('Attachments and context · Git enabled'));
+      await tap('Choose Markdown document');
+      await click(find.widgetWithText(ListTile, 'private.md'));
+      await type(find.byKey(const ValueKey('chatInput')), '检查交叉引用，范围是全文');
+      await click(find.byKey(const ValueKey('chatSend')));
+      expect(find.text('Local check · 0 model requests'), findsWidgets);
+      await tap('Start check');
+      for (var i = 0; i < 15 && chat.sending; i++) {
+        await io(() async {});
+      }
+      final audit = chat.turns.last.request.audit!;
+      expect(audit.complete, isFalse);
+      expect(audit.references!.coveredUnits, 65536);
+      await capture('audit-first');
+      await tap('Continue to the next section');
+      for (var i = 0; i < 15 && chat.sending; i++) {
+        await io(() async {});
+      }
+      expect(audit.complete, isTrue);
+      expect(audit.references!.findings.map((f) => f.status.name), [
+        'resolved',
+        'missing',
+        'resolved',
+      ]);
+      expect(server.bodies, hasLength(beforeAudit));
+      expect(find.text('Check complete'), findsOneWidget);
+      await capture('audit-done');
       expect(tester.takeException(), isNull);
       await io(() => tester.pumpWidget(const SizedBox()));
     },

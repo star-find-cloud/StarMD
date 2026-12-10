@@ -7,6 +7,7 @@ import 'package:path/path.dart' as p;
 import '../core/errors/app_error.dart';
 import '../models/model_config.dart';
 import 'ai_scope.dart';
+import 'document_audit.dart';
 import 'ai_tools.dart';
 import 'wiki_tools.dart';
 
@@ -68,6 +69,7 @@ class ChatRequest {
     Map<String, AiSelection> selections = const {},
     this.includeGit = false,
     this.wikiScope,
+    this.audit,
     this.authorizationEpoch,
     this.effort,
   }) : paths = List.unmodifiable(paths),
@@ -88,6 +90,7 @@ class ChatRequest {
   final Map<String, AiSelection> selections;
   final String? wikiScope;
   final bool includeGit;
+  final DocumentAudit? audit;
   final int? authorizationEpoch;
   final String? effort;
 
@@ -108,6 +111,7 @@ class ChatRequest {
         selections: selections,
         includeGit: includeGit,
         wikiScope: wikiScope,
+        audit: audit,
         authorizationEpoch: authorizationEpoch,
         effort: value,
       ).._submission = _submission;
@@ -215,11 +219,12 @@ class ChatSession extends ChangeNotifier {
     if (_pickedModel?.fingerprint != model.fingerprint) {
       for (final turn in _turns) {
         turn.request._submission.revoked = true;
+        turn.request.audit?.invalid = true;
       }
     }
     _pickedModel = model;
     _efforts[model.fingerprint] = effort;
-    _notify();
+    _checkPending();
   }
 
   final draft = TextEditingController();
@@ -283,6 +288,10 @@ class ChatSession extends ChangeNotifier {
       _wikiScope == null;
   String get title => _turns.firstOrNull?.request.prompt ?? draft.text.trim();
   void _notify() {
+    if (!_disposed) notifyListeners();
+  }
+
+  void _checkPending() {
     final request = _pending?.request;
     if (_active != null &&
         request != null &&
@@ -291,16 +300,17 @@ class ChatSession extends ChangeNotifier {
       cancel();
       return;
     }
-    if (!_disposed) notifyListeners();
+    _notify();
   }
 
   void _scopeChanged() {
     for (final turn in _turns) {
       if (!_allowsContext(turn.request)) {
         turn.request._submission.revoked = true;
+        turn.request.audit?.invalid = true;
       }
     }
-    _notify();
+    _checkPending();
   }
 
   void updateIndex(List<String> paths) {
@@ -317,7 +327,7 @@ class ChatSession extends ChangeNotifier {
       _references.add(path);
       _notify();
     } else if (hadSelection) {
-      _notify();
+      _scopeChanged();
     }
   }
 
@@ -363,17 +373,36 @@ class ChatSession extends ChangeNotifier {
     ModelConfig model,
     ChatResponder responder, {
     String? effort,
+    DocumentAudit? audit,
   }) async {
     if (sending) return;
+    final epoch = responder is ChatAuthorization
+        ? (responder as ChatAuthorization).epochFor(model)
+        : null;
+    final request = prepareRequest(
+      model,
+      effort: effort,
+      epoch: epoch,
+      audit: audit,
+    );
+    chooseModel(model, effort);
+    draft.clear();
+    await _run(ChatTurn(request), responder);
+  }
+
+  /// Freeze the authorized context without sending or clearing the draft.
+  ChatRequest prepareRequest(
+    ModelConfig model, {
+    String? effort,
+    int? epoch,
+    DocumentAudit? audit,
+  }) {
     final prompt = draft.text.trim();
     if (prompt.isEmpty) throw const AppError(AppErrorCode.invalidInput);
     if (invalidReferences.isNotEmpty) {
       throw const AppError(AppErrorCode.chatReferenceInvalid);
     }
-    final epoch = responder is ChatAuthorization
-        ? (responder as ChatAuthorization).epochFor(model)
-        : null;
-    final request = ChatRequest(
+    return ChatRequest(
       workspace: workspace,
       model: model,
       effort: effort,
@@ -382,37 +411,40 @@ class ChatSession extends ChangeNotifier {
       folder: folder,
       folderPaths: folder == null ? const [] : index,
       selections: _selections,
-      includeGit: _includeGit,
-      wikiScope: _wikiScope,
+      audit: audit,
+      includeGit: audit == null && _includeGit,
+      wikiScope: audit == null ? _wikiScope : null,
       authorizationEpoch: epoch,
       // Do not carry content to another model or resurrect detached references.
-      history: [
-        for (final turn in _turns.where(
-          (t) =>
-              t.state == ChatTurnState.complete &&
-              !t.request._submission.revoked &&
-              t.request.authorizationEpoch == epoch &&
-              t.request.model.fingerprint == model.fingerprint &&
-              _allowsContext(t.request),
-        )) ...[
-          ChatMessage(ChatRole.user, turn.request.prompt),
-          ChatMessage(
-            ChatRole.assistant,
-            turn.response,
-            versions: turn.reply?.versions ?? const {},
-            review: [
-              for (final edit in turn.reply?.proposals ?? <AiEditProposal>[])
-                '${edit.snapshot.path}: ${edit.applied ? "edit applied to draft" : "edit proposed"}',
-              for (final git in turn.reply?.gitProposals ?? <AiGitProposal>[])
-                git.applied ? 'git executed' : 'git proposed',
-            ].join(', '),
-          ),
-        ],
-      ],
+      history: audit != null
+          ? const []
+          : [
+              for (final turn in _turns.where(
+                (t) =>
+                    t.state == ChatTurnState.complete &&
+                    t.request.audit == null &&
+                    !t.request._submission.revoked &&
+                    t.request.authorizationEpoch == epoch &&
+                    t.request.model.fingerprint == model.fingerprint &&
+                    _allowsContext(t.request),
+              )) ...[
+                ChatMessage(ChatRole.user, turn.request.prompt),
+                ChatMessage(
+                  ChatRole.assistant,
+                  turn.response,
+                  versions: turn.reply?.versions ?? const {},
+                  review: [
+                    for (final edit
+                        in turn.reply?.proposals ?? <AiEditProposal>[])
+                      '${edit.snapshot.path}: ${edit.applied ? "edit applied to draft" : "edit proposed"}',
+                    for (final git
+                        in turn.reply?.gitProposals ?? <AiGitProposal>[])
+                      git.applied ? 'git executed' : 'git proposed',
+                  ].join(', '),
+                ),
+              ],
+            ],
     );
-    chooseModel(model, effort);
-    draft.clear();
-    await _run(ChatTurn(request), responder);
   }
 
   bool _allowsContext(ChatRequest request) =>
@@ -460,7 +492,28 @@ class ChatSession extends ChangeNotifier {
       isLatestAttempt(turn) &&
       _authorized(turn.request, responder);
 
+  bool auditValid(ChatTurn turn, ChatResponder responder) =>
+      isLatestAttempt(turn) &&
+      _authorized(turn.request, responder) &&
+      turn.request.audit?.invalid == false;
+
+  Future<void> continueAudit(ChatTurn turn, ChatResponder responder) async {
+    final audit = turn.request.audit;
+    if (sending || audit == null || audit.complete) return;
+    if (!auditValid(turn, responder)) {
+      audit.invalid = true;
+      _notify();
+      return;
+    }
+    if (!audit.canContinue) return;
+    turn._state = ChatTurnState.pending;
+    turn._error = null;
+    turn._reply = null;
+    await _run(turn, responder, resume: true);
+  }
+
   bool _retryCandidate(ChatTurn turn) =>
+      turn.request.audit == null &&
       !sending &&
       (turn.state == ChatTurnState.failed ||
           turn.state == ChatTurnState.cancelled) &&
@@ -482,7 +535,11 @@ class ChatSession extends ChangeNotifier {
     );
   }
 
-  Future<void> _run(ChatTurn turn, ChatResponder responder) async {
+  Future<void> _run(
+    ChatTurn turn,
+    ChatResponder responder, {
+    bool resume = false,
+  }) async {
     late final ChatCancellation token;
     token = ChatCancellation(
       onCompressed: () {
@@ -497,17 +554,23 @@ class ChatSession extends ChangeNotifier {
     );
     _active = token;
     _pending = turn;
-    _turns.add(turn);
+    if (!resume) _turns.add(turn);
     _notify();
     try {
       token.check();
       final reply = await Future.any<ChatReply>([
-        responder.respond(turn.request, token, (text) {
-          if (!_disposed && identical(_active, token) && !token.cancelled) {
-            turn._response += text;
-            _notify();
-          }
-        }),
+        responder
+            .respond(turn.request, token, (text) {
+              if (!_disposed && identical(_active, token) && !token.cancelled) {
+                turn._response += text;
+                _notify();
+              }
+            })
+            .whenComplete(() {
+              if (turn.request.audit != null && token.cancelled && !_disposed) {
+                _notify();
+              }
+            }),
         token.whenCancelled.then((_) => throw AppError(token._reason)),
       ]);
       token.check();
@@ -528,6 +591,17 @@ class ChatSession extends ChangeNotifier {
           : e is AppError
           ? e.code
           : AppErrorCode.modelRequestFailed;
+      if (turn.request.audit case final audit?) {
+        if (const {
+          AppErrorCode.aiContextChanged,
+          AppErrorCode.credentialScopeChanged,
+          AppErrorCode.chatReferenceInvalid,
+          AppErrorCode.credentialMissing,
+          AppErrorCode.aiEditorLimit,
+        }.contains(code)) {
+          audit.invalid = true;
+        }
+      }
       turn._error = code;
       turn._streamFormat = e is ModelStreamFormatError ? e : null;
       turn._state = code == AppErrorCode.operationCancelled
