@@ -72,6 +72,11 @@ void main() {
         expect(audit.facts, ['首段 term=alpha', '末段 term=beta']);
         expect(audit.complete, verified);
         expect(audit.pending, verified ? isEmpty : ['后文是否沿用首段术语？']);
+        expect(
+          audit.originOf('后文是否沿用首段术语？'),
+          verified ? isNull : (start: 0, end: 32000),
+        );
+        expect(audit.revisited('后文是否沿用首段术语？'), !verified && proof?.length == 1);
         expect(audit.provisional, verified ? isNull : '仅凭末段无法确定');
       }
     },
@@ -147,6 +152,22 @@ void main() {
       expect(task.summary, 'reviewed');
     },
   );
+  test('B4-02 summary-only retry preserves provenance and does not infer resolution', () async {
+    final audit = SemanticAudit('alpha');
+    await audit.advance(
+      (data) async => _turn(data, pending: ['old'], report: null),
+    );
+    expect(audit.introducedNow('old'), isTrue);
+    await audit.advance((data) async => _turn(data, pending: ['old', 'new']));
+    expect(audit.originOf('old'), (start: 0, end: 5));
+    expect(audit.introducedNow('old'), isFalse);
+    expect(audit.revisited('old'), isTrue);
+    expect(audit.introducedNow('new'), isTrue);
+    expect(audit.originOf('new'), (start: 5, end: 5));
+    expect(audit.noProgress, isTrue);
+    expect(audit.requests, 2);
+  });
+
   test(
     'B4-02 premature or unresolved conclusions remain unpublished',
     () async {

@@ -75,7 +75,7 @@ void main() {
       );
       await task.advance(
         (_) async => const ModelTurn(
-          '{"start":11,"end":20,"facts":["term=beta"],"pending":[],"summary":"More context needed."}',
+          '{"start":11,"end":20,"facts":["term=beta"],"pending":["Verify beta"],"summary":"More context needed."}',
         ),
       );
       await chat.send(model, _Recorder(), audit: audit);
@@ -97,7 +97,8 @@ void main() {
       for (final title in [
         'Semantic check summary',
         'Evidence across sections',
-        'Pending items: 1',
+        'New questions (1)',
+        'Earlier questions still open (1)',
       ]) {
         final tile = find.text(title);
         await tester.ensureVisible(tile);
@@ -108,10 +109,18 @@ void main() {
         'term=alpha',
         'term=beta',
         'Check later terms',
+        'Verify beta',
         'More context needed.',
       ]) {
         expect(find.text(text), findsOneWidget);
       }
+      expect(find.textContaining('Raised in [0, 11)'), findsOneWidget);
+      expect(
+        find.textContaining('Full text has since been read'),
+        findsOneWidget,
+      );
+      expect(find.textContaining('no verification result'), findsOneWidget);
+      expect(find.textContaining('Raised in [11, 20)'), findsOneWidget);
       expect(task.requests, 2);
     },
   );

@@ -108,6 +108,22 @@ extension AuditStrings on Strings {
       zh ? '本段起点为偏移 $offset。' : 'This section starts at offset $offset.';
   String auditPending(String count) =>
       zh ? '待核实 $count 项' : 'Pending items: $count';
+  String auditQuestions(String count, {required bool earlier}) => earlier
+      ? (zh ? '前段遗留待核（$count）' : 'Earlier questions still open ($count)')
+      : (zh ? '本段新增待核（$count）' : 'New questions ($count)');
+  String auditOrigin(String? range) => range == null
+      ? (zh ? '历史记录，未记录提出范围' : 'Earlier record, range unavailable')
+      : (zh ? '提出范围 $range' : 'Raised in $range');
+  String auditRecheck(bool reply) => reply
+      ? (zh ? '本轮有回应，尚未核实' : 'Response received, still unverified')
+      : (zh ? '本轮未返回复核结果' : 'This round returned no verification result');
+  String auditEarlierQuote(bool allRead) => allRead
+      ? (zh
+            ? '全文现已读完。以下为当时的原话，进度以当前已读范围为准。'
+            : 'Full text has since been read. The earlier wording below reflects progress at that time.')
+      : (zh
+            ? '以下为前段原话，进度以当前已读范围为准。'
+            : 'Earlier wording follows. See current coverage for progress.');
   String get auditReport => zh ? '查看报告' : 'View report';
   String get auditNoFindings => zh
       ? '在支持的语法中未找到交叉引用。'

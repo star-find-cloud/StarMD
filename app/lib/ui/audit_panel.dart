@@ -183,11 +183,7 @@ class AuditPanel extends StatelessWidget {
                 item: (index) => SelectableText(semantic.facts[index]),
               ),
             if (semantic != null && semantic.pending.isNotEmpty)
-              _PagedAuditReport(
-                title: s.auditPending(number(semantic.pending.length)),
-                count: semantic.pending.length,
-                item: (index) => SelectableText(semantic.pending[index]),
-              ),
+              ..._questions(context, s, semantic),
           ],
           if (audit.local)
             Text(s.auditLocalCost)
@@ -258,8 +254,47 @@ class _AuditScope extends StatelessWidget {
   }
 }
 
+Iterable<Widget> _questions(
+  BuildContext context,
+  Strings s,
+  SemanticAudit task,
+) sync* {
+  final number = MaterialLocalizations.of(context).formatDecimal;
+  for (final earlier in [false, true]) {
+    final items = task.pending
+        .where((q) => task.introducedNow(q) != earlier)
+        .toList();
+    if (items.isEmpty) continue;
+    yield _PagedAuditReport(
+      key: ValueKey(earlier),
+      title: s.auditQuestions(number(items.length), earlier: earlier),
+      count: items.length,
+      item: (index) {
+        final question = items[index];
+        final origin = task.originOf(question);
+        final range = origin == null
+            ? null
+            : s.auditRange(number(origin.start), number(origin.end));
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          spacing: 2,
+          children: [
+            Text(s.auditOrigin(range)),
+            if (earlier) ...[
+              Text(s.auditRecheck(task.revisited(question))),
+              Text(s.auditEarlierQuote(task.allRead)),
+            ],
+            SelectableText(question),
+          ],
+        );
+      },
+    );
+  }
+}
+
 class _PagedAuditReport extends StatefulWidget {
   const _PagedAuditReport({
+    super.key,
     this.title,
     required this.count,
     required this.item,

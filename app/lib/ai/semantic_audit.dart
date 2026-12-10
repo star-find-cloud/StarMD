@@ -61,6 +61,8 @@ class SemanticAudit {
       'an exact short quote from current text that answers it, also cited in '
       'facts or summary, or "" if unresolved. Use resolved=[] for no previous '
       'items. Omission is never resolution. Put NEW open questions in pending. '
+      'Do not list temporary coverage gaps as questions. Never duplicate or '
+      'paraphrase an earlier pending item. Use its resolved slot instead. '
       'When final=true, compare the earlier evidence WITH the current text, '
       'quote both sides of differences and answer for the entire document, '
       'not merely the last section. Do not assume earlier sections are missing. '
@@ -86,6 +88,14 @@ class SemanticAudit {
   int _input = 0, _output = 0, _chargedInput = 0, _chargedOutput = 0;
   bool _busy = false, _failed = false, _stalled = false, _truncated = false;
   List<String> _facts = const [], _pending = const [];
+  // Keep provenance local. The wire list remains positional, including
+  // unresolved questions for which the model returned no verification.
+  Map<String, ({int start, int end})> _origins = const {};
+  Set<String> _revisited = const {}, _newQuestions = const {};
+  bool introducedNow(String question) => _newQuestions.contains(question);
+  ({int start, int end})? originOf(String question) => _origins[question];
+  bool revisited(String question) => _revisited.contains(question);
+
   String? _summary;
   String? _provisional;
   String? get provisional => _provisional;
@@ -308,10 +318,11 @@ class SemanticAudit {
     // An empty or shortened list must never erase previous questions. Only
     // accept a positional answer backed by an exact quote in this range.
     final retained = <String>{..._pending};
-    if (!uncertain &&
+    final aligned =
         resolved is List &&
         resolved.length == _pending.length &&
-        resolved.every((v) => v is String)) {
+        resolved.every((v) => v is String);
+    if (!uncertain && aligned) {
       final current = _text.substring(_offset, end);
       for (var i = 0; i < resolved.length; i++) {
         final quote = (resolved[i] as String).trim();
@@ -330,6 +341,17 @@ class SemanticAudit {
       return reject(AuditRejection.empty);
     }
     final progressed = end > _offset;
+    if (progressed || report is String && report.trim().isNotEmpty) {
+      _newQuestions = newPending.toSet().difference(retained);
+      _revisited = {
+        for (final item in retained)
+          if (aligned || newPending.contains(item)) item,
+      };
+      _origins = {
+        for (final item in retained) item: ?_origins[item],
+        for (final item in _newQuestions) item: (start: _offset, end: end),
+      };
+    }
     if (progressed) {
       _offset = end;
       _facts = facts;
