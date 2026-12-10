@@ -872,22 +872,43 @@ class _ChatPageState extends State<ChatPage> {
           foregroundColor: context.secondaryText,
           padding: const EdgeInsets.symmetric(horizontal: 8),
         ),
-        icon: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const Icon(Icons.add),
-            if (git || wiki)
-              Badge(
-                backgroundColor: context.foreground,
-                textColor: context.surfaceColor,
-                label: Text([if (git) 'Git', if (wiki) 'Wiki'].join(' · ')),
-              ),
-          ],
-        ),
-        label: Text(
-          s.get('chatContextLabel'),
-          maxLines: 2,
-          overflow: TextOverflow.ellipsis,
+        icon: const Icon(Icons.add),
+        label: LayoutBuilder(
+          builder: (context, constraints) {
+            final label = Text(
+              s.get('chatContextLabel'),
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+            );
+            if (!git && !wiki) return label;
+            final tokens = [if (git) 'Git', if (wiki) 'Wiki'];
+            Widget badge(String value) => Badge(
+              backgroundColor: context.foreground,
+              textColor: context.surfaceColor,
+              label: Text(value),
+            );
+            if (constraints.maxWidth <
+                MediaQuery.textScalerOf(context)
+                    .scale(48.0 * (1 + tokens.length))) {
+              return Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  for (final token in tokens)
+                    FittedBox(fit: BoxFit.scaleDown, child: badge(token)),
+                  label,
+                ],
+              );
+            }
+            return Row(
+              mainAxisSize: MainAxisSize.min,
+              spacing: 4,
+              children: [
+                badge(tokens.join(' · ')),
+                Flexible(child: label),
+              ],
+            );
+          },
         ),
       ),
     );
