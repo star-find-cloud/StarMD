@@ -124,6 +124,7 @@ class ChatRequest {
 
 class ChatReply {
   const ChatReply(this.text);
+  String? get headingOnlyPath => null;
   Map<String, String> get versions => const {};
   final String text;
   WikiProposal? get wikiProposal => null;

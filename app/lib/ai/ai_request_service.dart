@@ -19,6 +19,7 @@ import '../wiki/wiki_workspace.dart';
 import 'chat_session.dart';
 import 'context_budget.dart';
 import 'conversation_note.dart';
+import 'heading_index.dart';
 import 'model_tool_protocol.dart';
 import 'model_http_transport.dart';
 
@@ -35,6 +36,7 @@ class AiChatReply extends ChatReply {
     super.text,
     List<AiEditProposal> proposals,
     this.proposalError, {
+    this.headingOnlyPath,
     List<AiGitProposal> gitProposals = const [],
     this.wikiProposal,
     this.versions = const {},
@@ -42,6 +44,8 @@ class AiChatReply extends ChatReply {
        _gitProposals = List.unmodifiable(gitProposals);
   @override
   final List<AiEditProposal> proposals;
+  @override
+  final String? headingOnlyPath;
   @override
   final Map<String, String> versions;
   @override
@@ -238,6 +242,16 @@ Write Markdown directly. Fence code only unless asked for raw Markdown.''';
         request.model.officialDeepSeekChat &&
         request.effort != null &&
         request.effort != 'none';
+    // Only a complete, explicitly attached short file can be classified
+    // here. Never infer whole-file access from a selection or a read cursor.
+    final headingOnlyPath =
+        audit == null &&
+            snapshots.length == 1 &&
+            request.selections.isEmpty &&
+            snapshots.single.content.length <= 1024 &&
+            HeadingIndex(snapshots.single).onlyHeading
+        ? snapshots.single.path
+        : null;
     final initialDocuments = [
       for (final doc in snapshots)
         {
@@ -313,7 +327,9 @@ Write Markdown directly. Fence code only unless asked for raw Markdown.''';
       return <Map<String, Object?>>[
         {
           'role': 'system',
-          'content': request.selections.isEmpty
+          'content': headingOnlyPath != null
+              ? '$system\nThe entire attached file is present and contains only a heading. There is no body paragraph. For a missing paragraph, ask the user to check the file and heading or add body text. Do not ask for broader access, assume hidden text or resume earlier questions.'
+              : request.selections.isEmpty
               ? system
               : '$system\n$selectionInstructions',
         },
@@ -721,6 +737,7 @@ Write Markdown directly. Fence code only unless asked for raw Markdown.''';
               proposal,
         ],
         null,
+        headingOnlyPath: headingOnlyPath,
         versions: Map.unmodifiable(versions),
         gitProposals: tools.gitProposals,
         wikiProposal: wiki?.proposal,
@@ -730,6 +747,7 @@ Write Markdown directly. Fence code only unless asked for raw Markdown.''';
         text,
         tools.edits,
         e.code,
+        headingOnlyPath: headingOnlyPath,
         versions: Map.unmodifiable(versions),
         gitProposals: tools.gitProposals,
         wikiProposal: wiki?.proposal,

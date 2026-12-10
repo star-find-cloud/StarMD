@@ -97,6 +97,43 @@ void aiRequestTests({bool native = false}) {
   Future<ChatReply> send(ChatRequest request) =>
       service.respond(request, ChatCancellation(), (_) {});
   check(
+    'B2-04 only a full attachment with one real heading has no body',
+    () async {
+      var index = 0;
+      for (final (source, empty) in [
+        ('## 专用页 β\r\n\r\n', true),
+        ('安装\n===\n', true),
+        ('## 部署\n还要保留正文', false),
+        ('## 部署\n## 其他', false),
+        ('~~~\n## 部署\n~~~', false),
+        ('    ## 代码', false),
+        ('普通一行', false),
+      ]) {
+        final path = 'scope-${index++}.md';
+        await fixture.store.import(path, utf8.encode(source));
+        final result = await send(request(paths: [path]));
+        final packet = jsonEncode(transport.sent);
+        expect(packet.contains('only a heading'), empty, reason: source);
+        expect(result.headingOnlyPath, empty ? path : null);
+        expect(result.proposals, isEmpty);
+        if (empty) {
+          final doc = controllers[path]!.source.session;
+          await send(
+            request(
+              paths: [path],
+              selections: {
+                path: AiSelection(0, doc.text.length, doc.revision, doc.text),
+              },
+            ),
+          );
+          final selected = jsonEncode(transport.sent);
+          expect(selected, contains('selection_only'));
+          expect(selected, isNot(contains('only a heading')));
+        }
+      }
+    },
+  );
+  check(
     'B3-01 preferences and notes do not expose or operate on documents',
     () async {
       for (final prompt in [

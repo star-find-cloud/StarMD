@@ -38,6 +38,12 @@ class HeadingIndex {
         line: row.firstLine - firstLine + 1,
       ));
     }
+    if (!snapshot.selectedRange && headings.length == 1) {
+      final h = headings.single;
+      _onlyHeading =
+          raw.substring(0, h.start).trim().isEmpty &&
+          raw.substring(h.end).trim().isEmpty;
+    }
     final nextStart = List.filled(7, snapshot.end);
     final sectionEnds = List.filled(headings.length, snapshot.end);
     for (var i = headings.length - 1; i >= 0; i--) {
@@ -77,6 +83,8 @@ class HeadingIndex {
     }
   }
 
+  bool _onlyHeading = false;
+  bool get onlyHeading => _onlyHeading;
   static const maxTitleLength = 512;
   final _byTitle = <String, List<HeadingCandidate>>{};
 
