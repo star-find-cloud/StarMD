@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart' show ChangeNotifier;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:starmd/ai/ai_request_service.dart';
 import 'package:starmd/ai/ai_tools.dart';
@@ -44,7 +45,7 @@ class _LoopbackClient extends Fake implements HttpClient {
 }
 
 /// Rotation changes the bearer every round; switching also changes the epoch.
-class _Accounts extends Fake implements ModelRegistry {
+class _Accounts extends Fake with ChangeNotifier implements ModelRegistry {
   @override
   CatalogModel metadata(ModelConfig config) =>
       CatalogModel(config.model, config.name);

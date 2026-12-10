@@ -29,13 +29,23 @@ class ChatCancellation {
   final _cancelled = Completer<void>();
   bool get cancelled => _cancelled.isCompleted;
   Future<void> get whenCancelled => _cancelled.future;
-  void cancel() {
-    if (!cancelled) _cancelled.complete();
+  AppErrorCode _reason = AppErrorCode.operationCancelled;
+  void cancel([AppErrorCode reason = AppErrorCode.operationCancelled]) {
+    if (cancelled) return;
+    _reason = reason;
+    _cancelled.complete();
   }
 
   void check() {
-    if (cancelled) throw const AppError(AppErrorCode.operationCancelled);
+    if (cancelled) throw AppError(_reason);
   }
+}
+
+// The counter outlives a recalled successor. An older failed attempt must
+// never become actionable again simply because its successor disappeared.
+class _Submission {
+  int attempts = 0;
+  bool revoked = false;
 }
 
 class ChatRequest {
@@ -73,6 +83,11 @@ class ChatRequest {
   final int? authorizationEpoch;
   final String? effort;
 
+  _Submission _submission = _Submission();
+
+  /// In-memory identity shared by retries. Never serialized to a provider.
+  Object get submissionId => _submission;
+
   ChatRequest withEffort(String? value, {bool retainHistory = true}) =>
       ChatRequest(
         workspace: workspace,
@@ -87,7 +102,7 @@ class ChatRequest {
         wikiScope: wikiScope,
         authorizationEpoch: authorizationEpoch,
         effort: value,
-      );
+      ).._submission = _submission;
 }
 
 class ChatReply {
@@ -125,7 +140,12 @@ class UnconfiguredChatResponder implements ChatResponder {
 }
 
 class ChatTurn {
-  ChatTurn(this._request) : startedAt = DateTime.now();
+  ChatTurn(this._request)
+    : attempt = ++_request._submission.attempts,
+      startedAt = DateTime.now();
+
+  /// One-based attempt within this user submission.
+  final int attempt;
   final DateTime? startedAt;
   ChatRequest _request;
   ChatRequest get request => _request;
@@ -183,6 +203,11 @@ class ChatSession extends ChangeNotifier {
       ? _efforts[model.fingerprint]
       : remembered;
   void chooseModel(ModelConfig model, String? effort) {
+    if (_pickedModel?.fingerprint != model.fingerprint) {
+      for (final turn in _turns) {
+        turn.request._submission.revoked = true;
+      }
+    }
     _pickedModel = model;
     _efforts[model.fingerprint] = effort;
     _notify();
@@ -200,7 +225,7 @@ class ChatSession extends ChangeNotifier {
     _folder = value;
     _references.removeWhere((p) => !inside(p, value));
     _selections.removeWhere((p, _) => !inside(p, value));
-    _notify();
+    _scopeChanged();
   }
 
   final _references = <String>[];
@@ -209,21 +234,21 @@ class ChatSession extends ChangeNotifier {
   String? get wikiScope => _wikiScope;
   void authorizeWiki(String? scope) {
     _wikiScope = scope;
-    _notify();
+    _scopeChanged();
   }
 
   bool _includeGit = false;
   bool get includeGit => _includeGit;
   void setIncludeGit(bool value) {
     _includeGit = value;
-    _notify();
+    _scopeChanged();
   }
 
   AiSelection? selectionFor(String path) => _selections[path];
   void attachSelection(String path, AiSelection selection) {
     attach(path);
     _selections[path] = selection;
-    _notify();
+    _scopeChanged();
   }
 
   final _turns = <ChatTurn>[];
@@ -260,9 +285,17 @@ class ChatSession extends ChangeNotifier {
     if (!_disposed) notifyListeners();
   }
 
+  void _scopeChanged() {
+    for (final turn in _turns) {
+      if (!_allowsContext(turn.request))
+        turn.request._submission.revoked = true;
+    }
+    _notify();
+  }
+
   void updateIndex(List<String> paths) {
     _index = paths.toSet().toList()..sort();
-    _notify();
+    _scopeChanged();
   }
 
   void attach(String path) {
@@ -281,7 +314,7 @@ class ChatSession extends ChangeNotifier {
   void detach(String path) {
     _references.remove(path);
     _selections.remove(path);
-    _notify();
+    _scopeChanged();
   }
 
   void rename(String oldPath, String next) {
@@ -293,7 +326,7 @@ class ChatSession extends ChangeNotifier {
     final selected = _selections.remove(oldPath);
     if (selected != null) _selections[next] = selected;
     // Historical requests keep the exact path that was sent at that time.
-    _notify();
+    _scopeChanged();
   }
 
   void renameDirectory(String source, String target) {
@@ -394,18 +427,39 @@ class ChatSession extends ChangeNotifier {
     );
   }
 
+  bool isLatestAttempt(ChatTurn turn) =>
+      !_disposed &&
+      available &&
+      turn.attempt == turn.request._submission.attempts &&
+      _turns.contains(turn);
+
+  bool _authorized(ChatRequest request, ChatResponder responder) =>
+      !request._submission.revoked &&
+      _allowsContext(request) &&
+      _pickedModel?.fingerprint == request.model.fingerprint &&
+      (responder is ChatAuthorization
+              ? (responder as ChatAuthorization).epochFor(request.model)
+              : null) ==
+          request.authorizationEpoch;
+
+  /// Recheck before opening a review and again when the user confirms.
+  bool allowsReview(ChatTurn turn, ChatResponder responder) =>
+      turn.state == ChatTurnState.complete &&
+      isLatestAttempt(turn) &&
+      _authorized(turn.request, responder);
+
+  bool _retryCandidate(ChatTurn turn) =>
+      !sending &&
+      (turn.state == ChatTurnState.failed ||
+          turn.state == ChatTurnState.cancelled) &&
+      isLatestAttempt(turn);
+
+  bool canRetry(ChatTurn turn, ChatResponder responder) =>
+      _retryCandidate(turn) && _authorized(turn.request, responder);
+
   Future<void> retry(ChatTurn turn, ChatResponder responder) async {
-    if (sending ||
-        !_turns.contains(turn) ||
-        ![ChatTurnState.failed, ChatTurnState.cancelled].contains(turn.state)) {
-      return;
-    }
-    if (!_allowsContext(turn.request) ||
-        (_pickedModel != null &&
-            _pickedModel!.fingerprint != turn.request.model.fingerprint) ||
-        responder is ChatAuthorization &&
-            (responder as ChatAuthorization).epochFor(turn.request.model) !=
-                turn.request.authorizationEpoch) {
+    if (!_retryCandidate(turn)) return;
+    if (!_authorized(turn.request, responder)) {
       throw const AppError(AppErrorCode.chatReferenceInvalid);
     }
     final request = turn.request;
@@ -417,9 +471,13 @@ class ChatSession extends ChangeNotifier {
   }
 
   Future<void> _run(ChatTurn turn, ChatResponder responder) async {
-    final token = ChatCancellation(
+    late final ChatCancellation token;
+    token = ChatCancellation(
       onCompressed: () {
-        if (identical(_pending, turn) && !turn.compressed) {
+        if (!_disposed &&
+            !token.cancelled &&
+            identical(_pending, turn) &&
+            !turn.compressed) {
           turn.compressed = true;
           _notify();
         }
@@ -430,6 +488,7 @@ class ChatSession extends ChangeNotifier {
     _turns.add(turn);
     _notify();
     try {
+      token.check();
       final reply = await Future.any<ChatReply>([
         responder.respond(turn.request, token, (text) {
           if (!_disposed && identical(_active, token) && !token.cancelled) {
@@ -437,9 +496,7 @@ class ChatSession extends ChangeNotifier {
             _notify();
           }
         }),
-        token.whenCancelled.then(
-          (_) => throw const AppError(AppErrorCode.operationCancelled),
-        ),
+        token.whenCancelled.then((_) => throw AppError(token._reason)),
       ]);
       token.check();
       if (_disposed || !identical(_active, token)) return;
@@ -453,8 +510,12 @@ class ChatSession extends ChangeNotifier {
       turn._response = reply.text;
       turn._state = ChatTurnState.complete;
     } catch (e) {
-      if (_disposed) return;
-      final code = e is AppError ? e.code : AppErrorCode.modelRequestFailed;
+      if (_disposed || !identical(_active, token)) return;
+      final code = token.cancelled
+          ? token._reason
+          : e is AppError
+          ? e.code
+          : AppErrorCode.modelRequestFailed;
       turn._error = code;
       turn._streamFormat = e is ModelStreamFormatError ? e : null;
       turn._state = code == AppErrorCode.operationCancelled

@@ -64,6 +64,7 @@ class AiRequestService implements ChatResponder, ChatAuthorization {
   final ContextBudget? budget;
   final ChatGptEvidenceSink? evidenceSink;
   final ModelRegistry models;
+  final _reviewOwners = Expando<(ModelConfig, int)>();
   @override
   int epochFor(ModelConfig model) => models.authorizationEpoch(model.id);
   final DocumentStore Function() currentStore;
@@ -355,6 +356,15 @@ Do not wrap the whole reply or a reproduced Markdown document in a code fence un
 
     var executedCalls = 0;
     var key = initialKey ?? '';
+    void authorizationChanged() {
+      try {
+        checkAuthorization();
+      } on AppError catch (error) {
+        cancel.cancel(error.code);
+      }
+    }
+
+    models.addListener(authorizationChanged);
     try {
       for (var round = 0; ; round++) {
         final finalAnswerOnly =
@@ -473,11 +483,20 @@ Do not wrap the whole reply or a reproduced Markdown document in a code fence un
       }
       rethrow;
     } finally {
+      models.removeListener(authorizationChanged);
       await wiki?.close();
     }
     final text = replies.join('\n\n');
+    cancel.check();
+    checkAuthorization();
+    for (final proposal in tools.edits) {
+      _reviewOwners[proposal] = (model, epoch);
+    }
     try {
       final legacy = AiEditProposal.parse(text, snapshots);
+      for (final proposal in legacy) {
+        _reviewOwners[proposal] = (model, epoch);
+      }
       return AiChatReply(
         text,
         [
@@ -504,15 +523,30 @@ Do not wrap the whole reply or a reproduced Markdown document in a code fence un
   }
 
   /// Applies one reviewed file as one undoable in-memory edit. Saving is separate.
-  Future<void> apply(AiEditProposal proposal, String workspace) async {
+  Future<void> apply(
+    AiEditProposal proposal,
+    String workspace, {
+    bool Function()? authorized,
+  }) async {
     final store = currentStore();
     if (store.root.absolute.path != workspace || proposal.applied) {
       throw const AppError(AppErrorCode.aiContextChanged);
     }
     await store.queue.run(() async {
+      final owner = _reviewOwners[proposal];
+      if (owner != null &&
+          (models.resolve(owner.$1) == null ||
+              !models.isAuthorized(owner.$1) ||
+              epochFor(owner.$1) != owner.$2)) {
+        throw const AppError(AppErrorCode.credentialScopeChanged);
+      }
+      if (proposal.applied) throw const AppError(AppErrorCode.aiContextChanged);
       final current = await document(proposal.snapshot.path);
       await proposal.snapshot.validate(store, current);
-      if (!identical(currentStore(), store)) {
+      if (owner != null && epochFor(owner.$1) != owner.$2) {
+        throw const AppError(AppErrorCode.credentialScopeChanged);
+      }
+      if (!identical(currentStore(), store) || authorized?.call() == false) {
         throw const AppError(AppErrorCode.aiContextChanged);
       }
       current.applyReviewedText(

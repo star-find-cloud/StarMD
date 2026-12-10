@@ -23,7 +23,7 @@ import '../model_http_transport_test.dart' show RealModelHttpOverrides;
 import 'isolated_workspace.dart';
 import 'model_server.dart';
 
-void aiUiTests() {
+void aiUiTests({bool autoSave = true}) {
   testWidgets(
     'TLS SSE tool rounds edit an excerpt and review Git writes in the actual UI',
     (tester) async {
@@ -60,6 +60,7 @@ void aiUiTests() {
           ),
         );
         await registry.load();
+        await registry.setDisplay(autoSave: autoSave);
         await registry.put(
           ModelConfig(
             id: ModelConfig.newId(),
@@ -368,6 +369,12 @@ void aiUiTests() {
       await click(find.byTooltip('Attachments and context'));
       await tap('Choose Markdown document');
       await click(find.widgetWithText(ListTile, 'a.md'));
+      expect(chat.selectionFor('a.md'), isNotNull);
+      await click(find.byTooltip('Remove reference a.md'));
+      await click(find.byTooltip('Attachments and context'));
+      await tap('Choose Markdown document');
+      await click(find.widgetWithText(ListTile, 'a.md'));
+      expect(chat.selectionFor('a.md'), isNull);
       await click(find.byTooltip('Attachments and context'));
       await click(
         find.widgetWithText(

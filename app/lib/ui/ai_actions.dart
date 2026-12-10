@@ -20,15 +20,25 @@ extension _AiActions on _HomeState {
 
   Future<void> reviewAiPatch(AiEditProposal proposal, String workspace) async {
     if (busy || proposal.applied) return;
+    final owner = activeChat;
+    final turn = owner.turns
+        .where((t) => t.reply?.proposals.contains(proposal) == true)
+        .firstOrNull;
+    bool authorized() =>
+        identical(owner, activeChat) &&
+        turn != null &&
+        owner.allowsReview(turn, aiService);
+    if (!authorized()) throw const AppError(AppErrorCode.aiContextChanged);
     final applied = await showPanelDialog<bool>(
       context: context,
       barrierDismissible: false,
       builder: (_) => AiPatchReviewDialog(
         proposal: proposal,
-        apply: () => aiService.apply(proposal, workspace),
+        apply: () => aiService.apply(proposal, workspace, authorized: authorized),
       ),
     );
-    if (applied == true && mounted) {
+    if (!mounted) return;
+    if (applied == true) {
       rebuild(() {
         selected = proposal.snapshot.path;
         tab = 0;
@@ -39,7 +49,17 @@ extension _AiActions on _HomeState {
 
   Future<void> reviewAiGit(AiGitProposal proposal, String workspace) async {
     final store = activeStore;
-    if (proposal.applied || store.root.absolute.path != workspace) {
+    final owner = activeChat;
+    final turn = owner.turns
+        .where((t) => t.reply?.gitProposals.contains(proposal) == true)
+        .firstOrNull;
+    bool authorized() =>
+        identical(owner, activeChat) &&
+        turn != null &&
+        owner.allowsReview(turn, aiService);
+    if (!authorized() ||
+        proposal.applied ||
+        store.root.absolute.path != workspace) {
       throw const AppError(AppErrorCode.aiContextChanged);
     }
     final service = RepositoryService(store);
@@ -127,6 +147,7 @@ extension _AiActions on _HomeState {
     if (path != null && sessions[path]?.dirty == true) {
       throw const AppError(AppErrorCode.aiGitSaveFirst);
     }
+    if (!authorized()) throw const AppError(AppErrorCode.aiContextChanged);
     final updated = await service.execute(
       stage ? RepositoryCommand.stage : RepositoryCommand.commit,
       path: path,

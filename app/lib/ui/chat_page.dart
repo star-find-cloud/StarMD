@@ -321,7 +321,9 @@ class _ChatPageState extends State<ChatPage> {
         ],
       ),
     );
-    if (path != null && mounted) widget.session.attach(path);
+    if (path != null && mounted && !widget.session.references.contains(path)) {
+      widget.session.attach(path);
+    }
   }
 
   Future<void> chooseFolder() async {
@@ -909,14 +911,12 @@ class _ChatPageState extends State<ChatPage> {
                   !widget.enabled ||
                       proposal.applied ||
                       widget.reviewPatch == null ||
-                      !widget.session.allowsFolderRequest(turn.request)
+                      !widget.session.allowsReview(turn, widget.responder)
                   ? null
                   : () => run(() => widget.reviewPatch!(proposal)),
               child: Text(
                 s
-                    .get(
-                      proposal.applied ? 'aiProposalApplied' : 'aiReviewPatch',
-                    )
+                    .get(proposal.applied ? 'aiDraftApplied' : 'aiReviewPatch')
                     .replaceAll('{path}', proposal.snapshot.path),
               ),
             ),
@@ -925,6 +925,7 @@ class _ChatPageState extends State<ChatPage> {
               onPressed:
                   !widget.enabled ||
                       wiki.applied ||
+                      !widget.session.allowsReview(turn, widget.responder) ||
                       wiki.scope != widget.session.wikiScope ||
                       widget.reviewWiki == null
                   ? null
@@ -937,7 +938,7 @@ class _ChatPageState extends State<ChatPage> {
                   !widget.enabled ||
                       proposal.applied ||
                       widget.reviewGit == null ||
-                      !widget.session.allowsFolderRequest(turn.request)
+                      !widget.session.allowsReview(turn, widget.responder)
                   ? null
                   : () => run(() => widget.reviewGit!(proposal)),
               child: Text(
@@ -958,20 +959,23 @@ class _ChatPageState extends State<ChatPage> {
               onPressed: widget.openGit,
               child: Text(s.get('aiOpenGit')),
             ),
-          if ([
-            ChatTurnState.failed,
-            ChatTurnState.cancelled,
-          ].contains(turn.state))
-            TextButton(
-              onPressed:
-                  !widget.enabled ||
-                      widget.session.sending ||
-                      !widget.session.allowsFolderRequest(turn.request)
-                  ? null
-                  : () =>
-                        run(() => widget.session.retry(turn, widget.responder)),
-              child: Text(s.get('chatRetry')),
-            ),
+          if (widget.session.isLatestAttempt(turn) &&
+              [
+                ChatTurnState.failed,
+                ChatTurnState.cancelled,
+              ].contains(turn.state))
+            if (!widget.session.sending &&
+                !widget.session.canRetry(turn, widget.responder))
+              Text(s.get('chatScopeExpired'))
+            else
+              TextButton(
+                onPressed: !widget.enabled || widget.session.sending
+                    ? null
+                    : () => run(
+                        () => widget.session.retry(turn, widget.responder),
+                      ),
+                child: Text(s.get('chatRetry')),
+              ),
         ],
       ),
     ),
