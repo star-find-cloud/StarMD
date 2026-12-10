@@ -197,6 +197,7 @@ enum AppErrorCode {
   editorChanged,
 
   /// The editor refused a requested block insertion.
+  aiEditorLimit,
   editorInsertFailed,
 }
 

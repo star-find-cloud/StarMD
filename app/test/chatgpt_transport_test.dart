@@ -470,7 +470,7 @@ void main() {
     },
   );
 
-  test('all six tools declared and wrong namespace, undeclared tool, duplicate call ID rejected', () async {
+  test('all seven tools declared and wrong namespace, undeclared tool, duplicate call ID rejected', () async {
     for (final items in [
       [call('a', 'read_markdown', {}, namespace: 'other')],
       [call('b', 'unknown', {})],
@@ -496,6 +496,7 @@ void main() {
       [for (final t in namespace['tools']) t['name']],
       [
         'read_markdown',
+        'locate_heading',
         'propose_markdown_edit',
         'git_status',
         'git_diff',

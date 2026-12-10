@@ -35,7 +35,7 @@ class AiDocumentSnapshot {
   final int revision, start, end;
   final List<int> baseline;
   final bool dirty;
-  String get content => raw.substring(start, end);
+  late final String content = raw.substring(start, end);
   bool get selectedRange => start != 0 || end != raw.length;
   static Future<AiDocumentSnapshot> capture(
     DocumentStore store,
@@ -103,9 +103,11 @@ class AiDocumentSnapshot {
   }
 
   /// Wire projection deliberately excludes full text outside an excerpt.
-  Map<String, Object> toContext() => {
+  Map<String, Object> toContext() => {...contextMetadata(), 'content': content};
+
+  /// Wire metadata used by paged reads without projecting a whole document.
+  Map<String, Object> contextMetadata() => {
     'path': path,
-    'content': content,
     'version': revision,
     'source': dirty ? 'unsaved_draft' : 'saved_file',
     'range_utf16': [start, end],

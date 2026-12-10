@@ -279,7 +279,11 @@ void aiUiTests({bool autoSave = true}) {
       final definitions = (server.bodies.first['tools'] as List).map(
         (tool) => tool['function']['name'],
       );
-      expect(definitions, ['read_markdown', 'propose_markdown_edit']);
+      expect(definitions, [
+        'read_markdown',
+        'locate_heading',
+        'propose_markdown_edit',
+      ]);
       final sent = jsonEncode(server.bodies.first);
       expect(sent, contains('allow 😀 token'));
       expect(sent, isNot(contains('PRIVATE_OUTSIDE_SELECTION')));

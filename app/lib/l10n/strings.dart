@@ -474,6 +474,7 @@ class Strings {
     "firstColumn": "Column 1",
     "secondColumn": "Column 2",
     "error_editorChanged": "The document changed. Open the menu again.",
+    'error_aiEditorLimit': 'This file exceeds the 1 MiB editor limit. Split a copy into sections outside StarMD, then open the section you need.',
     "error_editorInsertFailed":
         "This block could not be inserted here. Your document was retained.",
     "remoteUrl": "Repository URL",
@@ -1035,6 +1036,7 @@ class Strings {
     "firstColumn": "列 1",
     "secondColumn": "列 2",
     "error_editorChanged": "文档已变化，请重新打开菜单。",
+    'error_aiEditorLimit': '文件超过当前编辑器 1 MiB 可编辑上限。请先在外部按章节拆分副本，再打开需要的部分。',
     "error_editorInsertFailed": "此处暂不能插入该块，文档内容已保留。",
     "remoteUrl": "仓库地址",
     "remoteUsername": "用户名（公开 HTTPS 可留空；SSH 默认使用地址中的用户）",

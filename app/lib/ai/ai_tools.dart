@@ -1,9 +1,13 @@
-import 'context_budget.dart';
-
 import 'dart:convert';
+import 'dart:math' as math;
+
+import 'package:flark/flark.dart' show FlarkParseException;
+import 'package:flutter/foundation.dart' show visibleForTesting;
 
 import '../core/errors/app_error.dart';
 import 'ai_scope.dart';
+import 'context_budget.dart';
+import 'heading_index.dart';
 import 'wiki_tools.dart';
 import 'wiki_source_tools.dart';
 import 'model_tool_protocol.dart';
@@ -49,16 +53,54 @@ class AiTools {
   final void Function(String callId)? onMarkdownRead;
   final edits = <AiEditProposal>[];
   final gitProposals = <AiGitProposal>[];
+  final _headingIndexes = Map<AiDocumentSnapshot, HeadingIndex>.identity();
+  final _located = Map<AiDocumentSnapshot, List<HeadingCandidate>>.identity();
+  final _unresolved = Set<AiDocumentSnapshot>.identity();
+
+  @visibleForTesting
+  int get cachedHeadingIndexes => _headingIndexes.length;
+
+  /// Frees title metadata when the request ends. Proposal guards stay
+  /// available for filtering the response's structured and legacy edits.
+  void releaseHeadingIndexes() => _headingIndexes.clear();
+
+  /// Validates every replacement against the request's successful locates.
+  bool allowsHeadingEdit(AiEditProposal proposal) {
+    final doc = proposal.snapshot;
+    if (_unresolved.contains(doc)) return false;
+    final sections = _located[doc];
+    return sections == null ||
+        proposal.edits.every(
+          (edit) => sections.any(
+            (section) =>
+                edit.start >= doc.start + section.start &&
+                edit.end <= doc.start + section.end,
+          ),
+        );
+  }
 
   static const _string = {'type': 'string'};
   static const _read = ModelTool(
     'read_markdown',
-    'Read an attached Markdown range or a Markdown path listed in workspace_folder.files.',
+    'Read an authorized Markdown page. Set offset and end_offset to the located section bounds in UTF-16 units. Pass next_offset_utf16 as offset until -1.',
     {
       'path': _string,
       'offset': {'type': 'integer', 'minimum': 0},
+      'end_offset': {'type': 'integer', 'minimum': 0},
     },
-    optional: {'offset'},
+    optional: {'offset', 'end_offset'},
+  );
+  static const _locate = ModelTool(
+    'locate_heading',
+    'Find exact Markdown heading titles in an authorized path before reading section body text. If ambiguous, ask the user which candidate they mean. Use confirmed parent_path or line in a fresh lookup.',
+    {
+      'path': _string,
+      'title': {'type': 'string', 'minLength': 1, 'maxLength': 512},
+      'cursor': {'type': 'integer', 'minimum': 0},
+      'parent_path': {'type': 'array', 'items': _string, 'maxItems': 5},
+      'line': {'type': 'integer', 'minimum': 1},
+    },
+    optional: {'cursor', 'parent_path', 'line'},
   );
   static const _edit = ModelTool(
     'propose_markdown_edit',
@@ -107,7 +149,11 @@ class AiTools {
   );
 
   List<ModelTool> get definitions => [
-    if (documents.isNotEmpty || folderPaths.isNotEmpty) ...[_read, _edit],
+    if (documents.isNotEmpty || folderPaths.isNotEmpty) ...[
+      _read,
+      _locate,
+      _edit,
+    ],
     if (sources != null) ...WikiSourceTools.definitions,
     if (wiki != null) ...WikiTools.definitions,
     if (git != null) ...[_status, _diff, _stage, _commit],
@@ -136,6 +182,7 @@ class AiTools {
       }
       switch (call.name) {
         case 'read_markdown':
+        case 'locate_heading':
         case 'propose_markdown_edit':
           final path = args['path'] as String;
           var doc = documents.where((doc) => doc.path == path).firstOrNull;
@@ -144,10 +191,18 @@ class AiTools {
             documents.add(doc);
           }
           if (doc == null) return result('path_not_authorized');
+          doc.validateMemory(doc.controller);
+          if (call.name == 'locate_heading') {
+            return jsonEncode(_locateHeading(doc, args));
+          }
           if (call.name == 'read_markdown') {
             final output = result('ok', {
-              ...doc.toContext(),
-              ...contextPage(doc.content, args['offset'] as int? ?? 0),
+              ...doc.contextMetadata(),
+              ..._readPage(
+                doc.content,
+                args['offset'] as int? ?? 0,
+                args['end_offset'] as int?,
+              ),
             });
             onMarkdownRead?.call(call.id);
             return output;
@@ -159,21 +214,23 @@ class AiTools {
           if (changes.isEmpty || changes.length > 8) {
             return result('invalid_arguments');
           }
-          edits.add(
-            AiEditProposal.validateEdits(
-              [
-                for (final edit in changes)
-                  if (edit is Map &&
-                      edit.length == 2 &&
-                      edit.containsKey('old_text') &&
-                      edit.containsKey('new_text'))
-                    {'path': path, ...edit}
-                  else
-                    throw const FormatException(),
-              ],
-              [doc],
-            ).single,
-          );
+          final proposal = AiEditProposal.validateEdits(
+            [
+              for (final edit in changes)
+                if (edit is Map &&
+                    edit.length == 2 &&
+                    edit.containsKey('old_text') &&
+                    edit.containsKey('new_text'))
+                  {'path': path, ...edit}
+                else
+                  throw const FormatException(),
+            ],
+            [doc],
+          ).single;
+          if (!allowsHeadingEdit(proposal)) {
+            return result('heading_scope_unresolved');
+          }
+          edits.add(proposal);
           return result('queued_for_review');
         case 'git_status':
           return result('ok', {
@@ -235,6 +292,92 @@ class AiTools {
       return result('invalid_arguments');
     }
   }
+
+  Map<String, Object> _locateHeading(
+    AiDocumentSnapshot doc,
+    Map<String, dynamic> args,
+  ) {
+    final title = args['title'] as String;
+    final cursor = args['cursor'] as int? ?? 0;
+    final line = args['line'] as int?;
+    final parent = (args['parent_path'] as List?)?.cast<String>();
+    if (title.trim().isEmpty ||
+        title.length > HeadingIndex.maxTitleLength ||
+        cursor < 0 ||
+        (line != null && line < 1) ||
+        (parent != null &&
+            (parent.length > 5 ||
+                parent.any(
+                  (title) =>
+                      title.trim().isEmpty ||
+                      title.length > HeadingIndex.maxTitleLength,
+                )))) {
+      throw const FormatException();
+    }
+    final HeadingIndex index;
+    try {
+      index = _headingIndexes.putIfAbsent(doc, () => HeadingIndex(doc));
+    } on FlarkParseException {
+      _unresolved.add(doc);
+      return {'status': 'heading_index_unavailable', 'body_read': false};
+    }
+    final all = index.find(title);
+    final matches = line == null && parent == null
+        ? all
+        : all.where((heading) {
+            if (line != null && heading.line != line) return false;
+            if (parent == null) return true;
+            if (parent.length != heading.parents.length) return false;
+            return parent.indexed.every(
+              (item) =>
+                  HeadingIndex.normalize(item.$2) ==
+                  HeadingIndex.normalize(heading.parents[item.$1]),
+            );
+          }).toList();
+    if (cursor > matches.length || (cursor != 0 && cursor == matches.length)) {
+      throw const FormatException();
+    }
+    if (matches.length == 1) {
+      final located = _located.putIfAbsent(doc, () => []);
+      if (!located.contains(matches.single)) located.add(matches.single);
+    } else {
+      _unresolved.add(doc);
+    }
+    final end = math.min(cursor + 5, matches.length);
+    return {
+      'status': switch (matches.length) {
+        0 => 'heading_not_found',
+        1 => 'ok',
+        _ => 'heading_ambiguous',
+      },
+      ...doc.contextMetadata(),
+      'body_read': false,
+      'total_matches': matches.length,
+      'next_cursor': end < matches.length ? end : -1,
+      'candidates': [for (var i = cursor; i < end; i++) matches[i].toJson()],
+    };
+  }
+}
+
+Map<String, Object> _readPage(String text, int offset, int? endOffset) {
+  final end = endOffset ?? text.length;
+  if (end < offset || end > text.length) throw const FormatException();
+  // Validate the caller's requested end even when the first page stops early.
+  if (endOffset != null) contextPage(text, end, limit: 0);
+  final page = contextPage(text, offset, limit: math.min(2048, end - offset));
+  final next = page['next_offset_utf16'] as int;
+  if (endOffset != null) page['read_end_offset_utf16'] = end;
+  if (next == end) page['next_offset_utf16'] = -1;
+  if (endOffset != null && next >= 0 && next < end) {
+    // Look ahead so exact markers split across pages can be matched using
+    // the page tail. Cursor and body coverage still refer to content alone.
+    page['following_context'] = contextPage(
+      text,
+      next,
+      limit: math.min(64, end - next),
+    )['content']!;
+  }
+  return page;
 }
 
 Map<String, Object> diffPage(Map section, int offset, {int limit = 2048}) {
