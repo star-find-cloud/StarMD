@@ -260,11 +260,14 @@ class _ChatPageState extends State<ChatPage> {
 
   bool get canSend {
     final model = selectedModel;
+    return ready &&
+        (localQuestion || model != null && widget.models.isAuthorized(model));
+  }
+
+  bool get ready {
     final session = widget.session;
     final composing = session.draft.value.composing;
     return widget.enabled &&
-        model != null &&
-        widget.models.isAuthorized(model) &&
         !session.sending &&
         session.draft.text.trim().isNotEmpty &&
         session.invalidReferences.isEmpty &&
@@ -272,11 +275,16 @@ class _ChatPageState extends State<ChatPage> {
   }
 
   Future<void> startAudit({required bool local}) async {
-    if (!canSend) return;
+    final model = selectedModel;
+    if (!ready ||
+        !local && (model == null || !widget.models.isAuthorized(model))) {
+      return;
+    }
     final session = widget.session;
-    final model = selectedModel!;
-    final effort = selectedEffort(model);
-    final epoch = widget.models.authorizationEpoch(model.id);
+    final effort = model == null ? null : selectedEffort(model);
+    final epoch = model == null
+        ? null
+        : widget.models.authorizationEpoch(model.id);
     final request = session.prepareRequest(
       model,
       effort: effort,
@@ -285,10 +293,11 @@ class _ChatPageState extends State<ChatPage> {
     );
     if (!await confirmAudit(context, request, local: local) || !mounted) return;
     if (!identical(widget.session, session) ||
-        !canSend ||
-        selectedModel?.fingerprint != model.fingerprint ||
-        selectedEffort(model) != effort ||
-        widget.models.authorizationEpoch(model.id) != epoch ||
+        !ready ||
+        selectedModel?.fingerprint != model?.fingerprint ||
+        model != null &&
+            (selectedEffort(model) != effort ||
+                widget.models.authorizationEpoch(model.id) != epoch) ||
         session.references.length != 1 ||
         request.paths.length != 1 ||
         session.references.single != request.paths.single ||
@@ -308,13 +317,14 @@ class _ChatPageState extends State<ChatPage> {
     );
   }
 
+  bool get localQuestion => RegExp(
+    r'(全文|整篇|全篇|所有|全部).{0,25}(交叉引用|链接|锚点|断链)|(交叉引用|链接|锚点|断链).{0,25}(全文|整篇|全篇|所有|全部)|(?:check|audit|verify).{0,40}(?:cross[- ]references|internal links)',
+    caseSensitive: false,
+  ).hasMatch(widget.session.draft.text);
+
   void submit() {
     if (canSend) {
-      final prompt = widget.session.draft.text;
-      if (RegExp(
-        r'(全文|整篇|全篇|所有|全部).{0,25}(交叉引用|链接|锚点|断链)|(交叉引用|链接|锚点|断链).{0,25}(全文|整篇|全篇|所有|全部)|(?:check|audit|verify).{0,40}(?:cross[- ]references|internal links)',
-        caseSensitive: false,
-      ).hasMatch(prompt)) {
+      if (localQuestion) {
         run(() => startAudit(local: true));
         return;
       }
@@ -776,12 +786,17 @@ class _ChatPageState extends State<ChatPage> {
           ListTile(
             leading: const Icon(Icons.link),
             title: Text(localAuditMenuLabel(s)),
-            onTap: canSend ? () => Navigator.pop(context, 'localAudit') : null,
+            onTap: ready ? () => Navigator.pop(context, 'localAudit') : null,
           ),
           ListTile(
             leading: const Icon(Icons.fact_check_outlined),
             title: Text(auditMenuLabel(s)),
-            onTap: canSend ? () => Navigator.pop(context, 'audit') : null,
+            onTap:
+                ready &&
+                    selectedModel != null &&
+                    widget.models.isAuthorized(selectedModel!)
+                ? () => Navigator.pop(context, 'audit')
+                : null,
           ),
           if (widget.wikiAuthorization != null)
             CheckboxListTile(
@@ -842,12 +857,17 @@ class _ChatPageState extends State<ChatPage> {
           foregroundColor: context.secondaryText,
           padding: const EdgeInsets.symmetric(horizontal: 8),
         ),
-        icon: Badge(
-          isLabelVisible: git || wiki,
-          backgroundColor: context.foreground,
-          textColor: context.surfaceColor,
-          label: Text([if (git) 'Git', if (wiki) 'Wiki'].join(' · ')),
-          child: const Icon(Icons.add),
+        icon: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Icon(Icons.add),
+            if (git || wiki)
+              Badge(
+                backgroundColor: context.foreground,
+                textColor: context.surfaceColor,
+                label: Text([if (git) 'Git', if (wiki) 'Wiki'].join(' · ')),
+              ),
+          ],
         ),
         label: Text(
           s.get('chatContextLabel'),
@@ -900,7 +920,7 @@ class _ChatPageState extends State<ChatPage> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
-            turn.request.model.name,
+            turn.request.modelOrNull?.name ?? s.auditLocal,
             style: TextStyle(fontSize: 12, color: context.secondaryText),
           ),
           _prompt(turn),

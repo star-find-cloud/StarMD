@@ -10,4 +10,5 @@ void main() {
   group('transport', () => modelTransportTests(native: true));
   group('service', () => aiRequestTests(native: true));
   group('formal UI', aiUiTests);
+  group('manual save UI', () => aiUiTests(autoSave: false));
 }

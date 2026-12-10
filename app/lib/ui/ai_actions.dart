@@ -34,7 +34,13 @@ extension _AiActions on _HomeState {
       barrierDismissible: false,
       builder: (_) => AiPatchReviewDialog(
         proposal: proposal,
-        apply: () => aiService.apply(proposal, workspace, authorized: authorized),
+        apply: () async {
+          await aiService.apply(proposal, workspace, authorized: authorized);
+          if (mounted && workspace == activeStore.root.absolute.path) {
+            final session = sessions[proposal.snapshot.path];
+            if (session != null) _holdReview(session, proposal.snapshot.raw);
+          }
+        },
       ),
     );
     if (!mounted) return;
@@ -44,7 +50,26 @@ extension _AiActions on _HomeState {
         tab = 0;
         detail = null;
       });
+      transientNotice(s.get('aiDraftApplied'));
     }
+  }
+
+  // Undoing then redoing the exact review is not a new authored change.
+  // Stop following this pair after a save or the first unrelated edit.
+  void _holdReview(DocumentSession session, String before) {
+    final schedule = autoSaves[session];
+    if (schedule == null) return;
+    final result = session.text;
+    schedule.holdDraft();
+    void follow() {
+      if (session.text == result && session.dirty) {
+        schedule.holdDraft();
+      } else if (session.text != before) {
+        session.removeListener(follow);
+      }
+    }
+
+    session.addListener(follow);
   }
 
   Future<void> reviewAiGit(AiGitProposal proposal, String workspace) async {

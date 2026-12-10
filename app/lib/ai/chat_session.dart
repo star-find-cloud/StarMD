@@ -60,7 +60,7 @@ class _Submission {
 class ChatRequest {
   ChatRequest({
     required this.workspace,
-    required this.model,
+    required ModelConfig? model,
     required this.prompt,
     required List<String> paths,
     this.folder,
@@ -72,12 +72,17 @@ class ChatRequest {
     this.audit,
     this.authorizationEpoch,
     this.effort,
-  }) : paths = List.unmodifiable(paths),
+  }) : modelOrNull = model,
+       paths = List.unmodifiable(paths),
        _folderPaths = List.unmodifiable(folderPaths),
        selections = Map.unmodifiable(selections),
        history = List.unmodifiable(history);
   final String workspace, prompt;
-  final ModelConfig model;
+
+  /// Only an explicitly local, read-only check may omit the remote model.
+  final ModelConfig? modelOrNull;
+  ModelConfig get model =>
+      modelOrNull ?? (throw const AppError(AppErrorCode.credentialMissing));
 
   /// Only explicitly attached paths, never an implicit workspace scan.
   final List<String> paths;
@@ -102,7 +107,7 @@ class ChatRequest {
   ChatRequest withEffort(String? value, {bool retainHistory = true}) =>
       ChatRequest(
         workspace: workspace,
-        model: model,
+        model: modelOrNull,
         prompt: prompt,
         paths: paths,
         folder: folder,
@@ -296,7 +301,7 @@ class ChatSession extends ChangeNotifier {
     if (_active != null &&
         request != null &&
         (!_allowsContext(request) ||
-            _pickedModel?.fingerprint != request.model.fingerprint)) {
+            _pickedModel?.fingerprint != request.modelOrNull?.fingerprint)) {
       cancel();
       return;
     }
@@ -370,13 +375,16 @@ class ChatSession extends ChangeNotifier {
   static String referenceToken(String path) =>
       '@${RegExp(r'[\s@"\\,;!?，。；！？]').hasMatch(path) ? jsonEncode(path) : path}';
   Future<void> send(
-    ModelConfig model,
+    ModelConfig? model,
     ChatResponder responder, {
     String? effort,
     DocumentAudit? audit,
   }) async {
     if (sending) return;
-    final epoch = responder is ChatAuthorization
+    if (model == null && audit?.local != true) {
+      throw const AppError(AppErrorCode.credentialMissing);
+    }
+    final epoch = model != null && responder is ChatAuthorization
         ? (responder as ChatAuthorization).epochFor(model)
         : null;
     final request = prepareRequest(
@@ -385,14 +393,14 @@ class ChatSession extends ChangeNotifier {
       epoch: epoch,
       audit: audit,
     );
-    chooseModel(model, effort);
+    if (model != null) chooseModel(model, effort);
     draft.clear();
     await _run(ChatTurn(request), responder);
   }
 
   /// Freeze the authorized context without sending or clearing the draft.
   ChatRequest prepareRequest(
-    ModelConfig model, {
+    ModelConfig? model, {
     String? effort,
     int? epoch,
     DocumentAudit? audit,
@@ -425,7 +433,7 @@ class ChatSession extends ChangeNotifier {
                     t.request.audit == null &&
                     !t.request._submission.revoked &&
                     t.request.authorizationEpoch == epoch &&
-                    t.request.model.fingerprint == model.fingerprint &&
+                    t.request.model.fingerprint == model?.fingerprint &&
                     _allowsContext(t.request),
               )) ...[
                 ChatMessage(ChatRole.user, turn.request.prompt),
@@ -480,8 +488,8 @@ class ChatSession extends ChangeNotifier {
   bool _authorized(ChatRequest request, ChatResponder responder) =>
       !request._submission.revoked &&
       _allowsContext(request) &&
-      _pickedModel?.fingerprint == request.model.fingerprint &&
-      (responder is ChatAuthorization
+      _pickedModel?.fingerprint == request.modelOrNull?.fingerprint &&
+      (request.modelOrNull != null && responder is ChatAuthorization
               ? (responder as ChatAuthorization).epochFor(request.model)
               : null) ==
           request.authorizationEpoch;

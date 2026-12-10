@@ -101,31 +101,27 @@ Write Markdown directly. Fence code only unless asked for raw Markdown.''';
   ) async {
     cancel.check();
     final store = _workspace(request);
-    final model = request.model;
-    final epoch = models.authorizationEpoch(model.id);
-    final initialKey = models.keyFor(model);
-    if (models.resolve(model) == null ||
-        request.authorizationEpoch != null &&
-            request.authorizationEpoch != epoch) {
-      throw const AppError(AppErrorCode.credentialScopeChanged);
-    }
-    if (!models.isAuthorized(model)) {
-      throw const AppError(AppErrorCode.credentialMissing);
-    }
-    if (request.effort != null &&
-        !models.supportsEffort(model, request.effort)) {
-      throw const AppError(AppErrorCode.modelRequestWithEffortRejected);
-    }
-    void checkAuthorization() {
-      if (models.authorizationEpoch(model.id) != epoch ||
-          models.resolve(model) == null ||
-          !models.isAuthorized(model) ||
-          (!model.chatGptSubscription && models.keyFor(model) != initialKey)) {
+    (ModelConfig, int, String?) authorizeRemote() {
+      final model = request.model;
+      final epoch = models.authorizationEpoch(model.id);
+      final initialKey = models.keyFor(model);
+      if (models.resolve(model) == null ||
+          request.authorizationEpoch != null &&
+              request.authorizationEpoch != epoch) {
         throw const AppError(AppErrorCode.credentialScopeChanged);
       }
+      if (!models.isAuthorized(model)) {
+        throw const AppError(AppErrorCode.credentialMissing);
+      }
+      if (request.effort != null &&
+          !models.supportsEffort(model, request.effort)) {
+        throw const AppError(AppErrorCode.modelRequestWithEffortRejected);
+      }
+      return (model, epoch, initialKey);
     }
 
     final audit = request.audit;
+    final authorization = audit?.local == true ? null : authorizeRemote();
     if (audit != null &&
         (request.paths.length != 1 ||
             !audit.canContinue ||
@@ -178,6 +174,48 @@ Write Markdown directly. Fence code only unless asked for raw Markdown.''';
     for (final path in request.paths) {
       snapshots.add(await capture(path));
     }
+    if (audit != null && audit.local) {
+      final source = snapshots.single;
+      audit.bind(source);
+      Future<void> validateLocal() async {
+        cancel.check();
+        await source.validate(store, await document(source.path));
+        cancel.check();
+        if (!identical(store, _workspace(request))) {
+          throw const AppError(AppErrorCode.aiContextChanged);
+        }
+        final selected = request.modelOrNull;
+        if (selected != null &&
+            (models.resolve(selected) == null ||
+                request.authorizationEpoch !=
+                    models.authorizationEpoch(selected.id))) {
+          throw const AppError(AppErrorCode.credentialScopeChanged);
+        }
+      }
+
+      await Future<void>.delayed(Duration.zero);
+      await validateLocal();
+      final local = audit.references ??= ReferenceAudit(source.content);
+      if (!local.allRead && !local.readNext()) {
+        throw const AppError(AppErrorCode.aiToolLimit);
+      }
+      if (local.allRead) {
+        await Future<void>.delayed(Duration.zero);
+        await validateLocal();
+        local.summarize();
+      }
+      return const ChatReply('');
+    }
+    final (model, epoch, initialKey) = authorization!;
+    void checkAuthorization() {
+      if (models.authorizationEpoch(model.id) != epoch ||
+          models.resolve(model) == null ||
+          !models.isAuthorized(model) ||
+          (!model.chatGptSubscription && models.keyFor(model) != initialKey)) {
+        throw const AppError(AppErrorCode.credentialScopeChanged);
+      }
+    }
+
     final gitPaths = request.paths
         .where((p) => !request.selections.containsKey(p))
         .toList();
@@ -417,67 +455,51 @@ Write Markdown directly. Fence code only unless asked for raw Markdown.''';
         audit.bind(source);
         await Future<void>.delayed(Duration.zero);
         await validateScope();
-        if (audit.local) {
-          final local = audit.references ??= ReferenceAudit(source.content);
-          if (!local.allRead && !local.readNext()) {
-            throw const AppError(AppErrorCode.aiToolLimit);
+        final question = request.prompt;
+        List<Map<String, Object?>> packet(String data) => [
+          {'role': 'system', 'content': SemanticAudit.instructions},
+          {'role': 'user', 'content': '$question\n\nAuthorized data:\n$data'},
+        ];
+        final effort = request.effort;
+        int estimate(String data) => limits.estimate(
+          ModelHttpTransport.wirePayload(model, packet(data), const [], effort),
+        );
+        final task = audit.semantic ??= SemanticAudit(
+          source.content,
+          inputLimit: limits.inputTokens,
+          estimate: estimate,
+        );
+        var dispatched = false;
+        final progressed = await task.advance((data) async {
+          final bytes = estimate(data);
+          limits.check(bytes);
+          if (bytes > ModelHttpTransport.maxRequestBytes) {
+            throw const AppError(AppErrorCode.modelContextTooLarge);
           }
-          if (local.allRead) {
-            await Future<void>.delayed(Duration.zero);
-            await validateScope();
-            local.summarize();
-          }
-        } else {
-          final question = request.prompt;
-          List<Map<String, Object?>> packet(String data) => [
-            {'role': 'system', 'content': SemanticAudit.instructions},
-            {'role': 'user', 'content': '$question\n\nAuthorized data:\n$data'},
-          ];
-          final effort = request.effort;
-          int estimate(String data) => limits.estimate(
-            ModelHttpTransport.wirePayload(
-              model,
-              packet(data),
-              const [],
-              effort,
-            ),
+          key = await models.requestKey(model);
+          await validateScope();
+          evidence?.beginRound();
+          dispatched = true;
+          final answer = await transport.sendTurn(
+            model: model,
+            effort: effort,
+            key: key,
+            messages: packet(data),
+            cancellation: cancel,
+            evidence: evidence,
+            tools: const [],
+            onDelta: (_) {},
           );
-          final task = audit.semantic ??= SemanticAudit(
-            source.content,
-            inputLimit: limits.inputTokens,
-            estimate: estimate,
-          );
-          var dispatched = false;
-          final progressed = await task.advance((data) async {
-            final bytes = estimate(data);
-            limits.check(bytes);
-            if (bytes > ModelHttpTransport.maxRequestBytes) {
-              throw const AppError(AppErrorCode.modelContextTooLarge);
-            }
-            key = await models.requestKey(model);
-            await validateScope();
-            evidence?.beginRound();
-            dispatched = true;
-            final answer = await transport.sendTurn(
-              model: model,
-              effort: effort,
-              key: key,
-              messages: packet(data),
-              cancellation: cancel,
-              evidence: evidence,
-              tools: const [],
-              onDelta: (_) {},
-            );
-            await validateScope();
-            return answer;
-          }, dispatched: () => dispatched);
-          if (!progressed && !task.exhausted && !task.noProgress) {
-            throw const AppError(AppErrorCode.modelResponseInvalid);
-          }
-          if (dispatched) {
-            models.recordResult(model, key, success: true, epoch: epoch);
-          }
+          await validateScope();
+          return answer;
+        }, dispatched: () => dispatched);
+        if (!progressed && !task.exhausted && !task.noProgress) {
+          throw const AppError(AppErrorCode.modelResponseInvalid);
         }
+        if (dispatched) {
+          models.recordResult(model, key, success: true, epoch: epoch);
+        }
+
         cancel.check();
         checkAuthorization();
         return const ChatReply('');

@@ -209,6 +209,22 @@ void main() {
   final semanticText =
       '# First\n${'a' * 15000}\n# Middle\n${'b' * 15000}\n# End\n${'c' * 12000}';
 
+  test('B5-03 offline reference check needs neither model nor key', () async {
+    final f = await _Fixture.create(localText);
+    f.chat.draft.text = '检查全文所有交叉引用';
+    await f.chat.send(null, f.service, audit: DocumentAudit(local: true));
+    final turn = f.chat.turns.single;
+    expect(turn.request.modelOrNull, isNull);
+    await f.next(turn);
+    await f.next(turn);
+    expect(turn.request.audit!.complete, isTrue);
+    expect(f.transport.packets, isEmpty);
+    expect(f.registry.keyRequests, 0);
+    f.chat.draft.text = 'remote';
+    await expectLater(f.chat.send(null, f.service), throwsA(isA<AppError>()));
+    await f.expectReadOnly();
+  });
+
   test('B4-01/03 one local range per action, cancel before snapshot and resume without model or writes', () async {
     final f = await _Fixture.create(localText);
     final turn = await f.start(local: true);

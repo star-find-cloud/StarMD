@@ -40,6 +40,10 @@ void aiUiTests({bool autoSave = true}) {
       final previous = HttpOverrides.current;
       HttpOverrides.global = RealModelHttpOverrides();
       addTearDown(() => HttpOverrides.global = previous);
+      final suffix = ModelConfig.newId().substring(6, 14);
+      final heading = 'Setup-$suffix';
+      final old = 'Address-$suffix';
+      final next = 'Updated-$suffix';
       final finishReply = Completer<void>();
       final (f, server) = (await tester.runAsync(() async {
         final f = await IsolatedWorkspace.create();
@@ -53,7 +57,7 @@ void aiUiTests({bool autoSave = true}) {
         await f.store.import(
           'private.md',
           utf8.encode(
-            'PRIVATE_FILE_SENTINEL\n[Go](#install) [Old](#legacy) [Help][help]\n${'extra text\n' * 6200}\n<a id="install"></a>\n[help]: #install\n',
+            'PRIVATE_FILE_SENTINEL\n[Go](#install) [Old](#legacy) [Help][help]\n${'extra text\n' * 6200}\n<a id="install"></a>\n[help]: #install\n## $heading\n$old\n## Other\nUntouched\n',
           ),
         );
         final registry = ModelRegistry(
@@ -73,6 +77,7 @@ void aiUiTests({bool autoSave = true}) {
             protocol: ModelProtocol.chatCompletions,
           ),
         );
+        if (!autoSave) await registry.setDisplay(dark: true);
         registry.dispose();
         server.handler = (request) async {
           final response = request.response;
@@ -154,6 +159,7 @@ void aiUiTests({bool autoSave = true}) {
       }
 
       Future<void> capture(String name) async {
+        if (!autoSave) name = 'manual-$name';
         final evidence = Platform.environment['STARMDS_EVIDENCE'];
         if (evidence == null) return;
         await tester.runAsync(() async {
@@ -235,11 +241,11 @@ void aiUiTests({bool autoSave = true}) {
       expect(chat.turns.last.state, ChatTurnState.pending);
       final markdown = find.byType(MarkdownBody);
       expect(markdown, findsOneWidget);
-      final heading = find.descendant(
+      final headingWidget = find.descendant(
         of: markdown,
         matching: find.text('Early answer from SSE', findRichText: true),
       );
-      expect(heading.hitTestable(), findsOneWidget);
+      expect(headingWidget.hitTestable(), findsOneWidget);
       expect(find.text('## Early answer from SSE'), findsNothing);
       expect(find.text('Receiving response…'), findsOneWidget);
       expect(find.text('Review proposed Diff'), findsNothing);
@@ -333,6 +339,9 @@ void aiUiTests({bool autoSave = true}) {
         expect(controller.source.session.text, original);
         expect(controller.input.command(const live.Redo()), true);
         expect(controller.source.session.text, expected);
+        await Future<void>.delayed(const Duration(milliseconds: 1200));
+        await tester.binding.handleRequestAppExit();
+        expect(controller.source.session.dirty, isTrue);
       });
       expect(
         await tester.runAsync(
@@ -347,6 +356,24 @@ void aiUiTests({bool autoSave = true}) {
         ),
         [239, 187, 191, ...utf8.encode(expected)],
       );
+      await io(() async {
+        controller.source.selection = const TextSelection.collapsed(offset: 0);
+        expect(
+          controller.input.command(const live.InsertText('user-')),
+          isTrue,
+        );
+        final typed = controller.source.session.text;
+        expect(typed, isNot(expected));
+        await Future<void>.delayed(const Duration(milliseconds: 1300));
+        await tester.binding.handleRequestAppExit();
+        expect(
+          (await f.store.resolve('a.md')).readAsStringSync(),
+          autoSave ? typed : expected,
+        );
+        expect(controller.input.command(const live.Undo()), isTrue);
+        expect(controller.source.session.text, expected);
+      });
+      if (controller.source.session.dirty) await tap('Save');
       await io(tester.pageBack);
       await tap('AI');
       await tap('Open Git to review and commit');
@@ -488,7 +515,87 @@ void aiUiTests({bool autoSave = true}) {
       ]);
       expect(server.bodies, hasLength(beforeAudit));
       expect(find.text('Check complete'), findsOneWidget);
+      final attachments = find.byKey(const ValueKey('chatContext'));
+      final badge = find.descendant(
+        of: attachments,
+        matching: find.byType(Badge),
+      );
+      final label = find.descendant(
+        of: attachments,
+        matching: find.text('Choose a workspace or document'),
+      );
+      expect(tester.getRect(badge).right, lessThan(tester.getRect(label).left));
       await capture('audit-done');
+      String? readSection;
+      Object? proposalStatus;
+      // Drive the real protocol from returned offsets rather than preset positions.
+      server.handler = (request) async {
+        final response = request.response;
+        startModelSse(response);
+        final input = server.bodies.last['messages'] as List;
+        final last = input.last as Map;
+        final result = last['role'] == 'tool'
+            ? jsonDecode(last['content'] as String) as Map
+            : null;
+        if (result == null) {
+          writeChatTool(response, 0, 'locate_heading', {
+            'path': 'private.md',
+            'title': heading,
+          });
+        } else if (result['candidates'] case final List candidates) {
+          final section = candidates.single as Map;
+          writeChatTool(response, 0, 'read_markdown', {
+            'path': 'private.md',
+            'offset': section['start_offset_utf16'],
+            'end_offset': section['end_offset_utf16'],
+          });
+        } else if (result['content'] case final String body) {
+          readSection = body;
+          writeChatTool(response, 0, 'propose_markdown_edit', {
+            'path': 'private.md',
+            'edits': [
+              {'old_text': old, 'new_text': next},
+            ],
+          });
+        } else {
+          proposalStatus = result['status'];
+          writeChatDelta(response, 'A change is ready.');
+          finishChatSse(response);
+          return;
+        }
+        finishChatSse(response, tools: true);
+      };
+      await type(
+        find.byKey(const ValueKey('chatInput')),
+        'In $heading replace $old with $next',
+      );
+      await click(find.byKey(const ValueKey('chatSend')));
+      for (var i = 0; i < 20 && chat.sending; i++) {
+        await io(() async {});
+      }
+      expect(
+        chat.turns.last.state,
+        ChatTurnState.complete,
+        reason: chat.turns.last.error.toString(),
+      );
+      final proposal = chat.turns.last.reply!.proposals.single;
+      final disk = await tester.runAsync(
+        () async => (await f.store.resolve('private.md')).readAsString(),
+      );
+      expect(proposal.result, disk!.replaceFirst(old, next));
+      expect(readSection, contains(old));
+      expect(readSection, isNot(contains('Untouched')));
+      expect(proposalStatus, 'queued_for_review');
+      expect(server.bodies.length, beforeAudit + 4);
+      await tap('Review proposed Diff');
+      await tap('Cancel');
+      await click(find.byTooltip('Remove reference private.md'));
+      expect(
+        find.textContaining('The authorization or scope changed'),
+        findsWidgets,
+      );
+      expect(proposal.applied, isFalse);
+      await capture('audit-revoked');
       expect(tester.takeException(), isNull);
       await io(() => tester.pumpWidget(const SizedBox()));
     },
