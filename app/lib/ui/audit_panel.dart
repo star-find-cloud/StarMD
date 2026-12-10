@@ -3,6 +3,7 @@ import 'dart:math';
 import 'package:flutter/material.dart';
 
 import '../ai/chat_session.dart';
+import '../ai/debug_usage.dart';
 import '../ai/reference_audit.dart';
 import '../ai/semantic_audit.dart';
 import '../core/errors/app_error.dart';
@@ -118,6 +119,10 @@ class AuditPanel extends StatelessWidget {
               Text(s.auditCurrentStart(number(next))),
             if (turn.state == ChatTurnState.cancelled) Text(s.auditStopped),
             if (turn.state == ChatTurnState.failed) Text(s.auditFailed),
+            if (DebugUsage.active != null && semantic?.rejection != null)
+              Text(
+                'Debug · ${semantic!.rejection!.name} · UTF-16 ${semantic.responseUnits ?? 0}',
+              ),
             if (!active && audit.stalled) Text(s.auditStalled),
             if (!active && exhausted) Text(s.auditLimit),
             if (total != null)
@@ -200,7 +205,11 @@ class AuditPanel extends StatelessWidget {
                     ? (audit.local
                           ? s.auditRetrySummary
                           : s.auditRetryPaidSummary)
-                    : (audit.local ? s.auditContinue : s.auditContinuePaid),
+                    : audit.local
+                    ? s.auditContinue
+                    : turn.state == ChatTurnState.failed
+                    ? s.auditRetryPaidSection
+                    : s.auditContinuePaid,
               ),
             ),
         ],

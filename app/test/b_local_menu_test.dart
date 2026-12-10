@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:starmd/ai/chat_session.dart';
 import 'package:starmd/ai/document_audit.dart';
+import 'package:starmd/ai/model_tool_protocol.dart';
+import 'package:starmd/ai/semantic_audit.dart';
 import 'package:starmd/core/errors/app_error.dart';
 import 'package:starmd/ui/audit_panel.dart';
 import 'package:starmd/models/model_config.dart';
@@ -24,6 +26,17 @@ class _Recorder implements ChatResponder {
     void Function(String) onDelta,
   ) async {
     requests.add(request);
+    if (request.audit?.local == false) {
+      final task = request.audit!.semantic!;
+      await task.advance(
+        (_) async => const ModelTurn(
+          '{"start":0,"end":6,"facts":[{}],"pending":[]}',
+          inputTokens: 42,
+          totalTokens: 60,
+        ),
+      );
+      throw const AppError(AppErrorCode.modelResponseInvalid);
+    }
     if (request.paths.single == 'large.md') {
       throw const AppError(AppErrorCode.aiEditorLimit);
     }
@@ -32,6 +45,56 @@ class _Recorder implements ChatResponder {
 }
 
 void main() {
+  testWidgets(
+    'B5-03 unsuccessful segment retries the same range with cost warning',
+    (tester) async {
+      final responder = _Recorder();
+      final chat = ChatSession('synthetic')
+        ..updateIndex(['a.md'])
+        ..attach('a.md');
+      addTearDown(chat.dispose);
+      chat.draft.text = 'Check consistent terminology';
+      final model = ModelConfig(
+        id: ModelConfig.newId(),
+        provider: ModelProvider.custom,
+        name: 'Fixture',
+        model: 'fixture',
+        endpoint: 'https://example.invalid/v1',
+        protocol: ModelProtocol.chatCompletions,
+      );
+      final task = SemanticAudit('source');
+      final audit = DocumentAudit(local: false)..semantic = task;
+      await chat.send(model, responder, audit: audit);
+      final turn = chat.turns.single;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SingleChildScrollView(
+              child: AuditPanel(
+                turn: turn,
+                valid: true,
+                onContinue: () => chat.continueAudit(turn, responder),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Continue to the next section'), findsNothing);
+      expect(find.textContaining('42 input and 18 output'), findsOneWidget);
+      final retry = find.text('Retry this section · Charges may apply');
+      await tester.ensureVisible(retry);
+      await tester.tap(retry);
+      await tester.pumpAndSettle();
+      expect(task.nextOffset, 0);
+      expect(task.nextEnd, 6);
+      expect(task.requests, 2);
+      expect(task.inputTokens, 84);
+      expect(task.outputTokens, 36);
+      expect(task.complete, isFalse);
+      expect(chat.turns.single, same(turn));
+    },
+  );
   testWidgets(
     'B5-04 size rejection preserves only the earlier revoked warning',
     (tester) async {

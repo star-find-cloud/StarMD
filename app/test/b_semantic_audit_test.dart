@@ -33,6 +33,77 @@ ModelTurn _turn(
 
 void main() {
   test(
+    'B5-03 failed contracts preserve range and charge before a fenced retry',
+    () async {
+      final task = SemanticAudit('x' * 32768, inputLimit: 65536);
+      final good = {
+        'start': 0,
+        'end': 32768,
+        'facts': ['0: example'],
+        'pending': [],
+        'summary': 'reviewed',
+      };
+      final encoded = jsonEncode(good);
+      for (final (text, reason) in [
+        (
+          jsonEncode({
+            ...good,
+            'facts': [
+              {'text': 'x'},
+            ],
+          }),
+          AuditRejection.facts,
+        ),
+        (
+          jsonEncode({
+            ...good,
+            'pending': [7],
+          }),
+          AuditRejection.pending,
+        ),
+        (
+          jsonEncode({
+            ...good,
+            'summary': ['report'],
+          }),
+          AuditRejection.summary,
+        ),
+        (jsonEncode({...good, 'extra': true}), AuditRejection.fields),
+        ('preface $encoded', AuditRejection.json),
+        ('```json\n$encoded\n```\ntrailer', AuditRejection.json),
+        ('```json\n$encoded\n```\n```json\n$encoded\n```', AuditRejection.json),
+        (encoded.substring(0, encoded.length - 1), AuditRejection.incomplete),
+      ]) {
+        expect(
+          await task.advance(
+            (_) async =>
+                ModelTurn(text, inputTokens: 10302, totalTokens: 13153),
+          ),
+          isFalse,
+        );
+        expect(task.rejection, reason);
+        expect(task.responseUnits, text.length);
+        expect(task.nextOffset, 0);
+        expect(task.nextEnd, 32768);
+        expect(task.complete, isFalse);
+        expect(task.facts, isEmpty);
+      }
+      expect(task.inputTokens, 8 * 10302);
+      expect(task.outputTokens, 8 * 2851);
+      expect(
+        await task.advance(
+          (_) async => ModelTurn('```JSON\r\n$encoded\r\n```'),
+        ),
+        isTrue,
+      );
+      expect(task.rejection, isNull);
+      expect(task.complete, isTrue);
+      expect(task.requests, 9);
+      expect(task.facts, ['0: example']);
+      expect(task.summary, 'reviewed');
+    },
+  );
+  test(
     'B4-02 premature or unresolved conclusions remain unpublished',
     () async {
       final audit = SemanticAudit('a' * 32770, inputLimit: 65536);

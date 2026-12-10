@@ -72,6 +72,8 @@ extension AuditStrings on Strings {
   String get auditContinuePaid => zh
       ? '继续下一段 · 可能产生费用'
       : 'Continue to the next section · Charges may apply';
+  String get auditRetryPaidSection =>
+      zh ? '重试本段 · 可能产生费用' : 'Retry this section · Charges may apply';
   String get auditRetrySummary => zh ? '重试汇总' : 'Retry summary';
   String get auditRetryPaidSummary =>
       zh ? '重试汇总 · 可能产生费用' : 'Retry summary · Charges may apply';
