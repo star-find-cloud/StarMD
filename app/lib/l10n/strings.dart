@@ -241,6 +241,7 @@ class Strings {
     'chatContextWithGit': 'Attachments and context · Git enabled',
     'chatDraft': 'Draft',
     'aiSelection': 'Selected text',
+    'aiSelectionScope': 'Only the selected text is available for this file. To edit another passage, select it in the editor and reference it again.',
     'aiIncludeGit':
         'Include Git status and diffs for attached whole files only',
     'aiReviewPatch': 'Review proposed Diff',
@@ -815,6 +816,7 @@ class Strings {
     'chatContextWithGit': '附件与上下文 · 已附加 Git',
     'chatDraft': '草稿',
     'aiSelection': '选区',
+    'aiSelectionScope': '此文件仅授权了选区。要修改其他段落，请在编辑器重新选中目标段落，再向 AI 引用选区。',
     'aiIncludeGit': '附加已选全文文件的 Git 状态与差异',
     'aiReviewPatch': '审阅修改 Diff',
     'aiApplyDraft': '应用到草稿',

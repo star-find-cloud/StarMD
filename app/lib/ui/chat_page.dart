@@ -949,6 +949,11 @@ class _ChatPageState extends State<ChatPage> {
               turn.request.paths.join('\n'),
               style: TextStyle(fontSize: 12, color: context.secondaryText),
             ),
+          if (turn.request.audit == null && turn.request.selections.isNotEmpty)
+            Text(
+              s.get('aiSelectionScope'),
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
           if (turn.request.audit case final audit?)
             AuditPanel(
               turn: turn,

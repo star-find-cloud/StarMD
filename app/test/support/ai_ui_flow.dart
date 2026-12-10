@@ -314,6 +314,10 @@ void aiUiTests({bool autoSave = true}) {
         'Bearer synthetic-ui-only',
       ]);
       expect(controller.source.session.text, original);
+      expect(
+        find.textContaining('select it in the editor and reference it again'),
+        findsWidgets,
+      );
       expect(find.text('Open Git to review and commit'), findsNothing);
       await tap('Review proposed Diff');
       await capture('proposal-diff-narrow');
