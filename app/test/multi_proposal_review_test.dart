@@ -1,0 +1,384 @@
+import 'dart:convert';
+import 'dart:io';
+import 'dart:ui' as ui;
+
+import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:starmd/ai/chat_session.dart';
+import 'package:starmd/ai/model_http_transport.dart';
+import 'package:starmd/ai/model_tool_protocol.dart';
+import 'package:starmd/files/workspace_manager.dart';
+import 'package:starmd/git/repository_service.dart';
+import 'package:starmd/main.dart';
+import 'package:starmd/models/model_config.dart';
+import 'package:starmd/models/model_registry.dart';
+import 'package:starmd/models/preferences_store.dart';
+import 'package:starmd/oauth/chatgpt_evidence.dart';
+import 'package:starmd/ui/ai_review_dialogs.dart';
+import 'package:starmd/ui/chat_page.dart';
+
+import 'support/isolated_workspace.dart';
+
+class _Proposals extends ModelHttpTransport {
+  _Proposals(this.map, this.enemy);
+  final String map, enemy;
+  final statuses = <String>[];
+  var calls = 0;
+  final longChange = List.generate(70, (i) => '地图设计增补 第${i + 1}行').join('\n');
+
+  @override
+  Future<ModelTurn> sendTurn({
+    required ModelConfig model,
+    required String key,
+    required List<Map<String, Object?>> messages,
+    required ChatCancellation cancellation,
+    required void Function(String) onDelta,
+    List<ModelTool> tools = const [],
+    ChatGptEvidence? evidence,
+    String? effort,
+  }) async {
+    calls++;
+    if (calls == 1) {
+      final manifest = jsonDecode(
+        (messages.last['content'] as String)
+            .split('Authorized context (JSON data):\n')
+            .last,
+      );
+      expect(manifest['workspace_folder']['path'], 'doc/设计文档');
+      expect(manifest['workspace_folder']['files'], containsAll([map, enemy]));
+      expect(model.model, 'deepseek-flash');
+      final requests = [
+        for (final (id, path, before, after) in [
+          ('map', map, '旧地图规则', longChange),
+          ('enemy', enemy, '旧敌怪规则', '幽狼新规则'),
+          ('map-duplicate', map, '旧地图规则', longChange),
+        ])
+          ModelToolCall(
+            id,
+            'propose_markdown_edit',
+            jsonEncode({
+              'path': path,
+              'edits': [
+                {'old_text': before, 'new_text': after},
+              ],
+            }),
+          ),
+      ];
+      return ModelTurn(
+        '',
+        calls: requests,
+        continuation: [
+          {
+            'role': 'assistant',
+            'content': null,
+            'tool_calls': [for (final call in requests) call.chatItem],
+          },
+        ],
+      );
+    }
+    for (final item in messages.where((m) => m['role'] == 'tool')) {
+      statuses.add(jsonDecode(item['content'] as String)['status'] as String);
+    }
+    return const ModelTurn('已准备地图与敌怪的两份修改。');
+  }
+}
+
+void multiProposalTests() {
+  for (final applyFirst in [false, true]) {
+    testWidgets('AND-AI-05 390px two patches, apply first $applyFirst', (
+      tester,
+    ) async {
+      tester.view.physicalSize = const Size(390, 800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      const folder = 'doc/设计文档';
+      final map = applyFirst ? '$folder/地图.md' : '$folder/地图/条目.md';
+      final enemy = applyFirst ? '$folder/敌怪.md' : '$folder/敌怪/条目.md';
+      final originals = {map: '# 地图\n旧地图规则\n', enemy: '# 敌怪\n旧敌怪规则\n'};
+      final transport = _Proposals(map, enemy);
+      final captureKey = GlobalKey();
+      final fixture = (await tester.runAsync(IsolatedWorkspace.create))!;
+      addTearDown(fixture.dispose);
+      final repository = RepositoryService(fixture.store);
+      await tester.runAsync(() async {
+        await fixture.store.createDirectory('doc');
+        await fixture.store.createDirectory(folder);
+        if (!applyFirst) {
+          await fixture.store.createDirectory('$folder/地图');
+          await fixture.store.createDirectory('$folder/敌怪');
+        }
+        await repository.execute(RepositoryCommand.init);
+        for (final entry in originals.entries) {
+          await fixture.store.import(entry.key, utf8.encode(entry.value));
+          await repository.execute(RepositoryCommand.stage, path: entry.key);
+        }
+        await repository.execute(
+          RepositoryCommand.commit,
+          name: 'Synthetic',
+          email: 'synthetic@example.invalid',
+          message: 'Synthetic baseline',
+        );
+        final registry = ModelRegistry(
+          PreferencesStore(
+            File(
+              '${WorkspaceManager(fixture.store).managed.path}/preferences.json',
+            ),
+          ),
+        );
+        await registry.load();
+        await registry.addPreset(ModelProvider.deepseek);
+        await registry.setDisplay(
+          language: 'zh',
+          autoSave: true,
+          dark: applyFirst,
+        );
+        registry.dispose();
+      });
+
+      Future<void> settle() async {
+        await tester.runAsync(() async {
+          await tester.pump();
+          await Future<void>.delayed(const Duration(milliseconds: 65));
+          await tester.pump(const Duration(milliseconds: 250));
+        });
+      }
+
+      Future<void> until(bool Function() ok, String label) async {
+        for (var i = 0; i < 90; i++) {
+          await settle();
+          if (ok()) return;
+        }
+        fail(
+          '$label; ${tester.widgetList<Text>(find.byType(Text)).map((t) => t.data).whereType<String>().take(30).join(" | ")}',
+        );
+      }
+
+      Future<void> tap(Finder finder, {bool twice = false}) async {
+        await until(() => finder.evaluate().isNotEmpty, 'Missing $finder');
+        await tester.ensureVisible(finder.first);
+        await settle();
+        final point = tester.getCenter(finder.first);
+        await tester.runAsync(() async {
+          await tester.tapAt(point);
+          if (twice) await tester.tapAt(point);
+        });
+        await settle();
+      }
+
+      Future<void> mount() async {
+        await tester.runAsync(() async {
+          await tester.pumpWidget(
+            Center(
+              child: SizedBox(
+                width: 390,
+                height: 800,
+                child: RepaintBoundary(
+                  key: captureKey,
+                  child: StarMdApp(
+                    store: fixture.store,
+                    modelTransport: transport,
+                  ),
+                ),
+              ),
+            ),
+          );
+        });
+        await tap(find.text('AI').last);
+        await until(
+          () => find.byType(ChatPage).evaluate().isNotEmpty,
+          'AI page',
+        );
+      }
+
+      Future<void> capture(String name) async {
+        final evidence = Platform.environment['STARMDS_PATCH_EVIDENCE'];
+        if (evidence == null) return;
+        await tester.runAsync(() async {
+          final boundary =
+              captureKey.currentContext!.findRenderObject()!
+                  as RenderRepaintBoundary;
+          final image = await boundary.toImage();
+          try {
+            final png = await image.toByteData(format: ui.ImageByteFormat.png);
+            await File('$evidence/${applyFirst ? "dark" : "light"}-$name.png')
+                .writeAsBytes(png!.buffer.asUint8List());
+          } finally {
+            image.dispose();
+          }
+        });
+      }
+
+      ChatPage page() => tester.widget<ChatPage>(find.byType(ChatPage));
+      Future<void> inChat() async {
+        if (find.byType(ChatPage).evaluate().isNotEmpty) return;
+        if (find.text('AI').evaluate().isEmpty) {
+          await tap(find.widgetWithIcon(IconButton, Icons.arrow_back));
+        }
+        await tap(find.text('AI'));
+      }
+
+      await mount();
+      await tester.runAsync(() async {
+        await page().models.authorize(
+          page().models.selected!,
+          'synthetic-offline',
+          remember: false,
+        );
+        page().switchFolder(folder);
+      });
+      await until(
+        () => page().session.folder == folder && page().enabled,
+        'Ready folder',
+      );
+      page().session.draft.text = '分别调整地图和敌怪设计';
+      final send = find.byKey(const ValueKey('chatSend'));
+      await until(
+        () => tester.widget<IconButton>(send).onPressed != null,
+        'Send enabled',
+      );
+      await tap(send);
+      await until(
+        () => page().session.turns.isNotEmpty && !page().session.sending,
+        'Tool turn complete',
+      );
+      expect(
+        tester.getSize(find.byType(ChatPage)).width,
+        lessThanOrEqualTo(390),
+      );
+      final turn = page().session.turns.single;
+      expect(turn.state, ChatTurnState.complete, reason: turn.error?.name);
+      final patches = turn.reply!.proposals;
+      expect(patches.map((v) => v.snapshot.path), [map, enemy]);
+      expect(transport.statuses, [
+        'queued_for_review',
+        'queued_for_review',
+        'proposal_already_queued',
+      ]);
+      final mapDraft = patches.first.snapshot.controller.source.session;
+      final enemyDraft = patches.last.snapshot.controller.source.session;
+      final mapRev = mapDraft.revision, enemyRev = enemyDraft.revision;
+      final initial = (await tester.runAsync(
+        () => repository.execute(RepositoryCommand.status),
+      ))!;
+      Future<void> filesIntact() async {
+        await tester.runAsync(() async {
+          for (final entry in originals.entries) {
+            expect(
+              await (await fixture.store.resolve(entry.key)).readAsBytes(),
+              utf8.encode(entry.value),
+            );
+          }
+          final status = await repository.execute(RepositoryCommand.status);
+          expect(status.headOid, initial.headOid);
+          expect(status.staged, isEmpty);
+          expect(status.unstaged, isEmpty);
+        });
+      }
+
+      Finder card(String path) => find.byKey(ValueKey('review-markdown-$path'));
+      for (final path in [map, enemy]) {
+        expect(
+          find.descendant(of: card(path), matching: find.text(path)),
+          findsOneWidget,
+          reason:
+              'Full relative path must identify this proposal before opening.',
+        );
+      }
+      await capture('targets');
+      Future<void> open(String path, {bool twice = false}) async {
+        await tap(card(path), twice: twice);
+        final dialog = find.byType(AiPatchReviewDialog);
+        await until(() => dialog.evaluate().length == 1, 'One review dialog');
+        expect(
+          find.descendant(of: dialog, matching: find.text(path)),
+          findsOneWidget,
+        );
+        final diff = tester
+            .widgetList<SelectableText>(
+              find.descendant(
+                of: dialog,
+                matching: find.byType(SelectableText),
+              ),
+            )
+            .map((w) => w.data)
+            .whereType<String>()
+            .join('\n');
+        expect(diff, contains(path == map ? '- 旧地图规则' : '- 旧敌怪规则'));
+        expect(diff, contains(path == map ? '+ 地图设计增补 第70行' : '+ 幽狼新规则'));
+        expect(find.text('驳回此修改').hitTestable(), findsOneWidget);
+      }
+
+      await open(map, twice: true);
+      await capture('long-diff');
+      await tap(find.text('暂时关闭'));
+      await until(
+        () => find.byType(AiPatchReviewDialog).evaluate().isEmpty,
+        'Closed review',
+      );
+      expect(mapDraft.text, originals[map]);
+      expect(enemyDraft.text, originals[enemy]);
+
+      for (final apply in [applyFirst, !applyFirst]) {
+        final path = apply ? enemy : map;
+        await open(path);
+        await tap(find.text(apply ? '应用到草稿' : '驳回此修改'), twice: true);
+        await until(
+          () => find.byType(AiPatchReviewDialog).evaluate().isEmpty,
+          'Reviewed patch',
+        );
+        if (apply && applyFirst) expect(find.byType(ChatPage), findsOneWidget);
+        await inChat();
+        expect(mapDraft.text, originals[map]);
+        expect(mapDraft.revision, mapRev);
+        final changedEnemy = apply || applyFirst;
+        expect(
+          enemyDraft.text,
+          changedEnemy
+              ? originals[enemy]!.replaceFirst('旧敌怪规则', '幽狼新规则')
+              : originals[enemy],
+        );
+        expect(enemyDraft.revision, enemyRev + (changedEnemy ? 1 : 0));
+        final button = tester.widget<TextButton>(card(path));
+        expect(button.onPressed, isNull);
+        await filesIntact();
+      }
+      await tap(find.text('MD').last);
+      await tap(find.text('AI').last);
+      expect(tester.widget<TextButton>(card(map)).onPressed, isNull);
+      expect(
+        find.descendant(of: card(map), matching: find.textContaining('已驳回')),
+        findsOneWidget,
+      );
+      await tester.runAsync(() async {
+        await tester.binding.handleRequestAppExit();
+        await tester.pumpWidget(const SizedBox());
+      });
+      await settle();
+      await mount();
+      await until(
+        () => page().session.turns.isNotEmpty,
+        'Restored conversation',
+      );
+      final restored = page().session.turns.single;
+      expect(restored.reply, isNull);
+      expect(restored.historyProposals.map((p) => p.path), [map, enemy]);
+      expect(find.textContaining('已驳回 · $map'), findsOneWidget);
+      expect(
+        find.textContaining('已应用到草稿。保存状态请查看编辑器。 · $enemy'),
+        findsOneWidget,
+      );
+      expect(find.textContaining('退出时待审阅'), findsNothing);
+      expect(find.byType(AiPatchReviewDialog), findsNothing);
+      expect(transport.calls, 2);
+      await filesIntact();
+      await tester.runAsync(() async {
+        await tester.pumpWidget(const SizedBox());
+      });
+      await settle();
+    });
+  }
+}
+
+void main() => multiProposalTests();
