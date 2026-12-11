@@ -4,7 +4,7 @@ import 'chat_session.dart';
 /// the composer retains a folder or selections for subsequent questions.
 class ConversationNote {
   static final _preference = RegExp(
-    r'^(?:请|以后|接下来|本次|始终|默认|只|决定|约定|回答时|回复时)*'
+    r'^(?:请|以后|接下来|本次|始终|默认|只|决定|约定|回答时?|回复时?)*'
     r'(?:用|使用|改用|该用|采用|请用|请使用)?(?:简体中文|繁体中文|中文|英文|英语|日文|日语|法文|法语|德语|西班牙语)'
     r'(?:简短|简洁|简单|详细|直接|简要)?(?:回答|回复|作答|输出|交流)?'
     r'(?:[,，]?(?:替代|代替|取代)(?:英文|英语|中文|简体中文|繁体中文))?$',

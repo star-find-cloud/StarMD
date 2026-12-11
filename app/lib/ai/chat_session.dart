@@ -1,18 +1,24 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math';
 
+import 'package:crypto/crypto.dart';
 import 'package:flutter/widgets.dart';
 import 'package:path/path.dart' as p;
 
 import '../core/errors/app_error.dart';
+import '../files/document_store.dart';
 import '../models/model_config.dart';
 import 'ai_scope.dart';
+import 'conversation_note.dart';
 import 'document_audit.dart';
 import 'ai_tools.dart';
 import 'heading_choices.dart';
 import 'wiki_tools.dart';
 
-enum ChatTurnState { pending, complete, failed, cancelled }
+part 'chat_history_codec.dart';
+
+enum ChatTurnState { pending, complete, failed, cancelled, interrupted }
 
 enum AgentProgress {
   reading,
@@ -86,6 +92,7 @@ class ChatRequest {
     this.wikiScope,
     this.audit,
     this.authorizationEpoch,
+    this.historyIdentity,
     this.headingChoices,
     this.choiceExpired = false,
     this.effort,
@@ -114,6 +121,10 @@ class ChatRequest {
   final bool includeGit;
   final DocumentAudit? audit;
   final int? authorizationEpoch;
+  final String? historyIdentity;
+  late final String _folderFingerprint = _historyDigest(
+    jsonEncode(folderPaths),
+  );
   final HeadingChoices? headingChoices;
   final bool? choiceExpired;
   final String? effort;
@@ -137,6 +148,7 @@ class ChatRequest {
         wikiScope: wikiScope,
         audit: audit,
         authorizationEpoch: authorizationEpoch,
+        historyIdentity: historyIdentity,
         headingChoices: headingChoices,
         choiceExpired: choiceExpired,
         effort: value,
@@ -159,6 +171,11 @@ class ChatReply {
 
 abstract interface class ChatAuthorization {
   int epochFor(ModelConfig model);
+}
+
+abstract interface class ChatHistoryAuthorization {
+  /// Stable, non-secret identity for the currently authorized model account.
+  String? historyIdentityFor(ModelConfig model);
 }
 
 abstract interface class ChatResponder {
@@ -187,6 +204,15 @@ class ChatTurn {
     : attempt = ++_request._submission.attempts,
       startedAt = DateTime.now();
 
+  ChatTurn._restore(this._request, this.attempt, this.startedAt, this._stored);
+  _StoredTurn? _stored;
+  bool get restored => _stored != null;
+  String? get displayModelName =>
+      _stored?.modelLabel ?? request.modelOrNull?.name;
+  String? get displayModelApiId =>
+      _stored?.modelApiId ?? request.modelOrNull?.model;
+  List<HistoryProposal> get historyProposals => _stored?.proposals ?? const [];
+
   /// One-based attempt within this user submission.
   final int attempt;
   final DateTime? startedAt;
@@ -214,12 +240,13 @@ class ChatTurn {
   }
 
   bool get retryable =>
-      state == ChatTurnState.cancelled ||
-      state == ChatTurnState.failed ||
-      (reply?.interruptedPages != null &&
-          reply!.proposals.isEmpty &&
-          reply!.gitProposals.isEmpty &&
-          reply!.wikiProposal == null);
+      !restored &&
+      (state == ChatTurnState.cancelled ||
+          state == ChatTurnState.failed ||
+          (reply?.interruptedPages != null &&
+              reply!.proposals.isEmpty &&
+              reply!.gitProposals.isEmpty &&
+              reply!.wikiProposal == null));
   ChatReply? _reply;
   ChatTurnState get state => _state;
   String get response => _response;
@@ -234,6 +261,16 @@ class ChatSession extends ChangeNotifier {
     draft.addListener(_notify);
   }
   final String workspace;
+  String? _historyId, _restoredModelId, _restoredModelApiId;
+  String get historyId => _historyId ??= _newHistoryId();
+  String? get restoredModelId => _restoredModelId;
+  String? get restoredModelApiId => _restoredModelApiId;
+  Map<String, Object?> toHistoryJson() => _encodeSession(this);
+  static ChatSession fromHistoryJson(
+    Map<String, dynamic> data, {
+    ChatSession Function(String workspace)? create,
+  }) => _decodeSession(data, create);
+  void proposalStateChanged() => _notify();
   bool? _archived;
   String? _trashId;
   String? get trashId => _trashId;
@@ -270,11 +307,17 @@ class ChatSession extends ChangeNotifier {
   void chooseModel(ModelConfig model, String? effort) {
     if (_pickedModel?.fingerprint != model.fingerprint) {
       for (final turn in _turns) {
+        if (_pickedModel == null &&
+            turn._stored?.modelDigest == _modelDigest(model)) {
+          continue;
+        }
         turn.request._submission.revoked = true;
         turn.request.audit?.invalid = true;
       }
     }
     _pickedModel = model;
+    _restoredModelId = null;
+    _restoredModelApiId = null;
     _efforts[model.fingerprint] = effort;
     _checkPending();
   }
@@ -296,6 +339,7 @@ class ChatSession extends ChangeNotifier {
 
   final _references = <String>[];
   final _selections = <String, AiSelection>{};
+  final _expiredSelections = <String>{};
   String? _wikiScope;
   String? get wikiScope => _wikiScope;
   void authorizeWiki(String? scope) {
@@ -312,7 +356,11 @@ class ChatSession extends ChangeNotifier {
 
   AiSelection? selectionFor(String path) => _selections[path];
   void attachSelection(String path, AiSelection selection) {
-    attach(path);
+    if (!_index.contains(path) || !inside(path, folder)) {
+      throw const AppError(AppErrorCode.chatReferenceInvalid);
+    }
+    if (!_references.contains(path)) _references.add(path);
+    _expiredSelections.remove(path);
     _selections[path] = selection;
     _scopeChanged();
   }
@@ -326,7 +374,12 @@ class ChatSession extends ChangeNotifier {
   List<String> get references => List.unmodifiable(_references);
   List<ChatTurn> get turns => List.unmodifiable(_turns);
   List<String> get invalidReferences => _references
-      .where((p) => !_index.contains(p) || !inside(p, folder))
+      .where(
+        (p) =>
+            _expiredSelections.contains(p) ||
+            !_index.contains(p) ||
+            !inside(p, folder),
+      )
       .toList();
   bool get sending => _active != null;
   DateTime? get lastMessageAt => _turns.lastOrNull?.startedAt;
@@ -336,6 +389,7 @@ class ChatSession extends ChangeNotifier {
       draft.text.isEmpty &&
       _references.isEmpty &&
       _pickedModel == null &&
+      _restoredModelId == null &&
       !_includeGit &&
       _wikiScope == null;
   String get title => _turns.firstOrNull?.request.prompt ?? draft.text.trim();
@@ -374,7 +428,8 @@ class ChatSession extends ChangeNotifier {
     if (!_index.contains(path) || !inside(path, folder)) {
       throw const AppError(AppErrorCode.chatReferenceInvalid);
     }
-    final hadSelection = _selections.remove(path) != null;
+    final expired = _expiredSelections.remove(path);
+    final hadSelection = _selections.remove(path) != null || expired;
     if (!_references.contains(path)) {
       _references.add(path);
       _notify();
@@ -384,12 +439,14 @@ class ChatSession extends ChangeNotifier {
   }
 
   void detach(String path) {
+    _expiredSelections.remove(path);
     _references.remove(path);
     _selections.remove(path);
     _scopeChanged();
   }
 
   void rename(String oldPath, String next) {
+    if (_expiredSelections.remove(oldPath)) _expiredSelections.add(next);
     _index = [for (final p in _index) p == oldPath ? next : p];
     final index = _references.indexOf(oldPath);
     if (index != -1) {
@@ -413,6 +470,7 @@ class ChatSession extends ChangeNotifier {
       final next = moved(path);
       if (next == path) continue;
       _references[i] = next;
+      if (_expiredSelections.remove(path)) _expiredSelections.add(next);
       final selection = _selections.remove(path);
       if (selection != null) _selections[next] = selection;
     }
@@ -438,6 +496,9 @@ class ChatSession extends ChangeNotifier {
       model,
       effort: effort,
       epoch: epoch,
+      historyIdentity: model != null && responder is ChatHistoryAuthorization
+          ? (responder as ChatHistoryAuthorization).historyIdentityFor(model)
+          : null,
       audit: audit,
     );
     if (model != null) chooseModel(model, effort);
@@ -450,6 +511,7 @@ class ChatSession extends ChangeNotifier {
     ModelConfig? model, {
     String? effort,
     int? epoch,
+    String? historyIdentity,
     DocumentAudit? audit,
   }) {
     final prompt = draft.text.trim();
@@ -490,6 +552,7 @@ class ChatSession extends ChangeNotifier {
       includeGit: audit == null && _includeGit,
       wikiScope: audit == null ? _wikiScope : null,
       authorizationEpoch: epoch,
+      historyIdentity: historyIdentity,
       // Do not carry content to another model or resurrect detached references.
       history: audit != null
           ? const []
@@ -500,15 +563,21 @@ class ChatSession extends ChangeNotifier {
                     t.request.audit == null &&
                     t.reply?.reselectHeading != true &&
                     !t.request._submission.revoked &&
-                    t.request.authorizationEpoch == epoch &&
-                    t.request.model.fingerprint == model?.fingerprint &&
+                    (t.restored
+                        ? _canReplayRestored(t, model, historyIdentity)
+                        : t.request.authorizationEpoch == epoch &&
+                              t.request.modelOrNull?.fingerprint ==
+                                  model?.fingerprint) &&
                     _allowsContext(t.request),
               )) ...[
                 ChatMessage(ChatRole.user, turn.request.prompt),
                 ChatMessage(
                   ChatRole.assistant,
                   turn.response,
-                  versions: turn.reply?.versions ?? const {},
+                  versions:
+                      turn._stored?.versions ??
+                      turn.reply?.versions ??
+                      const {},
                   review: [
                     for (final edit
                         in turn.reply?.proposals ?? <AiEditProposal>[])
@@ -521,6 +590,34 @@ class ChatSession extends ChangeNotifier {
               ],
             ],
     );
+  }
+
+  bool _canReplayRestored(ChatTurn turn, ModelConfig? model, String? identity) {
+    final stored = turn._stored!;
+    if (!stored.replay ||
+        identity == null ||
+        _historyDigest(identity) != stored.identity ||
+        model == null ||
+        stored.modelDigest != _modelDigest(model)) {
+      return false;
+    }
+    // A folder manifest is a frozen grant. Never archive thousands of paths
+    // per turn, or silently broaden a document selection on restoration.
+    return turn.request.folder == null ||
+        (_selections.isEmpty &&
+            _expiredSelections.isEmpty &&
+            stored.folderDigest == _currentFolderDigest);
+  }
+
+  List<String>? _digestIndex;
+  String? _digestFolder, _digestValue;
+  String get _currentFolderDigest {
+    if (!identical(_digestIndex, _index) || _digestFolder != folder) {
+      _digestIndex = _index;
+      _digestFolder = folder;
+      _digestValue = _historyDigest(jsonEncode(index));
+    }
+    return _digestValue!;
   }
 
   bool _allowsContext(ChatRequest request) =>
@@ -564,6 +661,7 @@ class ChatSession extends ChangeNotifier {
 
   /// Recheck before opening a review and again when the user confirms.
   bool allowsReview(ChatTurn turn, ChatResponder responder) =>
+      !turn.restored &&
       turn.state == ChatTurnState.complete &&
       isLatestAttempt(turn) &&
       _authorized(turn.request, responder);
