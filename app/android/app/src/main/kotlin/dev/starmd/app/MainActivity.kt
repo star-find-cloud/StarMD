@@ -5,8 +5,10 @@ import android.content.Intent
 import android.content.res.Configuration
 import android.net.Uri
 import android.os.Build
+import android.os.Bundle
 import android.provider.DocumentsContract
 import android.provider.OpenableColumns
+import android.view.View
 import android.widget.TextView
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -18,6 +20,17 @@ class MainActivity : FlutterActivity() {
     private var appearance: MethodChannel? = null
     private var chatGpt: MethodChannel? = null
     private var credentials: MethodChannel? = null
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        if (Build.VERSION.SDK_INT >= 31) {
+            flutterEngine?.let { engine ->
+                val view = findViewById<View>(FLUTTER_VIEW_ID)
+                val channel = MethodChannel(engine.dartExecutor.binaryMessenger, "starmd/chat_scroll_capture")
+                view.setScrollCaptureCallback(ChatScrollCapture(channel))
+            }
+        }
+    }
 
     private fun systemUiFont(): String {
         if (Build.VERSION.SDK_INT >= 34) {

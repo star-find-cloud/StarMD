@@ -16,6 +16,7 @@ import '../l10n/strings.dart';
 import '../models/model_registry.dart';
 import 'chat_model_picker.dart';
 import 'chat_reply_view.dart';
+import 'chat_scroll_view.dart';
 import 'chat_folder_dialog.dart';
 import 'fields_dialog.dart';
 import '../models/model_config.dart';
@@ -67,6 +68,7 @@ class _ChatPageState extends State<ChatPage> {
   final inputFocus = FocusNode();
   final suggestions = ScrollController();
   final messages = ScrollController();
+  final _messageView = GlobalKey<ChatScrollViewState>();
   int _turnCount = 0;
   String _lastResponse = '';
   ChatTurnState? _lastState;
@@ -114,7 +116,9 @@ class _ChatPageState extends State<ChatPage> {
     _scrollScheduled = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _scrollScheduled = false;
-      if (mounted && messages.hasClients) {
+      if (mounted &&
+          messages.hasClients &&
+          _messageView.currentState?.capturing != true) {
         messages.jumpTo(messages.position.maxScrollExtent);
       }
     });
@@ -568,7 +572,8 @@ class _ChatPageState extends State<ChatPage> {
               builder: (context, constraints) => Column(
                 children: [
                   Expanded(
-                    child: CustomScrollView(
+                    child: ChatScrollView(
+                      key: _messageView,
                       controller: messages,
                       slivers: [
                         if (widget.session.turns.isEmpty)
