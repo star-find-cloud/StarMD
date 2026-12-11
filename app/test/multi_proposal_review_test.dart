@@ -19,6 +19,7 @@ import 'package:starmd/ui/ai_review_dialogs.dart';
 import 'package:starmd/ui/chat_page.dart';
 
 import 'support/isolated_workspace.dart';
+import 'support/widget_chat_history_store.dart';
 
 class _Proposals extends ModelHttpTransport {
   _Proposals(this.map, this.enemy);
@@ -167,7 +168,9 @@ void multiProposalTests() {
         await settle();
       }
 
+      late WidgetChatHistoryStore historyStore;
       Future<void> mount() async {
+        historyStore = await WidgetChatHistoryStore.forFixture(tester, fixture);
         await tester.runAsync(() async {
           await tester.pumpWidget(
             Center(
@@ -178,6 +181,7 @@ void multiProposalTests() {
                   key: captureKey,
                   child: StarMdApp(
                     store: fixture.store,
+                    chatHistoryStore: historyStore,
                     modelTransport: transport,
                   ),
                 ),
@@ -190,6 +194,11 @@ void multiProposalTests() {
           () => find.byType(ChatPage).evaluate().isNotEmpty,
           'AI page',
         );
+      }
+
+      Future<void> unmount() async {
+        await tester.pumpWidget(const SizedBox());
+        await historyStore.settleWrites(tester);
       }
 
       Future<void> capture(String name) async {
@@ -353,9 +362,8 @@ void multiProposalTests() {
       );
       await tester.runAsync(() async {
         await tester.binding.handleRequestAppExit();
-        await tester.pumpWidget(const SizedBox());
       });
-      await settle();
+      await unmount();
       await mount();
       await until(
         () => page().session.turns.isNotEmpty,
@@ -373,10 +381,7 @@ void multiProposalTests() {
       expect(find.byType(AiPatchReviewDialog), findsNothing);
       expect(transport.calls, 2);
       await filesIntact();
-      await tester.runAsync(() async {
-        await tester.pumpWidget(const SizedBox());
-      });
-      await settle();
+      await unmount();
     });
   }
 }
