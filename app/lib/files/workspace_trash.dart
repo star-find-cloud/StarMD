@@ -157,7 +157,8 @@ extension WorkspaceDirectories on WorkspaceManager {
     final next = recycle
         ? _DirectoryCatalog(_catalog.hidden, [...trash, item])
         : _DirectoryCatalog([..._catalog.hidden, path], trash);
-    await _write(selected, nextEntries, catalog: next);
+    // Publish visibility together with the fallback selection after the move.
+    await _write(selected, nextEntries, catalog: next, publishCatalog: false);
     if (recycle) {
       try {
         await target.rename(item._payload.path);
@@ -169,6 +170,7 @@ extension WorkspaceDirectories on WorkspaceManager {
     _entries
       ..clear()
       ..addAll(nextEntries);
+    _catalog = next;
     activeId = selected;
   });
 
@@ -213,33 +215,46 @@ extension WorkspaceDirectories on WorkspaceManager {
         await _forget(t, activeId);
       });
 
-  Future<void> purgeDirectory(String id) =>
-      _transaction(() => _purge(id, activeId));
-  Future<void> _purge(String id, String selected) async {
-    var item = trash.firstWhere((t) => t.id == id);
-    final type = await _payloadType(item);
-    if (!item.purging) {
-      item = TrashDirectory._(
-        item.id,
-        item.workspaceId,
-        item._quarantineParent,
-        item.original,
-        item.label,
-        item.deletedAt,
+  Future<void> purgeDirectory(String id) => _purges.putIfAbsent(
+    id,
+    () => _purge(id).whenComplete(() {
+      _purges.remove(id);
+    }),
+  );
+
+  Future<void> _purge(String id) async {
+    final item = await _transaction(() async {
+      final existing = trash.firstWhere((t) => t.id == id);
+      if (existing.purging) return existing;
+      await _payloadType(existing);
+      final marked = TrashDirectory._(
+        existing.id,
+        existing.workspaceId,
+        existing._quarantineParent,
+        existing.original,
+        existing.label,
+        existing.deletedAt,
         true,
       );
       await _write(
-        selected,
+        activeId,
         _entries,
         catalog: _DirectoryCatalog(_catalog.hidden, [
-          for (final t in trash) t.id == id ? item : t,
+          for (final t in trash) t.id == id ? marked : t,
         ]),
       );
+      return marked;
+    });
+    // The durable intent prevents restoration. Only the generated payload
+    // is erased here, outside the workspace/manifest write queue.
+    try {
+      if (await _payloadType(item) == FileSystemEntityType.directory) {
+        await item._payload.delete(recursive: true);
+      }
+    } on FileSystemException {
+      throw const AppError(AppErrorCode.storageFailed);
     }
-    if (type == FileSystemEntityType.directory) {
-      await item._payload.delete(recursive: true);
-    }
-    await _forget(item, selected);
+    await _transaction(() => _forget(item, activeId));
   }
 
   Future<void> _forget(TrashDirectory item, String selected) async {
@@ -265,19 +280,19 @@ extension WorkspaceDirectories on WorkspaceManager {
       ..addAll(next);
   }
 
-  Future<void> cleanExpired({DateTime? now}) => _transaction(() async {
+  Future<void> cleanExpired({DateTime? now}) async {
     Object? failure;
     for (final item in trash) {
       if (item.purging || !(now ?? DateTime.now()).isBefore(item.expiresAt)) {
         try {
-          await _purge(item.id, activeId);
+          await purgeDirectory(item.id);
         } on Object catch (e) {
           failure = e;
         }
       }
     }
     if (failure != null) throw failure;
-  });
+  }
 
   Future<void> _recoverTrash(String selected) async {
     for (final t in trash) {

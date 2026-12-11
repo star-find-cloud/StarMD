@@ -75,6 +75,7 @@ class WorkspaceManager {
     return projects;
   }
 
+  final _purges = <String, Future<void>>{};
   String? _manifestBaseline;
 
   Future<T> _transaction<T>(
@@ -244,6 +245,7 @@ class WorkspaceManager {
     List<WorkspaceEntry> entries, {
     _DirectoryCatalog? catalog,
     String? localLabel,
+    bool publishCatalog = true,
   }) async {
     final next = catalog ?? _catalog;
     await managed.create(recursive: true);
@@ -267,7 +269,7 @@ class WorkspaceManager {
       await temporary.writeAsString(raw, flush: true);
       await temporary.rename(metadata.path);
       _manifestBaseline = raw;
-      _catalog = next;
+      if (publishCatalog) _catalog = next;
     } on FileSystemException {
       throw const AppError(AppErrorCode.storageFailed);
     }

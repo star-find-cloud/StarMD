@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -113,6 +114,78 @@ void main() {
     },
   );
 
+  test(
+    'paused expiry releases the write queue and retries a partial purge',
+    () async {
+      final other = await IsolatedWorkspace.create();
+      addTearDown(other.dispose);
+      await manager.openDirectory(other.store.root.path);
+      final otherId = manager.activeId;
+      await manager.select('local');
+      await fixture.store.createDirectory('expired');
+      await fixture.store.import('expired/old.md', [65]);
+      await hide('expired');
+      final item = manager.trash.single;
+      final payload = p.join(manager.managed.path, '.starmd-trash-${item.id}');
+      final entered = Completer<void>(), resume = Completer<void>();
+      final originalZone = Zone.current;
+      await IOOverrides.runZoned(
+        () async {
+          final expiry = manager.cleanExpired(now: item.expiresAt);
+          await entered.future.timeout(const Duration(seconds: 5));
+          final duplicate = manager.purgeDirectory(item.id);
+          final rejected = throwsA(
+            isA<AppError>().having(
+              (e) => e.code,
+              'code',
+              AppErrorCode.storageFailed,
+            ),
+          );
+          final failures = Future.wait([
+            expectLater(expiry, rejected),
+            expectLater(duplicate, rejected),
+          ]);
+          try {
+            await manager.select(otherId).timeout(const Duration(seconds: 5));
+            await fixture.store
+                .import('unrelated.md', [66])
+                .timeout(const Duration(seconds: 5));
+            expect(manager.trash.single.purging, isTrue);
+            await expectLater(
+              manager.restoreDirectory(item.id, now: start),
+              throwsA(
+                isA<AppError>().having(
+                  (e) => e.code,
+                  'code',
+                  AppErrorCode.trashExpired,
+                ),
+              ),
+            );
+          } finally {
+            resume.complete();
+          }
+          await failures;
+        },
+        createDirectory: (path) {
+          final actual = originalZone.run(() => Directory(path));
+          return p.equals(path, payload)
+              ? _BlockedErase(actual, entered, resume)
+              : actual;
+        },
+      );
+      expect(manager.trash.single.id, item.id);
+      await manager.purgeDirectory(item.id);
+      expect(manager.trash, isEmpty);
+      expect(manager.activeId, otherId);
+      expect(await Directory(payload).exists(), isFalse);
+      expect(
+        await File(p.join(fixture.store.root.path, 'unrelated.md'))
+            .readAsString(),
+        'B',
+      );
+    },
+  );
+
   test('stale window cannot drop a newer trash record', () async {
     final stale = WorkspaceManager(fixture.store);
     await stale.load();
@@ -142,4 +215,26 @@ void main() {
     await manager.restoreDirectory(manager.trash.single.id, now: start);
     expect(await (await manager.select('local')).list(), ['readme.md']);
   });
+}
+
+class _BlockedErase extends Fake implements Directory {
+  _BlockedErase(this.target, this.entered, this.resume);
+  final Directory target;
+  final Completer<void> entered;
+  final Completer<void> resume;
+
+  @override
+  String get path => target.path;
+  @override
+  Directory get parent => target.parent;
+  @override
+  Directory get absolute => target.absolute;
+  @override
+  Future<String> resolveSymbolicLinks() => target.resolveSymbolicLinks();
+  @override
+  Future<FileSystemEntity> delete({bool recursive = false}) async {
+    entered.complete();
+    await resume.future;
+    throw const FileSystemException('simulated purge failure');
+  }
 }
