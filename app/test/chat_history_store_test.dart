@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -24,6 +25,42 @@ void main() {
     store = ChatHistoryStore(private);
   });
   tearDown(() => root.delete(recursive: true));
+
+  test(
+    'a suspended writer cannot block an unrelated private directory',
+    () async {
+      var paused = true;
+      final pending = <void Function()>[];
+      final wait = runZoned(
+        () => store.load(),
+        zoneSpecification: ZoneSpecification(
+          scheduleMicrotask: (self, parent, zone, action) {
+            if (paused) {
+              pending.add(() => parent.scheduleMicrotask(zone, action));
+            } else {
+              parent.scheduleMicrotask(zone, action);
+            }
+          },
+        ),
+      );
+      try {
+        expect(pending, isNotEmpty);
+        final independent = ChatHistoryStore(
+          Directory(p.join(root.path, 'independent')),
+        );
+        expect(
+          await independent.load().timeout(const Duration(seconds: 2)),
+          isEmpty,
+        );
+      } finally {
+        paused = false;
+        for (final resume in pending) {
+          resume();
+        }
+        await wait;
+      }
+    },
+  );
 
   test('HIST-03 fresh, queued snapshots and a stale second writer', () async {
     expect(await store.load(), isEmpty);

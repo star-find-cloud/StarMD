@@ -8,6 +8,10 @@ import 'package:path/path.dart' as p;
 import '../core/errors/app_error.dart';
 import '../files/document_store.dart' show WorkspaceQueue;
 
+class _StoreQueue extends WorkspaceQueue {
+  int operations = 0;
+}
+
 typedef _Snapshot = ({String raw, List<Map<String, dynamic>> records});
 
 /// An application-private directory, separate from every project worktree.
@@ -17,7 +21,7 @@ class ChatHistoryStore {
   final Directory directory;
 
   // OS locks alone do not serialize all writers in the same process on POSIX.
-  static final _queue = WorkspaceQueue();
+  static final _queues = <String, _StoreQueue>{};
   String? _baseline;
   bool _loaded = false;
 
@@ -35,7 +39,16 @@ class ChatHistoryStore {
     return type;
   }
 
-  Future<T> _locked<T>(Future<T> Function() work) => _queue.run(() async {
+  Future<T> _locked<T>(Future<T> Function() work) {
+    final key = p.canonicalize(directory.absolute.path);
+    final queue = _queues.putIfAbsent(key, _StoreQueue.new);
+    queue.operations++;
+    return queue.run(() => _withFileLock(work)).whenComplete(() {
+      if (--queue.operations == 0) _queues.remove(key);
+    });
+  }
+
+  Future<T> _withFileLock<T>(Future<T> Function() work) async {
     RandomAccessFile? lock;
     try {
       await directory.create(recursive: true);
@@ -53,7 +66,7 @@ class ChatHistoryStore {
     } finally {
       await lock?.close();
     }
-  });
+  }
 
   static _Snapshot _decode(String raw) {
     final envelope = jsonDecode(raw);
