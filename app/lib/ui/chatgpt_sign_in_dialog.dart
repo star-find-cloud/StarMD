@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../core/diagnostics/diagnostic_scope.dart';
 import '../core/errors/app_error.dart';
 import '../l10n/strings.dart';
 import '../models/model_config.dart';
@@ -46,8 +47,9 @@ class _SignInState extends State<ChatGptSignInDialog> {
         );
       }
       if (mounted) Navigator.pop(context);
-    } catch (e) {
+    } catch (e, stack) {
       if (mounted) {
+        DiagnosticScope.recordAction(context, e, stack);
         setState(() {
           busy = false;
           error = e is AppError ? e.code : AppErrorCode.chatGptSignInFailed;

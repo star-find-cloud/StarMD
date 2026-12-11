@@ -11,6 +11,7 @@ import 'audit_panel.dart';
 import '../ai/ai_scope.dart';
 import '../ai/ai_tools.dart';
 import '../ai/wiki_tools.dart';
+import '../core/diagnostics/diagnostic_scope.dart';
 import '../core/errors/app_error.dart';
 import '../l10n/strings.dart';
 import '../models/model_registry.dart';
@@ -470,8 +471,9 @@ class _ChatPageState extends State<ChatPage> {
   Future<void> run(Future<void> Function() action) async {
     try {
       await action();
-    } on AppError catch (e) {
+    } on AppError catch (e, stack) {
       if (mounted) {
+        DiagnosticScope.recordAction(context, e, stack);
         ScaffoldMessenger.of(context)
             .showSnackBar(SnackBar(content: Text(s.error(e.code))));
       }

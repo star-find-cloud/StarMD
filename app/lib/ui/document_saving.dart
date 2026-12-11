@@ -68,12 +68,13 @@ extension _DocumentSaving on _HomeState {
               session.text.length.clamp(0, 512),
             );
           }
-        } catch (error) {
+        } catch (error, stack) {
           if (!attached()) return;
           final code = error is AppError
               ? error.code
               : AppErrorCode.storageFailed;
           if (code == AppErrorCode.operationCancelled) return;
+          widget.diagnostics?.record(DiagnosticStage.save, error, stack);
           if (code == AppErrorCode.fileChangedExternally) {
             markExternal(session, _ExternalState.conflict);
           } else {

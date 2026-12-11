@@ -14,6 +14,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 
+import '../core/diagnostics/diagnostic_scope.dart';
 import '../core/errors/app_error.dart';
 import '../editor/source_text_controller.dart';
 import '../files/document_store.dart';
@@ -101,10 +102,16 @@ class _MergePageState extends State<MergePage> {
     });
     try {
       await action();
-    } on AppError catch (e) {
-      if (mounted) setState(() => error = e.code);
-    } catch (_) {
-      if (mounted) setState(() => error = AppErrorCode.gitFailed);
+    } on AppError catch (e, stack) {
+      if (mounted) {
+        DiagnosticScope.recordAction(context, e, stack);
+        setState(() => error = e.code);
+      }
+    } catch (e, stack) {
+      if (mounted) {
+        DiagnosticScope.recordAction(context, e, stack);
+        setState(() => error = AppErrorCode.gitFailed);
+      }
     } finally {
       if (mounted) setState(() => busy = false);
     }
@@ -118,8 +125,11 @@ class _MergePageState extends State<MergePage> {
     pendingBackup = next;
     try {
       await next;
-    } on AppError catch (e) {
-      if (mounted) setState(() => error = e.code);
+    } on AppError catch (e, stack) {
+      if (mounted) {
+        DiagnosticScope.recordAction(context, e, stack);
+        setState(() => error = e.code);
+      }
     }
   }
 

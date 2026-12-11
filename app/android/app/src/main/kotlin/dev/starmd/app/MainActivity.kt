@@ -20,6 +20,8 @@ class MainActivity : FlutterActivity() {
     private var appearance: MethodChannel? = null
     private var chatGpt: MethodChannel? = null
     private var credentials: MethodChannel? = null
+    private var diagnostics: MethodChannel? = null
+    private var diagnosticExport: DiagnosticLogExport? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -51,6 +53,10 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun cleanUpFlutterEngine(engine: FlutterEngine) {
+        diagnostics?.setMethodCallHandler(null)
+        diagnostics = null
+        diagnosticExport?.dispose()
+        diagnosticExport = null
         chatGpt?.setMethodCallHandler(null)
         chatGpt = null
         credentials?.setMethodCallHandler(null)
@@ -66,6 +72,10 @@ class MainActivity : FlutterActivity() {
             it.setMethodCallHandler(ChatGptAuthorization(this))
         }
         val messenger = engine.dartExecutor.binaryMessenger
+        diagnosticExport = DiagnosticLogExport(this)
+        diagnostics = MethodChannel(messenger, "starmd/diagnostics").also {
+            it.setMethodCallHandler(diagnosticExport)
+        }
         credentials = MethodChannel(
             messenger, "starmd/credentials",
             StandardMethodCodec.INSTANCE, messenger.makeBackgroundTaskQueue()
@@ -168,6 +178,10 @@ class MainActivity : FlutterActivity() {
     @Deprecated("Activity result bridge")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == DiagnosticLogExport.REQUEST_CODE) {
+            diagnosticExport?.onActivityResult(resultCode, data)
+            return
+        }
         if (requestCode != 41 && requestCode != 42) return
         val reply = pending ?: return
         pending = null

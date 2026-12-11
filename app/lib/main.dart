@@ -1,11 +1,11 @@
 import 'dart:io';
 import 'dart:async';
 import 'dart:convert';
-import 'dart:ui' show AppExitResponse;
+import 'dart:ui' show AppExitResponse, PlatformDispatcher;
 
 import 'package:flutter/material.dart';
 import 'package:flark_flutter/flark_flutter_legacy.dart' as live;
-import 'package:flutter/foundation.dart' show kDebugMode;
+import 'package:flutter/foundation.dart' show defaultTargetPlatform, kDebugMode;
 import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:path/path.dart' as p;
@@ -13,6 +13,9 @@ import 'package:path/path.dart' as p;
 import 'ui/prototype_widgets.dart';
 
 import 'core/errors/app_error.dart';
+import 'core/diagnostics/diagnostic_log.dart';
+import 'core/diagnostics/diagnostic_export.dart';
+import 'core/diagnostics/diagnostic_scope.dart';
 import 'files/document_store.dart';
 import 'files/document_links.dart';
 import 'files/document_drafts.dart';
@@ -84,12 +87,30 @@ Future<void> main(List<String> arguments) async {
       ? Directory(previewRoot)
       : await platformWorkspaceRoot();
   final store = DocumentStore(root, WorkspaceQueue());
+  final diagnostics = Platform.isAndroid ? DiagnosticLog(root.parent) : null;
+  if (diagnostics != null) {
+    final previousFlutter = FlutterError.onError;
+    FlutterError.onError = (details) {
+      diagnostics.record(
+        DiagnosticStage.flutter,
+        details.exception,
+        details.stack,
+      );
+      previousFlutter?.call(details);
+    };
+    final previousPlatform = PlatformDispatcher.instance.onError;
+    PlatformDispatcher.instance.onError = (error, stack) {
+      diagnostics.record(DiagnosticStage.platform, error, stack);
+      return previousPlatform?.call(error, stack) ?? false;
+    };
+  }
   if (!await WorkspaceManager(store).metadata.exists()) {
     await root.create(recursive: true);
   }
   runApp(
     StarMdApp(
       store: store,
+      diagnostics: diagnostics,
       initialDocumentPath: Platform.isWindows ? arguments.firstOrNull : null,
     ),
   );
@@ -99,12 +120,14 @@ class StarMdApp extends StatefulWidget {
   const StarMdApp({
     super.key,
     required this.store,
+    this.diagnostics,
     this.initialDocumentPath,
     this.chatResponder,
     this.chatHistoryStore,
     this.modelTransport,
   });
   final DocumentStore store;
+  final DiagnosticLog? diagnostics;
   final String? initialDocumentPath;
   final ChatResponder? chatResponder;
   final ChatHistoryStore? chatHistoryStore;
@@ -159,6 +182,10 @@ class _StarMdAppState extends State<StarMdApp> {
   @override
   Widget build(BuildContext context) => MaterialApp(
     title: 'StarMD',
+    builder: widget.diagnostics == null
+        ? null
+        : (_, child) =>
+              DiagnosticScope(log: widget.diagnostics!, child: child!),
     debugShowCheckedModeBanner: false,
     locale: locale,
     supportedLocales: const [Locale('en'), Locale('zh')],
@@ -233,6 +260,7 @@ class _StarMdAppState extends State<StarMdApp> {
     ),
     home: Home(
       store: widget.store,
+      diagnostics: widget.diagnostics,
       initialDocumentPath: widget.initialDocumentPath,
       chatResponder: widget.chatResponder,
       chatHistoryStore: widget.chatHistoryStore,
@@ -249,6 +277,7 @@ class Home extends StatefulWidget {
   const Home({
     super.key,
     required this.store,
+    this.diagnostics,
     required this.onLocale,
     this.onDark,
     this.initialDocumentPath,
@@ -257,6 +286,7 @@ class Home extends StatefulWidget {
     this.modelTransport,
   });
   final DocumentStore store;
+  final DiagnosticLog? diagnostics;
   final ValueChanged<Locale?> onLocale;
   final ValueChanged<bool>? onDark;
   final String? initialDocumentPath;
@@ -268,8 +298,13 @@ class Home extends StatefulWidget {
 }
 
 class _HomeState extends State<Home> {
-  ChatSession newChatSession(String workspace) =>
-      watchHistoryChat(ChatSession(workspace));
+  ChatSession newChatSession(String workspace) => watchHistoryChat(
+    ChatSession(
+      workspace,
+      onFailure: (error, stack) =>
+          widget.diagnostics?.record(DiagnosticStage.action, error, stack),
+    ),
+  );
 
   late final historyStore =
       widget.chatHistoryStore ??
@@ -283,6 +318,7 @@ class _HomeState extends State<Home> {
   Future<void>? historyWrite;
 
   int tab = 0;
+  bool exportingDiagnostics = false;
   String? detail;
   String languageChoice = 'system';
   final lastPull = <(String, String), ({DateTime time, String resultKey})>{};
@@ -568,12 +604,14 @@ class _HomeState extends State<Home> {
           try {
             await models.load();
             applyPreferences();
-          } on AppError catch (e) {
+          } on AppError catch (e, stack) {
+            widget.diagnostics?.record(DiagnosticStage.startup, e, stack);
             if (mounted) showMessage(s.error(e.code));
           }
           try {
             await linkedIndex.pruneMissing();
-          } on AppError catch (e) {
+          } on AppError catch (e, stack) {
+            widget.diagnostics?.record(DiagnosticStage.startup, e, stack);
             if (mounted) showMessage(s.error(e.code));
           }
           activeStore = await workspaces.load();
@@ -626,7 +664,8 @@ class _HomeState extends State<Home> {
           await flushAutoSaves();
           await draftBackup.flush();
           return AppExitResponse.exit;
-        } catch (_) {
+        } catch (error, stack) {
+          widget.diagnostics?.record(DiagnosticStage.save, error, stack);
           if (mounted) showMessage(s.error(AppErrorCode.draftStorageFailed));
           return AppExitResponse.cancel;
         }
@@ -700,7 +739,8 @@ class _HomeState extends State<Home> {
     setState(() => busy = true);
     try {
       await action();
-    } catch (error) {
+    } catch (error, stack) {
+      widget.diagnostics?.record(DiagnosticStage.action, error, stack);
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
@@ -778,8 +818,9 @@ class _HomeState extends State<Home> {
             inspected ??
             await RepositoryService(workspace)
                 .execute(RepositoryCommand.status);
-      } on AppError catch (error) {
+      } on AppError catch (error, stack) {
         if (error.code != AppErrorCode.gitRepositoryUnavailable) rethrow;
+        widget.diagnostics?.record(DiagnosticStage.background, error, stack);
         readError = error.code;
       }
     }
@@ -787,7 +828,8 @@ class _HomeState extends State<Home> {
     AppErrorCode? failure;
     try {
       pending = await draftStore.list(workspace);
-    } on AppError catch (e) {
+    } on AppError catch (e, stack) {
+      widget.diagnostics?.record(DiagnosticStage.background, e, stack);
       failure = e.code;
     }
     if (mounted && identical(workspace, activeStore)) {

@@ -1654,6 +1654,22 @@ extension _HomeViews on _HomeState {
           s.get('trash'),
           onTap: () => rebuild(() => detail = 'trash'),
         ),
+        if (defaultTargetPlatform == TargetPlatform.android &&
+            widget.diagnostics != null)
+          row(
+            const Icon(Icons.file_download_outlined, size: 22),
+            s.get('diagnosticExport'),
+            onTap: exportingDiagnostics ? null : saveDiagnosticLog,
+            trailing: exportingDiagnostics
+                ? SizedBox.square(
+                    dimension: 16,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2,
+                      semanticsLabel: s.get('diagnosticExportPending'),
+                    ),
+                  )
+                : null,
+          ),
         row(
           const Icon(Icons.science_outlined, size: 22),
           s.get('experiments'),
@@ -1662,6 +1678,22 @@ extension _HomeViews on _HomeState {
       ],
     ),
   );
+
+  Future<void> saveDiagnosticLog() async {
+    final diagnostics = widget.diagnostics;
+    if (diagnostics == null || exportingDiagnostics) return;
+    rebuild(() => exportingDiagnostics = true);
+    try {
+      final saved = await exportDiagnosticLog(await diagnostics.snapshot());
+      if (mounted && saved) showMessage(s.get('diagnosticExportSaved'));
+    } catch (error, stack) {
+      diagnostics.record(DiagnosticStage.export, error, stack);
+      if (mounted) showMessage(s.get('diagnosticExportFailed'));
+    } finally {
+      if (mounted) rebuild(() => exportingDiagnostics = false);
+    }
+  }
+
   Widget preferencesPage() => page(
     ListView(
       children: [

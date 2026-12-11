@@ -7,6 +7,7 @@ import 'package:crypto/crypto.dart';
 import 'package:flutter/material.dart';
 
 import '../ai/wiki_tools.dart';
+import '../core/diagnostics/diagnostic_scope.dart';
 import '../core/errors/app_error.dart';
 import '../l10n/strings.dart';
 import '../models/model_config.dart';
@@ -162,8 +163,9 @@ class _WikiPageState extends State<WikiPage> {
     });
     try {
       await action();
-    } catch (e) {
+    } catch (e, stack) {
       if (mounted) {
+        DiagnosticScope.recordAction(context, e, stack);
         error = e is AppError
             ? s.error(e.code)
             : s.error(AppErrorCode.storageFailed);

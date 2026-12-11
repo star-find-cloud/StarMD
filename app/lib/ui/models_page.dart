@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 
+import '../core/diagnostics/diagnostic_scope.dart';
 import '../core/errors/app_error.dart';
 import '../l10n/strings.dart';
 import '../models/model_config.dart';
@@ -25,8 +26,9 @@ class _ModelsPageState extends State<ModelsPage> {
     setState(() => busy = true);
     try {
       await action();
-    } catch (e) {
+    } catch (e, stack) {
       if (mounted) {
+        DiagnosticScope.recordAction(context, e, stack);
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
@@ -530,8 +532,9 @@ class _ModelFormState extends State<_ModelForm> {
                         ),
                       );
                       if (context.mounted) Navigator.pop(context);
-                    } catch (e) {
+                    } catch (e, stack) {
                       if (mounted) {
+                        DiagnosticScope.recordAction(this.context, e, stack);
                         setState(
                           () => error = e is AppError
                               ? e.code
@@ -581,8 +584,9 @@ class _ModelAuthorizationDialogState extends State<ModelAuthorizationDialog> {
     try {
       await action();
       if (mounted) Navigator.pop(context);
-    } catch (e) {
+    } catch (e, stack) {
       if (mounted) {
+        DiagnosticScope.recordAction(context, e, stack);
         setState(
           () => error = e is AppError
               ? e.code

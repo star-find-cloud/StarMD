@@ -257,7 +257,7 @@ class ChatTurn {
 /// One conversation in a workspace. Its draft survives page disposal;
 /// switching models changes future requests, never historical messages.
 class ChatSession extends ChangeNotifier {
-  ChatSession(this.workspace) {
+  ChatSession(this.workspace, {this.onFailure}) {
     draft.addListener(_notify);
   }
   final String workspace;
@@ -271,6 +271,7 @@ class ChatSession extends ChangeNotifier {
     ChatSession Function(String workspace)? create,
   }) => _decodeSession(data, create);
   void proposalStateChanged() => _notify();
+  final void Function(Object, StackTrace)? onFailure;
   bool? _archived;
   String? _trashId;
   String? get trashId => _trashId;
@@ -778,7 +779,7 @@ class ChatSession extends ChangeNotifier {
       turn._reply = reply;
       turn._response = reply.text;
       turn._state = ChatTurnState.complete;
-    } catch (e) {
+    } catch (e, stack) {
       if (_disposed || !identical(_active, token)) return;
       final code = token.cancelled
           ? token._reason
@@ -796,6 +797,7 @@ class ChatSession extends ChangeNotifier {
           audit.invalid = true;
         }
       }
+      if (!token.cancelled) onFailure?.call(e, stack);
       turn._error = code;
       turn._streamFormat = e is ModelStreamFormatError ? e : null;
       turn._failedPages = e is ModelToolProtocolError ? e.pages : null;

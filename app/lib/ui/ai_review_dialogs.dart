@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../ai/ai_scope.dart';
+import '../core/diagnostics/diagnostic_scope.dart';
 import '../core/errors/app_error.dart';
 import '../l10n/strings.dart';
 
@@ -36,8 +37,9 @@ class _AiPatchReviewDialogState extends State<AiPatchReviewDialog> {
     try {
       await action();
       if (mounted) Navigator.pop(context, apply);
-    } catch (e) {
+    } catch (e, stack) {
       if (!mounted) return;
+      DiagnosticScope.recordAction(context, e, stack);
       setState(() {
         error = e is AppError ? e.code : AppErrorCode.aiContextChanged;
         busy = false;
