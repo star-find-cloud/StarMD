@@ -132,6 +132,8 @@ void main() {
     await registry.addPreset(ModelProvider.deepseek);
     var config = registry.selected!;
     await registry.authorize(config, 'synthetic-session-key', remember: false);
+    final temporaryIdentity = registry.historyIdentityFor(config);
+    expect(temporaryIdentity, isNotNull);
     expect(registry.connection(config), ModelConnection.needsVerification);
     expect(secrets.values, isEmpty);
     registry.recordResult(config, 'wrong-key', success: true);
@@ -139,6 +141,8 @@ void main() {
     registry.recordResult(config, 'synthetic-session-key', success: true);
     expect(registry.connection(config), ModelConnection.ready);
     await registry.authorize(config, 'synthetic-saved-key', remember: true);
+    final savedIdentity = registry.historyIdentityFor(config);
+    expect(savedIdentity, isNot(temporaryIdentity));
     expect(registry.connection(config), ModelConnection.needsVerification);
     expect(await file.readAsString(), isNot(contains('synthetic-')));
     final restored = ModelRegistry(
@@ -150,7 +154,9 @@ void main() {
     config = restored.selected!;
     expect(config.credentialReference, config.scope.reference);
     expect(restored.connection(config), ModelConnection.needsAuthorization);
+    expect(restored.historyIdentityFor(config), isNull);
     await restored.loadCredential(config);
+    expect(restored.historyIdentityFor(config), savedIdentity);
     expect(restored.keyFor(config), 'synthetic-saved-key');
     expect(restored.connection(config), ModelConnection.needsVerification);
     final changed = ModelConfig(

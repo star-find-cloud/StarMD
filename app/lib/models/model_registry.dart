@@ -1,3 +1,6 @@
+import 'dart:convert';
+
+import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 
 import '../ai/model_http_transport.dart';
@@ -336,7 +339,7 @@ class ModelRegistry extends ChangeNotifier {
   final CredentialVault vault;
   final _queue = WorkspaceQueue();
   Preferences _value = Preferences();
-  final _keys = <String, (String, String)>{};
+  final _keys = <String, (String, String, String)>{};
   final _verified = <String, ModelConnection>{};
   late final _probes = <String, ModelVerification>{};
   ModelVerification? verification(ModelConfig config) =>
@@ -552,9 +555,36 @@ class ModelRegistry extends ChangeNotifier {
     return key != null && key.$1 == config.scope.reference ? key.$2 : null;
   }
 
+  /// Opaque identity for matching restored turns to an actively authorized model.
+  String? historyIdentityFor(ModelConfig config) {
+    if (!isAuthorized(config)) return null;
+    if (config.chatGptSubscription) {
+      final identity = jsonEncode(config.registration!.toJson());
+      return 'subscription-${sha256.convert(utf8.encode(identity))}';
+    }
+    return _keys[config.id]?.$3;
+  }
+
   static void _validateKey(String key) {
     if (key.isEmpty || RegExp(r'[\s\x00-\x1f\x7f]').hasMatch(key)) {
       throw const AppError(AppErrorCode.credentialInvalid);
+    }
+  }
+
+  Future<void> _rememberAuthorization(
+    ModelConfig config,
+    String key,
+    String historyId,
+  ) async {
+    try {
+      await vault.remember(config.scope, {
+        'apiKey': key,
+        'historyId': historyId,
+      });
+    } on AppError catch (e) {
+      if (e.code != AppErrorCode.credentialTooLarge) rethrow;
+      // A key that filled a legacy vault record must remain usable.
+      await vault.remember(config.scope, {'apiKey': key});
     }
   }
 
@@ -569,8 +599,9 @@ class ModelRegistry extends ChangeNotifier {
       throw const AppError(AppErrorCode.credentialScopeChanged);
     }
     _validateKey(key);
+    final historyId = ModelConfig.newId();
     if (remember) {
-      await vault.remember(config.scope, {'apiKey': key});
+      await _rememberAuthorization(config, key, historyId);
       await _save(
         _models([
           for (final item in _value.models)
@@ -580,7 +611,7 @@ class ModelRegistry extends ChangeNotifier {
     }
     _catalogs.remove(config.id);
     _credentialEpochs[config.id] = (_credentialEpochs[config.id] ?? 0) + 1;
-    _keys[config.id] = (config.scope.reference, key);
+    _keys[config.id] = (config.scope.reference, key, historyId);
     _clearVerification(config.id);
     _notify();
   });
@@ -594,9 +625,15 @@ class ModelRegistry extends ChangeNotifier {
     if (data == null) throw const AppError(AppErrorCode.credentialMissing);
     final key = data['apiKey'] ?? '';
     _validateKey(key);
+    var historyId = data['historyId'];
+    if (historyId == null ||
+        !RegExp(r'^model-[0-9a-f]{32}$').hasMatch(historyId)) {
+      historyId = ModelConfig.newId();
+      await _rememberAuthorization(config, key, historyId);
+    }
     _catalogs.remove(config.id);
     _credentialEpochs[config.id] = (_credentialEpochs[config.id] ?? 0) + 1;
-    _keys[config.id] = (config.scope.reference, key);
+    _keys[config.id] = (config.scope.reference, key, historyId);
     _clearVerification(config.id);
     _notify();
   });

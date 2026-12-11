@@ -72,7 +72,8 @@ class AiChatReply extends ChatReply {
 
 /// Application boundary: capture and revalidate the explicitly attached scope.
 /// Tool calls are scoped to the captured attachments and may queue local reviews.
-class AiRequestService implements ChatResponder, ChatAuthorization {
+class AiRequestService
+    implements ChatResponder, ChatAuthorization, ChatHistoryAuthorization {
   AiRequestService({
     required this.models,
     required this.currentStore,
@@ -91,6 +92,9 @@ class AiRequestService implements ChatResponder, ChatAuthorization {
   final _reviewOwners = Expando<(ModelConfig, int)>();
   @override
   int epochFor(ModelConfig model) => models.authorizationEpoch(model.id);
+  @override
+  String? historyIdentityFor(ModelConfig model) =>
+      models.historyIdentityFor(model);
   final DocumentStore Function() currentStore;
   final Future<LiveDocumentController> Function(String path) document;
   final Future<bool> Function(AiRequestReview, ChatCancellation)? confirm;
