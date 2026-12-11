@@ -146,6 +146,20 @@ Future<void> _openSettings(
   await tester.tap(settingsTab);
   await tester.pumpAndSettle();
   expect(find.text(dark ? '偏好设置' : 'Preferences'), findsOneWidget);
+  final about = find.text(dark ? '关于' : 'About');
+  expect(about, findsOneWidget);
+  final manifest = File('pubspec.yaml').readAsStringSync();
+  final version = RegExp(
+    r'^version:\s*(\S+)',
+    multiLine: true,
+  ).firstMatch(manifest)![1]!;
+  expect(
+    find.descendant(
+      of: find.ancestor(of: about, matching: find.byType(InkWell)).first,
+      matching: find.text(version),
+    ),
+    findsOneWidget,
+  );
 }
 
 Future<void> _expireSnackBar(WidgetTester tester) async {

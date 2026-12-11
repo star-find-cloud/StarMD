@@ -1661,6 +1661,14 @@ extension _HomeViews on _HomeState {
           s.get('experiments'),
           onTap: experimentsInfo,
         ),
+        if (appBuildName case final version?)
+          row(
+            const Icon(Icons.info_outline, size: 22),
+            s.get('about'),
+            trailing: Text(
+              appBuildNumber == null ? version : '$version+$appBuildNumber',
+            ),
+          ),
       ],
     ),
   );

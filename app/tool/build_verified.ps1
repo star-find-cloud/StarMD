@@ -38,6 +38,11 @@ try {
         [IO.File]::WriteAllText($registrant, $java)
     }
     $version = [regex]::Match((Get-Content pubspec.yaml -Raw),'(?m)^version:\s*(\S+)\+(\d+)').Groups
+    # Direct Gradle builds need the same Dart version defines as flutter build.
+    $versionDefines = @("FLUTTER_BUILD_NAME=$($version[1].Value)", "FLUTTER_BUILD_NUMBER=$($version[2].Value)")
+    $dartDefines = ($versionDefines | ForEach-Object {
+        [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($_))
+    }) -join ','
     $propertiesPath = Join-Path $project 'android/local.properties'
     $properties = Get-Content $propertiesPath -Raw
     $properties = [regex]::Replace($properties,'(?m)^flutter.version(Name|Code)=.*\r?\n?','')
@@ -57,7 +62,7 @@ try {
             $assembleTask = if ($BuildMode -eq 'release') { 'assembleRelease' } else { 'assembleDebug' }
             [string[]]$networkArgs = @()
             if (!$AllowDependencyDownload) { $networkArgs += '--offline' }
-            & ./gradlew.bat $assembleTask @networkArgs --rerun-tasks '-Ptarget=lib/main.dart' '-Ptarget-platform=android-arm64,android-x64' '-Psplit-per-abi=true' --console=plain *> "$evidenceDir/gradle.log"
+            & ./gradlew.bat $assembleTask @networkArgs --rerun-tasks '-Ptarget=lib/main.dart' '-Ptarget-platform=android-arm64,android-x64' '-Psplit-per-abi=true' "-Pdart-defines=$dartDefines" --console=plain *> "$evidenceDir/gradle.log"
             if ($LASTEXITCODE) { throw "Build failed; see $evidenceDir/gradle.log" }
         } finally { Pop-Location }
         if ((SourceManifest | ConvertTo-Json -Depth 5 -Compress) -cne $manifest) { throw 'Source changed during build.' }
