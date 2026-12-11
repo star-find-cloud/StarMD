@@ -263,6 +263,67 @@ void main() {
   }
 
   test(
+    'AND-AI-05 repeated native and legacy edits leave one review per target',
+    () async {
+      const mapEdit = {'old_text': _anchor, 'new_text': '夜林城'};
+      const wolfEdit = {
+        'old_text': '幽狼=兽谱-W719',
+        'new_text': '幽狼=兽谱-W719（夜林城）',
+      };
+      server.handler = (req) async {
+        startModelSse(req.response);
+        final round = server.bodies.length;
+        if (round <= 2) {
+          tool(req.response, 'read_markdown', {
+            'path': round == 1 ? _rules : _enemies,
+          });
+        } else if (round <= 4) {
+          tool(req.response, 'propose_markdown_edit', {
+            'path': _rules,
+            'edits': [mapEdit],
+          });
+        } else {
+          final block = jsonEncode({
+            'version': 1,
+            'edits': [
+              {'path': _rules, ...mapEdit},
+              {'path': _enemies, ...wolfEdit},
+            ],
+          });
+          reply(
+            req.response,
+            '```starmd-edit\n$block\n```\n```starmd-edit\n$block\n```',
+          );
+        }
+      };
+      await chat.send(model, service);
+      final turn = chat.turns.single;
+      expect(turn.state, ChatTurnState.complete);
+      expect(server.bodies, hasLength(5));
+      expect(_pages(server.bodies.last['messages'] as List), {
+        _rules: _map,
+        _enemies: _wolf,
+      });
+      final results = [
+        for (final m in server.bodies.last['messages'] as List)
+          if (m['role'] == 'tool') jsonDecode(m['content'] as String)['status'],
+      ];
+      expect(results, [
+        'ok',
+        'ok',
+        'queued_for_review',
+        'proposal_already_queued',
+      ]);
+      expect(turn.reply!.proposalError, isNull);
+      final proposals = turn.reply!.proposals;
+      expect(proposals.map((p) => p.snapshot.path), [_rules, _enemies]);
+      expect(proposals.map((p) => p.edits.length), [1, 1]);
+      expect(controllers[_rules]!.source.text, _map);
+      expect(controllers[_enemies]!.source.text, _wolf);
+    },
+  );
+
+  test(
     'AND-AI-04 can present two documented destinations before choosing a file',
     () async {
       const first = 'doc/主线地图.md', second = 'doc/支线地图.md';
