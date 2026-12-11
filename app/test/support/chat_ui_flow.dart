@@ -422,9 +422,13 @@ void chatUiTests() {
     expect(service.requests.single.effort, 'future-level');
     expect(service.requests.single.paths, isNot(contains('private.md')));
     service.deltas.first('Synthetic partial response');
+    service.cancellations.first.onUnreadRanges!({
+      'nested/a.md': [(9300, 34718)],
+    });
     await tester.pump();
     await click(find.byTooltip('Cancel request'));
     expect(session.turns.single.state, ChatTurnState.cancelled);
+    expect(find.text('nested/a.md · Unread [9,300, 34,718)'), findsOneWidget);
     await type(input, 'new draft stays');
     await tap('Retry this request');
     expect(service.requests.length, 2);

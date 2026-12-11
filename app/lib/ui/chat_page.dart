@@ -1166,6 +1166,12 @@ class _ChatPageState extends State<ChatPage> {
           ],
           if (turn.state == ChatTurnState.cancelled)
             Text(s.get('chatCancelled')),
+          if (turn.state != ChatTurnState.pending)
+            for (final entry in turn.unreadRanges.entries)
+              for (final range in entry.value)
+                Text(
+                  '${entry.key} · ${s.auditUnread(s.auditRange(MaterialLocalizations.of(context).formatDecimal(range.$1), MaterialLocalizations.of(context).formatDecimal(range.$2)))}',
+                ),
           if (turn.state == ChatTurnState.failed)
             Text(
               turn.error == AppErrorCode.aiToolProtocol

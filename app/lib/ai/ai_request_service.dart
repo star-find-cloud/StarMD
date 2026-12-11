@@ -435,28 +435,6 @@ Write Markdown directly. Fence code only unless asked for raw Markdown.''';
     final evidence = model.chatGptSubscription && sink != null
         ? ChatGptEvidence(sink)
         : null;
-    final explicitEdit = ConversationNote.namesEditTarget(request);
-    final tools = AiTools(
-      snapshots,
-      git,
-      gitPaths,
-      folderPaths: folderPaths,
-      wiki: wiki,
-      sources: sources,
-      load: capture,
-      onMarkdownRead: evidence?.succeeded,
-      choice: prior != null && chosen != null
-          ? (path: prior.path, heading: chosen)
-          : null,
-      requestedTitle: explicitEdit && prior == null
-          ? ConversationNote.editTitle(request)
-          : null,
-      requireLocator: explicitEdit,
-    );
-    for (final doc in snapshots) {
-      tools.bindTarget(doc);
-    }
-    final agent = AgentRun(model.protocol, cancel);
     // The official /models directory can omit the documented 1M window.
     // Keep the conservative fallback for unknown models and gateways.
     final knownWindow =
@@ -469,6 +447,35 @@ Write Markdown directly. Fence code only unless asked for raw Markdown.''';
         ContextBudget.forModel(
           models.metadata(model).contextTokens ?? knownWindow,
         );
+    final explicitEdit = ConversationNote.namesEditTarget(request);
+    final tools = AiTools(
+      snapshots,
+      git,
+      gitPaths,
+      folderPaths: folderPaths,
+      folderScanPaths: prior != null || explicitEdit
+          ? const {}
+          : folderPaths.difference(request.selections.keys.toSet()),
+      // Leave room for UTF-8/JSON expansion, tool schemas and the running
+      // conversation. A larger model window needs fewer round trips.
+      folderPageBytes: limits.inputTokens ~/ 3,
+      wiki: wiki,
+      sources: sources,
+      load: capture,
+      onMarkdownRead: evidence?.succeeded,
+      onUnreadRanges: cancel.onUnreadRanges,
+      choice: prior != null && chosen != null
+          ? (path: prior.path, heading: chosen)
+          : null,
+      requestedTitle: explicitEdit && prior == null
+          ? ConversationNote.editTitle(request)
+          : null,
+      requireLocator: explicitEdit,
+    );
+    for (final doc in snapshots) {
+      tools.bindTarget(doc);
+    }
+    final agent = AgentRun(model.protocol, cancel);
     final continuation = agent.continuation;
     final versions = {for (final doc in snapshots) doc.path: version(doc)};
     // Folder-only sources require a fresh tool read. Never open historical
@@ -645,6 +652,7 @@ Write Markdown directly. Fence code only unless asked for raw Markdown.''';
       }
       text = await agent.run(
         onDelta: onDelta,
+        readingGuidance: tools.readingGuidance,
         validateScope: validateScope,
         execute: tools.execute,
         infer: (finalAnswerOnly, guidance, emit) async {
@@ -675,6 +683,13 @@ Write Markdown directly. Fence code only unless asked for raw Markdown.''';
               final item = continuation[i];
               if (item['role'] != 'tool' &&
                   item['type'] != 'function_call_output') {
+                continue;
+              }
+              // An undispatched folder page must reach the model before it can
+              // count towards coverage or be compacted on a later round.
+              if (tools.hasPendingPage(
+                item['tool_call_id'] ?? item['call_id'],
+              )) {
                 continue;
               }
               final field = item.containsKey('output') ? 'output' : 'content';
@@ -719,6 +734,7 @@ Write Markdown directly. Fence code only unless asked for raw Markdown.''';
               emit(text);
             },
           );
+          tools.confirmPages();
           if (note != null && response.calls.isNotEmpty) {
             throw const AppError(AppErrorCode.modelResponseInvalid);
           }

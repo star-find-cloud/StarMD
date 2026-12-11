@@ -79,6 +79,7 @@ void aiRequestTests({bool native = false}) {
         ],
       })}\n```';
   ChatRequest request({
+    String prompt = 'synthetic request',
     Map<String, AiSelection> selections = const {},
     bool git = false,
     List<String> paths = const ['a.md'],
@@ -87,7 +88,7 @@ void aiRequestTests({bool native = false}) {
   }) => ChatRequest(
     workspace: fixture.store.root.absolute.path,
     model: models.selected!,
-    prompt: 'synthetic request',
+    prompt: prompt,
     paths: paths,
     folder: folder,
     folderPaths: files,
@@ -810,6 +811,236 @@ void aiRequestTests({bool native = false}) {
       };
       await send(request(paths: ['large.md']));
       expect(transport.calls, 3);
+    },
+  );
+
+  ModelTurn folderRead(String path, int offset) {
+    final call = ModelToolCall(
+      'page-${transport.calls}',
+      'read_markdown',
+      jsonEncode({'path': path, 'offset': offset}),
+    );
+    return ModelTurn(
+      '',
+      calls: [call],
+      continuation: [
+        {
+          'role': 'assistant',
+          'content': null,
+          'tool_calls': [call.chatItem],
+        },
+      ],
+    );
+  }
+
+  const memoPath = 'doc/设计文档备忘录.md', indexPath = 'doc/index.md';
+  const question = '分析当前阻塞点';
+  for (final window in [16384, 1000000]) {
+    check(
+      'AND-AI-02 folder question covers 34718 units ($window tokens)',
+      () async {
+        const early = '旧阻塞：同步凭据缺失。\n';
+        const tail = '\n同步凭据已补齐，旧阻塞已解除。当前阻塞：导出校验器尚未签收。';
+        final filler = window == 16384
+            ? ('x' * 79 + '\n')
+            : '常规进度记录：本周归档既有设计。\n';
+        final middle = 34718 - early.length - tail.length;
+        final source =
+            early +
+            (filler * (middle ~/ filler.length + 1)).substring(0, middle) +
+            tail;
+        await fixture.store.createDirectory('doc');
+        await fixture.store.import(indexPath, utf8.encode('状态见 $memoPath'));
+        await fixture.store.import(memoPath, utf8.encode(source));
+        final scoped = AiRequestService(
+          models: models,
+          currentStore: service.currentStore,
+          document: service.document,
+          transport: transport,
+          budget: ContextBudget(window),
+        );
+        var cursor = 0, withheld = false, reminder = false;
+        final received = StringBuffer();
+        final cursors = <int>[];
+        transport.next = (messages) {
+          final payload = ModelHttpTransport.wirePayload(
+            models.selected!,
+            messages,
+            transport.availableTools,
+            null,
+          );
+          expect(payload['model'], 'deepseek-flash');
+          expect(
+            jsonEncode(payload),
+            isNot(contains('UNAUTHORIZED_PRIVATE_SENTINEL')),
+          );
+          final packet = payload['messages'] as List;
+          if (transport.calls == 1) {
+            expect(packet.last['content'], startsWith('$question\n'));
+            expect(jsonEncode(packet), isNot(contains(early.trim())));
+            return folderRead(indexPath, 0);
+          }
+          final result = jsonDecode(packet.last['content'] as String) as Map;
+          final call = packet[packet.length - 2]['tool_calls'].single as Map;
+          expect(packet.last['tool_call_id'], call['id']);
+          final args = jsonDecode(call['function']['arguments'] as String);
+          expect(result['path'], args['path']);
+          expect(result['offset_utf16'], args['offset']);
+          if (result['path'] == indexPath) {
+            expect(result['content'], contains(memoPath));
+            return folderRead(memoPath, 0);
+          }
+          if (reminder) {
+            reminder = false;
+            expect(packet.first['content'], contains('"offset":$cursor'));
+            return folderRead(memoPath, cursor);
+          }
+          expect(result['path'], memoPath);
+          expect(result['total_utf16'], source.length);
+          expect(result['offset_utf16'], cursor);
+          cursors.add(cursor);
+          received.write(result['content'] as String);
+          cursor = result['next_offset_utf16'] as int;
+          if (cursor == -1) {
+            final text = result['content'] as String;
+            expect(text, contains(tail));
+            return ModelTurn(
+              '$memoPath：${text.substring(text.lastIndexOf('同步凭据已补齐'))}',
+            );
+          }
+          if (!withheld) {
+            withheld = reminder = true;
+            return const ModelTurn('旧阻塞仍有效。');
+          }
+          return folderRead(memoPath, cursor);
+        };
+        var gaps = <String, List<(int, int)>>{};
+        final reply = await scoped.respond(
+          request(
+            paths: [],
+            folder: 'doc',
+            files: [indexPath, memoPath],
+            prompt: question,
+          ),
+          ChatCancellation(onUnreadRanges: (value) => gaps = value),
+          (_) {},
+        );
+        expect(reply.text, '$memoPath：${tail.trim()}');
+        expect(received.toString(), source);
+        expect(gaps, isEmpty);
+        expect(cursors.length, window == 16384 ? 9 : 5);
+        expect(transport.calls, cursors.length + 3);
+        expect(controllers.keys, [indexPath, memoPath]);
+        // Synthetic fixture offsets only, retained for acceptance replay.
+        // ignore: avoid_print
+        print(
+          'AND-AI-02 window=$window requests=${transport.calls} '
+          '$memoPath UTF16 starts=$cursors end=34718',
+        );
+      },
+    );
+  }
+
+  for (final stop in [false, true]) {
+    check(
+      'AND-AI-02 folder remaining wire gaps on ${stop ? "cancel" : "budget"}',
+      () async {
+        final source = 'x' * 150000;
+        await fixture.store.createDirectory('doc');
+        await fixture.store.import(memoPath, utf8.encode(source));
+        var cursor = 0;
+        var gaps = <String, List<(int, int)>>{};
+        late ChatCancellation token;
+        token = ChatCancellation(
+          onUnreadRanges: (value) {
+            gaps = value;
+            if (stop && value[memoPath]?.first.$1 == 8192) token.cancel();
+          },
+        );
+        transport.next = (messages) {
+          if (transport.calls > 1) {
+            final page = jsonDecode(messages.last['content'] as String);
+            expect(page['offset_utf16'], cursor);
+            cursor += (page['content'] as String).length;
+          }
+          if (transport.availableTools.isEmpty) {
+            expect(messages.first['content'], contains('"offset":$cursor'));
+            return ModelTurn('$memoPath 仍有未读区间 [$cursor, ${source.length})。');
+          }
+          return folderRead(memoPath, cursor);
+        };
+        final run = service.respond(
+          request(
+            paths: [],
+            folder: 'doc',
+            files: [memoPath],
+            prompt: question,
+          ),
+          token,
+          (_) {},
+        );
+        if (stop) {
+          await expectLater(
+            run,
+            throwsA(failure(AppErrorCode.operationCancelled)),
+          );
+        } else {
+          expect((await run).text, contains('[$cursor, 150000)'));
+        }
+        expect(transport.calls, stop ? 2 : 17);
+        expect(cursor, 8192 * (stop ? 1 : 16));
+        expect(gaps, {
+          memoPath: [(cursor, source.length)],
+        });
+      },
+    );
+  }
+
+  check('AND-AI-02 folder and selection send only authorized text', () async {
+    final start = original.indexOf('allow'), end = original.indexOf('\nsecret');
+    transport.next = (messages) {
+      expect(jsonEncode(messages), isNot(contains('secret outside range')));
+      if (transport.calls == 1) return folderRead('a.md', 0);
+      final page = jsonDecode(messages.last['content'] as String);
+      expect(page['content'], original.substring(start, end));
+      expect(page['next_offset_utf16'], -1);
+      return const ModelTurn('仅分析选区。');
+    };
+    final reply = await send(
+      request(
+        folder: '',
+        files: ['a.md'],
+        prompt: question,
+        selections: {'a.md': AiSelection(start, end, 0, original)},
+      ),
+    );
+    expect(reply.text, '仅分析选区。');
+    expect(transport.calls, 2);
+  });
+
+  check(
+    'bounded folder read can finish without visiting the rest of a document',
+    () async {
+      final raw = 'x' * 16000 + 'UNREAD_TAIL';
+      await fixture.store.import('bounded.md', utf8.encode(raw));
+      transport.next = (messages) {
+        if (transport.calls == 1) {
+          return const ModelTurn(
+            '',
+            calls: [
+              ModelToolCall(
+                'one',
+                'read_markdown',
+                '{"path":"bounded.md","offset":0,"end_offset":9300}',
+              ),
+            ],
+          );
+        }
+        expect(jsonEncode(messages), isNot(contains('UNREAD_TAIL')));
+        return const ModelTurn('partial range');
+      };
+      await send(request(paths: [], folder: '', files: ['bounded.md']));
+      expect(transport.calls, 2);
     },
   );
 

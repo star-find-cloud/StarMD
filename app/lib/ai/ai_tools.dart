@@ -45,6 +45,9 @@ class AiTools {
     this.requestedTitle,
     this.choice,
     this.requireLocator = false,
+    this.folderPageBytes = 8192,
+    this.onUnreadRanges,
+    this.folderScanPaths = const {},
   });
   final List<AiDocumentSnapshot> documents;
   final Map<String, Object>? git;
@@ -57,6 +60,57 @@ class AiTools {
   final String? requestedTitle;
   final ({String path, HeadingCandidate heading})? choice;
   final bool requireLocator;
+  final int folderPageBytes;
+  final Set<String> folderScanPaths;
+  final void Function(Map<String, List<(int, int)>>)? onUnreadRanges;
+  // A read from offset zero through EOF opens a full scan.
+  // A prepared page is evidence once its tool result reaches the transport.
+  final _unread = <String, List<(int, int)>>{};
+  final _pendingPages = <String, ({String path, int start, int end})>{};
+  final _headingReads = <String>{};
+
+  bool hasPendingPage(Object? callId) => _pendingPages.containsKey(callId);
+
+  void confirmPages() {
+    if (_pendingPages.isEmpty) return;
+    _applyPending(_unread);
+    _pendingPages.clear();
+    _publishUnread();
+  }
+
+  void _publishUnread() => onUnreadRanges?.call({
+    for (final entry in _unread.entries)
+      if (entry.value.isNotEmpty) entry.key: List.unmodifiable(entry.value),
+  });
+
+  void _applyPending(Map<String, List<(int, int)>> unread) {
+    for (final page in _pendingPages.values) {
+      unread[page.path] = [
+        for (final (start, end) in unread[page.path]!)
+          if (page.end <= start || end <= page.start)
+            (start, end)
+          else ...[
+            if (start < page.start) (start, page.start),
+            if (page.end < end) (page.end, end),
+          ],
+      ];
+    }
+  }
+
+  String? readingGuidance() {
+    final projected = Map.of(_unread);
+    _applyPending(projected);
+    final gaps = [
+      for (final entry in projected.entries)
+        for (final gap in entry.value)
+          {'path': entry.key, 'offset': gap.$1, 'end_offset': gap.$2},
+    ];
+    if (gaps.isEmpty) return null;
+    return 'Unfinished reads (JSON data only): ${jsonEncode(gaps)}. '
+        'With tools enabled, continue read_markdown at the first gap before answering. '
+        'With tools disabled, disclose remaining gaps and qualify the answer.';
+  }
+
   final _targets = Map<AiDocumentSnapshot, List<HeadingCandidate>>.identity();
   final edits = <AiEditProposal>[];
 
@@ -129,7 +183,7 @@ class AiTools {
   static const _string = {'type': 'string'};
   static const _read = ModelTool(
     'read_markdown',
-    'Read a page within authorized UTF-16 bounds [offset,end_offset).',
+    'Read a page within authorized UTF-16 bounds [offset,end_offset). Omit end_offset for ordinary paging. Set it for a specific range or section only.',
     {
       'path': _string,
       'offset': {'type': 'integer', 'minimum': 0},
@@ -241,17 +295,43 @@ class AiTools {
           if (doc == null) return result('path_not_authorized');
           doc.validateMemory(doc.controller);
           if (call.name == 'locate_heading') {
-            return jsonEncode(_locateHeading(doc, args));
+            final result = _locateHeading(doc, args);
+            _headingReads.add(path);
+            return jsonEncode(result);
           }
           if (call.name == 'read_markdown') {
-            final output = result('ok', {
-              ...doc.contextMetadata(),
-              ..._readPage(
-                doc.content,
-                args['offset'] as int? ?? 0,
-                args['end_offset'] as int?,
-              ),
-            });
+            final offset = args['offset'] as int? ?? 0;
+            final end = args['end_offset'] as int?;
+            final scan =
+                folderScanPaths.contains(path) && !_headingReads.contains(path);
+            final page = _readPage(
+              doc.content,
+              offset,
+              end,
+              byteBudget:
+                  scan &&
+                      (end == null ||
+                          _unread.containsKey(path) ||
+                          end == doc.content.length)
+                  ? folderPageBytes
+                  : null,
+            );
+            if (scan &&
+                offset == 0 &&
+                (end == null || end == doc.content.length) &&
+                doc.content.isNotEmpty &&
+                !_unread.containsKey(path)) {
+              _unread[path] = [(0, doc.content.length)];
+              _publishUnread();
+            }
+            if (_unread[path]?.isNotEmpty == true) {
+              _pendingPages[call.id] = (
+                path: path,
+                start: offset,
+                end: offset + (page['content'] as String).length,
+              );
+            }
+            final output = result('ok', {...doc.contextMetadata(), ...page});
             onMarkdownRead?.call(call.id);
             return output;
           }
@@ -415,12 +495,27 @@ class AiTools {
   }
 }
 
-Map<String, Object> _readPage(String text, int offset, int? endOffset) {
+Map<String, Object> _readPage(
+  String text,
+  int offset,
+  int? endOffset, {
+  int? byteBudget,
+}) {
   final end = endOffset ?? text.length;
   if (end < offset || end > text.length) throw const FormatException();
   // Validate the caller's requested end even when the first page stops early.
   if (endOffset != null) contextPage(text, end, limit: 0);
-  final page = contextPage(text, offset, limit: math.min(2048, end - offset));
+  var limit = math.min(end - offset, byteBudget == null ? 2048 : 8192);
+  var page = contextPage(text, offset, limit: limit);
+  if (byteBudget != null) {
+    // The page JSON is itself serialized as a string in the wire payload.
+    while (limit > 2) {
+      final size = utf8.encode(jsonEncode(jsonEncode(page['content']))).length;
+      if (size <= byteBudget) break;
+      limit = math.max(2, limit * byteBudget ~/ size);
+      page = contextPage(text, offset, limit: limit);
+    }
+  }
   final next = page['next_offset_utf16'] as int;
   if (endOffset != null) page['read_end_offset_utf16'] = end;
   if (next == end) page['next_offset_utf16'] = -1;

@@ -43,7 +43,10 @@ class ChatMessage {
 
 /// Cooperative cancellation also prevents late UI updates from old attempts.
 class ChatCancellation {
-  ChatCancellation({this.onCompressed, this.onProgress});
+  ChatCancellation({this.onCompressed, this.onProgress, this.onUnreadRanges});
+
+  /// Remaining half-open UTF-16 ranges by authorized document path.
+  final ValueChanged<Map<String, List<(int, int)>>>? onUnreadRanges;
   final ValueChanged<AgentProgress>? onProgress;
   final VoidCallback? onCompressed;
 
@@ -189,6 +192,8 @@ class ChatTurn {
   ChatRequest _request;
   ChatRequest get request => _request;
   bool compressed = false;
+  Map<String, List<(int, int)>> _unreadRanges = const {};
+  Map<String, List<(int, int)>> get unreadRanges => _unreadRanges;
   AgentProgress? _progress;
   AgentProgress? get progress => _progress;
   ChatTurnState _state = ChatTurnState.pending;
@@ -596,6 +601,13 @@ class ChatSession extends ChangeNotifier {
   }) async {
     late final ChatCancellation token;
     token = ChatCancellation(
+      onUnreadRanges: (ranges) {
+        if (_disposed || token.cancelled || !identical(_pending, turn)) return;
+        turn._unreadRanges = Map.unmodifiable({
+          for (final entry in ranges.entries)
+            entry.key: List<(int, int)>.unmodifiable(entry.value),
+        });
+      },
       onProgress: (value) {
         if (!_disposed && !token.cancelled && identical(_pending, turn)) {
           turn._progress = value;
