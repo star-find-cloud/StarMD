@@ -496,8 +496,8 @@ class ChatSession extends ChangeNotifier {
       model,
       effort: effort,
       epoch: epoch,
-      historyIdentity: model != null && responder is ChatHistoryAuthorization
-          ? (responder as ChatHistoryAuthorization).historyIdentityFor(model)
+      historyAuthorization: responder is ChatHistoryAuthorization
+          ? responder as ChatHistoryAuthorization
           : null,
       audit: audit,
     );
@@ -512,6 +512,7 @@ class ChatSession extends ChangeNotifier {
     String? effort,
     int? epoch,
     String? historyIdentity,
+    ChatHistoryAuthorization? historyAuthorization,
     DocumentAudit? audit,
   }) {
     final prompt = draft.text.trim();
@@ -521,6 +522,9 @@ class ChatSession extends ChangeNotifier {
     if (invalidReferences.isNotEmpty ||
         MentionQuery.pendingPath(prompt, const [], _references) != null) {
       throw const AppError(AppErrorCode.chatReferenceInvalid);
+    }
+    if (audit == null && model != null) {
+      historyIdentity ??= historyAuthorization?.historyIdentityFor(model);
     }
     final prior = _turns.lastOrNull;
     final options = prior?.reply?.headingChoices;
@@ -581,7 +585,10 @@ class ChatSession extends ChangeNotifier {
                   review: [
                     for (final edit
                         in turn.reply?.proposals ?? <AiEditProposal>[])
-                      '${edit.snapshot.path}: ${edit.applied ? "edit applied to draft" : "edit proposed"}',
+                      '${edit.snapshot.path}: ${_reviewStatus(edit.state)}',
+                    for (final receipt in turn.historyProposals)
+                      if (receipt.kind == HistoryProposalKind.markdown)
+                        '${receipt.path}: ${_reviewStatus(receipt.state)}',
                     for (final git
                         in turn.reply?.gitProposals ?? <AiGitProposal>[])
                       git.applied ? 'git executed' : 'git proposed',

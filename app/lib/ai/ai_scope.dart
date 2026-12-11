@@ -120,13 +120,49 @@ class AiReplacement {
   final String before, after;
 }
 
+enum AiEditProposalState {
+  pending('pending'),
+  applied('applied'),
+  rejected('rejected');
+
+  const AiEditProposalState(this.wire);
+  final String wire;
+}
+
 /// Local proposal only. Its entire document baseline never goes on the wire.
 class AiEditProposal {
   AiEditProposal(this.snapshot, List<AiReplacement> edits)
     : edits = List.unmodifiable(edits);
   final AiDocumentSnapshot snapshot;
   final List<AiReplacement> edits;
-  bool applied = false;
+  AiEditProposalState _state = AiEditProposalState.pending;
+  AiEditProposalState get state => _state;
+  bool get applied => state == AiEditProposalState.applied;
+  bool get rejected => state == AiEditProposalState.rejected;
+  bool get pending => state == AiEditProposalState.pending;
+  bool _writing = false;
+
+  bool reject() {
+    if (!pending || _writing) return false;
+    _state = AiEditProposalState.rejected;
+    return true;
+  }
+
+  /// Caller owns the workspace queue and just validated disk and authorization.
+  void applyValidatedDraft(LiveDocumentController current) {
+    if (!pending || _writing) {
+      throw const AppError(AppErrorCode.aiContextChanged);
+    }
+    snapshot.validateMemory(current);
+    _writing = true;
+    try {
+      current.applyReviewedText(result, expectedRevision: snapshot.revision);
+      _state = AiEditProposalState.applied;
+    } finally {
+      _writing = false;
+    }
+  }
+
   String get result {
     var value = snapshot.raw;
     for (final edit in edits.reversed) {
@@ -180,6 +216,12 @@ class AiEditProposal {
         final path = data['path'] as String,
             before = data['old_text'] as String,
             after = data['new_text'] as String;
+        if (groups[path]?.any(
+              (edit) => edit.before == before && edit.after == after,
+            ) ==
+            true) {
+          continue;
+        }
         final snapshot = snapshots.where((s) => s.path == path).single;
         if (before.isEmpty ||
             before == after ||
@@ -194,13 +236,10 @@ class AiEditProposal {
         }
         final start = snapshot.start + local;
         final edits = groups.putIfAbsent(path, () => []);
-        if (edits.length >= 8 ||
-            edits.any(
-              (e) => start < e.end && start + before.length > e.start,
-            )) {
-          throw const FormatException();
-        }
-        edits.add(AiReplacement(start, start + before.length, before, after));
+        _append(
+          edits,
+          AiReplacement(start, start + before.length, before, after),
+        );
       }
       if (groups.length > 8) throw const FormatException();
       return [
@@ -213,5 +252,44 @@ class AiEditProposal {
     } catch (_) {
       throw const AppError(AppErrorCode.aiProposalInvalid);
     }
+  }
+
+  // Combine exact repeats across native calls and legacy Markdown blocks.
+  // A conflicting overlap invalidates the incoming batch, leaving earlier
+  // validated proposals intact.
+  bool queueInto(List<AiEditProposal> proposals) {
+    final index = proposals.indexWhere((p) => p.snapshot.path == snapshot.path);
+    if (index < 0) {
+      proposals.add(this);
+      return true;
+    }
+    final prior = proposals[index];
+    if (!identical(prior.snapshot, snapshot) || !prior.pending) {
+      throw const AppError(AppErrorCode.aiProposalInvalid);
+    }
+    final merged = [...prior.edits];
+    for (final edit in edits) {
+      _append(merged, edit);
+    }
+    if (merged.length == prior.edits.length) return false;
+    merged.sort((a, b) => a.start.compareTo(b.start));
+    proposals[index] = AiEditProposal(snapshot, merged);
+    return true;
+  }
+
+  static void _append(List<AiReplacement> edits, AiReplacement next) {
+    for (final old in edits) {
+      if (old.start == next.start &&
+          old.end == next.end &&
+          old.before == next.before &&
+          old.after == next.after) {
+        return;
+      }
+      if (old.start < next.end && next.start < old.end) {
+        throw const AppError(AppErrorCode.aiProposalInvalid);
+      }
+    }
+    if (edits.length >= 8) throw const AppError(AppErrorCode.aiProposalInvalid);
+    edits.add(next);
   }
 }

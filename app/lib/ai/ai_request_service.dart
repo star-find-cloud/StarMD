@@ -788,48 +788,34 @@ Write Markdown directly. Fence code only unless asked for raw Markdown.''';
             options.items,
           );
     tools.edits.removeWhere((edit) => !tools.allowsHeadingEdit(edit));
-    for (final proposal in tools.edits) {
-      _reviewOwners[proposal] = (model, epoch);
-    }
+    var proposals = [...tools.edits];
+    AppErrorCode? proposalError;
     try {
       final legacy = AiEditProposal.parse(
         text,
         snapshots,
       ).where(tools.allowsHeadingEdit);
       for (final proposal in legacy) {
-        _reviewOwners[proposal] = (model, epoch);
+        proposal.queueInto(proposals);
       }
-      return AiChatReply(
-        text,
-        [
-          ...tools.edits,
-          for (final proposal in legacy)
-            if (!tools.edits.any(
-              (edit) => edit.snapshot.path == proposal.snapshot.path,
-            ))
-              proposal,
-        ],
-        null,
-        headingOnlyPath: headingOnlyPath,
-        headingChoices: choices,
-        interruptedPages: agent.interruptedPages,
-        versions: Map.unmodifiable(versions),
-        gitProposals: tools.gitProposals,
-        wikiProposal: wiki?.proposal,
-      );
     } on AppError catch (e) {
-      return AiChatReply(
-        text,
-        tools.edits,
-        e.code,
-        headingOnlyPath: headingOnlyPath,
-        headingChoices: choices,
-        interruptedPages: agent.interruptedPages,
-        versions: Map.unmodifiable(versions),
-        gitProposals: tools.gitProposals,
-        wikiProposal: wiki?.proposal,
-      );
+      proposals = tools.edits;
+      proposalError = e.code;
     }
+    for (final proposal in proposals) {
+      _reviewOwners[proposal] = (model, epoch);
+    }
+    return AiChatReply(
+      text,
+      proposals,
+      proposalError,
+      headingOnlyPath: headingOnlyPath,
+      headingChoices: choices,
+      interruptedPages: agent.interruptedPages,
+      versions: Map.unmodifiable(versions),
+      gitProposals: tools.gitProposals,
+      wikiProposal: wiki?.proposal,
+    );
   }
 
   /// Applies one reviewed file as one undoable in-memory edit. Saving is separate.
@@ -839,7 +825,7 @@ Write Markdown directly. Fence code only unless asked for raw Markdown.''';
     bool Function()? authorized,
   }) async {
     final store = currentStore();
-    if (store.root.absolute.path != workspace || proposal.applied) {
+    if (store.root.absolute.path != workspace || !proposal.pending) {
       throw const AppError(AppErrorCode.aiContextChanged);
     }
     await store.queue.run(() async {
@@ -850,7 +836,9 @@ Write Markdown directly. Fence code only unless asked for raw Markdown.''';
               epochFor(owner.$1) != owner.$2)) {
         throw const AppError(AppErrorCode.credentialScopeChanged);
       }
-      if (proposal.applied) throw const AppError(AppErrorCode.aiContextChanged);
+      if (!proposal.pending) {
+        throw const AppError(AppErrorCode.aiContextChanged);
+      }
       final current = await document(proposal.snapshot.path);
       await proposal.snapshot.validate(store, current);
       if (owner != null && epochFor(owner.$1) != owner.$2) {
@@ -859,11 +847,7 @@ Write Markdown directly. Fence code only unless asked for raw Markdown.''';
       if (!identical(currentStore(), store) || authorized?.call() == false) {
         throw const AppError(AppErrorCode.aiContextChanged);
       }
-      current.applyReviewedText(
-        proposal.result,
-        expectedRevision: proposal.snapshot.revision,
-      );
-      proposal.applied = true;
+      proposal.applyValidatedDraft(current);
     });
   }
 }

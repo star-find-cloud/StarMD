@@ -9,12 +9,20 @@ enum HistoryProposalKind {
   final String wire;
 }
 
+String _reviewStatus(AiEditProposalState state) => switch (state) {
+  AiEditProposalState.pending => 'edit proposed',
+  AiEditProposalState.applied => 'edit applied to draft',
+  AiEditProposalState.rejected => 'edit rejected',
+};
+
 /// Display-only receipt; it has no patch, command or executable owner.
 class HistoryProposal {
-  const HistoryProposal(this.kind, this.path, this.applied);
+  const HistoryProposal(this.kind, this.path, this.state);
   final HistoryProposalKind kind;
   final String? path;
-  final bool applied;
+  final AiEditProposalState state;
+  bool get applied => state == AiEditProposalState.applied;
+  bool get rejected => state == AiEditProposalState.rejected;
 }
 
 class _StoredTurn {
@@ -71,7 +79,7 @@ const _errors = {
 };
 
 Map<String, Object?> _encodeSession(ChatSession chat) => {
-  'version': 1,
+  'version': 2,
   'id': chat.historyId,
   'workspace': chat.workspace,
   'folder': chat.folder,
@@ -104,12 +112,20 @@ Map<String, Object?> _encodeTurn(ChatTurn turn) {
           HistoryProposal(
             HistoryProposalKind.markdown,
             edit.snapshot.path,
-            edit.applied,
+            edit.state,
           ),
         for (final edit in reply?.gitProposals ?? <AiGitProposal>[])
-          HistoryProposal(HistoryProposalKind.git, edit.path, edit.applied),
+          HistoryProposal(
+            HistoryProposalKind.git,
+            edit.path,
+            _binaryState(edit.applied),
+          ),
         if (reply?.wikiProposal case final wiki?)
-          HistoryProposal(HistoryProposalKind.wiki, null, wiki.applied),
+          HistoryProposal(
+            HistoryProposalKind.wiki,
+            null,
+            _binaryState(wiki.applied),
+          ),
       ];
   final replay =
       stored?.replay ??
@@ -153,7 +169,7 @@ Map<String, Object?> _encodeTurn(ChatTurn turn) {
     },
     'proposals': [
       for (final p in proposals)
-        {'kind': p.kind.wire, 'path': p.path, 'applied': p.applied},
+        {'kind': p.kind.wire, 'path': p.path, 'state': p.state.wire},
     ],
   };
 }
@@ -180,7 +196,8 @@ ChatSession _decodeSession(
   Map<String, dynamic> data,
   ChatSession Function(String workspace)? create,
 ) {
-  if (data['version'] != 1 ||
+  final version = data['version'];
+  if ((version != 1 && version != 2) ||
       data['id'] is! String ||
       !RegExp(r'^chat-[0-9a-f]{32}$').hasMatch(data['id'] as String)) {
     throw const FormatException('Unsupported conversation record');
@@ -206,7 +223,11 @@ ChatSession _decodeSession(
     chat.draft.text = data['draft'] as String;
     for (final entry in data['turns'] as List) {
       chat._turns.add(
-        _decodeTurn(chat.workspace, entry as Map<String, dynamic>),
+        _decodeTurn(
+          chat.workspace,
+          entry as Map<String, dynamic>,
+          version as int,
+        ),
       );
     }
     return chat;
@@ -216,7 +237,10 @@ ChatSession _decodeSession(
   }
 }
 
-ChatTurn _decodeTurn(String workspace, Map<String, dynamic> data) {
+AiEditProposalState _binaryState(bool applied) =>
+    applied ? AiEditProposalState.applied : AiEditProposalState.pending;
+
+ChatTurn _decodeTurn(String workspace, Map<String, dynamic> data, int version) {
   final state = _states.entries
       .where((s) => s.value == data['state'])
       .firstOrNull
@@ -235,9 +259,17 @@ ChatTurn _decodeTurn(String workspace, Map<String, dynamic> data) {
         .where((k) => k.wire == item['kind'])
         .firstOrNull;
     if (kind == null) throw const FormatException('Unknown proposal receipt');
-    receipts.add(
-      HistoryProposal(kind, _pathField(item['path']), item['applied'] as bool),
-    );
+    final decision = version == 1
+        ? _binaryState(item['applied'] as bool)
+        : AiEditProposalState.values
+              .where((s) => s.wire == item['state'])
+              .firstOrNull;
+    if (decision == null ||
+        (kind != HistoryProposalKind.markdown &&
+            decision == AiEditProposalState.rejected)) {
+      throw const FormatException('Unknown proposal state');
+    }
+    receipts.add(HistoryProposal(kind, _pathField(item['path']), decision));
   }
   final request = ChatRequest(
     workspace: workspace,

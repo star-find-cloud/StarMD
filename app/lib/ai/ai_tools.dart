@@ -335,9 +335,6 @@ class AiTools {
             onMarkdownRead?.call(call.id);
             return output;
           }
-          if (edits.any((edit) => edit.snapshot.path == path)) {
-            return result('proposal_already_queued');
-          }
           final changes = args['edits'] as List;
           if (changes.isEmpty || changes.length > 8) {
             return result('invalid_arguments');
@@ -358,8 +355,11 @@ class AiTools {
           if (!allowsHeadingEdit(proposal)) {
             return result('heading_scope_unresolved');
           }
-          edits.add(proposal);
-          return result('queued_for_review');
+          return result(
+            proposal.queueInto(edits)
+                ? 'queued_for_review'
+                : 'proposal_already_queued',
+          );
         case 'git_status':
           return result('ok', {
             'staged': (git!['index'] as Map)['paths'] as List,

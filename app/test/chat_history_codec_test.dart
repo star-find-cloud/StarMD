@@ -181,13 +181,17 @@ void main() {
     service.responses.single.complete(AiChatReply('可见摘要', [proposal], null));
     await sent;
     final file = File('${fixture.store.root.path}/a.md');
+    final pending = jsonEncode(live.toHistoryJson());
+    await snapshot.validate(fixture.store, controller);
+    proposal.applyValidatedDraft(controller);
+    final accepted = jsonEncode(live.toHistoryJson());
     await file.writeAsString('external replacement');
-    for (final applied in [false, true]) {
-      proposal.applied = applied;
-      final wire = jsonEncode(live.toHistoryJson());
+    for (final (applied, wire) in [(false, pending), (true, accepted)]) {
       expect(wire, isNot(contains(secret)));
       expect(wire, isNot(contains('PATCH_SECRET')));
-      final chat = restore(live);
+      final chat = ChatSession.fromHistoryJson(
+        jsonDecode(wire) as Map<String, dynamic>,
+      );
       final turn = chat.turns.single;
       final receipt = turn.historyProposals.single;
       expect(receipt.kind, HistoryProposalKind.markdown);
@@ -264,7 +268,7 @@ void main() {
       final record =
           jsonDecode(jsonEncode(live.toHistoryJson())) as Map<String, dynamic>;
       expect(
-        () => ChatSession.fromHistoryJson({...record, 'version': 2}),
+        () => ChatSession.fromHistoryJson({...record, 'version': 99}),
         throwsFormatException,
       );
       (record['turns'] as List).single['state'] = 'future_executable';
