@@ -301,7 +301,9 @@ extension _HomeViews on _HomeState {
   }) {
     final query = archived ? '' : historyQuery?.trim().toLowerCase() ?? '';
     final folders = <(String, String), List<ChatSession>>{};
-    for (final chat in chats.where((chat) => chat.hasHistory)) {
+    for (final chat in chats.where(
+      (chat) => chat.hasHistory || archived && chat.draft.text.isNotEmpty,
+    )) {
       if (query.isNotEmpty &&
           !historyFolderName(chat).toLowerCase().contains(query) &&
           !chat.title.toLowerCase().contains(query)) {
@@ -349,6 +351,10 @@ extension _HomeViews on _HomeState {
             for (final chat in group.value)
               if (archived)
                 ExpansionTile(
+                  leading: deleteChatButton(
+                    chat,
+                    afterDelete: () => Navigator.pop(context),
+                  ),
                   title: Text(
                     chat.title.isEmpty ? s.get('chatNew') : chat.title,
                   ),
@@ -378,9 +384,11 @@ extension _HomeViews on _HomeState {
                       start: 34,
                       end: 10,
                     ),
-                    trailing: chat.lastMessageAt == null
-                        ? null
-                        : Text(
+                    trailing: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        if (chat.lastMessageAt != null)
+                          Text(
                             s.chatAge(
                               DateTime.now().difference(chat.lastMessageAt!),
                             ),
@@ -389,6 +397,9 @@ extension _HomeViews on _HomeState {
                               fontSize: 11,
                             ),
                           ),
+                        deleteChatButton(chat),
+                      ],
+                    ),
                     shape: RoundedRectangleBorder(
                       borderRadius: BorderRadius.circular(12),
                     ),
@@ -516,6 +527,17 @@ extension _HomeViews on _HomeState {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
+            if (historyFailure case final failure?)
+              ListTile(
+                title: Text(s.get(failure)),
+                trailing: failure == 'chatHistorySaveFailed'
+                    ? IconButton(
+                        tooltip: s.get('retrySave'),
+                        icon: const Icon(Icons.refresh),
+                        onPressed: saveHistoryInBackground,
+                      )
+                    : null,
+              ),
             Padding(
               padding: const EdgeInsets.fromLTRB(8, 16, 8, 8),
               child: Builder(
@@ -571,8 +593,23 @@ extension _HomeViews on _HomeState {
                       ),
                     ],
                   ),
+                  if (chats.any(
+                    (c) => !c.hasHistory && c.draft.text.isNotEmpty,
+                  ))
+                    Builder(
+                      builder: (drawer) => IconButton(
+                        tooltip: s.get('chatDrafts'),
+                        icon: const Icon(Icons.edit_note),
+                        onPressed: () {
+                          Scaffold.of(drawer).closeDrawer();
+                          showChatDrafts();
+                        },
+                      ),
+                    ),
                   if (inactiveChats.any(
-                    (chat) => chat.archived && chat.hasHistory,
+                    (chat) =>
+                        chat.archived &&
+                        (chat.hasHistory || chat.draft.text.isNotEmpty),
                   ))
                     IconButton(
                       tooltip: s.get('chatArchived'),
@@ -1285,6 +1322,7 @@ extension _HomeViews on _HomeState {
         builder: (_) => WikiPage(
           workspace: workspace,
           proposal: proposal,
+          onProposalApplied: activeChat.proposalStateChanged,
           bootstrap: wikiBuild,
           draft: (path) =>
               sessions[path]?.dirty == true ? sessions[path]!.text : null,

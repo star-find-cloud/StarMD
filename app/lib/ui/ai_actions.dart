@@ -57,6 +57,7 @@ extension _AiActions on _HomeState {
     );
     if (!mounted) return;
     if (applied == true) {
+      owner.proposalStateChanged();
       rebuild(() {
         selected = sessionPath(proposal.snapshot.path);
         tab = 0;
@@ -196,6 +197,7 @@ extension _AiActions on _HomeState {
     if (mounted && identical(activeStore, store)) {
       rebuild(() {
         proposal.applied = true;
+        owner.proposalStateChanged();
         repository = updated;
       });
     }

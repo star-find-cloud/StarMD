@@ -331,7 +331,18 @@ class _ChatPageState extends State<ChatPage> {
 
   final _optionKeys = <MentionCandidate, GlobalKey>{};
   ModelConfig? get selectedModel {
-    final choice = widget.session.pickedModel ?? widget.models.selected;
+    final restoredId = widget.session.restoredModelId;
+    final choice =
+        widget.session.pickedModel ??
+        (restoredId == null
+            ? widget.models.selected
+            : widget.models.availableModels
+                  .where(
+                    (m) =>
+                        m.id == restoredId &&
+                        m.model == widget.session.restoredModelApiId,
+                  )
+                  .firstOrNull);
     return choice == null ? null : widget.models.resolve(choice);
   }
 
@@ -402,6 +413,12 @@ class _ChatPageState extends State<ChatPage> {
       model,
       effort: effort,
       epoch: epoch,
+      historyIdentity:
+          model != null && widget.responder is ChatHistoryAuthorization
+          ? (widget.responder as ChatHistoryAuthorization).historyIdentityFor(
+              model,
+            )
+          : null,
       audit: DocumentAudit(local: local),
     );
     if (!await confirmAudit(context, request, local: local) || !mounted) return;
@@ -1045,7 +1062,13 @@ class _ChatPageState extends State<ChatPage> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
-            turn.request.modelOrNull?.name ?? s.auditLocal,
+            [
+              turn.displayModelName ?? s.auditLocal,
+              if (turn.restored &&
+                  turn.displayModelApiId != null &&
+                  turn.displayModelApiId != turn.displayModelName)
+                turn.displayModelApiId!,
+            ].join(' · '),
             style: TextStyle(fontSize: 12, color: context.secondaryText),
           ),
           if (turn.request.prompt.isNotEmpty) _prompt(turn),
@@ -1166,6 +1189,18 @@ class _ChatPageState extends State<ChatPage> {
           ],
           if (turn.state == ChatTurnState.cancelled)
             Text(s.get('chatCancelled')),
+          if (turn.state == ChatTurnState.interrupted)
+            Text(s.get('chatHistoryInterrupted')),
+          for (final proposal in turn.historyProposals)
+            Text(
+              s.get(switch ((proposal.kind, proposal.applied)) {
+                    (HistoryProposalKind.markdown, true) => 'aiDraftHistory',
+                    (HistoryProposalKind.git, true) => 'aiGitApplied',
+                    (HistoryProposalKind.wiki, true) => 'wikiApplied',
+                    _ => 'chatHistoryRegenerate',
+                  }) +
+                  (proposal.path == null ? '' : ' · ${proposal.path}'),
+            ),
           if (turn.state != ChatTurnState.pending)
             for (final entry in turn.unreadRanges.entries)
               for (final range in entry.value)
@@ -1244,7 +1279,8 @@ class _ChatPageState extends State<ChatPage> {
               onPressed: widget.openGit,
               child: Text(s.get('aiOpenGit')),
             ),
-          if (turn.request.audit == null &&
+          if (!turn.restored &&
+              turn.request.audit == null &&
               widget.session.isLatestAttempt(turn) &&
               turn.retryable)
             if (!widget.session.sending &&

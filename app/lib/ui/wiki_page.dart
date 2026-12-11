@@ -54,12 +54,14 @@ class WikiPage extends StatefulWidget {
     super.key,
     required this.workspace,
     this.proposal,
+    this.onProposalApplied,
     this.draft,
     this.bootstrap,
     this.startReview = false,
   });
   final WikiWorkspace workspace;
   final WikiProposal? proposal;
+  final VoidCallback? onProposalApplied;
   final WikiBootstrap? bootstrap;
   final bool startReview;
   final String? Function(String)? draft;
@@ -262,7 +264,10 @@ class _WikiPageState extends State<WikiPage> {
       active,
       choices.map((id, choice) => MapEntry(id, choice.result)),
     );
-    proposal?.applied = true;
+    if (proposal case final accepted?) {
+      accepted.applied = true;
+      widget.onProposalApplied?.call();
+    }
     review = null;
     applied = true;
     await reload();

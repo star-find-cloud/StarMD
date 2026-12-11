@@ -48,6 +48,7 @@ import 'ui/models_page.dart';
 import 'ui/wiki_page.dart';
 import 'ai/wiki_tools.dart';
 import 'ai/chat_session.dart';
+import 'ai/chat_history_store.dart';
 import 'ui/chat_page.dart';
 import 'ui/chat_folder_dialog.dart';
 import 'ai/ai_request_service.dart';
@@ -68,6 +69,7 @@ part 'ui/file_actions.dart';
 part 'ui/directory_actions.dart';
 part 'ui/recovery_views.dart';
 part 'ui/ai_actions.dart';
+part 'ui/chat_history_actions.dart';
 
 Future<void> main(List<String> arguments) async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -99,11 +101,13 @@ class StarMdApp extends StatefulWidget {
     required this.store,
     this.initialDocumentPath,
     this.chatResponder,
+    this.chatHistoryStore,
     this.modelTransport,
   });
   final DocumentStore store;
   final String? initialDocumentPath;
   final ChatResponder? chatResponder;
+  final ChatHistoryStore? chatHistoryStore;
   final ModelHttpTransport? modelTransport;
   @override
   State<StarMdApp> createState() => _StarMdAppState();
@@ -231,6 +235,7 @@ class _StarMdAppState extends State<StarMdApp> {
       store: widget.store,
       initialDocumentPath: widget.initialDocumentPath,
       chatResponder: widget.chatResponder,
+      chatHistoryStore: widget.chatHistoryStore,
       modelTransport: widget.modelTransport,
       onDark: (value) {
         if (dark != value) setState(() => dark = value);
@@ -248,6 +253,7 @@ class Home extends StatefulWidget {
     this.onDark,
     this.initialDocumentPath,
     this.chatResponder,
+    this.chatHistoryStore,
     this.modelTransport,
   });
   final DocumentStore store;
@@ -255,12 +261,27 @@ class Home extends StatefulWidget {
   final ValueChanged<bool>? onDark;
   final String? initialDocumentPath;
   final ChatResponder? chatResponder;
+  final ChatHistoryStore? chatHistoryStore;
   final ModelHttpTransport? modelTransport;
   @override
   State<Home> createState() => _HomeState();
 }
 
 class _HomeState extends State<Home> {
+  ChatSession newChatSession(String workspace) =>
+      watchHistoryChat(ChatSession(workspace));
+
+  late final historyStore =
+      widget.chatHistoryStore ??
+      ChatHistoryStore(
+        Directory(p.join(workspaces.managed.path, 'chat-history')),
+      );
+  Timer? historyTimer;
+  bool historyLoaded = false, historyDirty = false;
+  bool historyHadRecords = false;
+  String? historyFailure;
+  Future<void>? historyWrite;
+
   int tab = 0;
   String? detail;
   String languageChoice = 'system';
@@ -302,7 +323,7 @@ class _HomeState extends State<Home> {
                     existing.references.isNotEmpty ||
                     existing.includeGit ||
                     existing.wikiScope != null))
-        ? (ChatSession(source.workspace)
+        ? (newChatSession(source.workspace)
             ..chooseFolder(folder)
             ..updateIndex(paths))
         : existing;
@@ -394,7 +415,7 @@ class _HomeState extends State<Home> {
           inactiveChats.remove(previous);
           return previous;
         }
-        return ChatSession(path)..chooseFolder(authorizeRoot ? '' : null);
+        return newChatSession(path)..chooseFolder(authorizeRoot ? '' : null);
       });
 
   void activateStore(DocumentStore store, {bool authorizeRoot = false}) {
@@ -428,6 +449,7 @@ class _HomeState extends State<Home> {
       activeChat = chat;
       conversations[chat.workspace] = chat;
     });
+    scheduleHistorySave();
   }
 
   void newChat() {
@@ -435,7 +457,7 @@ class _HomeState extends State<Home> {
     final empty = workspaceChats.where((chat) => chat.isEmpty).firstOrNull;
     selectChat(
       empty ??
-          (ChatSession(activeChat.workspace)
+          (newChatSession(activeChat.workspace)
             ..chooseFolder(activeChat.folder)
             ..updateIndex(paths)),
     );
@@ -531,7 +553,7 @@ class _HomeState extends State<Home> {
   @override
   void initState() {
     super.initState();
-    activeChat = ChatSession(widget.store.root.absolute.path);
+    activeChat = newChatSession(widget.store.root.absolute.path);
     conversations[activeChat.workspace] = activeChat;
     aiService = AiRequestService(
       models: models,
@@ -555,6 +577,8 @@ class _HomeState extends State<Home> {
             if (mounted) showMessage(s.error(e.code));
           }
           activeStore = await workspaces.load();
+          if (!mounted) return;
+          await loadHistory();
           if (!mounted) return;
           if (Platform.isWindows) await migrateLinkedDirectories();
           if (!mounted) return;
@@ -584,12 +608,20 @@ class _HomeState extends State<Home> {
     models.addListener(applyPreferences);
     HardwareKeyboard.instance.addHandler(saveShortcut);
     lifecycle = AppLifecycleListener(
-      onInactive: () => unawaited(flushAutoSaves()),
+      onInactive: () {
+        unawaited(flushAutoSaves());
+        unawaited(saveHistoryInBackground());
+      },
       onResume: () {
         monitor?.recheck();
         if (workspaces.trash.isNotEmpty) scheduleTrashCleanup();
       },
       onExitRequested: () async {
+        try {
+          await flushHistory();
+        } catch (_) {
+          return AppExitResponse.cancel;
+        }
         try {
           await flushAutoSaves();
           await draftBackup.flush();
@@ -604,6 +636,8 @@ class _HomeState extends State<Home> {
 
   @override
   void dispose() {
+    historyTimer?.cancel();
+    if (historyDirty) unawaited(saveHistoryInBackground());
     clearWorkspaceNotice();
     models.removeListener(applyPreferences);
     wikiBuild?.dispose();

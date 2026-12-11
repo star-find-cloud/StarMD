@@ -129,6 +129,7 @@ extension _DirectoryActions on _HomeState {
       chat.dispose();
       return true;
     });
+    scheduleHistorySave(immediate: true);
   }
 
   void scheduleTrashCleanup({bool retry = false}) {
