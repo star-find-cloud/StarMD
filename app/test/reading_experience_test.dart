@@ -150,10 +150,15 @@ void main() {
         settle(() => tester.pumpWidget(StarMdApp(store: fixture.store)));
     Brightness brightness() =>
         Theme.of(tester.element(find.byType(Home))).brightness;
+    final darkTheme = find.byKey(const ValueKey('dark-theme'));
     Future<void> toggle() async {
       await tester.tap(find.text('Me'));
       await tester.pumpAndSettle();
-      await settle(() => tester.tap(find.byKey(const ValueKey('dark-theme'))));
+      expect(darkTheme, findsNothing);
+      await tester.tap(find.text('Preferences'));
+      await tester.pumpAndSettle();
+      expect(darkTheme.hitTestable(), findsOneWidget);
+      await settle(() => tester.tap(darkTheme));
     }
 
     await tester.runAsync(

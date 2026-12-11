@@ -567,11 +567,15 @@ class _HomeState extends State<Home> {
     unawaited(job.start());
   }
 
+  bool get supportsAutoSave =>
+      defaultTargetPlatform == TargetPlatform.windows ||
+      defaultTargetPlatform == TargetPlatform.android;
+
   late final workspaces = WorkspaceManager(widget.store);
   late final models = ModelRegistry(
     PreferencesStore(
       File('${workspaces.managed.path}/preferences.json'),
-      initializeEditor: Platform.isWindows,
+      initializeEditor: supportsAutoSave,
     ),
     transport: widget.modelTransport,
   );

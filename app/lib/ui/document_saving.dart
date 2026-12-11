@@ -19,7 +19,7 @@ extension _DocumentSaving on _HomeState {
   }
 
   void attachSaving(DocumentStore workspace, DocumentSession session) {
-    if (!Platform.isWindows) return;
+    if (!supportsAutoSave) return;
     late final AutoSave schedule;
     bool attached() =>
         mounted &&

@@ -21,6 +21,21 @@ void main() {
   final banner = find.byKey(const ValueKey('external-banner'));
 
   testWidgets(
+    'auto save is visible and can be turned off at Android phone width',
+    (tester) async {
+      final app = await _App.create(tester, size: const Size(360, 740));
+      await app.launch();
+      await app.settings();
+      expect(toggle.hitTestable(), findsOneWidget);
+      expect(tester.widget<SwitchListTile>(toggle).value, isTrue);
+      await app.tap(toggle);
+      expect(tester.widget<SwitchListTile>(toggle).value, isFalse);
+      await app.close();
+    },
+    variant: const TargetPlatformVariant({TargetPlatform.android}),
+  );
+
+  testWidgets(
     'auto save changes only the worktree, leaving the Git index and HEAD alone',
     (tester) async {
       final app = await _App.create(tester);
@@ -345,12 +360,15 @@ class _App {
       .widget<LiveDocumentEditor>(find.byType(LiveDocumentEditor))
       .controller;
 
-  static Future<_App> create(WidgetTester tester) async {
+  static Future<_App> create(
+    WidgetTester tester, {
+    Size size = const Size(1100, 950),
+  }) async {
     final fixture = (await tester.runAsync(IsolatedWorkspace.create))!;
     addTearDown(fixture.dispose);
     tester.platformDispatcher.localesTestValue = const [Locale('en')];
     addTearDown(tester.platformDispatcher.clearLocalesTestValue);
-    await tester.binding.setSurfaceSize(const Size(1100, 950));
+    await tester.binding.setSurfaceSize(size);
     addTearDown(() => tester.binding.setSurfaceSize(null));
     final app = _App(tester, fixture);
     await tester.runAsync(() async {

@@ -1600,20 +1600,6 @@ extension _HomeViews on _HomeState {
           onTap: () => rebuild(() => detail = 'preferences'),
         ),
         row(
-          const Icon(Icons.dark_mode_outlined, size: 22),
-          s.get('darkTheme'),
-          onTap: busy
-              ? null
-              : () => run(() => models.setDisplay(dark: !models.value.dark)),
-          trailing: Switch(
-            key: const ValueKey('dark-theme'),
-            value: models.value.dark,
-            onChanged: busy
-                ? null
-                : (value) => run(() => models.setDisplay(dark: value)),
-          ),
-        ),
-        row(
           const Icon(Icons.language, size: 22),
           s.get('language'),
           trailing: DropdownButton<String>(
@@ -1697,6 +1683,20 @@ extension _HomeViews on _HomeState {
   Widget preferencesPage() => page(
     ListView(
       children: [
+        row(
+          const Icon(Icons.dark_mode_outlined, size: 22),
+          s.get('darkTheme'),
+          onTap: busy
+              ? null
+              : () => run(() => models.setDisplay(dark: !models.value.dark)),
+          trailing: Switch(
+            key: const ValueKey('dark-theme'),
+            value: models.value.dark,
+            onChanged: busy
+                ? null
+                : (value) => run(() => models.setDisplay(dark: value)),
+          ),
+        ),
         sectionLabel('documentLayout'),
         for (final useCards in [true, false])
           ListTile(
@@ -1706,7 +1706,7 @@ extension _HomeViews on _HomeState {
             trailing: cards == useCards ? const Icon(Icons.check) : null,
             onTap: () => changeDisplay(useCards: useCards),
           ),
-        if (Platform.isWindows) ...[
+        if (supportsAutoSave) ...[
           sectionLabel('editorSettings'),
           SwitchListTile(
             key: const ValueKey('auto-save'),
