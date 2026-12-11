@@ -18,6 +18,7 @@ import 'package:starmd/models/preferences_store.dart';
 import 'package:starmd/ui/chat_page.dart';
 
 import 'isolated_workspace.dart';
+import 'widget_chat_history_store.dart';
 
 void folderMentionTests() {
   for (final dark in [false, true]) {
@@ -61,6 +62,7 @@ void folderMentionTests() {
         return f;
       }))!;
       addTearDown(f.dispose);
+      final historyStore = await WidgetChatHistoryStore.forFixture(tester, f);
       final capture = GlobalKey();
       await tester.runAsync(() async {
         await tester.pumpWidget(
@@ -69,7 +71,10 @@ void folderMentionTests() {
             child: Center(
               child: SizedBox(
                 width: dark ? 390 : 960,
-                child: StarMdApp(store: f.store),
+                child: StarMdApp(
+                  store: f.store,
+                  chatHistoryStore: historyStore,
+                ),
               ),
             ),
           ),
@@ -295,6 +300,7 @@ void folderMentionTests() {
       expect(source.draft.text, 'keep ');
       expect(source.references, ['doc/.rule/art.md']);
       await tester.pumpWidget(const SizedBox.shrink());
+      await historyStore.settleWrites(tester);
     });
   }
 }

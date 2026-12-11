@@ -20,6 +20,7 @@ import 'package:starmd/ui/prototype_widgets.dart';
 
 import '../chat_session_test.dart' show ControlledChatResponder;
 import 'isolated_workspace.dart';
+import 'widget_chat_history_store.dart';
 import 'folder_mention_flow.dart';
 
 void chatUiTests() {
@@ -65,6 +66,7 @@ void chatUiTests() {
       return f;
     }))!;
     addTearDown(f.dispose);
+    final historyStore = await WidgetChatHistoryStore.forFixture(tester, f);
     final service = ControlledChatResponder();
     final width = ValueNotifier<double>(390);
     addTearDown(width.dispose);
@@ -132,7 +134,11 @@ void chatUiTests() {
             builder: (_, w, _) => Center(
               child: SizedBox(
                 width: w,
-                child: StarMdApp(store: f.store, chatResponder: service),
+                child: StarMdApp(
+                  store: f.store,
+                  chatResponder: service,
+                  chatHistoryStore: historyStore,
+                ),
               ),
             ),
           ),
@@ -661,5 +667,6 @@ void chatUiTests() {
     await io(() async {});
     expect(chat(), same(session));
     await io(() => tester.pumpWidget(const SizedBox()));
+    await historyStore.settleWrites(tester);
   });
 }

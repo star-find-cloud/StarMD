@@ -11,19 +11,16 @@ import 'package:starmd/ui/chat_page.dart';
 
 import 'chat_session_test.dart' show ControlledChatResponder;
 import 'support/isolated_workspace.dart';
+import 'support/widget_chat_history_store.dart';
 
-class _FailingWrite extends ChatHistoryStore {
-  _FailingWrite(super.directory, this.ioZone);
-  final Zone ioZone;
+class _FailingWrite extends WidgetChatHistoryStore {
+  _FailingWrite(super.directory, super.ioZone);
   bool fail = false;
-
-  @override
-  Future<List<Map<String, dynamic>>> load() => ioZone.run(super.load);
 
   @override
   Future<void> save(List<Map<String, dynamic>> records) async {
     if (fail) throw const FileSystemException('synthetic save failure');
-    await ioZone.run(() => super.save(records));
+    await super.save(records);
   }
 }
 
