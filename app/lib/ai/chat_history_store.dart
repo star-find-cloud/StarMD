@@ -113,6 +113,11 @@ class ChatHistoryStore {
     return '{"version":1,"sha256":"$digest","records":$body}';
   }
 
+  // Keep the isolate entry outside the locked closure: a store subclass may
+  // own UI callbacks, and older snapshots need not travel with this body.
+  static Future<String> _encodeBody(String body) =>
+      Isolate.run(() => _envelope(body));
+
   Future<void> _replace(File destination, String raw) async {
     await _pending.writeAsString(raw, flush: true);
     await _pending.rename(destination.path);
@@ -133,7 +138,7 @@ class ChatHistoryStore {
       // the user from opening a valid committed primary.
       await _fileType(_mirror);
       await _fileType(_pending);
-      final next = await Isolate.run(() => _envelope(body));
+      final next = await _encodeBody(body);
       try {
         // Keep an authoritative, complete old primary until the final rename.
         // This also covers first use and recovery from a damaged primary.
