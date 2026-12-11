@@ -543,6 +543,7 @@ class _ChatPageState extends State<ChatPage> {
     builder: (_, _) {
       final model = selectedModel;
       final authorized = model != null && widget.models.isAuthorized(model);
+      final turns = widget.session.turns;
       return Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -593,7 +594,7 @@ class _ChatPageState extends State<ChatPage> {
                       key: _messageView,
                       controller: messages,
                       slivers: [
-                        if (widget.session.turns.isEmpty)
+                        if (turns.isEmpty)
                           SliverFillRemaining(
                             hasScrollBody: false,
                             child: Center(
@@ -647,11 +648,9 @@ class _ChatPageState extends State<ChatPage> {
                         else
                           SliverPadding(
                             padding: const EdgeInsets.symmetric(vertical: 12),
-                            sliver: SliverList.list(
-                              children: [
-                                for (final turn in widget.session.turns)
-                                  _turn(turn),
-                              ],
+                            sliver: SliverList.builder(
+                              itemCount: turns.length,
+                              itemBuilder: (_, index) => _turn(turns[index]),
                             ),
                           ),
                       ],
