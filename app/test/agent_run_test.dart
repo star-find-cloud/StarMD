@@ -23,8 +23,9 @@ void main() {
   });
 
   Future<String> run(
-    Future<ModelTurn> Function(bool, String, void Function(String)) infer,
-  ) => agent.run(
+    Future<ModelTurn> Function(bool, String, void Function(String)) infer, {
+    String? Function()? readingGuidance,
+  }) => agent.run(
     infer: infer,
     validateScope: () async => token.check(),
     execute: (call) async {
@@ -32,6 +33,7 @@ void main() {
       return '{"status":"ok"}';
     },
     onDelta: visible.write,
+    readingGuidance: readingGuidance,
   );
 
   ModelToolCall read(int index, [int offset = 0]) => ModelToolCall(
@@ -67,26 +69,73 @@ void main() {
     expect(progress, contains(AgentProgress.repairing));
   });
 
+  test('terminal-only leaks stop after one native correction and one plain conclusion', () async {
+    var n = 0;
+    await expectLater(
+      run((last, guidance, emit) async {
+        n++;
+        expect(last, n == 3);
+        return const ModelTurn(markup);
+      }),
+      throwsA(
+        isA<AppError>().having(
+          (e) => e.code,
+          'code',
+          AppErrorCode.aiToolProtocol,
+        ),
+      ),
+    );
+    expect(n, 3);
+    expect(visible.isEmpty, isTrue);
+    expect(executed, isEmpty);
+  });
+
   test(
-    'terminal-only leaks fail after one correction without executing content',
+    'repeated markup gets a tools-disabled conclusion from verified results',
     () async {
       var n = 0;
-      await expectLater(
-        run((last, guidance, emit) async {
-          n++;
-          return const ModelTurn(markup);
-        }),
-        throwsA(
-          isA<AppError>().having(
-            (e) => e.code,
-            'code',
-            AppErrorCode.aiToolProtocol,
-          ),
-        ),
-      );
-      expect(n, 2);
-      expect(visible.isEmpty, isTrue);
-      expect(executed, isEmpty);
+      final answer = await run((last, guidance, emit) async {
+        switch (++n) {
+          case 1:
+            return ModelTurn('', calls: [read(1)]);
+          case 2:
+          case 3:
+            final invalid = 'I will check. $markup';
+            emit(invalid);
+            return ModelTurn(invalid, calls: [read(n)]);
+          default:
+            expect(last, isTrue);
+            expect(guidance, contains('verified tool results'));
+            expect(agent.continuation.single['tool_call_id'], 'call-1');
+            return const ModelTurn('Only the first page was verified.');
+        }
+      });
+      expect(answer, 'Only the first page was verified.');
+      expect(executed, ['call-1']);
+      expect(progress.last, AgentProgress.finishing);
+    },
+  );
+
+  test(
+    'premature final text is withheld and bounded when verified pages remain',
+    () async {
+      var n = 0;
+      final answer = await run((last, guidance, emit) async {
+        n++;
+        if (n == 1) return ModelTurn('', calls: [read(1)]);
+        if (n == 3) expect(guidance, contains('missing tail'));
+        if (n <= 3) {
+          emit('I read it all.');
+          return const ModelTurn('I read it all.');
+        }
+        expect(last, isTrue);
+        expect(guidance, contains('missing tail'));
+        emit('The tail remains unread.');
+        return const ModelTurn('The tail remains unread.');
+      }, readingGuidance: () => executed.isEmpty ? null : 'missing tail');
+      expect(visible.toString(), answer);
+      expect(answer, 'The tail remains unread.');
+      expect(n, 4);
     },
   );
 

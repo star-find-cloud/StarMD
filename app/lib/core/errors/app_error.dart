@@ -225,3 +225,11 @@ class ModelStreamFormatError extends AppError {
   final int status;
   final String media, shape;
 }
+
+/// Last Markdown page present in the tools-disabled conclusion request.
+typedef ModelReadPage = ({String path, int from, int to});
+
+class ModelToolProtocolError extends AppError {
+  const ModelToolProtocolError(this.page) : super(AppErrorCode.aiToolProtocol);
+  final ModelReadPage? page;
+}

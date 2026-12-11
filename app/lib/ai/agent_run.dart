@@ -27,19 +27,29 @@ class AgentRun {
     required Future<void> Function() validateScope,
     required Future<String> Function(ModelToolCall) execute,
     required void Function(String) onDelta,
+    String? Function()? readingGuidance,
   }) async {
     final ids = <String>{};
     final replies = <String>[];
     var rounds = 0, executed = 0, repetitions = 0;
     var previous = <String, int>{};
     var repaired = false, repairing = false;
+    String? finishReason, readReminder;
     while (true) {
       cancel.check();
       final repeated = repetitions >= 3;
-      final finalOnly = repeated || rounds >= maxRounds || executed >= maxCalls;
+      final missingReads = readingGuidance?.call();
+      final finalOnly =
+          finishReason != null ||
+          repeated ||
+          rounds >= maxRounds ||
+          executed >= maxCalls;
       final guidance = [
         if (finalOnly)
-          'Tools are disabled because ${repeated ? "the same calls repeated" : "the tool budget is exhausted"}. Answer from collected results. Identify unfinished work and unread ranges.',
+          'Tools are disabled because ${finishReason ?? (repeated ? "the same calls repeated" : "the tool budget is exhausted")}. Answer the latest question in its language using only the supplied content and verified tool results. A file listing is not evidence of its contents. If evidence is missing, explain exactly what could not be verified. Do not claim to have read unread text or performed an unconfirmed action. Return plain Markdown without tool calls.',
+        if (finalOnly && missingReads != null)
+          'The following reads remain outstanding. Report the gaps in your answer: $missingReads',
+        if (!finalOnly && readReminder != null) readReminder,
         if (repairing) 'Your previous response contained invalid tool markup. No calls from that response ran. Use only native function calls if available. Never print tool markup. Otherwise explain what remains blocked.',
       ].join('\n');
       if (repairing || finalOnly || rounds > 0) {
@@ -51,9 +61,12 @@ class AgentRun {
               : AgentProgress.continuing,
         );
       }
+      cancel.check();
       var started = false;
       final stream = _AgentText((text) {
         cancel.check();
+        // A premature conclusion may be discarded when pages are outstanding.
+        if (!finalOnly && missingReads != null) return;
         if (!started && replies.isNotEmpty) onDelta('\n\n');
         started = true;
         onDelta(text);
@@ -64,21 +77,35 @@ class AgentRun {
       // Responses may supply the authoritative text only in the terminal item.
       final terminal = _AgentText((_) {})..add(turn.text);
       if (stream.leaked || terminal.leaked) {
-        if (repaired) throw const AppError(AppErrorCode.aiToolProtocol);
-        repaired = repairing = true;
+        if (finalOnly) throw ModelToolProtocolError(_lastReadPage());
+        if (repaired) {
+          repairing = false;
+          finishReason = 'native tool formatting failed after a correction';
+        } else {
+          repaired = repairing = true;
+        }
         continue;
       }
       repairing = false;
-      if (turn.text.trim().isNotEmpty) replies.add(turn.text);
       if (turn.calls.isEmpty) {
+        if (!finalOnly && missingReads != null) {
+          if (readReminder == null) {
+            readReminder = missingReads;
+          } else {
+            finishReason = 'the requested reads did not continue';
+          }
+          continue;
+        }
         if (turn.text.trim().isEmpty) {
           throw const AppError(AppErrorCode.modelResponseInvalid);
         }
         await validateScope();
         cancel.check();
-        return replies.join('\n\n');
+        return [...replies, turn.text].join('\n\n');
       }
       if (finalOnly) throw const AppError(AppErrorCode.aiToolLimit);
+      readReminder = null;
+      if (turn.text.trim().isNotEmpty) replies.add(turn.text);
       if (!turn.calls.every((call) => ids.add(call.id))) {
         throw const AppError(AppErrorCode.modelResponseInvalid);
       }
@@ -116,6 +143,29 @@ class AgentRun {
         continuation.add(call.result(protocol, output));
       }
     }
+  }
+
+  ModelReadPage? _lastReadPage() {
+    for (final item in continuation.reversed) {
+      if (item['role'] != 'tool' && item['type'] != 'function_call_output') {
+        continue;
+      }
+      final result = jsonDecode((item['content'] ?? item['output']) as String);
+      if (result case {
+        'status': 'ok',
+        'path': final String path,
+        'offset_utf16': final int offset,
+        'range_utf16': [final int start, _],
+        'content': final String content,
+      }) {
+        return (
+          path: path,
+          from: start + offset,
+          to: start + offset + content.length,
+        );
+      }
+    }
+    return null;
   }
 
   static String _signature(ModelToolCall call) {

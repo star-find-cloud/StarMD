@@ -6,6 +6,17 @@ class Strings {
   final bool zh;
   String get(String key) => (zh ? _zh : _en)[key] ?? _en[key]!;
   String error(AppErrorCode code) => get('error_${code.name}');
+  String toolProtocolGap(ModelReadPage? page, String? path) {
+    if (page != null) {
+      return zh
+          ? '模型未能根据已返回的正文给出结论。最后可核实的片段是 ${page.path}（UTF-16 偏移 ${page.from}–${page.to}）。'
+          : 'The model could not conclude from the returned text. The last verifiable excerpt is ${page.path} (UTF-16 offsets ${page.from}–${page.to}).';
+    }
+    if (path == null) return error(AppErrorCode.aiToolProtocol);
+    return zh
+        ? '模型未能给出结论。本轮没有可核实的 Markdown 读取结果，无法依据授权文件（如 $path）确认答案。'
+        : 'The model could not conclude. No verifiable Markdown read result is available for the authorized sources, such as $path.';
+  }
   String headingOption(int number, String path, String title, int line) => zh
       ? '$number. $path · $title（第 $line 行）'
       : '$number. $path · $title (line $line)';

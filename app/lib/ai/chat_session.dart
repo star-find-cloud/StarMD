@@ -196,6 +196,8 @@ class ChatTurn {
   AppErrorCode? _error;
   ModelStreamFormatError? _streamFormat;
   ModelStreamFormatError? get streamFormat => _streamFormat;
+  ModelReadPage? _lastReadPage;
+  ModelReadPage? get lastReadPage => _lastReadPage;
   ChatReply? _reply;
   ChatTurnState get state => _state;
   String get response => _response;
@@ -663,6 +665,8 @@ class ChatSession extends ChangeNotifier {
       }
       turn._error = code;
       turn._streamFormat = e is ModelStreamFormatError ? e : null;
+      turn._lastReadPage = e is ModelToolProtocolError ? e.page : null;
+      if (code == AppErrorCode.aiToolProtocol) turn._response = '';
       turn._state = code == AppErrorCode.operationCancelled
           ? ChatTurnState.cancelled
           : ChatTurnState.failed;

@@ -1167,7 +1167,15 @@ class _ChatPageState extends State<ChatPage> {
           if (turn.state == ChatTurnState.cancelled)
             Text(s.get('chatCancelled')),
           if (turn.state == ChatTurnState.failed)
-            Text(s.replyError(turn.error!, turn.streamFormat)),
+            Text(
+              turn.error == AppErrorCode.aiToolProtocol
+                  ? s.toolProtocolGap(
+                      turn.lastReadPage,
+                      turn.request.folderPaths.firstOrNull ??
+                          turn.request.paths.firstOrNull,
+                    )
+                  : s.replyError(turn.error!, turn.streamFormat),
+            ),
           if (turn.reply?.proposalError != null)
             Text(s.error(turn.reply!.proposalError!)),
           if (turn.reply?.proposals.any((p) => !p.applied) == true &&
