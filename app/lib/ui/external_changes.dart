@@ -107,10 +107,6 @@ extension _ExternalChanges on _HomeState {
         stillCurrent: current,
       );
       if (mounted && monitor == watcher && sessions[path] == replacement) {
-        previews[path] = replacement.text.substring(
-          0,
-          replacement.text.length.clamp(0, 512),
-        );
         transientNotice(s.get('externalSynced'));
       }
     } on Exception catch (error) {
@@ -160,15 +156,11 @@ extension _ExternalChanges on _HomeState {
       );
       if (!mounted || sessions[target] != disk) return;
       rebuild(() {
-        paths = [
-          ...paths.where((p) => p != session.path && p != target),
-          target,
-        ]..sort();
-        previews[target] = previews.remove(session.path) ?? '';
         for (final chat in rootChats) {
           chat.rename(session.path, target);
         }
       });
+      await refreshChanged([session.path, target]);
     } on AppError {
       // Never guess a destination from similar file names or text alone.
     }

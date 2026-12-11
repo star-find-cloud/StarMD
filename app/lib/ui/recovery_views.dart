@@ -251,7 +251,7 @@ extension _RecoveryViews on _HomeState {
             verifyDisk: true,
           );
           await draftStore.discard(snapshot);
-          await refresh();
+          await refreshChanged([session.path]);
         }
         return;
       } on AppError catch (error) {
@@ -293,6 +293,9 @@ extension _RecoveryViews on _HomeState {
     DocumentSession? reviewedDisk,
   }) async {
     final workspace = activeStore;
+    if (documentLocked(session.path)) {
+      throw const AppError(AppErrorCode.repositoryBusy);
+    }
     final link = linkedDocuments[session.path];
     if (session.path.startsWith(LinkedDocument.keyPrefix) && link == null) {
       throw const AppError(AppErrorCode.linkAccessLost);
@@ -312,7 +315,7 @@ extension _RecoveryViews on _HomeState {
     markExternal(session, null);
     saveFailures.remove(session);
     await draftBackup.flush();
-    await refresh();
+    await refreshChanged([session.path]);
     if (outcome.cleanupFailed && mounted) {
       showMessage(s.get('saveCleanupWarning'));
     } else if (mounted && selected == session.path && !session.dirty) {
@@ -367,11 +370,14 @@ extension _RecoveryViews on _HomeState {
         (detachedName == null && sessions[session.path] != session)) {
       return;
     }
+    if (documentLocked(values.single)) {
+      throw const AppError(AppErrorCode.repositoryBusy);
+    }
     final path = await workspace.import(values.single, [
       if (session.hasBom) ...[239, 187, 191],
       ...utf8.encode(session.text),
     ]);
-    await refresh();
+    await refreshChanged([path]);
     if (mounted) {
       showMessage(s.get('draftCopySaved').replaceAll('{path}', path));
     }

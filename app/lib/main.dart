@@ -17,6 +17,7 @@ import 'core/diagnostics/diagnostic_log.dart';
 import 'core/diagnostics/diagnostic_export.dart';
 import 'core/diagnostics/diagnostic_scope.dart';
 import 'files/document_store.dart';
+import 'files/workspace_browser.dart';
 import 'files/document_links.dart';
 import 'files/document_drafts.dart';
 import 'files/external_monitor.dart';
@@ -61,6 +62,7 @@ import 'ai/model_http_transport.dart';
 import 'ui/ai_review_dialogs.dart';
 
 part 'ui/home_views.dart';
+part 'ui/workspace_loading.dart';
 part 'ui/external_changes.dart';
 part 'ui/document_saving.dart';
 part 'ui/draft_hub.dart';
@@ -361,7 +363,7 @@ class _HomeState extends State<Home> {
                     existing.wikiScope != null))
         ? (newChatSession(source.workspace)
             ..chooseFolder(folder)
-            ..updateIndex(paths))
+            ..useWorkspaceIndex(paths))
         : existing;
     if (composer != null) {
       if (carryDraft) target.draft.value = composer;
@@ -495,7 +497,7 @@ class _HomeState extends State<Home> {
       empty ??
           (newChatSession(activeChat.workspace)
             ..chooseFolder(activeChat.folder)
-            ..updateIndex(paths)),
+            ..useWorkspaceIndex(paths)),
     );
   }
 
@@ -534,7 +536,13 @@ class _HomeState extends State<Home> {
   final controllers = <String, SourceTextController>{};
   final liveControllers = <String, LiveDocumentController>{};
   final expanded = <String>{};
-  final previews = <String, String>{};
+  WorkspaceBrowser? browser;
+  int publishedIndexRevision = -1;
+  Future<void>? gitRead;
+  int metadataRevision = 0;
+  Future<void>? draftRead;
+  final directoryTasks = <String>{};
+  final trashTasks = <String>{};
   int navigationRevision = 0;
   List<String> paths = [];
   bool showEmptyFolders = false;
@@ -628,7 +636,7 @@ class _HomeState extends State<Home> {
           try {
             await refresh();
           } finally {
-            await expireDirectories();
+            unawaited(backgroundDirectoryAction(expireDirectories));
           }
           if (!mounted) return;
           final path = widget.initialDocumentPath;
@@ -681,6 +689,7 @@ class _HomeState extends State<Home> {
   void dispose() {
     historyTimer?.cancel();
     if (historyDirty) unawaited(saveHistoryInBackground());
+    browser?.dispose();
     clearWorkspaceNotice();
     models.removeListener(applyPreferences);
     wikiBuild?.dispose();
@@ -795,73 +804,6 @@ class _HomeState extends State<Home> {
     }
   }
 
-  Future<void> refresh({RepositorySnapshot? inspected}) async {
-    final workspace = activeStore;
-    final links = (await linkedIndex.list(
-      workspaces.activeId,
-    )).where((link) => link.isContentUri || !workspaces.isHidden(link.source));
-    final listing = await workspace.scan(excludeDirectory: workspaces.isHidden);
-    final projects = await workspaces.projectIds();
-    final list = listing.files;
-    final nextPreviews = <String, String>{};
-    for (final path in list) {
-      nextPreviews[path] = await activeStore.preview(path);
-    }
-    RepositorySnapshot? snapshot;
-    AppErrorCode? readError;
-    final external = workspaces.entries.any(
-      (e) => e.id == workspaces.activeId && e.externalPath != null,
-    );
-    final root = await WorkspaceManager.gitRootForDirectory(
-      workspace.root.path,
-      searchParents: external,
-    );
-    if (root != null && p.equals(root, workspace.root.path)) {
-      try {
-        snapshot =
-            inspected ??
-            await RepositoryService(workspace)
-                .execute(RepositoryCommand.status);
-      } on AppError catch (error, stack) {
-        if (error.code != AppErrorCode.gitRepositoryUnavailable) rethrow;
-        widget.diagnostics?.record(DiagnosticStage.background, error, stack);
-        readError = error.code;
-      }
-    }
-    var pending = <DocumentDraft>[];
-    AppErrorCode? failure;
-    try {
-      pending = await draftStore.list(workspace);
-    } on AppError catch (e, stack) {
-      widget.diagnostics?.record(DiagnosticStage.background, e, stack);
-      failure = e.code;
-    }
-    if (mounted && identical(workspace, activeStore)) {
-      setState(() {
-        recoverable = pending;
-        linkedDocuments
-          ..clear()
-          ..addEntries(links.map((entry) => MapEntry(entry.key, entry)));
-        draftLoadFailure = failure;
-        paths = list;
-        directories = listing.directories;
-        projectIds = projects;
-        activeChat = chatForRoot(workspace.root.absolute.path);
-        for (final chat in rootChats) {
-          chat.updateIndex(list);
-        }
-        previews
-          ..clear()
-          ..addAll(nextPreviews);
-        repository = snapshot;
-        repositoryReadError = readError;
-        canInitializeRepository = root == null;
-        enclosingRepository =
-            root != null && !p.equals(root, workspace.root.path) ? root : null;
-      });
-    }
-  }
-
   String sessionPath(String path) {
     if (!Platform.isWindows || sessions.containsKey(path)) return path;
     String source(String key) =>
@@ -880,8 +822,27 @@ class _HomeState extends State<Home> {
   }) async {
     final navigation = navigationRevision;
     final workspace = activeStore;
+    bool locked() =>
+        documentLocked(path) ||
+        (register != null &&
+            !register.isContentUri &&
+            directoryLocked(register.source));
+    if (locked()) throw const AppError(AppErrorCode.repositoryBusy);
+    await waitForDrafts(workspace);
+    if (!mounted ||
+        workspace != activeStore ||
+        navigation != navigationRevision) {
+      return;
+    }
     // Explorer may use a different spelling of an already indexed Windows path.
     path = sessionPath(path);
+    await browser?.finishPreview(path);
+    if (!mounted ||
+        workspace != activeStore ||
+        navigation != navigationRevision ||
+        locked()) {
+      return;
+    }
     final previous = sessions[path];
     final revision = previous?.revision;
     final link = register ?? linkedDocuments[path];
@@ -911,6 +872,7 @@ class _HomeState extends State<Home> {
       }
       if (!mounted ||
           navigation != navigationRevision ||
+          locked() ||
           !identical(workspace, activeStore)) {
         session.dispose();
         return;
@@ -922,6 +884,7 @@ class _HomeState extends State<Home> {
         expected: previous,
         expectedRevision: revision,
         alreadyBackedUp: restored,
+        stillCurrent: () => !locked(),
       );
       if (register != null) linkedDocuments[path] = register;
       if (restored && mounted) transientNotice(s.get('draftRestored'));
@@ -989,6 +952,7 @@ class _HomeState extends State<Home> {
   }
 
   Future<void> command(RepositoryCommand command, {String? path}) async {
+    guardRepository();
     if (command == RepositoryCommand.init) {
       final values = await form(
         ['initRemoteUrl'],

@@ -17,6 +17,7 @@ class Strings {
         ? '模型未能给出结论。本轮没有可核实的 Markdown 读取结果，无法依据授权文件（如 $path）确认答案。'
         : 'The model could not conclude. No verifiable Markdown read result is available for the authorized sources, such as $path.';
   }
+
   String headingOption(int number, String path, String title, int line) => zh
       ? '$number. $path · $title（第 $line 行）'
       : '$number. $path · $title (line $line)';
@@ -30,6 +31,7 @@ class Strings {
         ? '最终请求中仍缺少以下候选文件的工具正文：$list。'
         : 'Candidate files without a tool excerpt in the final request: $list.';
   }
+
   String draftCount(int count, String formattedCount) =>
       get(count == 1 ? 'draftOne' : 'draftMany')
           .replaceAll('{count}', formattedCount);
@@ -663,6 +665,10 @@ class Strings {
     'new': 'New document',
     'search': 'Search filenames',
     'empty': 'Import or create a Markdown document to begin.',
+    'listingIncomplete': 'Some folders or document previews could not be read.',
+    'browserDiscovering': 'Finding Markdown documents…',
+    'browserUnreadable': 'This folder could not be read.',
+    'browserDeleting': 'Updating folder…',
     'save': 'Save',
     'saved': 'Saved',
     'dirty': 'Unsaved changes',
@@ -1284,6 +1290,10 @@ class Strings {
     'new': '新建文档',
     'search': '搜索文件名',
     'empty': '导入或新建 Markdown 文档，开始离线编辑。',
+    'listingIncomplete': '部分文件夹或文档预览无法读取，其他文档仍可打开。',
+    'browserDiscovering': '正在查找 Markdown 文档…',
+    'browserUnreadable': '无法读取此文件夹。',
+    'browserDeleting': '正在处理文件夹…',
     'save': '保存',
     'saved': '已保存',
     'dirty': '有未保存更改',

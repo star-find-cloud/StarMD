@@ -14,6 +14,20 @@ import 'package:starmd/ui/chat_page.dart';
 
 import 'support/isolated_workspace.dart';
 
+Future<void> _waitForFileManagementWidget(
+  WidgetTester tester,
+  Finder finder,
+) async {
+  for (var attempt = 0; attempt < 60; attempt++) {
+    if (finder.evaluate().isNotEmpty) return;
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 35)),
+    );
+    await tester.pump(const Duration(milliseconds: 50));
+  }
+  expect(finder, findsWidgets);
+}
+
 void main() {
   WidgetController.hitTestWarningShouldBeFatal = true;
   testWidgets(
@@ -45,6 +59,7 @@ void main() {
       });
       await tester.pumpAndSettle();
       expect(find.text('notes.md'), findsWidgets);
+      await _waitForFileManagementWidget(tester, find.text('# Still readable'));
       await tester.tap(find.text('Git'));
       await tester.pumpAndSettle();
       final problem = find.textContaining('Cannot open this Git repository');
@@ -63,6 +78,7 @@ void main() {
       });
       await tester.pumpAndSettle();
       expect(find.text('local.md'), findsWidgets);
+      await _waitForFileManagementWidget(tester, find.text('# Local'));
       await tester.tap(find.text('Git'));
       await tester.pumpAndSettle();
       expect(problem, findsNothing);
@@ -322,6 +338,10 @@ void directoryTreeTests() {
       await click(find.text('New branch'));
       await tester.enterText(find.byType(TextField), 'feature/notes');
       await click(find.text('Confirm'));
+      await _waitForFileManagementWidget(
+        tester,
+        find.text('existing / feature/notes'),
+      );
       expect(find.text('existing / feature/notes'), findsOneWidget);
       await tester.runAsync(() async {
         expect(
@@ -595,9 +615,17 @@ void directoryTreeTests() {
     expect(find.text('note.md'), findsOneWidget);
     await choose(find.byKey(const ValueKey('document-group-order')));
     expect(local, findsOneWidget);
-    expect(find.text('note.md'), findsOneWidget);
     expect(project, findsOneWidget);
     expect(find.text('docs'), findsNothing);
+    await tester.scrollUntilVisible(
+      find.text('note.md'),
+      160,
+      scrollable: find.descendant(
+        of: find.byKey(const PageStorageKey(('document-list', 'local'))),
+        matching: find.byType(Scrollable),
+      ),
+    );
+    expect(find.text('note.md').hitTestable(), findsOneWidget);
     expect(
       await tester.runAsync(() => git(['status', '--porcelain'])),
       isEmpty,

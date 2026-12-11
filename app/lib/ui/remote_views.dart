@@ -43,6 +43,7 @@ extension _RemoteViews on _HomeState {
   }
 
   Future<void> pushGit() async {
+    guardRepository();
     final remote = RemoteRepositoryService(activeStore);
     final plan = await remote.preparePush();
     if (!mounted ||
@@ -107,12 +108,16 @@ extension _RemoteViews on _HomeState {
   }
 
   void releaseSessions() {
+    browser?.dispose();
+    browser = null;
+    draftRead = null;
+    draftLoadFailure = null;
+    metadataRevision++;
     for (final path in sessions.keys.toList()) {
       releaseDocument(path);
     }
     linkedDocuments.clear();
     expanded.clear();
-    previews.clear();
     paths = [];
     directories = [];
     workspaceRootExpanded = true;
@@ -182,6 +187,7 @@ extension _RemoteViews on _HomeState {
   }
 
   Future<void> createGitBranch() async {
+    guardRepository();
     final workspace = activeStore;
     final snapshot = repository;
     if (snapshot?.headOid == null) {
@@ -250,6 +256,7 @@ extension _RemoteViews on _HomeState {
   }
 
   Future<void> completeBranchSwitch(Future<void> Function() action) async {
+    guardRepository();
     final workspace = activeStore;
     await requireSavedDocuments();
     if (!mounted || workspace != activeStore) return;
@@ -267,6 +274,7 @@ extension _RemoteViews on _HomeState {
     if (!mounted || workspace != activeStore) return;
     rebuild(releaseSessions);
     await refresh();
+    await gitRead;
     if (recovery != null && mounted && workspace == activeStore) {
       await showBranchStashRecovery(recovery);
     }
@@ -290,6 +298,7 @@ extension _RemoteViews on _HomeState {
       );
 
   Future<void> pullGit() async {
+    guardRepository();
     await requireSavedDocuments();
     if (!mounted) return;
     final remote = RemoteRepositoryService(activeStore);
@@ -354,6 +363,7 @@ extension _RemoteViews on _HomeState {
   }
 
   Future<void> mergeGit() async {
+    guardRepository();
     await requireSavedDocuments();
     if (!mounted) return;
     final merge = MergeRepository(
@@ -425,6 +435,9 @@ extension _RemoteViews on _HomeState {
 
   Future<void> selectWorkspace(String id) async {
     if (id == workspaces.activeId) return;
+    if (directoryLocked(workspaces.store(id).root.absolute.path)) {
+      throw const AppError(AppErrorCode.repositoryBusy);
+    }
     await changeWorkspace(() => workspaces.select(id));
   }
 
@@ -449,6 +462,9 @@ extension _RemoteViews on _HomeState {
     bool inspectRepository = false,
     bool authorizeRoot = false,
   }) async {
+    if (directoryLocked(path)) {
+      throw const AppError(AppErrorCode.repositoryBusy);
+    }
     // Read the selected checkout before changing the active workspace manifest.
     final snapshot = inspectRepository
         ? await RepositoryService(

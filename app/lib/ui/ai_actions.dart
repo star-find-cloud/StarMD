@@ -2,6 +2,14 @@ part of '../main.dart';
 
 extension _AiActions on _HomeState {
   Future<LiveDocumentController> aiDocument(String path) async {
+    final owner = activeStore;
+    await waitForDrafts(owner);
+    if (!mounted ||
+        activeStore != owner ||
+        documentLocked(path) ||
+        workspaces.isHidden(p.join(owner.root.absolute.path, path))) {
+      throw const AppError(AppErrorCode.aiContextChanged);
+    }
     path = sessionPath(path);
     if (!sessions.containsKey(path)) {
       final workspace = activeStore, navigation = navigationRevision;
@@ -12,7 +20,12 @@ extension _AiActions on _HomeState {
         throw const AppError(AppErrorCode.aiDraftRecoveryRequired);
       }
       final session = await workspace.open(path);
-      await installSession(session, workspace, navigation);
+      await installSession(
+        session,
+        workspace,
+        navigation,
+        stillCurrent: () => !documentLocked(path),
+      );
     }
     final controller = liveControllers[path];
     if (controller == null) {
@@ -28,6 +41,7 @@ extension _AiActions on _HomeState {
         .where((t) => t.reply?.proposals.contains(proposal) == true)
         .firstOrNull;
     bool authorized() =>
+        !documentLocked(proposal.snapshot.path) &&
         identical(owner, activeChat) &&
         turn != null &&
         owner.allowsReview(turn, aiService);
@@ -96,12 +110,14 @@ extension _AiActions on _HomeState {
   }
 
   Future<void> reviewAiGit(AiGitProposal proposal, String workspace) async {
+    guardRepository();
     final store = activeStore;
     final owner = activeChat;
     final turn = owner.turns
         .where((t) => t.reply?.gitProposals.contains(proposal) == true)
         .firstOrNull;
     bool authorized() =>
+        !repositoryLocked &&
         identical(owner, activeChat) &&
         turn != null &&
         owner.allowsReview(turn, aiService);

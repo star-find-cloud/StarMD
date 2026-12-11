@@ -1,6 +1,43 @@
 part of '../main.dart';
 
 extension _DirectoryActions on _HomeState {
+  bool directoryLocked(String absolute) => directoryTasks.any(
+    (path) => p.equals(path, absolute) || p.isWithin(path, absolute),
+  );
+
+  bool directoryOverlaps(String absolute) =>
+      directoryLocked(absolute) ||
+      directoryTasks.any((path) => p.isWithin(absolute, path));
+
+  bool documentLocked(String key) {
+    final root = activeStore.root.absolute.path;
+    final link = linkedDocuments[key];
+    return directoryLocked(root) ||
+        (link == null
+            ? directoryLocked(p.join(root, key))
+            : !link.isContentUri && directoryLocked(link.source));
+  }
+
+  bool get repositoryLocked =>
+      directoryOverlaps(activeStore.root.absolute.path);
+
+  void guardRepository() {
+    if (repositoryLocked) throw const AppError(AppErrorCode.repositoryBusy);
+  }
+
+  Future<void> backgroundDirectoryAction(Future<void> Function() action) async {
+    try {
+      await action();
+    } catch (error, stack) {
+      widget.diagnostics?.record(DiagnosticStage.background, error, stack);
+      if (mounted) {
+        showMessage(
+          s.error(error is AppError ? error.code : AppErrorCode.storageFailed),
+        );
+      }
+    }
+  }
+
   Future<void> createInDirectory(
     String id,
     String relative,
@@ -23,6 +60,9 @@ extension _DirectoryActions on _HomeState {
     var target = allowPath && !folder
         ? values.single
         : '$prefix${values.single}';
+    if (directoryLocked(p.join(store.root.path, target))) {
+      throw const AppError(AppErrorCode.repositoryBusy);
+    }
     if (workspaces.isHidden(p.join(store.root.path, target))) {
       throw const AppError(AppErrorCode.invalidPath);
     }
@@ -36,7 +76,7 @@ extension _DirectoryActions on _HomeState {
       workspaceRootExpanded = true;
       revealParents(target);
     }
-    await refresh();
+    if (id == workspaces.activeId) await refreshChanged([target]);
     if (mounted &&
         (id != workspaces.activeId ||
             (!folder &&
@@ -64,11 +104,18 @@ extension _DirectoryActions on _HomeState {
     );
     if (values == null || !mounted || values.single == label) return;
     final name = values.single;
+    final root = workspaces.store(id).root.path;
+    if (directoryOverlaps(p.join(root, relative))) {
+      throw const AppError(AppErrorCode.repositoryBusy);
+    }
     if (relative.isEmpty) {
       await workspaces.renameLabel(id, name);
     } else {
       final store = workspaces.store(id);
       final next = relative.substring(0, relative.lastIndexOf('/') + 1) + name;
+      if (directoryOverlaps(p.join(root, next))) {
+        throw const AppError(AppErrorCode.repositoryBusy);
+      }
       workspaces.checkDirectoryRename(store, relative, next);
       if (sessions.keys.any((path) => path.startsWith('$next/'))) {
         throw const AppError(AppErrorCode.pathAlreadyExists);
@@ -109,7 +156,14 @@ extension _DirectoryActions on _HomeState {
         chat.renameDirectory(relative, next);
       }
     }
-    if (mounted) await refresh();
+    if (mounted) {
+      await refreshChanged([
+        if (relative.isNotEmpty && id == workspaces.activeId) ...[
+          relative,
+          p.posix.normalize(p.posix.join(p.posix.dirname(relative), name)),
+        ],
+      ]);
+    }
   }
 
   void hideDirectoryChats(String path, String? trashId) {
@@ -140,33 +194,52 @@ extension _DirectoryActions on _HomeState {
         .reduce((a, b) => a.isBefore(b) ? a : b);
     final delay = deadline.difference(DateTime.now());
     trashTimer = Timer(retry ? const Duration(minutes: 1) : delay, () {
-      if (busy) {
-        scheduleTrashCleanup(retry: true);
-      } else {
-        run(expireDirectories);
-      }
+      unawaited(backgroundDirectoryAction(expireDirectories));
     });
   }
 
   Future<void> expireDirectories() async {
-    final before = workspaces.trash;
     try {
-      final count = before.length;
-      if (count == 0) return;
-      await workspaces.cleanExpired();
-      if (mounted && count != workspaces.trash.length) await refresh();
+      final now = DateTime.now();
+      await purgeItems(
+        workspaces.trash.where((t) => t.purging || !t.expiresAt.isAfter(now)),
+      );
     } finally {
-      if (mounted) {
-        final remaining = workspaces.trash.map((t) => t.id).toSet();
-        for (final item in before.where((t) => !remaining.contains(t.id))) {
-          discardDirectoryChats(item.id);
-        }
-      }
       scheduleTrashCleanup(
         retry: workspaces.trash.any(
           (t) => !t.expiresAt.isAfter(DateTime.now()),
         ),
       );
+    }
+  }
+
+  Future<void> purgeItems(Iterable<TrashDirectory> candidates) async {
+    final items = candidates.where((t) => !trashTasks.contains(t.id)).toList();
+    if (items.isEmpty || !mounted) return;
+    rebuild(() => trashTasks.addAll(items.map((t) => t.id)));
+    Object? failure;
+    final removed = <String>[];
+    try {
+      for (final item in items) {
+        try {
+          await workspaces.purgeDirectory(item.id);
+          removed.add(item.original);
+          if (mounted) discardDirectoryChats(item.id);
+        } catch (error) {
+          failure = error;
+        }
+      }
+      if (mounted && removed.isNotEmpty) {
+        final root = activeStore.root.absolute.path;
+        await refreshChanged([
+          for (final path in removed)
+            if (p.isWithin(root, path))
+              p.split(p.relative(path, from: root)).join('/'),
+        ]);
+      }
+      if (failure != null) throw failure;
+    } finally {
+      if (mounted) rebuild(() => trashTasks.removeAll(items.map((t) => t.id)));
     }
   }
 
@@ -176,6 +249,11 @@ extension _DirectoryActions on _HomeState {
     String label,
     Widget child,
   ) {
+    if (directoryLocked(
+      p.join(workspaces.store(id).root.absolute.path, relative),
+    )) {
+      return child;
+    }
     return entryContextMenu(
       child,
       [
@@ -202,73 +280,96 @@ extension _DirectoryActions on _HomeState {
           await openInFileManager(directory);
           return;
         }
-        final recycle = action == 'delete';
-        final path = (await workspaces.store(id).resolveDirectory(relative))
-            .path;
-        if (!mounted ||
-            (recycle &&
-                !await confirm(
-                  s.get('recyclePrompt').replaceAll('{path}', path),
-                ))) {
-          return;
-        }
-        bool includes(String absolute) =>
-            p.equals(path, absolute) || p.isWithin(path, absolute);
-        final switching = includes(activeStore.root.absolute.path);
-        bool affected(String key) {
-          final link = linkedDocuments[key];
-          if (link != null) return !link.isContentUri && includes(link.source);
-          return includes(p.join(activeStore.root.absolute.path, key));
-        }
-
-        await draftBackup.flush();
-        final affectedKeys = sessions.keys.where(affected).toList();
-        if (switching) {
-          await requireSavedDocuments();
-        } else if (affectedKeys.any((k) => sessions[k]!.dirty)) {
-          throw const AppError(AppErrorCode.unsavedDocuments);
-        }
-        for (final entry in workspaces.entries) {
-          final store = workspaces.store(entry.id);
-          final root = store.root.absolute.path;
-          if (!includes(root) && !p.isWithin(root, path)) continue;
-          final drafts = await draftStore.list(store);
-          if (drafts.any(
-            (d) => d.localPath != null && includes(d.localPath!),
-          )) {
-            throw const AppError(AppErrorCode.unsavedDocuments);
-          }
-        }
-        final oldId = workspaces.activeId;
-        await workspaces.hideDirectory(
+        await hideTreeDirectory(
           id,
           relative,
-          recycle: recycle,
-          label: label,
+          label,
+          recycle: action == 'delete',
         );
-        if (!mounted) return;
-        final trashId = recycle
-            ? workspaces.trash.firstWhere((t) => p.equals(t.original, path)).id
-            : null;
-        hideDirectoryChats(path, trashId);
-        if (oldId != workspaces.activeId) {
-          releaseSessions();
-          activateStore(workspaces.store(workspaces.activeId));
-        } else {
-          if (!activeChat.available) {
-            activeChat = chatForRoot(activeStore.root.absolute.path);
-          }
-          rebuild(() {
-            for (final key in affectedKeys) {
-              releaseDocument(key);
-            }
-            navigationRevision++;
-          });
-        }
-        scheduleTrashCleanup();
-        await refresh();
       },
+      background: const {'delete', 'removeDirectory'},
     );
+  }
+
+  Future<void> hideTreeDirectory(
+    String id,
+    String relative,
+    String label, {
+    required bool recycle,
+  }) async {
+    final store = workspaces.store(id);
+    final path = p.normalize(p.join(store.root.absolute.path, relative));
+    if (recycle &&
+        !await confirm(s.get('recyclePrompt').replaceAll('{path}', path))) {
+      return;
+    }
+    if (!mounted || busy || directoryOverlaps(path)) return;
+    bool includes(String absolute) =>
+        p.equals(path, absolute) || p.isWithin(path, absolute);
+    bool affected(String key) {
+      final link = linkedDocuments[key];
+      return link == null
+          ? includes(p.join(activeStore.root.absolute.path, key))
+          : !link.isContentUri && includes(link.source);
+    }
+
+    rebuild(() => directoryTasks.add(path));
+    try {
+      final canonical = await store.resolveDirectory(relative);
+      if (!p.equals(canonical.absolute.path, path)) {
+        throw const AppError(AppErrorCode.invalidPath);
+      }
+      await draftBackup.flush();
+      // A linked document in another project can refer into this subtree.
+      final drafts = await draftStore.listAll();
+      if (drafts.any(
+        (draft) =>
+            includes(draft.root) ||
+            (draft.localPath != null && includes(draft.localPath!)),
+      )) {
+        throw const AppError(AppErrorCode.unsavedDocuments);
+      }
+      if (!mounted) return;
+      if (sessions.entries.any(
+        (entry) =>
+            entry.value.dirty &&
+            (includes(activeStore.root.absolute.path) || affected(entry.key)),
+      )) {
+        throw const AppError(AppErrorCode.unsavedDocuments);
+      }
+      await workspaces.hideDirectory(
+        id,
+        relative,
+        recycle: recycle,
+        label: label,
+      );
+      if (!mounted) return;
+      final trashId = workspaces.trash
+          .where((t) => p.equals(t.original, path))
+          .firstOrNull
+          ?.id;
+      hideDirectoryChats(path, trashId);
+      final root = activeStore.root.absolute.path;
+      if (includes(root)) {
+        releaseSessions();
+        activateStore(workspaces.store(workspaces.activeId));
+        await refresh();
+      } else {
+        rebuild(() {
+          if (!activeChat.available) activeChat = chatForRoot(root);
+          for (final key in sessions.keys.where(affected).toList()) {
+            releaseDocument(key);
+          }
+        });
+        await refreshChanged([
+          if (p.isWithin(root, path))
+            p.split(p.relative(path, from: root)).join('/'),
+        ]);
+      }
+      scheduleTrashCleanup();
+    } finally {
+      if (mounted) rebuild(() => directoryTasks.remove(path));
+    }
   }
 
   Widget trashPage() {
@@ -284,21 +385,12 @@ extension _DirectoryActions on _HomeState {
               child: TextButton.icon(
                 icon: const Icon(Icons.delete_sweep_outlined),
                 label: Text(s.get('emptyTrash')),
-                onPressed: busy
+                onPressed: busy || items.every((t) => trashTasks.contains(t.id))
                     ? null
-                    : () => run(() async {
+                    : () => backgroundDirectoryAction(() async {
                         if (!await confirm(s.get('emptyTrashPrompt'))) return;
-                        Object? failure;
-                        for (final item in items) {
-                          try {
-                            await workspaces.purgeDirectory(item.id);
-                            if (mounted) discardDirectoryChats(item.id);
-                          } on Object catch (e) {
-                            failure = e;
-                          }
-                        }
+                        await purgeItems(items);
                         scheduleTrashCleanup();
-                        if (failure != null) throw failure;
                       }),
               ),
             ),
@@ -311,25 +403,35 @@ extension _DirectoryActions on _HomeState {
               ),
               trailing: PopupMenuButton<String>(
                 key: ValueKey('trash-actions:${t.original}'),
-                enabled: !busy,
-                onSelected: (action) => run(() async {
-                  if (action == 'restoreDirectory') {
-                    await workspaces.restoreDirectory(t.id);
-                    if (!mounted) return;
-                    for (final chat in inactiveChats) {
-                      chat.restoreWithDirectory(t.id);
+                enabled: !busy && !trashTasks.contains(t.id),
+                onSelected: (action) => backgroundDirectoryAction(() async {
+                  if (!trashTasks.add(t.id)) return;
+                  rebuild(() {});
+                  try {
+                    if (action == 'restoreDirectory') {
+                      await workspaces.restoreDirectory(t.id);
+                      if (!mounted) return;
+                      for (final chat in inactiveChats) {
+                        chat.restoreWithDirectory(t.id);
+                      }
+                    } else {
+                      if (!await confirm(
+                        s.get('purgePrompt').replaceAll('{path}', t.original),
+                      )) {
+                        return;
+                      }
+                      await workspaces.purgeDirectory(t.id);
+                      if (mounted) discardDirectoryChats(t.id);
                     }
-                  } else {
-                    if (!await confirm(
-                      s.get('purgePrompt').replaceAll('{path}', t.original),
-                    )) {
-                      return;
-                    }
-                    await workspaces.purgeDirectory(t.id);
-                    if (mounted) discardDirectoryChats(t.id);
+                    scheduleTrashCleanup();
+                    final root = activeStore.root.absolute.path;
+                    await refreshChanged([
+                      if (p.isWithin(root, t.original))
+                        p.split(p.relative(t.original, from: root)).join('/'),
+                    ]);
+                  } finally {
+                    if (mounted) rebuild(() => trashTasks.remove(t.id));
                   }
-                  scheduleTrashCleanup();
-                  await refresh();
                 }),
                 itemBuilder: (_) => [
                   if (!t.purging && DateTime.now().isBefore(t.expiresAt))

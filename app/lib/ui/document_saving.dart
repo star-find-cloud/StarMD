@@ -32,6 +32,7 @@ extension _DocumentSaving on _HomeState {
       composing: () => composing(session),
       blocked: () =>
           !attached() ||
+          documentLocked(session.path) ||
           manualActions.contains(session) ||
           externalStates.containsKey(session),
       save: () async {
@@ -63,10 +64,6 @@ extension _DocumentSaving on _HomeState {
             if (selected == path && !outcome.cleanupFailed) {
               transientNotice(s.get('saved'));
             }
-            previews[path] = session.text.substring(
-              0,
-              session.text.length.clamp(0, 512),
-            );
           }
         } catch (error, stack) {
           if (!attached()) return;

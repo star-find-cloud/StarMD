@@ -197,6 +197,7 @@ void main() {
     await app.tap(find.byTooltip('Back'));
     await app.tap(find.byKey(ValueKey('workspace-root:$id')));
     await app.until(() => find.text('elsewhere.md').evaluate().isNotEmpty);
+    await app.until(() => find.text('external').evaluate().isNotEmpty);
     expect(await tester.runAsync(app.b.readAsString), 'leaving workspace');
     expect(await app.drafts(), isEmpty);
     await app.close();

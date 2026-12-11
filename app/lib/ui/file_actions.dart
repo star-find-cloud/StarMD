@@ -62,6 +62,7 @@ extension _FileActions on _HomeState {
   }
 
   Future<void> fileAction(String path, String action) async {
+    if (documentLocked(path)) throw const AppError(AppErrorCode.repositoryBusy);
     if (action == openLocationAction) {
       final link = linkedDocuments[path];
       if (link != null && link.isContentUri) {
@@ -74,6 +75,7 @@ extension _FileActions on _HomeState {
       }
       return;
     }
+    final changedPaths = [path];
     String? destination;
     if (action == 'moveFile') {
       final directory = await chooseTargetDirectory();
@@ -94,6 +96,10 @@ extension _FileActions on _HomeState {
         final next =
             destination ?? (await form(['filename'], initial: [path]))?.single;
         if (next == null || !mounted) return;
+        if (documentLocked(next)) {
+          throw const AppError(AppErrorCode.repositoryBusy);
+        }
+        changedPaths.add(next);
         await protectFileDrafts(path, next);
         if (!mounted) return;
         if (next != path && sessions.containsKey(next)) {
@@ -120,7 +126,7 @@ extension _FileActions on _HomeState {
           navigationRevision++;
         });
       }
-      await refresh();
+      await refreshChanged(changedPaths);
     } finally {
       if (!cached) session.dispose();
     }
@@ -162,8 +168,9 @@ extension _FileActions on _HomeState {
   Widget entryContextMenu(
     Widget child,
     List<String> actions,
-    Future<void> Function(String) onSelected,
-  ) {
+    Future<void> Function(String) onSelected, {
+    Set<String> background = const {},
+  }) {
     Future<void> menu(Offset position) async {
       if (busy) return;
       final overlay =
@@ -176,7 +183,12 @@ extension _FileActions on _HomeState {
         ),
         items: entryMenuItems(actions),
       );
-      if (mounted && action != null) await run(() => onSelected(action));
+      if (!mounted || action == null) return;
+      if (background.contains(action)) {
+        await backgroundDirectoryAction(() => onSelected(action));
+      } else {
+        await run(() => onSelected(action));
+      }
     }
 
     return GestureDetector(
@@ -186,16 +198,18 @@ extension _FileActions on _HomeState {
     );
   }
 
-  Widget fileContextMenu(String path, Widget child) => entryContextMenu(
-    child,
-    fileActionKeys(path),
-    (action) => fileAction(path, action),
-  );
+  Widget fileContextMenu(String path, Widget child) => documentLocked(path)
+      ? child
+      : entryContextMenu(
+          child,
+          fileActionKeys(path),
+          (action) => fileAction(path, action),
+        );
 
   Widget fileMenu(String path) => PopupMenuButton<String>(
     key: ValueKey('file-menu:$path'),
     tooltip: s.get('fileActions'),
-    enabled: !busy,
+    enabled: !busy && !documentLocked(path),
     icon: const Icon(Icons.more_vert, size: 18),
     onSelected: (action) => run(() => fileAction(path, action)),
     itemBuilder: (_) => entryMenuItems(fileActionKeys(path)),

@@ -1,6 +1,98 @@
 part of '../main.dart';
 
 const _treeIndent = 22.0;
+final _modifiedPaths = Expando<Set<String>>();
+
+class _DocumentRows {
+  final _runs = <(int, Widget Function(int))>[];
+  int length = 0;
+
+  void add(Widget row) => addRun(1, (_) => row);
+
+  void addRun(int count, Widget Function(int) build) {
+    if (count == 0) return;
+    length += count;
+    _runs.add((length, build));
+  }
+
+  Widget build(int index) {
+    var low = 0;
+    var high = _runs.length;
+    while (low < high) {
+      final middle = (low + high) ~/ 2;
+      if (_runs[middle].$1 <= index) {
+        low = middle + 1;
+      } else {
+        high = middle;
+      }
+    }
+    final start = low == 0 ? 0 : _runs[low - 1].$1;
+    return _runs[low].$2(index - start);
+  }
+}
+
+class _CardPreview extends StatefulWidget {
+  const _CardPreview({
+    super.key,
+    required this.browser,
+    required this.path,
+    required this.style,
+    required this.enabled,
+  });
+
+  final WorkspaceBrowser browser;
+  final String path;
+  final TextStyle style;
+  final bool enabled;
+
+  @override
+  State<_CardPreview> createState() => _CardPreviewState();
+}
+
+class _CardPreviewState extends State<_CardPreview> {
+  String? preview;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.enabled) loadPreview();
+  }
+
+  @override
+  void didUpdateWidget(_CardPreview oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.browser != oldWidget.browser || widget.path != oldWidget.path) {
+      preview = null;
+      if (widget.enabled) loadPreview();
+    } else if (widget.enabled && !oldWidget.enabled && preview == null) {
+      loadPreview();
+    }
+  }
+
+  void loadPreview() {
+    final browser = widget.browser;
+    final path = widget.path;
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      if (!mounted ||
+          !widget.enabled ||
+          widget.browser != browser ||
+          widget.path != path) {
+        return;
+      }
+      final result = await browser.preview(path);
+      if (!mounted || widget.browser != browser || widget.path != path) return;
+      if (preview != result) setState(() => preview = result);
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) => Text(
+    preview ?? '',
+    maxLines: 2,
+    overflow: TextOverflow.ellipsis,
+    style: widget.style,
+  );
+}
 
 extension _HomeViews on _HomeState {
   // Match the file row inset, including the card border.
@@ -244,7 +336,13 @@ extension _HomeViews on _HomeState {
                 detail: selected ?? detail,
                 pages: [documents, gitPage, aiPage, settings],
                 detailPage: session != null
-                    ? editor(session)
+                    ? ExcludeFocus(
+                        excluding: documentLocked(session.path),
+                        child: AbsorbPointer(
+                          absorbing: documentLocked(session.path),
+                          child: editor(session),
+                        ),
+                      )
                     : switch (detail) {
                         'preferences' => preferencesPage(),
                         'models' => modelsPage(),
@@ -462,7 +560,10 @@ extension _HomeViews on _HomeState {
     final store = current ? activeStore : workspaces.store(id);
     final folders = current
         ? directories
-        : (await store.scan(excludeDirectory: workspaces.isHidden)).directories;
+        : (await store.scan(
+            excludeDirectory: workspaces.isHidden,
+            allowPartial: true,
+          )).directories;
     if (!mounted) return;
     final entry = workspaces.entryForRoot(store.root.absolute.path)!;
     final folder = await showActionPanel<String>(
@@ -475,6 +576,9 @@ extension _HomeViews on _HomeState {
       ),
     );
     if (folder == null || !mounted) return;
+    if (directoryLocked(p.join(store.root.path, folder))) {
+      throw const AppError(AppErrorCode.repositoryBusy);
+    }
     var target = folder;
     if (create) {
       final name = await form(
@@ -487,11 +591,14 @@ extension _HomeViews on _HomeState {
       );
       if (name == null || !mounted) return;
       target = folder.isEmpty ? name.first : '$folder/${name.first}';
+      if (directoryLocked(p.join(store.root.path, target))) {
+        throw const AppError(AppErrorCode.repositoryBusy);
+      }
       if (workspaces.isHidden(p.join(store.root.path, target))) {
         throw const AppError(AppErrorCode.invalidPath);
       }
       await store.createDirectory(target);
-      await refresh();
+      await refreshChanged([target]);
     } else if (!current) {
       await selectWorkspace(id);
     }
@@ -725,7 +832,7 @@ extension _HomeViews on _HomeState {
       }
       if (!mounted || workspace != activeStore) return;
       if (p.equals(parent.path, workspace.root.absolute.path)) {
-        await refresh();
+        await refreshChanged([picked.name]);
       } else {
         if (!mounted || !await activateDirectory(parent.path)) return;
       }
@@ -737,7 +844,7 @@ extension _HomeViews on _HomeState {
       final relative = p
           .split(p.relative(picked.source, from: workspace.root.absolute.path))
           .join('/');
-      await refresh();
+      await refreshChanged([relative]);
       if (!mounted || workspace != activeStore) return;
       revealParents(relative);
       await open(relative, reread: true);
@@ -783,13 +890,17 @@ extension _HomeViews on _HomeState {
         ),
         const SizedBox(height: 4),
         Expanded(
-          child: ListView(
-            children: [
-              documentWorkspaceBar(),
-              recoveryNotice(),
-              const SizedBox(height: 18),
-              workspaceTree(),
-            ],
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              final collection = browser;
+              return collection == null
+                  ? documentList(constraints.maxWidth, null)
+                  : ListenableBuilder(
+                      listenable: collection,
+                      builder: (context, _) =>
+                          documentList(constraints.maxWidth, collection),
+                    );
+            },
           ),
         ),
       ],
@@ -887,7 +998,11 @@ extension _HomeViews on _HomeState {
     ];
   }
 
-  Widget workspaceTree() {
+  Widget documentList(double width, WorkspaceBrowser? collection) {
+    final rows = _DocumentRows()
+      ..add(documentWorkspaceBar())
+      ..add(recoveryNotice())
+      ..add(const SizedBox(height: 18));
     final groups = workspaceGroups
         .where((group) => group.$2.isNotEmpty)
         .toList();
@@ -898,104 +1013,120 @@ extension _HomeViews on _HomeState {
       padding: const EdgeInsets.symmetric(vertical: 8),
       child: Text(s.get(key), style: Theme.of(context).textTheme.titleSmall),
     );
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        OverflowBar(
-          alignment: MainAxisAlignment.spaceBetween,
-          overflowAlignment: OverflowBarAlignment.end,
-          children: [
-            Semantics(
-              header: true,
-              child: Text(
-                s.get('documentFiles'),
-                style: TextStyle(
-                  color: context.secondaryText,
-                  fontSize: 14,
-                  fontWeight: FontWeight.w700,
-                ),
+    rows.add(
+      OverflowBar(
+        alignment: MainAxisAlignment.spaceBetween,
+        overflowAlignment: OverflowBarAlignment.end,
+        children: [
+          Semantics(
+            header: true,
+            child: Text(
+              s.get('documentFiles'),
+              style: TextStyle(
+                color: context.secondaryText,
+                fontSize: 14,
+                fontWeight: FontWeight.w700,
               ),
             ),
-            Tooltip(
-              message: s.get(
-                foldersFirst ? 'showProjectsFirst' : 'showFoldersFirst',
-              ),
-              child: TextButton.icon(
-                key: const ValueKey('document-group-order'),
-                style: TextButton.styleFrom(
-                  foregroundColor: context.secondaryText,
-                  minimumSize: const Size(44, 44),
-                  padding: const EdgeInsets.symmetric(horizontal: 4),
-                ),
-                icon: const Icon(Icons.swap_vert, size: 16),
-                label: Text(
-                  s.get(foldersFirst ? 'foldersFirst' : 'projectsFirst'),
-                ),
-                onPressed: busy
-                    ? null
-                    : () => run(
-                        () => models.setDisplay(foldersFirst: !foldersFirst),
-                      ),
-              ),
+          ),
+          Tooltip(
+            message: s.get(
+              foldersFirst ? 'showProjectsFirst' : 'showFoldersFirst',
             ),
-          ],
-        ),
-        if (!Platform.isWindows && linkedDocuments.isNotEmpty) ...[
-          heading('linkedDocuments'),
-          for (final link in linkedDocuments.values.where(
+            child: TextButton.icon(
+              key: const ValueKey('document-group-order'),
+              style: TextButton.styleFrom(
+                foregroundColor: context.secondaryText,
+                minimumSize: const Size(44, 44),
+                padding: const EdgeInsets.symmetric(horizontal: 4),
+              ),
+              icon: const Icon(Icons.swap_vert, size: 16),
+              label: Text(
+                s.get(foldersFirst ? 'foldersFirst' : 'projectsFirst'),
+              ),
+              onPressed: busy
+                  ? null
+                  : () => run(
+                      () => models.setDisplay(foldersFirst: !foldersFirst),
+                    ),
+            ),
+          ),
+        ],
+      ),
+    );
+    if (!Platform.isWindows && linkedDocuments.isNotEmpty) {
+      rows.add(heading('linkedDocuments'));
+      final matches = linkedDocuments.values
+          .where(
             (link) => link.name.toLowerCase().contains(search.toLowerCase()),
-          ))
-            fileContextMenu(
-              link.key,
-              ListTile(
-                trailing: fileMenu(link.key),
-                leading: const Icon(Icons.link),
-                title: Text(link.name),
-                subtitle: Text(
-                  link.source,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
+          )
+          .toList();
+      rows.addRun(matches.length, (index) {
+        final link = matches[index];
+        return fileContextMenu(
+          link.key,
+          ListTile(
+            trailing: fileMenu(link.key),
+            leading: const Icon(Icons.link),
+            title: Text(link.name),
+            subtitle: Text(
+              link.source,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
+            onTap: busy || documentLocked(link.key)
+                ? null
+                : () => run(() => open(link.key)),
+          ),
+        );
+      });
+    }
+    for (final (group, entries) in orderedGroups) {
+      final project = group == 'documentProjects';
+      if (project) {
+        rows.add(
+          Container(
+            constraints: const BoxConstraints(minHeight: 48),
+            child: Row(
+              children: [
+                Icon(
+                  Icons.folder_outlined,
+                  size: 21,
+                  color: context.secondaryText,
                 ),
-                onTap: busy ? null : () => run(() => open(link.key)),
-              ),
-            ),
-        ],
-        for (final (group, entries) in orderedGroups) ...[
-          if (group == 'documentProjects')
-            Container(
-              constraints: const BoxConstraints(minHeight: 48),
-              child: Row(
-                children: [
-                  Icon(
-                    Icons.folder_outlined,
-                    size: 21,
-                    color: context.secondaryText,
-                  ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: Text(
-                      s.get(group),
-                      style: const TextStyle(
-                        fontSize: 14,
-                        fontWeight: FontWeight.w700,
-                      ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    s.get(group),
+                    style: const TextStyle(
+                      fontSize: 14,
+                      fontWeight: FontWeight.w700,
                     ),
                   ),
-                  Text(
-                    MaterialLocalizations.of(context)
-                        .formatDecimal(entries.length),
-                    style: TextStyle(
-                      color: context.secondaryText,
-                      fontSize: 13,
-                    ),
-                  ),
-                ],
-              ),
+                ),
+                Text(
+                  MaterialLocalizations.of(context)
+                      .formatDecimal(entries.length),
+                  style: TextStyle(color: context.secondaryText, fontSize: 13),
+                ),
+              ],
             ),
-          for (final entry in entries)
-            workspaceRoot(entry, project: group == 'documentProjects'),
-        ],
-      ],
+          ),
+        );
+      }
+      for (final entry in entries) {
+        rows.add(workspaceRoot(entry, project: project));
+        if (entry.id == workspaces.activeId &&
+            !directoryLocked(activeStore.root.absolute.path) &&
+            (workspaceRootExpanded || search.isNotEmpty)) {
+          addDocumentRows(rows, collection, width, project: project);
+        }
+      }
+    }
+    return ListView.builder(
+      key: PageStorageKey(('document-list', workspaces.activeId)),
+      itemCount: rows.length,
+      itemBuilder: (context, index) => rows.build(index),
     );
   }
 
@@ -1003,317 +1134,434 @@ extension _HomeViews on _HomeState {
     final rootIndent = project ? _treeIndent : 0.0;
     final active = entry.id == workspaces.activeId;
     final open = active && (workspaceRootExpanded || search.isNotEmpty);
-    return Column(
-      key: ValueKey(entry.id),
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        directoryActions(
-          entry.id,
-          '',
+    final locked = directoryLocked(
+      workspaces.store(entry.id).root.absolute.path,
+    );
+    return directoryActions(
+      entry.id,
+      '',
+      entryLabel(entry),
+      ListTile(
+        key: ValueKey('workspace-root:${entry.id}'),
+        contentPadding: EdgeInsetsDirectional.only(start: rootIndent, end: 4),
+        minTileHeight: project ? 52 : 48,
+        minLeadingWidth: 24,
+        horizontalTitleGap: 10,
+        shape: Border(top: BorderSide(color: context.ruleColor)),
+        leading: Icon(
+          open ? Icons.folder_open_outlined : Icons.folder_outlined,
+          size: 21,
+          color: context.secondaryText,
+        ),
+        title: Text(
           entryLabel(entry),
-          ListTile(
-            key: ValueKey('workspace-root:${entry.id}'),
-            contentPadding: EdgeInsetsDirectional.only(
-              start: rootIndent,
-              end: 4,
-            ),
-            minTileHeight: project ? 52 : 48,
-            minLeadingWidth: 24,
-            horizontalTitleGap: 10,
-            shape: Border(top: BorderSide(color: context.ruleColor)),
-            leading: Icon(
-              open ? Icons.folder_open_outlined : Icons.folder_outlined,
-              size: 21,
-              color: context.secondaryText,
-            ),
-            title: Text(
-              entryLabel(entry),
-              style: TextStyle(
-                fontSize: 14,
-                fontWeight: project ? FontWeight.w600 : FontWeight.w700,
-              ),
-            ),
-            trailing: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                if (project && active && repository != null)
-                  ConstrainedBox(
-                    constraints: BoxConstraints(
-                      maxWidth: MediaQuery.sizeOf(context).width * .26,
-                    ),
-                    child: Text(
-                      repository!.branch,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        color: context.secondaryText,
-                        fontSize: 13,
-                      ),
-                    ),
-                  ),
-                Icon(
-                  open ? Icons.expand_more : Icons.chevron_right,
-                  size: 18,
-                  color: context.secondaryText,
-                ),
-              ],
-            ),
-            onTap: busy
-                ? null
-                : () {
-                    if (active) {
-                      rebuild(
-                        () => workspaceRootExpanded = !workspaceRootExpanded,
-                      );
-                    } else {
-                      run(() => selectWorkspace(entry.id));
-                    }
-                  },
+          style: TextStyle(
+            fontSize: 14,
+            fontWeight: project ? FontWeight.w600 : FontWeight.w700,
           ),
         ),
-        if (open)
-          Padding(
-            padding: EdgeInsetsDirectional.only(
-              start: rootIndent + _treeIndent - treeIconInset,
-            ),
-            child: documentTree(),
-          ),
-      ],
+        trailing: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (project && active && repository != null)
+              ConstrainedBox(
+                constraints: BoxConstraints(
+                  maxWidth: MediaQuery.sizeOf(context).width * .26,
+                ),
+                child: Text(
+                  repository!.branch,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(color: context.secondaryText, fontSize: 13),
+                ),
+              ),
+            if (locked)
+              browserDeleting()
+            else
+              Icon(
+                open ? Icons.expand_more : Icons.chevron_right,
+                size: 18,
+                color: context.secondaryText,
+              ),
+          ],
+        ),
+        onTap: busy || locked
+            ? null
+            : () {
+                if (active) {
+                  rebuild(() => workspaceRootExpanded = !workspaceRootExpanded);
+                } else {
+                  run(() => selectWorkspace(entry.id));
+                }
+              },
+      ),
     );
   }
 
-  Widget documentTree() {
-    final entries = [
-      ...paths,
-      if (showEmptyFolders)
-        for (final dir in directories) '$dir/',
-    ]..sort();
-    if (entries.isEmpty) {
-      if (!Platform.isWindows &&
-          linkedDocuments.isNotEmpty &&
-          directories.isEmpty) {
-        return const SizedBox.shrink();
+  void addDocumentRows(
+    _DocumentRows rows,
+    WorkspaceBrowser? collection,
+    double width, {
+    required bool project,
+  }) {
+    final initialIndent = (project ? 2 : 1) * _treeIndent - treeIconInset;
+    if (collection == null ||
+        collection.discovering ||
+        (collection.page('') == null && !collection.unreadable(''))) {
+      rows.add(browserNotice('browserDiscovering'));
+    }
+    if (collection == null) return;
+    if (collection.incomplete || collection.unreadable('')) {
+      rows.add(browserNotice('listingIncomplete', retry: true));
+    }
+
+    final expandedByParent = <String, List<String>>{};
+    for (final path in expanded) {
+      final directory = path.substring(0, path.length - 1);
+      (expandedByParent[documentParent(directory)] ??= []).add(directory);
+    }
+    for (final children in expandedByParent.values) {
+      children.sort();
+    }
+
+    final searching = search.isNotEmpty;
+    final matchingFolders = <String, Set<String>>{};
+    final matchingFiles = <String, List<String>>{};
+    if (searching) {
+      final query = search.toLowerCase();
+      void addFolder(String path) {
+        while (path.isNotEmpty) {
+          final parent = documentParent(path);
+          if (!(matchingFolders[parent] ??= {}).add(path)) return;
+          path = parent;
+        }
       }
-      return Align(
-        alignment: Alignment.topCenter,
-        child: Padding(
+
+      for (final path in collection.files) {
+        if (!path.toLowerCase().contains(query)) continue;
+        final parent = documentParent(path);
+        (matchingFiles[parent] ??= []).add(path);
+        addFolder(parent);
+      }
+      if (showEmptyFolders) {
+        for (final directory in collection.directories) {
+          if (directory.toLowerCase().contains(query)) addFolder(directory);
+        }
+      }
+      for (final files in matchingFiles.values) {
+        files.sort();
+      }
+    }
+
+    final firstRow = rows.length;
+    final snapshot = repository;
+    final modified = snapshot == null
+        ? const <String>{}
+        : _modifiedPaths[snapshot] ??= snapshot.unstaged.toSet();
+
+    void addDirectory(String directory, int depth) {
+      final page = collection.page(directory);
+      final indent = (initialIndent + depth * _treeIndent).clamp(
+        0.0,
+        (width - 180).clamp(0.0, width),
+      );
+      final folders = searching
+          ? ((matchingFolders[directory]?.toList() ?? <String>[])..sort())
+          : showEmptyFolders
+          ? page?.directories ?? const <String>[]
+          : collection.visibleDirectories(directory);
+      final files = searching
+          ? matchingFiles[directory] ?? const <String>[]
+          : page?.files ?? const <String>[];
+      if (page == null && !searching) {
+        if (collection.unreadable(directory)) {
+          if (directory.isNotEmpty) {
+            rows.add(browserNotice('browserUnreadable', indent: indent));
+          }
+        } else if (directory.isNotEmpty) {
+          rows.add(browserNotice('browserDiscovering', indent: indent));
+        }
+        return;
+      }
+
+      // A collapsed run shares one index range, even in a very wide directory.
+      var start = 0;
+      void addCollapsed(int end) {
+        final offset = start;
+        rows.addRun(
+          end - start,
+          (index) =>
+              documentFolder(folders[offset + index], indent, open: false),
+        );
+      }
+
+      if (searching) {
+        for (final folder in folders) {
+          rows.addRun(1, (_) => documentFolder(folder, indent, open: true));
+          if (!directoryLocked(p.join(activeStore.root.path, folder))) {
+            addDirectory(folder, depth + 1);
+          }
+        }
+      } else {
+        for (final folder in expandedByParent[directory] ?? const <String>[]) {
+          final index = documentFolderIndex(folders, folder, start);
+          if (index == -1) continue;
+          addCollapsed(index);
+          rows.addRun(1, (_) => documentFolder(folder, indent, open: true));
+          if (!directoryLocked(p.join(activeStore.root.path, folder))) {
+            addDirectory(folder, depth + 1);
+          }
+          start = index + 1;
+        }
+        addCollapsed(folders.length);
+      }
+      final columns = cards && width - indent >= 620 ? 2 : 1;
+      rows.addRun((files.length + columns - 1) ~/ columns, (index) {
+        final offset = index * columns;
+        Widget file(String path) => documentFile(path, collection, modified);
+        return Padding(
+          padding: EdgeInsetsDirectional.fromSTEB(indent, 0, 0, 10),
+          child: columns == 1
+              ? file(files[offset])
+              : Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Expanded(child: file(files[offset])),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: offset + 1 < files.length
+                          ? file(files[offset + 1])
+                          : const SizedBox.shrink(),
+                    ),
+                  ],
+                ),
+        );
+      });
+
+      if (directory.isNotEmpty && folders.isEmpty && files.isEmpty) {
+        rows.add(browserNotice('empty', indent: indent));
+      }
+    }
+
+    addDirectory('', 0);
+    if (firstRow == rows.length &&
+        collection.discovered &&
+        !collection.incomplete &&
+        (Platform.isWindows || linkedDocuments.isEmpty || searching)) {
+      rows.add(
+        Padding(
           padding: const EdgeInsets.symmetric(vertical: 40),
           child: Text(
-            s.get('empty'),
+            s.get(searching ? 'noSearchResults' : 'empty'),
             textAlign: TextAlign.center,
             style: TextStyle(color: context.secondaryText),
           ),
         ),
       );
     }
-    final query = search.toLowerCase();
-    final matches = query.isEmpty
-        ? entries
-        : entries.where((path) => path.toLowerCase().contains(query)).toList();
-    if (matches.isEmpty) return Text(s.get('noSearchResults'));
-    return tree('', matches);
   }
 
-  Widget tree(String prefix, List<String> files) => LayoutBuilder(
-    builder: (context, constraints) {
-      final folders = <String>{};
-      final folderRows = <Widget>[];
-      final items = <Widget>[];
-      final twoColumns = cards && constraints.maxWidth >= 620;
-      // Reduce the step gradually for deep trees to leave room for row actions.
-      final childIndent = ((constraints.maxWidth - 180) / 3).clamp(
-        0.0,
-        _treeIndent,
-      );
-      final cardWidth = twoColumns
-          ? (constraints.maxWidth - 10) / 2
-          : constraints.maxWidth;
-      for (final path in files) {
-        final rest = path.substring(prefix.length);
-        if (rest.isEmpty) continue;
-        if (rest.contains('/')) {
-          final name = rest.split('/').first;
-          final folder = '$prefix$name/';
-          if (!folders.add(folder)) continue;
-          final open = expanded.contains(folder) || search.isNotEmpty;
-          folderRows.add(
-            SizedBox(
-              key: ValueKey(folder),
-              width: constraints.maxWidth,
-              child: Column(
-                children: [
-                  directoryActions(
-                    workspaces.activeId,
-                    folder.substring(0, folder.length - 1),
-                    name,
-                    InkWell(
-                      borderRadius: BorderRadius.circular(12),
-                      onTap: () => rebuild(() {
-                        if (!expanded.add(folder)) expanded.remove(folder);
-                      }),
-                      child: Container(
-                        decoration: BoxDecoration(
-                          border: Border(
-                            bottom: BorderSide(color: context.ruleColor),
-                          ),
-                        ),
-                        padding: EdgeInsetsDirectional.fromSTEB(
-                          treeIconInset,
-                          10,
-                          4,
-                          10,
-                        ),
-                        child: ConstrainedBox(
-                          constraints: const BoxConstraints(minHeight: 32),
-                          child: Row(
-                            children: [
-                              Icon(
-                                open
-                                    ? Icons.folder_open_outlined
-                                    : Icons.folder_outlined,
-                                size: 22,
-                              ),
-                              const SizedBox(width: 10),
-                              Expanded(
-                                child: Text(
-                                  name,
-                                  style: const TextStyle(
-                                    fontWeight: FontWeight.w700,
-                                  ),
-                                ),
-                              ),
-                              Icon(
-                                open ? Icons.expand_more : Icons.chevron_right,
-                                size: 18,
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-                  if (open)
-                    Padding(
-                      padding: EdgeInsetsDirectional.fromSTEB(
-                        childIndent / 2,
-                        8,
-                        0,
-                        2,
-                      ),
-                      child: DecoratedBox(
-                        decoration: BoxDecoration(
-                          border: BorderDirectional(
-                            start: BorderSide(color: context.ruleColor),
-                          ),
-                        ),
-                        child: Padding(
-                          padding: EdgeInsetsDirectional.only(
-                            start: childIndent / 2,
-                          ),
-                          child: tree(
-                            folder,
-                            files.where((p) => p.startsWith(folder)).toList(),
-                          ),
-                        ),
-                      ),
-                    ),
-                ],
+  int documentFolderIndex(List<String> folders, String path, int start) {
+    var low = start;
+    var high = folders.length;
+    while (low < high) {
+      final middle = (low + high) ~/ 2;
+      if (folders[middle].compareTo(path) < 0) {
+        low = middle + 1;
+      } else {
+        high = middle;
+      }
+    }
+    return low < folders.length && folders[low] == path ? low : -1;
+  }
+
+  String documentParent(String path) {
+    final slash = path.lastIndexOf('/');
+    return slash == -1 ? '' : path.substring(0, slash);
+  }
+
+  Widget browserNotice(String key, {bool retry = false, double indent = 0}) =>
+      Padding(
+        padding: EdgeInsetsDirectional.fromSTEB(indent + 8, 4, 4, 4),
+        child: Row(
+          children: [
+            Expanded(
+              child: Text(
+                s.get(key),
+                style: TextStyle(color: context.secondaryText),
               ),
             ),
-          );
-        } else {
-          items.add(
-            SizedBox(
-              width: cardWidth,
-              child: fileContextMenu(
-                path,
-                InkWell(
-                  borderRadius: BorderRadius.circular(cards ? 12 : 0),
-                  onTap: busy ? null : () => run(() => open(path)),
-                  child: Container(
-                    constraints: BoxConstraints(minHeight: cards ? 72 : 54),
-                    padding: cards
-                        ? const EdgeInsets.symmetric(
-                            horizontal: 12,
-                            vertical: 8,
-                          )
-                        : const EdgeInsets.symmetric(
-                            horizontal: 8,
-                            vertical: 10,
-                          ),
-                    decoration: BoxDecoration(
-                      border: cards
-                          ? Border.all(color: context.ruleColor)
-                          : Border(
-                              bottom: BorderSide(color: context.ruleColor),
-                            ),
-                      borderRadius: cards ? BorderRadius.circular(12) : null,
+            if (retry)
+              TextButton(
+                onPressed: busy ? null : () => run(refresh),
+                child: Text(s.get('refresh')),
+              ),
+          ],
+        ),
+      );
+
+  Widget browserDeleting() => Tooltip(
+    message: s.get('browserDeleting'),
+    child: const SizedBox.square(
+      dimension: 16,
+      child: CircularProgressIndicator(strokeWidth: 2),
+    ),
+  );
+
+  Widget documentFolder(String directory, double indent, {required bool open}) {
+    final name = directory.split('/').last;
+    final locked = directoryLocked(
+      p.join(activeStore.root.absolute.path, directory),
+    );
+    return KeyedSubtree(
+      key: ValueKey('directory:$directory'),
+      child: Padding(
+        padding: EdgeInsetsDirectional.only(start: indent, bottom: 10),
+        child: directoryActions(
+          workspaces.activeId,
+          directory,
+          name,
+          InkWell(
+            borderRadius: BorderRadius.circular(12),
+            onTap: busy || locked || search.isNotEmpty
+                ? null
+                : () {
+                    final key = '$directory/';
+                    rebuild(() {
+                      if (!expanded.add(key)) expanded.remove(key);
+                    });
+                    final collection = browser;
+                    if (expanded.contains(key) && collection != null) {
+                      unawaited(collection.load(directory));
+                    }
+                  },
+            child: Container(
+              decoration: BoxDecoration(
+                border: Border(bottom: BorderSide(color: context.ruleColor)),
+              ),
+              padding: EdgeInsetsDirectional.fromSTEB(treeIconInset, 10, 4, 10),
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(minHeight: 32),
+                child: Row(
+                  children: [
+                    Icon(
+                      open ? Icons.folder_open_outlined : Icons.folder_outlined,
+                      size: 22,
                     ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Row(
-                          children: [
-                            const Icon(Icons.description_outlined, size: 22),
-                            const SizedBox(width: 10),
-                            Expanded(
-                              child: Text(
-                                rest,
-                                style: const TextStyle(
-                                  fontSize: 16,
-                                  fontWeight: FontWeight.w700,
-                                  height: 1.4,
-                                ),
-                              ),
-                            ),
-                            if (repository?.unstaged.contains(path) == true)
-                              Text(
-                                s.get('documentModified'),
-                                style: TextStyle(
-                                  fontSize: 12,
-                                  color: context.secondaryText,
-                                ),
-                              ),
-                            fileMenu(path),
-                          ],
-                        ),
-                        if (cards) ...[
-                          const SizedBox(height: 7),
-                          Text(
-                            sessions[path]?.text
-                                    .split('\n')
-                                    .take(3)
-                                    .join('\n') ??
-                                previews[path] ??
-                                '',
-                            maxLines: 2,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: 14,
-                              height: 1.5,
-                              color: context.secondaryText,
-                            ),
-                          ),
-                        ],
-                      ],
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        name,
+                        style: const TextStyle(fontWeight: FontWeight.w700),
+                      ),
                     ),
-                  ),
+                    if (locked)
+                      browserDeleting()
+                    else
+                      Icon(
+                        open ? Icons.expand_more : Icons.chevron_right,
+                        size: 18,
+                      ),
+                  ],
                 ),
               ),
             ),
-          );
-        }
-      }
-      return SizedBox(
-        width: constraints.maxWidth,
-        child: Wrap(
-          spacing: 10,
-          runSpacing: 10,
-          children: [...folderRows, ...items],
+          ),
         ),
-      );
-    },
-  );
+      ),
+    );
+  }
+
+  Widget documentFile(
+    String path,
+    WorkspaceBrowser collection,
+    Set<String> modified,
+  ) {
+    final locked = documentLocked(path);
+    final session = sessions[path];
+    final previewStyle = TextStyle(
+      fontSize: 14,
+      height: 1.5,
+      color: context.secondaryText,
+    );
+    return KeyedSubtree(
+      key: ValueKey('document:$path'),
+      child: fileContextMenu(
+        path,
+        InkWell(
+          borderRadius: BorderRadius.circular(cards ? 12 : 0),
+          onTap: busy || locked ? null : () => run(() => open(path)),
+          child: Container(
+            constraints: BoxConstraints(minHeight: cards ? 72 : 54),
+            padding: cards
+                ? const EdgeInsets.symmetric(horizontal: 12, vertical: 8)
+                : const EdgeInsets.symmetric(horizontal: 8, vertical: 10),
+            decoration: BoxDecoration(
+              border: cards
+                  ? Border.all(color: context.ruleColor)
+                  : Border(bottom: BorderSide(color: context.ruleColor)),
+              borderRadius: cards ? BorderRadius.circular(12) : null,
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    const Icon(Icons.description_outlined, size: 22),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        path.split('/').last,
+                        style: const TextStyle(
+                          fontSize: 16,
+                          fontWeight: FontWeight.w700,
+                          height: 1.4,
+                        ),
+                      ),
+                    ),
+                    if (modified.contains(path))
+                      Text(
+                        s.get('documentModified'),
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: context.secondaryText,
+                        ),
+                      ),
+                    if (locked) browserDeleting() else fileMenu(path),
+                  ],
+                ),
+                if (cards) ...[
+                  const SizedBox(height: 7),
+                  if (session != null)
+                    Text(
+                      session.text.substring(
+                        0,
+                        session.text.length.clamp(0, 512),
+                      ),
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: previewStyle,
+                    )
+                  else if (!locked)
+                    _CardPreview(
+                      key: ValueKey(collection.previewRevision(path)),
+                      browser: collection,
+                      path: path,
+                      style: previewStyle,
+                      enabled:
+                          !busy &&
+                          tab == 0 &&
+                          selected == null &&
+                          detail == null,
+                    ),
+                ],
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
 
   Future<void> openWiki([WikiProposal? proposal]) async {
     final workspace = WikiWorkspace(activeStore, workspaces.managed);
@@ -1352,14 +1600,16 @@ extension _HomeViews on _HomeState {
               spacing: 8,
               children: [
                 TextButton.icon(
-                  onPressed: busy
+                  onPressed: busy || repositoryLocked
                       ? null
                       : () => run(() => chooseBranch(currentProjectOnly: true)),
                   icon: const _BranchIcon(),
                   label: Text(s.get('switchBranch')),
                 ),
                 TextButton.icon(
-                  onPressed: busy ? null : () => run(createGitBranch),
+                  onPressed: busy || repositoryLocked
+                      ? null
+                      : () => run(createGitBranch),
                   icon: const Icon(Icons.add),
                   label: Text(s.get('newBranch')),
                 ),
@@ -1398,6 +1648,7 @@ extension _HomeViews on _HomeState {
               'add',
               Icons.playlist_add,
               () => rebuild(() => detail = 'changes'),
+              writes: false,
               subtitle:
                   '${s.get("unstaged")} · ${snapshot.unstaged.length}    ${s.get("staged")} · ${snapshot.staged.length}',
             ),
@@ -1443,6 +1694,7 @@ extension _HomeViews on _HomeState {
     IconData icon,
     VoidCallback action, {
     String? subtitle,
+    bool writes = true,
   }) => ListTile(
     contentPadding: const EdgeInsets.symmetric(horizontal: 8),
     leading: Icon(icon),
@@ -1452,7 +1704,7 @@ extension _HomeViews on _HomeState {
     ),
     subtitle: Text(subtitle ?? s.get('${key}Description')),
     trailing: const Icon(Icons.chevron_right, size: 18),
-    onTap: busy ? null : action,
+    onTap: busy || (writes && repositoryLocked) ? null : action,
   );
 
   Widget gitTutorialPage() => page(
@@ -1523,7 +1775,7 @@ extension _HomeViews on _HomeState {
                 contentPadding: EdgeInsets.zero,
                 title: Text(path),
                 trailing: TextButton(
-                  onPressed: busy
+                  onPressed: busy || repositoryLocked
                       ? null
                       : () => run(
                           () => command(
@@ -1773,7 +2025,7 @@ extension _HomeViews on _HomeState {
             })
           : null,
       models: models,
-      enabled: !busy,
+      enabled: !busy && browser?.discovered == true,
       responder: widget.chatResponder ?? aiService,
       reviewPatch: (proposal) => reviewAiPatch(proposal, activeChat.workspace),
       openWiki: Platform.isWindows ? () => run(openWiki) : null,
@@ -1893,7 +2145,10 @@ extension _HomeViews on _HomeState {
                       controllers[session.path]?.selection.isValid == true &&
                       controllers[session.path]?.selection.isCollapsed == false)
                     TextButton(
-                      onPressed: busy
+                      onPressed:
+                          busy ||
+                              browser?.discovered != true ||
+                              browser?.files.contains(session.path) != true
                           ? null
                           : () => referenceSelection(session),
                       child: Text(s.get('aiReferenceSelection')),
