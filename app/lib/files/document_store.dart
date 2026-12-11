@@ -141,13 +141,27 @@ class WorkspaceListing {
   WorkspaceListing(
     List<String> files,
     List<String> directories,
-    List<String> emptyDirectories,
-  ) : files = List.unmodifiable(files),
-      directories = List.unmodifiable(directories),
-      emptyDirectories = List.unmodifiable(emptyDirectories);
+    List<String> emptyDirectories, {
+    this.incomplete = false,
+  }) : files = List.unmodifiable(files),
+       directories = List.unmodifiable(directories),
+       emptyDirectories = List.unmodifiable(emptyDirectories);
   final List<String> files;
   final List<String> directories;
   final List<String> emptyDirectories;
+  final bool incomplete;
+}
+
+/// Direct children, sorted by workspace-relative path. [isEmpty] includes
+/// non-Markdown and hidden entries when checking for physical emptiness.
+class DirectoryPage {
+  DirectoryPage(List<String> directories, List<String> files, this.isEmpty)
+    : directories = List.unmodifiable(directories),
+      files = List.unmodifiable(files);
+
+  final List<String> directories;
+  final List<String> files;
+  final bool isEmpty;
 }
 
 class DocumentStore {
@@ -425,23 +439,72 @@ class DocumentStore {
 
   Future<List<String>> list() async => (await scan()).files;
 
+  @protected
+  Stream<FileSystemEntity> listEntries(Directory directory) =>
+      directory.list(followLinks: false);
+
+  /// Enumerate this directory only, without opening documents or following
+  /// links. An inaccessible directory fails without publishing partial entries.
+  Future<DirectoryPage> listDirectory(
+    String relative, {
+    bool Function(String absolutePath)? excludeDirectory,
+  }) async {
+    try {
+      final directory = await resolveDirectory(relative);
+      if (excludeDirectory?.call(directory.absolute.path) ?? false) {
+        throw const AppError(AppErrorCode.invalidPath);
+      }
+      final files = <String>[];
+      final directories = <String>[];
+      var empty = true;
+      final prefix = relative.isEmpty ? '' : '$relative/';
+      await for (final entry in listEntries(directory)) {
+        empty = false;
+        final name = p.basename(entry.path);
+        if (!validRelativePath(name)) continue;
+        if (entry is Directory) {
+          if (excludeDirectory?.call(entry.absolute.path) ?? false) continue;
+          directories.add('$prefix$name');
+        } else if (entry is File &&
+            const [
+              '.md',
+              '.markdown',
+            ].contains(p.extension(name).toLowerCase())) {
+          files.add('$prefix$name');
+        }
+      }
+      return DirectoryPage(directories..sort(), files..sort(), empty);
+    } on FileSystemException {
+      throw const AppError(AppErrorCode.storageFailed);
+    }
+  }
+
+  /// Browsing may skip inaccessible descendants. The root and callers that
+  /// require a complete inventory (including Wiki) always fail closed.
   Future<WorkspaceListing> scan({
     bool Function(String)? excludeDirectory,
+    bool allowPartial = false,
   }) async {
+    var incomplete = false;
     final paths = <String>[];
     final directories = <String>[];
     final emptyDirectories = <String>[];
     Future<void> visit(Directory dir, String prefix) async {
       var empty = true;
-      await for (final entry in dir.list(followLinks: false)) {
+      await for (final entry in listEntries(dir)) {
         empty = false;
         final name = p.basename(entry.path);
         if (!validRelativePath(name)) continue;
         final relative = '$prefix$name';
         if (entry is Directory) {
           if (excludeDirectory?.call(entry.absolute.path) ?? false) continue;
-          directories.add(relative);
-          await visit(entry, '$relative/');
+          try {
+            await visit(entry, '$relative/');
+            directories.add(relative);
+          } on FileSystemException {
+            if (!allowPartial) rethrow;
+            incomplete = true;
+          }
         }
         if (entry is File &&
             ['.md', '.markdown'].contains(p.extension(name).toLowerCase())) {
@@ -459,7 +522,12 @@ class DocumentStore {
     }
     paths.sort();
     directories.sort();
-    return WorkspaceListing(paths, directories, emptyDirectories);
+    return WorkspaceListing(
+      paths,
+      directories,
+      emptyDirectories,
+      incomplete: incomplete,
+    );
   }
 
   Future<String> preview(String path) async {

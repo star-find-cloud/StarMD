@@ -325,6 +325,9 @@ class ChatSession extends ChangeNotifier {
 
   final draft = TextEditingController();
   List<String> _index = [];
+  static final _membership = Expando<Set<String>>();
+  Set<String> get _indexedPaths => _membership[_index] ??= _index.toSet();
+  Set<String> _unverifiedDirectories = const {};
   String? _folder;
   String? get folder => _folder;
   static bool inside(String path, String? folder) =>
@@ -357,7 +360,7 @@ class ChatSession extends ChangeNotifier {
 
   AiSelection? selectionFor(String path) => _selections[path];
   void attachSelection(String path, AiSelection selection) {
-    if (!_index.contains(path) || !inside(path, folder)) {
+    if (!_indexedPaths.contains(path) || !inside(path, folder)) {
       throw const AppError(AppErrorCode.chatReferenceInvalid);
     }
     if (!_references.contains(path)) _references.add(path);
@@ -378,7 +381,7 @@ class ChatSession extends ChangeNotifier {
       .where(
         (p) =>
             _expiredSelections.contains(p) ||
-            !_index.contains(p) ||
+            !_indexedPaths.contains(p) ||
             !inside(p, folder),
       )
       .toList();
@@ -412,7 +415,7 @@ class ChatSession extends ChangeNotifier {
 
   void _scopeChanged() {
     for (final turn in _turns) {
-      if (!_allowsContext(turn.request)) {
+      if (!_allowsContext(turn.request, preserveUnverified: true)) {
         turn.request._submission.revoked = true;
         turn.request.audit?.invalid = true;
       }
@@ -421,12 +424,24 @@ class ChatSession extends ChangeNotifier {
   }
 
   void updateIndex(List<String> paths) {
-    _index = paths.toSet().toList()..sort();
+    useWorkspaceIndex(paths.toSet().toList()..sort());
+  }
+
+  /// Shares the immutable, already sorted snapshot owned by the workspace.
+  void useWorkspaceIndex(
+    List<String> snapshot, {
+    bool partial = false,
+    Iterable<String>? unreadableDirectories,
+  }) {
+    _index = snapshot;
+    _unverifiedDirectories = partial
+        ? Set.unmodifiable(unreadableDirectories ?? const [''])
+        : const {};
     _scopeChanged();
   }
 
   void attach(String path) {
-    if (!_index.contains(path) || !inside(path, folder)) {
+    if (!_indexedPaths.contains(path) || !inside(path, folder)) {
       throw const AppError(AppErrorCode.chatReferenceInvalid);
     }
     final expired = _expiredSelections.remove(path);
@@ -600,6 +615,13 @@ class ChatSession extends ChangeNotifier {
     );
   }
 
+  /// Inaccessible ancestors defer permanent revocation only. Dispatch, review,
+  /// history inclusion and pending requests always require positive membership.
+  bool _hasPath(String path, bool preserveUnverified) =>
+      _indexedPaths.contains(path) ||
+      (preserveUnverified &&
+          _unverifiedDirectories.any((directory) => inside(path, directory)));
+
   bool _canReplayRestored(ChatTurn turn, ModelConfig? model, String? identity) {
     final stored = turn._stored!;
     if (!stored.replay ||
@@ -628,25 +650,27 @@ class ChatSession extends ChangeNotifier {
     return _digestValue!;
   }
 
-  bool _allowsContext(ChatRequest request) =>
+  bool _allowsContext(ChatRequest request, {bool preserveUnverified = false}) =>
       (request.wikiScope == null || request.wikiScope == _wikiScope) &&
-      allowsFolderRequest(request) &&
+      _allowsFolderRequest(request, preserveUnverified) &&
       (!request.includeGit || _includeGit) &&
       request.paths.every(
         (p) =>
-            _index.contains(p) &&
+            _hasPath(p, preserveUnverified) &&
             _references.contains(p) &&
             (request.selections[p]?.same(_selections[p]) ??
                 (_selections[p] == null)),
       );
 
-  bool allowsFolderRequest(ChatRequest request) {
+  bool allowsFolderRequest(ChatRequest request) =>
+      _allowsFolderRequest(request, false);
+
+  bool _allowsFolderRequest(ChatRequest request, bool preserveUnverified) {
     if (request.folder != folder) return false;
     if (request.folderPaths.isEmpty) return true;
-    final files = _index.toSet();
     return request.folderPaths.every(
       (p) =>
-          files.contains(p) &&
+          _hasPath(p, preserveUnverified) &&
           (_selections[p] == null ||
               _selections[p]!.same(request.selections[p])),
     );
@@ -658,9 +682,13 @@ class ChatSession extends ChangeNotifier {
       turn.attempt == turn.request._submission.attempts &&
       _turns.contains(turn);
 
-  bool _authorized(ChatRequest request, ChatResponder responder) =>
+  bool _authorized(
+    ChatRequest request,
+    ChatResponder responder, {
+    bool preserveUnverified = false,
+  }) =>
       !request._submission.revoked &&
-      _allowsContext(request) &&
+      _allowsContext(request, preserveUnverified: preserveUnverified) &&
       _pickedModel?.fingerprint == request.modelOrNull?.fingerprint &&
       (request.modelOrNull != null && responder is ChatAuthorization
               ? (responder as ChatAuthorization).epochFor(request.model)
@@ -683,7 +711,9 @@ class ChatSession extends ChangeNotifier {
     final audit = turn.request.audit;
     if (sending || audit == null || audit.complete) return;
     if (!auditValid(turn, responder)) {
-      audit.invalid = true;
+      if (!_authorized(turn.request, responder, preserveUnverified: true)) {
+        audit.invalid = true;
+      }
       _notify();
       return;
     }
