@@ -14,6 +14,9 @@ class AgentRun {
   final ModelProtocol protocol;
   final ChatCancellation cancel;
   final continuation = <Map<String, Object?>>[];
+  // Null on the normal answer path. Empty means protocol recovery ended
+  // before any verified document excerpt reached the final request.
+  List<ModelReadPage>? interruptedPages;
   static const maxRounds = 16;
   static const maxCalls = 48;
 
@@ -33,7 +36,8 @@ class AgentRun {
     final replies = <String>[];
     var rounds = 0, executed = 0, repetitions = 0;
     var previous = <String, int>{};
-    var repaired = false, repairing = false;
+    var repairs = 0, lastRepairRound = -1, repairing = false;
+    var protocolStopped = false;
     String? finishReason, readReminder;
     while (true) {
       cancel.check();
@@ -50,7 +54,7 @@ class AgentRun {
         if (finalOnly && missingReads != null)
           'The following reads remain outstanding. Report the gaps in your answer: $missingReads',
         if (!finalOnly && readReminder != null) readReminder,
-        if (repairing) 'Your previous response contained invalid tool markup. No calls from that response ran. Use only native function calls if available. Never print tool markup. Otherwise explain what remains blocked.',
+        if (repairing) 'Your previous response contained invalid tool markup. No calls from that response ran. Keep the verified results. Use only native function calls to obtain any missing source or queue the requested review. Never print tool markup. If you cannot continue, name the missing source and what remains unverified.',
       ].join('\n');
       if (repairing || finalOnly || rounds > 0) {
         cancel.onProgress?.call(
@@ -71,18 +75,30 @@ class AgentRun {
         started = true;
         onDelta(text);
       });
-      final turn = await infer(finalOnly, guidance, stream.add);
+      late ModelTurn turn;
+      try {
+        turn = await infer(finalOnly, guidance, stream.add);
+      } on AppError catch (e) {
+        cancel.check();
+        if (!protocolStopped || e.code != AppErrorCode.modelResponseInvalid) {
+          rethrow;
+        }
+        throw ModelToolProtocolError(_readPages());
+      }
       cancel.check();
       stream.finish();
       // Responses may supply the authoritative text only in the terminal item.
       final terminal = _AgentText((_) {})..add(turn.text);
       if (stream.leaked || terminal.leaked) {
-        if (finalOnly) throw ModelToolProtocolError(_lastReadPage());
-        if (repaired) {
+        if (finalOnly) throw ModelToolProtocolError(_readPages());
+        if (rounds == lastRepairRound || repairs >= 2) {
           repairing = false;
+          protocolStopped = true;
           finishReason = 'native tool formatting failed after a correction';
         } else {
-          repaired = repairing = true;
+          repairs++;
+          lastRepairRound = rounds;
+          repairing = true;
         }
         continue;
       }
@@ -97,12 +113,15 @@ class AgentRun {
           continue;
         }
         if (turn.text.trim().isEmpty) {
+          if (protocolStopped) throw ModelToolProtocolError(_readPages());
           throw const AppError(AppErrorCode.modelResponseInvalid);
         }
         await validateScope();
         cancel.check();
+        if (protocolStopped) interruptedPages = _readPages();
         return [...replies, turn.text].join('\n\n');
       }
+      if (protocolStopped) throw ModelToolProtocolError(_readPages());
       if (finalOnly) throw const AppError(AppErrorCode.aiToolLimit);
       readReminder = null;
       if (turn.text.trim().isNotEmpty) replies.add(turn.text);
@@ -145,8 +164,9 @@ class AgentRun {
     }
   }
 
-  ModelReadPage? _lastReadPage() {
-    for (final item in continuation.reversed) {
+  List<ModelReadPage> _readPages() {
+    final pages = <ModelReadPage>[];
+    for (final item in continuation) {
       if (item['role'] != 'tool' && item['type'] != 'function_call_output') {
         continue;
       }
@@ -155,17 +175,22 @@ class AgentRun {
         'status': 'ok',
         'path': final String path,
         'offset_utf16': final int offset,
-        'range_utf16': [final int start, _],
         'content': final String content,
       }) {
-        return (
+        final start = switch (result) {
+          {'range_utf16': [final int start, _]} => start,
+          {'start_utf16': final int start} => start,
+          _ => null,
+        };
+        if (start == null || content.isEmpty) continue;
+        pages.add((
           path: path,
           from: start + offset,
           to: start + offset + content.length,
-        );
+        ));
       }
     }
-    return null;
+    return List.unmodifiable(pages);
   }
 
   static String _signature(ModelToolCall call) {

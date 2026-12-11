@@ -40,6 +40,7 @@ class AiChatReply extends ChatReply {
     this.proposalError, {
     this.headingOnlyPath,
     this.headingChoices,
+    this.interruptedPages,
     this.reselect = false,
     List<AiGitProposal> gitProposals = const [],
     this.wikiProposal,
@@ -52,6 +53,8 @@ class AiChatReply extends ChatReply {
   final String? headingOnlyPath;
   @override
   final HeadingChoices? headingChoices;
+  @override
+  final List<ModelReadPage>? interruptedPages;
   final bool? reselect;
   @override
   bool get reselectHeading => reselect == true;
@@ -665,7 +668,7 @@ Write Markdown directly. Fence code only unless asked for raw Markdown.''';
           final system = [
             base,
             if (tools.hasUnresolvedHeading) 'For unresolved headings, follow the active language preference or use the language of the latest question. Clarify briefly in plain prose, no code blocks or tool names. Fenced examples are not headings. Give only verified headings or a short candidate quote and ask which target to use. Never infer missing authorization from a failed match.',
-            if (folder != null) 'Answer only the latest request. Past questions are closed, never continuing tasks. Do not claim changes without verified evidence. Never count rejected examples as decisions. Folder access is permission, not a request to read files. For unrelated questions do not use tools.',
+            if (folder != null) 'Answer only the latest request. Past questions are closed, never continuing tasks. Do not claim changes without verified evidence. Never count rejected examples as decisions. Folder access is permission, not a request to read files. For unrelated questions do not use tools. For a design using multiple sources, read the relevant rules and references through native calls. Name any missing source. When asked to change an existing file, queue a reviewable edit. If placement is ambiguous, offer concrete authorized paths or sections and ask the user to choose.',
             if (guidance.isNotEmpty) guidance,
           ].join('\n');
           List<Map<String, Object?>> messages;
@@ -805,6 +808,7 @@ Write Markdown directly. Fence code only unless asked for raw Markdown.''';
         null,
         headingOnlyPath: headingOnlyPath,
         headingChoices: choices,
+        interruptedPages: agent.interruptedPages,
         versions: Map.unmodifiable(versions),
         gitProposals: tools.gitProposals,
         wikiProposal: wiki?.proposal,
@@ -816,6 +820,7 @@ Write Markdown directly. Fence code only unless asked for raw Markdown.''';
         e.code,
         headingOnlyPath: headingOnlyPath,
         headingChoices: choices,
+        interruptedPages: agent.interruptedPages,
         versions: Map.unmodifiable(versions),
         gitProposals: tools.gitProposals,
         wikiProposal: wiki?.proposal,

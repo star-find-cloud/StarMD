@@ -150,6 +150,7 @@ class ChatReply {
   String? get headingOnlyPath => null;
   Map<String, String> get versions => const {};
   final String text;
+  List<ModelReadPage>? get interruptedPages => null;
   WikiProposal? get wikiProposal => null;
   List<AiEditProposal> get proposals => const [];
   List<AiGitProposal> get gitProposals => const [];
@@ -201,8 +202,24 @@ class ChatTurn {
   AppErrorCode? _error;
   ModelStreamFormatError? _streamFormat;
   ModelStreamFormatError? get streamFormat => _streamFormat;
-  ModelReadPage? _lastReadPage;
-  ModelReadPage? get lastReadPage => _lastReadPage;
+  List<ModelReadPage>? _failedPages;
+  List<ModelReadPage>? get _interruptedPages =>
+      _failedPages ?? reply?.interruptedPages;
+  ModelReadPage? get lastReadPage => _interruptedPages?.lastOrNull;
+  Iterable<String> get unverifiedToolPaths {
+    final pages = _interruptedPages;
+    if (pages == null) return const [];
+    final verified = pages.map((p) => p.path).toSet();
+    return request.folderPaths.where((path) => !verified.contains(path));
+  }
+
+  bool get retryable =>
+      state == ChatTurnState.cancelled ||
+      state == ChatTurnState.failed ||
+      (reply?.interruptedPages != null &&
+          reply!.proposals.isEmpty &&
+          reply!.gitProposals.isEmpty &&
+          reply!.wikiProposal == null);
   ChatReply? _reply;
   ChatTurnState get state => _state;
   String get response => _response;
@@ -574,8 +591,7 @@ class ChatSession extends ChangeNotifier {
   bool _retryCandidate(ChatTurn turn) =>
       turn.request.audit == null &&
       !sending &&
-      (turn.state == ChatTurnState.failed ||
-          turn.state == ChatTurnState.cancelled) &&
+      turn.retryable &&
       isLatestAttempt(turn);
 
   bool canRetry(ChatTurn turn, ChatResponder responder) =>
@@ -677,7 +693,7 @@ class ChatSession extends ChangeNotifier {
       }
       turn._error = code;
       turn._streamFormat = e is ModelStreamFormatError ? e : null;
-      turn._lastReadPage = e is ModelToolProtocolError ? e.page : null;
+      turn._failedPages = e is ModelToolProtocolError ? e.pages : null;
       if (code == AppErrorCode.aiToolProtocol) turn._response = '';
       turn._state = code == AppErrorCode.operationCancelled
           ? ChatTurnState.cancelled

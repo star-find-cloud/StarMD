@@ -20,6 +20,16 @@ class Strings {
   String headingOption(int number, String path, String title, int line) => zh
       ? '$number. $path · $title（第 $line 行）'
       : '$number. $path · $title (line $line)';
+
+  String toolProtocolMissing(Iterable<String> paths) {
+    final names = paths.take(9).toList();
+    if (names.isEmpty) return '';
+    final sample = names.take(8).join(zh ? '、' : ', ');
+    final list = names.length > 8 ? '$sample…' : sample;
+    return zh
+        ? '最终请求中仍缺少以下候选文件的工具正文：$list。'
+        : 'Candidate files without a tool excerpt in the final request: $list.';
+  }
   String draftCount(int count, String formattedCount) =>
       get(count == 1 ? 'draftOne' : 'draftMany')
           .replaceAll('{count}', formattedCount);

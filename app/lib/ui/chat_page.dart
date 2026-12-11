@@ -1182,6 +1182,9 @@ class _ChatPageState extends State<ChatPage> {
                     )
                   : s.replyError(turn.error!, turn.streamFormat),
             ),
+          if (s.toolProtocolMissing(turn.unverifiedToolPaths) case final gaps
+              when gaps.isNotEmpty)
+            Text(gaps),
           if (turn.reply?.proposalError != null)
             Text(s.error(turn.reply!.proposalError!)),
           if (turn.reply?.proposals.any((p) => !p.applied) == true &&
@@ -1243,10 +1246,7 @@ class _ChatPageState extends State<ChatPage> {
             ),
           if (turn.request.audit == null &&
               widget.session.isLatestAttempt(turn) &&
-              [
-                ChatTurnState.failed,
-                ChatTurnState.cancelled,
-              ].contains(turn.state))
+              turn.retryable)
             if (!widget.session.sending &&
                 !widget.session.canRetry(turn, widget.responder))
               Text(s.get('chatScopeExpired'))

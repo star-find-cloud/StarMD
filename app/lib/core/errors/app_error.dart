@@ -230,6 +230,8 @@ class ModelStreamFormatError extends AppError {
 typedef ModelReadPage = ({String path, int from, int to});
 
 class ModelToolProtocolError extends AppError {
-  const ModelToolProtocolError(this.page) : super(AppErrorCode.aiToolProtocol);
-  final ModelReadPage? page;
+  ModelToolProtocolError(List<ModelReadPage> pages)
+    : pages = List.unmodifiable(pages),
+      super(AppErrorCode.aiToolProtocol);
+  final List<ModelReadPage> pages;
 }

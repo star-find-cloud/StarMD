@@ -117,6 +117,25 @@ void main() {
   );
 
   test(
+    'two separate repairs are bounded even when native calls resume',
+    () async {
+      var n = 0;
+      await expectLater(
+        run((last, guidance, emit) async {
+          n++;
+          if (last) return ModelTurn('', calls: [read(n)]);
+          if (n.isOdd) return const ModelTurn(markup);
+          expect(guidance, contains('native function calls'));
+          return ModelTurn('', calls: [read(n, n)]);
+        }),
+        throwsA(isA<ModelToolProtocolError>()),
+      );
+      expect(n, 6);
+      expect(executed, ['call-2', 'call-4']);
+    },
+  );
+
+  test(
     'premature final text is withheld and bounded when verified pages remain',
     () async {
       var n = 0;
