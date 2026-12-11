@@ -47,6 +47,8 @@ class _LoopbackClient extends Fake implements HttpClient {
 /// Rotation changes the bearer every round; switching also changes the epoch.
 class _Accounts extends Fake with ChangeNotifier implements ModelRegistry {
   @override
+  String? historyIdentityFor(ModelConfig config) => null;
+  @override
   CatalogModel metadata(ModelConfig config) =>
       CatalogModel(config.model, config.name);
   int epoch = 7;

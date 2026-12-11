@@ -35,6 +35,8 @@ final _model = ModelConfig(
 
 class _Registry extends Fake with ChangeNotifier implements ModelRegistry {
   @override
+  String? historyIdentityFor(ModelConfig config) => null;
+  @override
   ModelConfig resolve(ModelConfig model) => model;
   @override
   bool isAuthorized(ModelConfig model) => true;

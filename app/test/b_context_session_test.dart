@@ -25,6 +25,8 @@ const _oldReply = 'OLD_REPLY_SECRET';
 
 class _Registry extends Fake with ChangeNotifier implements ModelRegistry {
   @override
+  String? historyIdentityFor(ModelConfig config) => null;
+  @override
   ModelConfig resolve(ModelConfig expected) => expected;
   @override
   String keyFor(ModelConfig config) => 'fake';
@@ -190,6 +192,7 @@ void main() {
                     barrierDismissible: false,
                     builder: (_) => AiPatchReviewDialog(
                       proposal: proposal,
+                      reject: () => fail('closing must not reject'),
                       apply: () async => fail('cancel must not apply'),
                     ),
                   );
@@ -202,7 +205,7 @@ void main() {
       );
       await tester.tap(find.text('Open'));
       await tester.pumpAndSettle();
-      await tester.tap(find.text(Strings(false).get('cancel')));
+      await tester.tap(find.text(Strings(false).get('aiReviewClose')));
       await tester.pumpAndSettle();
       expect(result, isFalse);
       expect(proposal.applied, isFalse);

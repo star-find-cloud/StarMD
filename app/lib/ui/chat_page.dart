@@ -73,6 +73,7 @@ class _ChatPageState extends State<ChatPage> {
   String _lastResponse = '';
   ChatTurnState? _lastState;
   bool _scrollScheduled = false;
+  bool _reviewingPatch = false;
   MentionQuery? mention;
   List<MentionCandidate> matches = [];
   int selected = 0;
@@ -413,11 +414,8 @@ class _ChatPageState extends State<ChatPage> {
       model,
       effort: effort,
       epoch: epoch,
-      historyIdentity:
-          model != null && widget.responder is ChatHistoryAuthorization
-          ? (widget.responder as ChatHistoryAuthorization).historyIdentityFor(
-              model,
-            )
+      historyAuthorization: widget.responder is ChatHistoryAuthorization
+          ? widget.responder as ChatHistoryAuthorization
           : null,
       audit: DocumentAudit(local: local),
     );
@@ -477,6 +475,17 @@ class _ChatPageState extends State<ChatPage> {
         ScaffoldMessenger.of(context)
             .showSnackBar(SnackBar(content: Text(s.error(e.code))));
       }
+    }
+  }
+
+  Future<void> reviewPatch(AiEditProposal proposal) async {
+    final review = widget.reviewPatch;
+    if (_reviewingPatch || review == null || !proposal.pending) return;
+    _reviewingPatch = true;
+    try {
+      await run(() => review(proposal));
+    } finally {
+      _reviewingPatch = false;
     }
   }
 
@@ -1192,10 +1201,21 @@ class _ChatPageState extends State<ChatPage> {
             Text(s.get('chatHistoryInterrupted')),
           for (final proposal in turn.historyProposals)
             Text(
-              s.get(switch ((proposal.kind, proposal.applied)) {
-                    (HistoryProposalKind.markdown, true) => 'aiDraftHistory',
-                    (HistoryProposalKind.git, true) => 'aiGitApplied',
-                    (HistoryProposalKind.wiki, true) => 'wikiApplied',
+              s.get(switch ((proposal.kind, proposal.state)) {
+                    (
+                      HistoryProposalKind.markdown,
+                      AiEditProposalState.rejected,
+                    ) =>
+                      'aiPatchRejected',
+                    (
+                      HistoryProposalKind.markdown,
+                      AiEditProposalState.applied,
+                    ) =>
+                      'aiDraftHistory',
+                    (HistoryProposalKind.git, AiEditProposalState.applied) =>
+                      'aiGitApplied',
+                    (HistoryProposalKind.wiki, AiEditProposalState.applied) =>
+                      'wikiApplied',
                     _ => 'chatHistoryRegenerate',
                   }) +
                   (proposal.path == null ? '' : ' · ${proposal.path}'),
@@ -1221,22 +1241,31 @@ class _ChatPageState extends State<ChatPage> {
             Text(gaps),
           if (turn.reply?.proposalError != null)
             Text(s.error(turn.reply!.proposalError!)),
-          if (turn.reply?.proposals.any((p) => !p.applied) == true &&
+          if (turn.reply?.proposals.any((p) => p.pending) == true &&
               !widget.session.allowsReview(turn, widget.responder))
             Text(s.get('chatScopeExpired')),
           for (final proposal in turn.reply?.proposals ?? <AiEditProposal>[])
             TextButton(
+              key: ValueKey('review-markdown-${proposal.snapshot.path}'),
               onPressed:
                   !widget.enabled ||
-                      proposal.applied ||
+                      !proposal.pending ||
                       widget.reviewPatch == null ||
                       !widget.session.allowsReview(turn, widget.responder)
                   ? null
-                  : () => run(() => widget.reviewPatch!(proposal)),
-              child: Text(
-                s
-                    .get(proposal.applied ? 'aiDraftHistory' : 'aiReviewPatch')
-                    .replaceAll('{path}', proposal.snapshot.path),
+                  : () => reviewPatch(proposal),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(proposal.snapshot.path),
+                  Text(
+                    s.get(switch (proposal.state) {
+                      AiEditProposalState.pending => 'aiReviewPatch',
+                      AiEditProposalState.applied => 'aiDraftHistory',
+                      AiEditProposalState.rejected => 'aiPatchRejected',
+                    }),
+                  ),
+                ],
               ),
             ),
           if (turn.reply?.wikiProposal case final wiki?)
@@ -1273,11 +1302,14 @@ class _ChatPageState extends State<ChatPage> {
               ),
             ),
           if (turn.reply?.proposals.isNotEmpty == true &&
-              widget.openGit != null)
-            TextButton(
+              widget.openGit != null) ...[
+            const Divider(),
+            TextButton.icon(
               onPressed: widget.openGit,
-              child: Text(s.get('aiOpenGit')),
+              icon: const Icon(Icons.account_tree_outlined),
+              label: Text(s.get('aiOpenGit')),
             ),
+          ],
           if (!turn.restored &&
               turn.request.audit == null &&
               widget.session.isLatestAttempt(turn) &&

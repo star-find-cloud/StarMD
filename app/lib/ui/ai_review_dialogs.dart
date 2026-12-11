@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../ai/ai_scope.dart';
@@ -9,9 +11,11 @@ class AiPatchReviewDialog extends StatefulWidget {
     super.key,
     required this.proposal,
     required this.apply,
+    required this.reject,
   });
   final AiEditProposal proposal;
   final Future<void> Function() apply;
+  final VoidCallback reject;
   @override
   State<AiPatchReviewDialog> createState() => _AiPatchReviewDialogState();
 }
@@ -19,6 +23,28 @@ class AiPatchReviewDialog extends StatefulWidget {
 class _AiPatchReviewDialogState extends State<AiPatchReviewDialog> {
   bool busy = false;
   AppErrorCode? error;
+
+  Future<void> decide(
+    FutureOr<void> Function() action, {
+    required bool apply,
+  }) async {
+    if (busy || ModalRoute.of(context)?.isCurrent != true) return;
+    setState(() {
+      busy = true;
+      error = null;
+    });
+    try {
+      await action();
+      if (mounted) Navigator.pop(context, apply);
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        error = e is AppError ? e.code : AppErrorCode.aiContextChanged;
+        busy = false;
+      });
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final s = Strings(Localizations.localeOf(context).languageCode == 'zh');
@@ -36,7 +62,7 @@ class _AiPatchReviewDialogState extends State<AiPatchReviewDialog> {
               crossAxisAlignment: CrossAxisAlignment.start,
               mainAxisSize: MainAxisSize.min,
               children: [
-                Text(proposal.snapshot.path),
+                SelectableText(proposal.snapshot.path),
                 Text(s.get('aiApplyNote')),
                 for (final edit in proposal.edits)
                   Padding(
@@ -58,31 +84,14 @@ class _AiPatchReviewDialogState extends State<AiPatchReviewDialog> {
         actions: [
           TextButton(
             onPressed: busy ? null : () => Navigator.pop(context, false),
-            child: Text(s.get('cancel')),
+            child: Text(s.get('aiReviewClose')),
+          ),
+          OutlinedButton(
+            onPressed: busy ? null : () => decide(widget.reject, apply: false),
+            child: Text(s.get('aiRejectPatch')),
           ),
           FilledButton(
-            onPressed: busy
-                ? null
-                : () async {
-                    setState(() {
-                      busy = true;
-                      error = null;
-                    });
-                    try {
-                      await widget.apply();
-                      if (context.mounted) Navigator.pop(context, true);
-                    } catch (e) {
-                      if (mounted) {
-                        setState(
-                          () => error = e is AppError
-                              ? e.code
-                              : AppErrorCode.aiContextChanged,
-                        );
-                      }
-                    } finally {
-                      if (mounted) setState(() => busy = false);
-                    }
-                  },
+            onPressed: busy ? null : () => decide(widget.apply, apply: true),
             child: Text(s.get('aiApplyDraft')),
           ),
         ],

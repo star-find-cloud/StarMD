@@ -22,6 +22,7 @@ import 'package:starmd/ui/chat_page.dart';
 import '../model_http_transport_test.dart' show RealModelHttpOverrides;
 import 'isolated_workspace.dart';
 import 'model_server.dart';
+import 'widget_chat_history_store.dart';
 
 void aiUiTests({bool autoSave = true}) {
   testWidgets(
@@ -131,6 +132,7 @@ void aiUiTests({bool autoSave = true}) {
       }))!;
       addTearDown(server.close);
       addTearDown(f.dispose);
+      final historyStore = await WidgetChatHistoryStore.forFixture(tester, f);
       addTearDown(() {
         if (!finishReply.isCompleted) finishReply.complete();
       });
@@ -211,6 +213,7 @@ void aiUiTests({bool autoSave = true}) {
                   width: w,
                   child: StarMdApp(
                     store: f.store,
+                    chatHistoryStore: historyStore,
                     modelTransport: ModelHttpTransport(
                       clientFactory: server.client,
                     ),
@@ -346,11 +349,11 @@ void aiUiTests({bool autoSave = true}) {
         findsWidgets,
       );
       expect(find.text('Open Git to review and commit'), findsNothing);
-      await tap('Review proposed Diff');
+      await click(find.byKey(const ValueKey('review-markdown-a.md')));
       await capture('proposal-diff-narrow');
-      await tap('Cancel');
+      await tap('Close for now');
       expect(controller.source.session.text, original);
-      await tap('Review proposed Diff');
+      await click(find.byKey(const ValueKey('review-markdown-a.md')));
       width.value = 1000;
       await tester.pump();
       await capture('proposal-diff-wide');
@@ -634,8 +637,8 @@ void aiUiTests({bool autoSave = true}) {
       expect(readSection, isNot(contains('Untouched')));
       expect(proposalStatus, 'queued_for_review');
       expect(server.bodies.length, beforeAudit + 4);
-      await tap('Review proposed Diff');
-      await tap('Cancel');
+      await click(find.byKey(const ValueKey('review-markdown-private.md')));
+      await tap('Close for now');
       await click(find.byTooltip('Remove reference private.md'));
       expect(
         find.textContaining('The authorization or scope changed'),
@@ -645,6 +648,7 @@ void aiUiTests({bool autoSave = true}) {
       await capture('audit-revoked');
       expect(tester.takeException(), isNull);
       await io(() => tester.pumpWidget(const SizedBox()));
+      await historyStore.settleWrites(tester);
     },
   );
 }

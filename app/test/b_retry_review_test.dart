@@ -27,6 +27,8 @@ const raw = 'VISIBLE 隐藏😀  \r\n';
 
 class _Registry extends Fake with ChangeNotifier implements ModelRegistry {
   @override
+  String? historyIdentityFor(ModelConfig config) => null;
+  @override
   CatalogModel metadata(ModelConfig config) =>
       CatalogModel(config.model, config.name);
   @override
@@ -181,6 +183,7 @@ void main() {
                         barrierDismissible: false,
                         builder: (_) => AiPatchReviewDialog(
                           proposal: proposal,
+                          reject: () => fail('closing must not reject'),
                           apply: () async {
                             applyCalls++;
                             await applied.future;
@@ -203,7 +206,7 @@ void main() {
           }
 
           await open();
-          await tester.tap(find.text(Strings(false).get('cancel')));
+          await tester.tap(find.text(Strings(false).get('aiReviewClose')));
           await tester.pumpAndSettle();
           expect(result, isFalse);
           expect(applyCalls, 0);
