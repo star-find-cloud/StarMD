@@ -1,8 +1,10 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:flark_flutter/flark_flutter_legacy.dart' as live;
 import 'package:flutter_test/flutter_test.dart';
+import 'package:starmd/ai/agent_run.dart';
 import 'package:starmd/ai/ai_git_context.dart';
 import 'package:starmd/ai/ai_request_service.dart';
 import 'package:starmd/ai/ai_scope.dart';
@@ -782,37 +784,34 @@ void aiRequestTests({bool native = false}) {
     expect(jsonEncode(transport.sent), isNot(contains('SENSITIVE_GOAL')));
   });
 
-  check(
-    'large explicit Markdown starts with a manifest and reads its final page',
-    () async {
-      await fixture.store.import(
-        'large.md',
-        utf8.encode('x' * 2048 + 'END_MARKER'),
-      );
-      transport.next = (messages) {
-        if (transport.calls <= 2) {
-          expect(jsonEncode(messages), isNot(contains('END_MARKER')));
-          return ModelTurn(
-            '',
-            calls: [
-              ModelToolCall(
-                'read-${transport.calls}',
-                'read_markdown',
-                jsonEncode({
-                  'path': 'large.md',
-                  'offset': transport.calls == 1 ? 0 : 2048,
-                }),
-              ),
-            ],
-          );
-        }
-        expect(jsonEncode(messages), contains('END_MARKER'));
-        return const ModelTurn('done');
-      };
-      await send(request(paths: ['large.md']));
-      expect(transport.calls, 3);
-    },
-  );
+  check('large explicit Markdown starts with a manifest and one read returns the file', () async {
+    await fixture.store.import(
+      'large.md',
+      utf8.encode('x' * 2048 + 'END_MARKER'),
+    );
+    transport.next = (messages) {
+      if (transport.calls == 1) {
+        expect(jsonEncode(messages), isNot(contains('END_MARKER')));
+        return ModelTurn(
+          '',
+          calls: [
+            ModelToolCall(
+              'read-1',
+              'read_markdown',
+              jsonEncode({'path': 'large.md'}),
+            ),
+          ],
+        );
+      }
+      // AG02: a directly attached document shares the page budget.
+      final page = jsonDecode(messages.last['content'] as String);
+      expect(page['content'], 'x' * 2048 + 'END_MARKER');
+      expect(page['next_offset_utf16'], -1);
+      return const ModelTurn('done');
+    };
+    await send(request(paths: ['large.md']));
+    expect(transport.calls, 2);
+  });
 
   ModelTurn folderRead(String path, int offset) {
     final call = ModelToolCall(
@@ -836,6 +835,15 @@ void aiRequestTests({bool native = false}) {
   const memoPath = 'doc/设计文档备忘录.md', indexPath = 'doc/index.md';
   const question = '分析当前阻塞点';
   const wholeQuestion = '通读全文，分析当前阻塞点';
+  // A 16K window pages about 4088 ASCII units at a time, so a long memo
+  // still needs several rounds and leaves gaps.
+  AiRequestService smallWindow() => AiRequestService(
+    models: models,
+    currentStore: service.currentStore,
+    document: service.document,
+    transport: transport,
+    budget: const ContextBudget(16384),
+  );
   check(
     'AG01 only explicit whole-document requests force outstanding reads',
     () async {
@@ -964,9 +972,12 @@ void aiRequestTests({bool native = false}) {
         expect(reply.text, '$memoPath：${tail.trim()}');
         expect(received.toString(), source);
         expect(gaps, isEmpty);
-        expect(reminders, 1);
-        expect(cursors.length, window == 16384 ? 9 : 5);
-        expect(transport.calls, cursors.length + 3);
+        // A 1M window fits the whole memo in one page, so no withheld answer
+        // and no reminder round occur; the 16K window still pages through.
+        final single = window == 1000000;
+        expect(cursors.length, single ? 1 : 9);
+        expect(reminders, single ? 0 : 1);
+        expect(transport.calls, cursors.length + (single ? 2 : 3));
         expect(controllers.keys, [indexPath, memoPath]);
         // Synthetic fixture offsets only, retained for acceptance replay.
         // ignore: avoid_print
@@ -982,31 +993,43 @@ void aiRequestTests({bool native = false}) {
     check(
       'AND-AI-02 folder remaining wire gaps on ${stop ? "cancel" : "budget"}',
       () async {
-        final source = 'x' * 150000;
+        const units = 150000;
+        final source = 'x' * units;
         await fixture.store.createDirectory('doc');
         await fixture.store.import(memoPath, utf8.encode(source));
+        // A 30K window pages 8626 units at a time, so the 16 tool rounds end
+        // with unread text. The default 1M window is covered by AG02.
+        final scoped = AiRequestService(
+          models: models,
+          currentStore: service.currentStore,
+          document: service.document,
+          transport: transport,
+          budget: const ContextBudget(30000),
+        );
         var cursor = 0;
+        final starts = <int>[];
         var gaps = <String, List<(int, int)>>{};
         late ChatCancellation token;
         token = ChatCancellation(
           onUnreadRanges: (value) {
             gaps = value;
-            if (stop && value[memoPath]?.first.$1 == 8192) token.cancel();
+            if (stop && (value[memoPath]?.first.$1 ?? 0) > 0) token.cancel();
           },
         );
         transport.next = (messages) {
           if (transport.calls > 1) {
             final page = jsonDecode(messages.last['content'] as String);
             expect(page['offset_utf16'], cursor);
+            starts.add(cursor);
             cursor += (page['content'] as String).length;
           }
           if (transport.availableTools.isEmpty) {
             expect(messages.first['content'], contains('"offset":$cursor'));
-            return ModelTurn('$memoPath 仍有未读区间 [$cursor, ${source.length})。');
+            return ModelTurn('$memoPath 仍有未读区间 [$cursor, $units)。');
           }
           return folderRead(memoPath, cursor);
         };
-        final run = service.respond(
+        final run = scoped.respond(
           request(
             paths: [],
             folder: 'doc',
@@ -1022,21 +1045,203 @@ void aiRequestTests({bool native = false}) {
             throwsA(failure(AppErrorCode.operationCancelled)),
           );
         } else {
-          expect((await run).text, contains('[$cursor, 150000)'));
+          expect((await run).text, contains('[$cursor, $units)'));
         }
         expect(transport.calls, stop ? 2 : 17);
-        expect(cursor, 8192 * (stop ? 1 : 16));
+        expect(starts, hasLength(stop ? 1 : 16));
+        expect(cursor, lessThan(units));
         expect(gaps, {
-          memoPath: [(cursor, source.length)],
+          memoPath: [(cursor, units)],
         });
       },
     );
   }
 
+  check('AG02 a large window reads a long document in few pages below the request limit', () async {
+    // (window tokens, source, expected pages). The last case splits emoji
+    // and CJK across many small pages.
+    await fixture.store.createDirectory('doc');
+    for (final (window, source, pages) in [
+      (1000000, 'x' * 150000, 1),
+      // The page budget stops at a quarter of the request body.
+      (8388608, 'x' * 600000, 2),
+      (16384, '中\u{1F600}文x\n' * 1600, 6),
+    ]) {
+      // Each case gets its own file: an import never replaces a document.
+      final path = 'doc/memo-$window.md';
+      await fixture.store.import(path, utf8.encode(source));
+      final budget = ContextBudget(window);
+      final pageBytes = math.min(
+        budget.inputTokens ~/ 3,
+        ModelHttpTransport.maxRequestBytes ~/ 4,
+      );
+      final scoped = AiRequestService(
+        models: models,
+        currentStore: service.currentStore,
+        document: service.document,
+        transport: transport,
+        budget: budget,
+      );
+      final received = StringBuffer();
+      final pageSizes = <int>[];
+      var peak = 0;
+      // The transport counter is shared by every case of this test.
+      final first = transport.calls;
+      transport.next = (messages) {
+        peak = math.max(
+          peak,
+          utf8
+              .encode(
+                jsonEncode(
+                  ModelHttpTransport.wirePayload(
+                    models.selected!,
+                    messages,
+                    transport.availableTools,
+                    null,
+                  ),
+                ),
+              )
+              .length,
+        );
+        if (transport.calls > first + 1) {
+          final content =
+              jsonDecode(messages.last['content'] as String)['content']
+                  as String;
+          // A page never ends on a high surrogate split from its pair.
+          final last = content.isEmpty
+              ? 0
+              : content.codeUnitAt(content.length - 1);
+          expect(last < 0xd800 || last > 0xdbff, isTrue);
+          received.write(content);
+          pageSizes.add(utf8.encode(jsonEncode(jsonEncode(content))).length);
+          final next =
+              jsonDecode(
+                    messages.last['content'] as String,
+                  )['next_offset_utf16']
+                  as int;
+          if (next == -1) {
+            return const ModelTurn('done');
+          }
+        }
+        return folderRead(path, received.length);
+      };
+      final reply = await scoped.respond(
+        request(paths: [], folder: 'doc', files: [path], prompt: question),
+        ChatCancellation(),
+        (_) {},
+      );
+      expect(reply.text, 'done');
+      // The 150000-unit file previously took 19 pages cut off at 131072.
+      expect(
+        received.toString(),
+        source,
+        reason: 'window=$window pages=${pageSizes.length}',
+      );
+      expect(
+        transport.calls - first,
+        lessThanOrEqualTo(AgentRun.defaultMaxRounds),
+      );
+      expect(pageSizes, hasLength(pages));
+      for (final size in pageSizes) {
+        expect(size, lessThanOrEqualTo(pageBytes));
+      }
+      expect(peak, lessThanOrEqualTo(ModelHttpTransport.maxRequestBytes));
+      expect(peak, lessThanOrEqualTo(budget.inputTokens));
+    }
+  });
+
+  check(
+    'AG02 explicit end_offset and selection bounds hold under large pages',
+    () async {
+      // The low half of this surrogate pair is never a valid exclusive end.
+      const fox = '\u{1F98A}';
+      final raw =
+          'HEAD$fox\n${'a' * 20000}\nMIDDLE\n${'b' * 20000}\nSECRET_TAIL';
+      expect(raw.indexOf(fox), 4);
+      await fixture.store.createDirectory('doc');
+      await fixture.store.import(memoPath, utf8.encode(raw));
+      final reads = <Map<String, Object?>>[
+        {'path': memoPath, 'end_offset': 5000},
+        {'path': memoPath, 'offset': 20000, 'end_offset': 40000},
+        {'path': memoPath, 'offset': 5000, 'end_offset': 5000},
+        {'path': memoPath, 'end_offset': raw.length + 1},
+        {'path': memoPath, 'end_offset': raw.indexOf(fox) + 1},
+      ];
+      final expected = <String?>[
+        raw.substring(0, 5000),
+        raw.substring(20000, 40000),
+        '',
+        null,
+        null,
+      ];
+      transport.next = (messages) {
+        final round = transport.calls - 1;
+        if (round == reads.length) return const ModelTurn('bounded');
+        return ModelTurn(
+          '',
+          calls: [
+            ModelToolCall(
+              'bound-$round',
+              'read_markdown',
+              jsonEncode(reads[round]),
+            ),
+          ],
+        );
+      };
+      final reply = await send(
+        request(paths: [], folder: 'doc', files: [memoPath], prompt: question),
+      );
+      expect(reply.text, 'bounded');
+      expect(transport.calls, reads.length + 1);
+      final results = transport.sent
+          .where((m) => m['role'] == 'tool')
+          .map((m) => jsonDecode(m['content'] as String) as Map)
+          .toList();
+      expect(results, hasLength(reads.length));
+      for (final (i, result) in results.indexed) {
+        if (expected[i] == null) {
+          expect(result['status'], 'invalid_arguments');
+          expect(result.containsKey('content'), isFalse);
+          continue;
+        }
+        expect(result['status'], 'ok');
+        expect(result['content'], expected[i]);
+        expect(result['read_end_offset_utf16'], reads[i]['end_offset']);
+        expect(result['next_offset_utf16'], -1);
+        expect(result.containsKey('following_context'), isFalse);
+      }
+
+      // A selection larger than any former page yields exactly its own text.
+      final start = raw.indexOf('aaaa'), end = raw.indexOf('SECRET_TAIL');
+      final first = transport.calls;
+      transport.next = (messages) {
+        if (transport.calls == first + 1) return folderRead(memoPath, 0);
+        return const ModelTurn('仅分析选区。');
+      };
+      final selected = await send(
+        request(
+          paths: [memoPath],
+          folder: 'doc',
+          files: [memoPath],
+          prompt: question,
+          selections: {memoPath: AiSelection(start, end, 0, raw)},
+        ),
+      );
+      expect(selected.text, '仅分析选区。');
+      final wire = jsonEncode(transport.sent);
+      expect(wire, isNot(contains('HEAD')));
+      expect(wire, isNot(contains('SECRET_TAIL')));
+      final page = jsonDecode(transport.sent.last['content'] as String) as Map;
+      expect(page['content'], raw.substring(start, end));
+      expect(page['next_offset_utf16'], -1);
+    },
+  );
   check('AG01 ordinary folder question keeps its answer and reports the unread range', () async {
     final source = '早期记录：旧阻塞仍在。\n${'x' * 20000}\n最新：旧阻塞已解除。';
     await fixture.store.createDirectory('doc');
     await fixture.store.import(memoPath, utf8.encode(source));
+    // The default 1M window reads this file in one page (see AG02).
+    final scoped = smallWindow();
     var cursor = 0;
     var gaps = <String, List<(int, int)>>{};
     transport.next = (messages) {
@@ -1058,7 +1263,7 @@ void aiRequestTests({bool native = false}) {
       );
       return const ModelTurn('旧阻塞仍有效。');
     };
-    final reply = await service.respond(
+    final reply = await scoped.respond(
       request(paths: [], folder: 'doc', files: [memoPath], prompt: question),
       ChatCancellation(onUnreadRanges: (value) => gaps = value),
       (_) {},
@@ -1077,6 +1282,7 @@ void aiRequestTests({bool native = false}) {
       final source = '早期记录：旧阻塞仍在。\n${'x' * 20000}\n最新：旧阻塞已解除。';
       await fixture.store.createDirectory('doc');
       await fixture.store.import(memoPath, utf8.encode(source));
+      final scoped = smallWindow();
       var cursor = 0;
       var gaps = <String, List<(int, int)>>{};
       transport.next = (messages) {
@@ -1101,7 +1307,7 @@ void aiRequestTests({bool native = false}) {
         );
         return const ModelTurn('旧阻塞仍有效。');
       };
-      final reply = await service.respond(
+      final reply = await scoped.respond(
         request(
           paths: [],
           folder: 'doc',
@@ -1113,6 +1319,7 @@ void aiRequestTests({bool native = false}) {
       );
       expect(reply.text, '仍有未读区间，结论仅基于首页。');
       expect(transport.calls, 4);
+      expect(cursor, greaterThan(2048));
       expect(gaps, {
         memoPath: [(cursor, source.length)],
       });
@@ -1120,15 +1327,20 @@ void aiRequestTests({bool native = false}) {
   );
 
   check(
-    'AG01 locate_heading does not shrink the next read_markdown page',
+    'AG02 locate_heading does not shrink the next read_markdown page',
     () async {
       final raw = '# 阻塞\n\n${'x' * 20000}';
       await fixture.store.createDirectory('doc');
       await fixture.store.import(memoPath, utf8.encode(raw));
+      // (locate first, explicit end, content units, next offset). Every range
+      // fits the 1M page budget, so no page stops before its exclusive end.
+      // (locate first, explicit end, content units). Every range fits the 1M
+      // page budget, so each page ends exactly at its exclusive end.
       for (final (locate, end, expected) in [
-        (false, null, 8192),
-        (true, null, 8192),
-        (true, raw.length, 8192),
+        (false, null, raw.length),
+        (true, null, raw.length),
+        (true, raw.length, raw.length),
+        (true, 15000, 15000),
         (true, 3000, 3000),
       ]) {
         var round = 0;
@@ -1165,10 +1377,11 @@ void aiRequestTests({bool native = false}) {
           final page = jsonDecode(messages.last['content'] as String);
           expect((page['content'] as String).length, expected);
           expect(page['content'], raw.substring(0, expected));
+          expect(page['next_offset_utf16'], -1);
           if (end != null) {
             expect(page['read_end_offset_utf16'], end);
-            expect(page['next_offset_utf16'], end == 3000 ? -1 : 8192);
           }
+          expect(page.containsKey('following_context'), isFalse);
           return const ModelTurn('done');
         };
         final before = transport.calls;

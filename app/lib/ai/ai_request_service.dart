@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:math' as math;
 
 import 'package:crypto/crypto.dart';
 
@@ -468,6 +469,7 @@ Write Markdown directly. Fence code only unless asked for raw Markdown.''';
           models.metadata(model).contextTokens ?? knownWindow,
         );
     final explicitEdit = ConversationNote.namesEditTarget(request);
+    final runBudget = AgentRun.budgetFor(limits.inputTokens);
     final tools = AiTools(
       snapshots,
       git,
@@ -477,8 +479,12 @@ Write Markdown directly. Fence code only unless asked for raw Markdown.''';
           ? const {}
           : folderPaths.difference(request.selections.keys.toSet()),
       // Leave room for UTF-8/JSON expansion, tool schemas and the running
-      // conversation. A larger model window needs fewer round trips.
-      folderPageBytes: limits.inputTokens ~/ 3,
+      // conversation. A larger model window needs fewer round trips. No page
+      // may take a quarter of the request body on its own.
+      pageByteBudget: math.min(
+        limits.inputTokens ~/ 3,
+        ModelHttpTransport.maxRequestBytes ~/ 4,
+      ),
       wiki: wiki,
       sources: sources,
       load: capture,
@@ -495,7 +501,12 @@ Write Markdown directly. Fence code only unless asked for raw Markdown.''';
     for (final doc in snapshots) {
       tools.bindTarget(doc);
     }
-    final agent = AgentRun(model.protocol, cancel);
+    final agent = AgentRun(
+      model.protocol,
+      cancel,
+      maxRounds: runBudget.maxRounds,
+      maxCalls: runBudget.maxCalls,
+    );
     final continuation = agent.continuation;
     final forceFullRead = requiresFullRead(request.prompt);
     final versions = {for (final doc in snapshots) doc.path: version(doc)};

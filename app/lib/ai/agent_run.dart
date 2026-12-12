@@ -10,15 +10,59 @@ import 'model_tool_protocol.dart';
 /// One user submission. Only complete, provider-issued calls enter the executor.
 /// Continuations are request-local and may be compacted by the context budget.
 class AgentRun {
-  AgentRun(this.protocol, this.cancel);
+  AgentRun(
+    this.protocol,
+    this.cancel, {
+    this.maxRounds = defaultMaxRounds,
+    this.maxCalls = defaultMaxCalls,
+    this.maxStalledRounds = defaultMaxStalledRounds,
+  });
   final ModelProtocol protocol;
   final ChatCancellation cancel;
   final continuation = <Map<String, Object?>>[];
   // Null on the normal answer path. Empty means protocol recovery ended
   // before any verified document excerpt reached the final request.
   List<ModelReadPage>? interruptedPages;
-  static const maxRounds = 16;
-  static const maxCalls = 48;
+  static const defaultMaxRounds = 16;
+  static const defaultMaxCalls = 48;
+  static const defaultMaxStalledRounds = 3;
+  static const absoluteMaxRounds = 64;
+  final int maxRounds, maxCalls, maxStalledRounds;
+
+  /// Rounds and calls grow with the usable input window, because a larger
+  /// window keeps more tool results reachable. The ceiling bounds a runaway
+  /// model; only [defaultMaxRounds] applies to a small window.
+  static ({int maxRounds, int maxCalls}) budgetFor(int inputTokens) {
+    final rounds = (inputTokens ~/ 4096).clamp(
+      defaultMaxRounds,
+      absoluteMaxRounds,
+    );
+    return (maxRounds: rounds, maxCalls: rounds * 3);
+  }
+
+  /// Index lookups return locations, never document text. They spend rounds
+  /// and stay subject to the batch limit and repetition check, but do not
+  /// consume the budget for reads, edits and proposals.
+  static const locatorTools = {'locate_heading', 'wiki_find_sources'};
+
+  /// Tool results that change nothing the model can use. A round in which
+  /// every call returns one of these makes no progress. Any other status,
+  /// including an unknown one, counts as progress.
+  static const stalledStatuses = {
+    'tool_not_authorized',
+    'invalid_arguments',
+    'invalid_proposal',
+    'path_not_authorized',
+    'heading_index_unavailable',
+    'heading_not_found',
+    'heading_scope_unresolved',
+    'proposal_already_queued',
+    'save_document_first',
+    'no_unstaged_change',
+    'unknown_or_expired_ref',
+    'repeated_call_blocked',
+    'tool_budget_exhausted',
+  };
 
   Future<String> run({
     required Future<ModelTurn> Function(
@@ -35,7 +79,7 @@ class AgentRun {
   }) async {
     final ids = <String>{};
     final replies = <String>[];
-    var rounds = 0, executed = 0, repetitions = 0;
+    var rounds = 0, executed = 0, repetitions = 0, stalled = 0;
     var previous = <String, int>{};
     var repairs = 0, lastRepairRound = -1, repairing = false;
     var protocolStopped = false;
@@ -44,17 +88,25 @@ class AgentRun {
       cancel.check();
       final repeated = repetitions >= 3;
       final missingReads = readingGuidance?.call();
-      final finalOnly =
-          finishReason != null ||
-          repeated ||
-          rounds >= maxRounds ||
-          executed >= maxCalls;
+      // The first matching cause names the exhaustion for the final request.
+      final stop =
+          finishReason ??
+          (repeated
+              ? 'the same calls repeated'
+              : executed >= maxCalls
+              ? 'the tool call budget is exhausted'
+              : rounds >= maxRounds
+              ? 'the tool rounds are exhausted'
+              : stalled >= maxStalledRounds
+              ? 'consecutive rounds made no progress'
+              : null);
+      final finalOnly = stop != null;
       // Only a whole-document request withholds an answer while reads remain.
       // Other questions receive the gaps as disclosure and keep their text.
       final enforceReads = forceFullRead && !finalOnly && missingReads != null;
       final guidance = [
         if (finalOnly)
-          'Tools are disabled because ${finishReason ?? (repeated ? "the same calls repeated" : "the tool budget is exhausted")}. Answer the latest question in its language using only the supplied content and verified tool results. A file listing is not evidence of its contents. If evidence is missing, explain exactly what could not be verified. Do not claim to have read unread text or performed an unconfirmed action. Return plain Markdown without tool calls.',
+          'Tools are disabled because $stop. Answer the latest question in its language using only the supplied content and verified tool results. A file listing is not evidence of its contents. If evidence is missing, explain exactly what could not be verified. Do not claim to have read unread text or performed an unconfirmed action. Return plain Markdown without tool calls.',
         if (finalOnly && missingReads != null)
           'The following reads remain outstanding. Report the gaps in your answer: $missingReads',
         if (enforceReads && readReminder != null) readReminder,
@@ -143,12 +195,14 @@ class AgentRun {
       repetitions = mapEquals(previous, batch) ? repetitions + 1 : 1;
       previous = batch;
       continuation.addAll(turn.continuation);
+      var progressed = false;
       for (final call in turn.calls) {
         cancel.check();
+        final locator = locatorTools.contains(call.name);
         final String output;
         if (repetitions >= 3) {
           output = '{"status":"repeated_call_blocked"}';
-        } else if (executed >= maxCalls) {
+        } else if (!locator && executed >= maxCalls) {
           output = '{"status":"tool_budget_exhausted"}';
         } else {
           cancel.onProgress?.call(switch (call.name) {
@@ -161,11 +215,22 @@ class AgentRun {
           });
           cancel.check();
           output = await execute(call);
-          executed++;
+          if (!locator) executed++;
         }
         cancel.check();
+        if (!_stalled(output)) progressed = true;
         continuation.add(call.result(protocol, output));
       }
+      stalled = progressed ? 0 : stalled + 1;
+    }
+  }
+
+  static bool _stalled(String output) {
+    try {
+      final result = jsonDecode(output);
+      return result is Map && stalledStatuses.contains(result['status']);
+    } on FormatException {
+      return false;
     }
   }
 

@@ -45,10 +45,13 @@ class AiTools {
     this.requestedTitle,
     this.choice,
     this.requireLocator = false,
-    this.folderPageBytes = 8192,
+    // folderPageBytes is the former name of pageByteBudget.
+    int? pageByteBudget,
+    int? folderPageBytes,
     this.onUnreadRanges,
     this.folderScanPaths = const {},
-  });
+  }) : pageByteBudget = pageByteBudget ?? folderPageBytes ?? defaultPageBytes;
+  static const defaultPageBytes = 8192;
   final List<AiDocumentSnapshot> documents;
   final Map<String, Object>? git;
   final List<String> gitPaths;
@@ -60,7 +63,11 @@ class AiTools {
   final String? requestedTitle;
   final ({String path, HeadingCandidate heading})? choice;
   final bool requireLocator;
-  final int folderPageBytes;
+
+  /// Wire bytes allowed for one page of every authorized read. A folder scan,
+  /// an explicit edit and a directly attached document all use it. Only
+  /// whole-document tracking is limited to [folderScanPaths].
+  final int pageByteBudget;
   final Set<String> folderScanPaths;
   final void Function(Map<String, List<(int, int)>>)? onUnreadRanges;
   // A read from offset zero through EOF tracks the whole file. Tracking only
@@ -315,7 +322,7 @@ class AiTools {
               doc.content,
               offset,
               end,
-              byteBudget: scan ? folderPageBytes : null,
+              byteBudget: pageByteBudget,
             );
             if (scan &&
                 offset == 0 &&
@@ -502,11 +509,13 @@ Map<String, Object> _readPage(
   int? endOffset, {
   int? byteBudget,
 }) {
+  const fallbackUnits = 2048;
   final end = endOffset ?? text.length;
   if (end < offset || end > text.length) throw const FormatException();
   // Validate the caller's requested end even when the first page stops early.
   if (endOffset != null) contextPage(text, end, limit: 0);
-  var limit = math.min(end - offset, byteBudget == null ? 2048 : 8192);
+  // A byte budget sets the first guess; the loop below finds the real size.
+  var limit = math.min(end - offset, byteBudget ?? fallbackUnits);
   var page = contextPage(text, offset, limit: limit);
   if (byteBudget != null) {
     // The page JSON is itself serialized as a string in the wire payload.

@@ -380,16 +380,23 @@ void main() {
                 expect(result.containsKey('following_context'), isFalse);
               } else {
                 expect(result['status'], 'ok');
+                // AG02: a page follows the byte budget, so only its start is
+                // fixed by the requested offset, never its length.
                 expect(
                   result['content'] as String,
-                  startsWith(pages[_offsets[j] ~/ 2048]),
+                  startsWith(
+                    pages.join().substring(_offsets[j], _offsets[j] + 256),
+                  ),
                 );
               }
             }
           }
           final last = fake.requests.last;
           expect(last.result(0)['status'], 'page_omitted_for_budget');
-          expect(last.result(3)['content'] as String, startsWith(pages.first));
+          expect(
+            last.result(3)['content'] as String,
+            startsWith(pages.join().substring(0, 256)),
+          );
         }
         if (samples.length == 20) {
           samples.sort();

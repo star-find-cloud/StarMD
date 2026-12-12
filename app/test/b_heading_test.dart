@@ -281,15 +281,19 @@ void main() {
       watch.reset();
       final sequentialReply = await replay(sequential, folder: true);
       final sequentialUs = watch.elapsedMicroseconds;
-      if (units == 32768) {
-        expect(
-          sequentialReply.proposals.single.result,
-          raw.replaceFirst(marker, replacement),
-        );
-      } else {
-        expect(sequentialReply.proposals, isEmpty);
-        expect(sequential.calls.length, 16);
-      }
+      // AG02: pages grow with the window, so the same sequential strategy now
+      // reaches a marker in files of every size within a few reads. The
+      // largest file needs two pages; one page holds about 348000 units.
+      expect(
+        sequentialReply.proposals.single.result,
+        raw.replaceFirst(marker, replacement),
+      );
+      expect(sequential.calls.length, units == 786432 ? 3 : 2);
+      expect(sequential.requests, sequential.calls.length + 1);
+      expect(
+        sequential.wireBytes,
+        lessThan(sequential.requests * ModelHttpTransport.maxRequestBytes),
+      );
 
       // The 8,192 comparison changes only the local pager, keeping the
       // same fixture and 16 tool rounds. It makes no transport calls.
@@ -436,45 +440,37 @@ void main() {
     );
   });
 
-  test(
-    'baseline paragraph fallback, CRLF marker at 2045 and end bounds',
-    () async {
-      final raw = '${'a' * 2043}\r\nMARKER😀\r\nsecond line';
-      await open(raw);
-      final runner = await tools();
-      final limit = raw.indexOf('second');
-      final first = await _execute(runner, 'read_markdown', {
+  test('baseline paragraph fallback, CRLF marker and end bounds', () async {
+    final raw = '${'a' * 2043}\r\nMARKER😀\r\nsecond line';
+    await open(raw);
+    final runner = await tools();
+    final limit = raw.indexOf('second');
+    // AG02: the whole requested range fits the default page budget, so the
+    // CRLF marker and its surrogate pair arrive unsplit in one page.
+    final first = await _execute(runner, 'read_markdown', {
+      'path': path,
+      'end_offset': limit,
+    });
+    expect(first['next_offset_utf16'], -1);
+    expect(first['read_end_offset_utf16'], limit);
+    expect(first.containsKey('following_context'), isFalse);
+    expect(first['content'], raw.substring(0, limit));
+    expect('${first['content']}'.substring(2045), 'MARKER😀\r\n');
+    expect(
+      (await _execute(runner, 'read_markdown', {
         'path': path,
-        'end_offset': limit,
-      });
-      expect(first['next_offset_utf16'], 2048);
-      expect(
-        '${first['content']}${first['following_context']}'.substring(2045),
-        'MARKER😀\r\n',
-      );
-      final last = await _execute(runner, 'read_markdown', {
+        'end_offset': raw.indexOf('😀') + 1,
+      }))['status'],
+      'invalid_arguments',
+    );
+    expect(
+      (await _execute(runner, 'locate_heading', {
         'path': path,
-        'offset': 2048,
-        'end_offset': limit,
-      });
-      expect(last['next_offset_utf16'], -1);
-      expect('${first['content']}${last['content']}', raw.substring(0, limit));
-      expect(
-        (await _execute(runner, 'read_markdown', {
-          'path': path,
-          'end_offset': raw.indexOf('😀') + 1,
-        }))['status'],
-        'invalid_arguments',
-      );
-      expect(
-        (await _execute(runner, 'locate_heading', {
-          'path': path,
-          'title': 'second line',
-        }))['status'],
-        'heading_not_found',
-      );
-    },
-  );
+        'title': 'second line',
+      }))['status'],
+      'heading_not_found',
+    );
+  });
 
   test(
     'ambiguous lookup is paged, never silently edits first candidate',

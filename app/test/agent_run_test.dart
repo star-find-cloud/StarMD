@@ -26,12 +26,13 @@ void main() {
     Future<ModelTurn> Function(bool, String, void Function(String)) infer, {
     String? Function()? readingGuidance,
     bool forceFullRead = false,
+    String Function(ModelToolCall call)? output,
   }) => agent.run(
     infer: infer,
     validateScope: () async => token.check(),
     execute: (call) async {
       executed.add(call.id);
-      return '{"status":"ok"}';
+      return output?.call(call) ?? '{"status":"ok"}';
     },
     onDelta: visible.write,
     readingGuidance: readingGuidance,
@@ -266,7 +267,7 @@ void main() {
             );
             return const ModelTurn('summary');
           }
-          expect(n, lessThan(AgentRun.maxCalls));
+          expect(n, lessThan(AgentRun.defaultMaxCalls));
           return ModelTurn(
             '',
             calls: [for (var i = 0; i < size; i++) read(++n, n)],
@@ -274,11 +275,196 @@ void main() {
         });
         expect(
           executed.length,
-          size == 1 ? AgentRun.maxRounds : AgentRun.maxCalls,
+          size == 1 ? AgentRun.defaultMaxRounds : AgentRun.defaultMaxCalls,
+        );
+        expect(
+          // Responses protocol carries the tool output in its own field.
+          agent.continuation.last['output'],
+          size == 1 ? contains('"ok"') : contains('tool_budget_exhausted'),
         );
       },
     );
   }
+
+  ModelToolCall locate(int index, String title) => ModelToolCall(
+    'locate-$index',
+    'locate_heading',
+    '{"path":"a.md","title":"$title"}',
+  );
+
+  test(
+    'AG02 round and call budgets are reported as different causes',
+    () async {
+      for (final (rounds, calls, cause, ran) in [
+        (2, 48, 'the tool rounds are exhausted', 2),
+        (16, 2, 'the tool call budget is exhausted', 2),
+      ]) {
+        agent = AgentRun(
+          ModelProtocol.chatCompletions,
+          token,
+          maxRounds: rounds,
+          maxCalls: calls,
+        );
+        executed.clear();
+        var n = 0;
+        await run((last, guidance, emit) async {
+          if (++n <= ran) return ModelTurn('', calls: [read(n, n * 2048)]);
+          expect(last, isTrue);
+          expect(guidance, contains(cause));
+          expect(guidance, isNot(contains('The following reads remain')));
+          return const ModelTurn('partial');
+        });
+        expect(executed, [for (var i = 1; i <= ran; i++) 'call-$i']);
+        expect(n, ran + 1);
+      }
+    },
+  );
+
+  test(
+    'AG02 window-scaled budgets keep the defaults and an absolute ceiling',
+    () {
+      for (final (tokens, rounds, calls) in [
+        (12288, 16, 48),
+        (65536, 16, 48),
+        (131072, 32, 96),
+        (995904, 64, 192),
+        (8388608, 64, 192),
+      ]) {
+        final budget = AgentRun.budgetFor(tokens);
+        expect((budget.maxRounds, budget.maxCalls), (rounds, calls));
+      }
+      expect(AgentRun.defaultMaxStalledRounds, 3);
+    },
+  );
+
+  test(
+    'AG02 locate_heading calls do not spend the heavy tool budget',
+    () async {
+      agent = AgentRun(
+        ModelProtocol.chatCompletions,
+        token,
+        maxCalls: 1,
+        maxRounds: 4,
+      );
+      var n = 0;
+      final answer = await run((last, guidance, emit) async {
+        switch (++n) {
+          case 1:
+          case 2:
+            return ModelTurn('', calls: [locate(n, 'Title $n')]);
+          case 3:
+            // The first heavy call spends the budget of one; the second is
+            // refused inside the same batch.
+            return ModelTurn('', calls: [read(3), read(4)]);
+          default:
+            expect(last, isTrue);
+            // The call budget is checked before the round budget.
+            expect(guidance, contains('the tool call budget is exhausted'));
+            return const ModelTurn('located only');
+        }
+      });
+      expect(answer, 'located only');
+      expect(executed, ['locate-1', 'locate-2', 'call-3']);
+      expect(
+        jsonDecode(agent.continuation.last['content'] as String)['status'],
+        'tool_budget_exhausted',
+      );
+      expect(n, 4);
+    },
+  );
+
+  test(
+    'AG02 locator loops still stop at the round budget and repetition check',
+    () async {
+      for (final repeated in [false, true]) {
+        agent = AgentRun(ModelProtocol.chatCompletions, token, maxRounds: 9);
+        executed.clear();
+        var n = 0;
+        await run((last, guidance, emit) async {
+          if (last) {
+            expect(
+              guidance,
+              contains(repeated ? 'repeated' : 'the tool rounds are exhausted'),
+            );
+            return const ModelTurn('stop');
+          }
+          expect(n, lessThan(9));
+          // A repeated batch keeps its arguments; only the id differs.
+          return ModelTurn(
+            '',
+            calls: [locate(++n, repeated ? 'Same' : 'Title $n')],
+          );
+        });
+        expect(n, repeated ? 3 : 9);
+        // The third identical batch is never executed.
+        expect(executed, hasLength(repeated ? 2 : 9));
+      }
+    },
+  );
+
+  test('AG02 consecutive rounds without progress finish early with the gaps', () async {
+    // Statuses of every call in each tool round; the run ends one round later.
+    for (final (statuses, calls) in [
+      (
+        [
+          ['heading_not_found'],
+          ['heading_not_found'],
+          ['heading_not_found'],
+        ],
+        3,
+      ),
+      (
+        [
+          ['invalid_arguments', 'path_not_authorized'],
+          ['invalid_arguments', 'ok'],
+          ['heading_not_found'],
+          ['heading_not_found'],
+          ['heading_not_found'],
+        ],
+        7,
+      ),
+    ]) {
+      agent = AgentRun(ModelProtocol.chatCompletions, token);
+      executed.clear();
+      var n = 0;
+      final answer = await run(
+        (last, guidance, emit) async {
+          n++;
+          if (n <= statuses.length) {
+            expect(last, isFalse);
+            return ModelTurn(
+              '',
+              calls: [
+                for (var i = 0; i < statuses[n - 1].length; i++)
+                  ModelToolCall(
+                    'call-$n-$i',
+                    'read_markdown',
+                    '{"path":"a.md","offset":${n * 10 + i}}',
+                  ),
+              ],
+            );
+          }
+          expect(last, isTrue);
+          expect(guidance, contains('consecutive rounds made no progress'));
+          expect(guidance, contains('missing tail'));
+          expect(guidance, isNot(contains('exhausted')));
+          emit('Only part was verified.');
+          return const ModelTurn('Only part was verified.');
+        },
+        readingGuidance: () => n > 1 ? 'missing tail' : null,
+        output: (call) {
+          final round = int.parse(call.id.split('-')[1]);
+          final index = int.parse(call.id.split('-')[2]);
+          return '{"status":"${statuses[round - 1][index]}"}';
+        },
+      );
+      expect(answer, 'Only part was verified.');
+      expect(n, statuses.length + 1);
+      expect(executed, hasLength(calls));
+    }
+    expect(AgentRun.stalledStatuses, isNot(contains('ok')));
+    expect(AgentRun.locatorTools, ['locate_heading', 'wiki_find_sources']);
+  });
 
   test('cancellation between calls stops the batch', () async {
     await expectLater(
