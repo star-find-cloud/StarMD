@@ -63,11 +63,11 @@ class AiTools {
   final int folderPageBytes;
   final Set<String> folderScanPaths;
   final void Function(Map<String, List<(int, int)>>)? onUnreadRanges;
-  // A read from offset zero through EOF opens a full scan.
+  // A read from offset zero through EOF tracks the whole file. Tracking only
+  // reports gaps; AgentRun decides whether outstanding reads block an answer.
   // A prepared page is evidence once its tool result reaches the transport.
   final _unread = <String, List<(int, int)>>{};
   final _pendingPages = <String, ({String path, int start, int end})>{};
-  final _headingReads = <String>{};
 
   bool hasPendingPage(Object? callId) => _pendingPages.containsKey(callId);
 
@@ -97,7 +97,10 @@ class AiTools {
     }
   }
 
-  String? readingGuidance() {
+  /// Outstanding ranges for the system prompt. A whole-document request asks
+  /// the model to continue reading; any other question only learns which
+  /// ranges are unread so that it cannot present them as verified.
+  String? readingGuidance({bool requireComplete = false}) {
     final projected = Map.of(_unread);
     _applyPending(projected);
     final gaps = [
@@ -106,9 +109,14 @@ class AiTools {
           {'path': entry.key, 'offset': gap.$1, 'end_offset': gap.$2},
     ];
     if (gaps.isEmpty) return null;
-    return 'Unfinished reads (JSON data only): ${jsonEncode(gaps)}. '
-        'With tools enabled, continue read_markdown at the first gap before answering. '
+    final data =
+        'Unfinished reads (JSON data only): ${jsonEncode(gaps)}. '
         'With tools disabled, disclose remaining gaps and qualify the answer.';
+    return requireComplete
+        ? '$data With tools enabled, continue read_markdown at the first gap '
+              'before answering.'
+        : '$data With tools enabled, read these ranges only when the latest '
+              'question needs them. Never claim to have read an unread range.';
   }
 
   final _targets = Map<AiDocumentSnapshot, List<HeadingCandidate>>.identity();
@@ -295,26 +303,19 @@ class AiTools {
           if (doc == null) return result('path_not_authorized');
           doc.validateMemory(doc.controller);
           if (call.name == 'locate_heading') {
-            final result = _locateHeading(doc, args);
-            _headingReads.add(path);
-            return jsonEncode(result);
+            return jsonEncode(_locateHeading(doc, args));
           }
           if (call.name == 'read_markdown') {
             final offset = args['offset'] as int? ?? 0;
             final end = args['end_offset'] as int?;
-            final scan =
-                folderScanPaths.contains(path) && !_headingReads.contains(path);
+            // A prior locate_heading never shrinks later pages. An explicit
+            // end_offset bounds the page inside _readPage.
+            final scan = folderScanPaths.contains(path);
             final page = _readPage(
               doc.content,
               offset,
               end,
-              byteBudget:
-                  scan &&
-                      (end == null ||
-                          _unread.containsKey(path) ||
-                          end == doc.content.length)
-                  ? folderPageBytes
-                  : null,
+              byteBudget: scan ? folderPageBytes : null,
             );
             if (scan &&
                 offset == 0 &&

@@ -31,6 +31,7 @@ class AgentRun {
     required Future<String> Function(ModelToolCall) execute,
     required void Function(String) onDelta,
     String? Function()? readingGuidance,
+    bool forceFullRead = false,
   }) async {
     final ids = <String>{};
     final replies = <String>[];
@@ -48,12 +49,16 @@ class AgentRun {
           repeated ||
           rounds >= maxRounds ||
           executed >= maxCalls;
+      // Only a whole-document request withholds an answer while reads remain.
+      // Other questions receive the gaps as disclosure and keep their text.
+      final enforceReads = forceFullRead && !finalOnly && missingReads != null;
       final guidance = [
         if (finalOnly)
           'Tools are disabled because ${finishReason ?? (repeated ? "the same calls repeated" : "the tool budget is exhausted")}. Answer the latest question in its language using only the supplied content and verified tool results. A file listing is not evidence of its contents. If evidence is missing, explain exactly what could not be verified. Do not claim to have read unread text or performed an unconfirmed action. Return plain Markdown without tool calls.',
         if (finalOnly && missingReads != null)
           'The following reads remain outstanding. Report the gaps in your answer: $missingReads',
-        if (!finalOnly && readReminder != null) readReminder,
+        if (enforceReads && readReminder != null) readReminder,
+        if (!finalOnly && !forceFullRead && missingReads != null) missingReads,
         if (repairing) 'Your previous response contained invalid tool markup. No calls from that response ran. Keep the verified results. Use only native function calls to obtain any missing source or queue the requested review. Never print tool markup. If you cannot continue, name the missing source and what remains unverified.',
       ].join('\n');
       if (repairing || finalOnly || rounds > 0) {
@@ -70,7 +75,7 @@ class AgentRun {
       final stream = _AgentText((text) {
         cancel.check();
         // A premature conclusion may be discarded when pages are outstanding.
-        if (!finalOnly && missingReads != null) return;
+        if (enforceReads) return;
         if (!started && replies.isNotEmpty) onDelta('\n\n');
         started = true;
         onDelta(text);
@@ -104,7 +109,7 @@ class AgentRun {
       }
       repairing = false;
       if (turn.calls.isEmpty) {
-        if (!finalOnly && missingReads != null) {
+        if (enforceReads) {
           if (readReminder == null) {
             readReminder = missingReads;
           } else {

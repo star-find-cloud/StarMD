@@ -25,6 +25,7 @@ void main() {
   Future<String> run(
     Future<ModelTurn> Function(bool, String, void Function(String)) infer, {
     String? Function()? readingGuidance,
+    bool forceFullRead = false,
   }) => agent.run(
     infer: infer,
     validateScope: () async => token.check(),
@@ -34,6 +35,7 @@ void main() {
     },
     onDelta: visible.write,
     readingGuidance: readingGuidance,
+    forceFullRead: forceFullRead,
   );
 
   ModelToolCall read(int index, [int offset = 0]) => ModelToolCall(
@@ -135,14 +137,37 @@ void main() {
     },
   );
 
-  test(
-    'premature final text is withheld and bounded when verified pages remain',
-    () async {
-      var n = 0;
-      final answer = await run((last, guidance, emit) async {
+  test('AG01 an ordinary question keeps streamed text and adds no forced read round', () async {
+    var n = 0;
+    final answer = await run((last, guidance, emit) async {
+      if (++n == 1) return ModelTurn('', calls: [read(1)]);
+      expect(last, isFalse);
+      // Gaps are disclosed to the model, never imposed as a reading order.
+      expect(guidance, contains('missing tail'));
+      expect(guidance, isNot(contains('before answering')));
+      emit('Only the first page was verified.');
+      return const ModelTurn('Only the first page was verified.');
+    }, readingGuidance: () => executed.isEmpty ? null : 'missing tail');
+    expect(visible.toString(), 'Only the first page was verified.');
+    expect(answer, visible.toString());
+    expect(n, 2);
+    expect(executed, ['call-1']);
+  });
+
+  test('AG01 a whole-document request withholds premature text for one bounded reminder', () async {
+    var n = 0, reminders = 0;
+    const gap = 'missing tail: continue before answering';
+    final answer = await run(
+      (last, guidance, emit) async {
         n++;
         if (n == 1) return ModelTurn('', calls: [read(1)]);
-        if (n == 3) expect(guidance, contains('missing tail'));
+        if (n == 3) {
+          reminders++;
+          expect(guidance, contains('missing tail'));
+          expect(guidance, contains('before answering'));
+          // The withheld round still reports progress to the caller.
+          expect(progress, contains(AgentProgress.continuing));
+        }
         if (n <= 3) {
           emit('I read it all.');
           return const ModelTurn('I read it all.');
@@ -151,12 +176,44 @@ void main() {
         expect(guidance, contains('missing tail'));
         emit('The tail remains unread.');
         return const ModelTurn('The tail remains unread.');
-      }, readingGuidance: () => executed.isEmpty ? null : 'missing tail');
-      expect(visible.toString(), answer);
-      expect(answer, 'The tail remains unread.');
-      expect(n, 4);
-    },
-  );
+      },
+      readingGuidance: () => executed.isEmpty ? null : gap,
+      forceFullRead: true,
+    );
+    expect(visible.toString(), answer);
+    expect(answer, 'The tail remains unread.');
+    expect(n, 4);
+    expect(reminders, 1);
+  });
+
+  test('AG01 a whole-document request reads the remaining pages after one reminder', () async {
+    var n = 0;
+    const gap = 'missing tail: continue before answering';
+    final answer = await run(
+      (last, guidance, emit) async {
+        switch (++n) {
+          case 1:
+            return ModelTurn('', calls: [read(1)]);
+          case 2:
+            emit('I read it all.');
+            return const ModelTurn('I read it all.');
+          case 3:
+            expect(guidance, contains('before answering'));
+            return ModelTurn('', calls: [read(2, 2048)]);
+          default:
+            expect(guidance, isEmpty);
+            emit('Every page was verified.');
+            return const ModelTurn('Every page was verified.');
+        }
+      },
+      readingGuidance: () => executed.contains('call-2') ? null : gap,
+      forceFullRead: true,
+    );
+    expect(answer, 'Every page was verified.');
+    expect(visible.toString(), answer);
+    expect(executed, ['call-1', 'call-2']);
+    expect(n, 4);
+  });
 
   test(
     'Markdown examples, ordinary tags and comparisons survive split deltas',

@@ -835,6 +835,41 @@ void aiRequestTests({bool native = false}) {
 
   const memoPath = 'doc/设计文档备忘录.md', indexPath = 'doc/index.md';
   const question = '分析当前阻塞点';
+  const wholeQuestion = '通读全文，分析当前阻塞点';
+  check(
+    'AG01 only explicit whole-document requests force outstanding reads',
+    () async {
+      for (final prompt in [
+        wholeQuestion,
+        '全文总结这份文档',
+        '全面分析设计一致性',
+        '核查全部阻塞点',
+        'Summarize the entire document',
+        'Check every section for conflicts',
+      ]) {
+        expect(
+          AiRequestService.requiresFullRead(prompt),
+          isTrue,
+          reason: prompt,
+        );
+      }
+      for (final prompt in [
+        question,
+        '安装命令是什么',
+        '总结当前阻塞点',
+        '列出所有待办',
+        '旧阻塞还有效吗？',
+        'What is the blocker?',
+        'Summarize the blocker',
+      ]) {
+        expect(
+          AiRequestService.requiresFullRead(prompt),
+          isFalse,
+          reason: prompt,
+        );
+      }
+    },
+  );
   for (final window in [16384, 1000000]) {
     check(
       'AND-AI-02 folder question covers 34718 units ($window tokens)',
@@ -859,7 +894,7 @@ void aiRequestTests({bool native = false}) {
           transport: transport,
           budget: ContextBudget(window),
         );
-        var cursor = 0, withheld = false, reminder = false;
+        var cursor = 0, withheld = false, reminder = false, reminders = 0;
         final received = StringBuffer();
         final cursors = <int>[];
         transport.next = (messages) {
@@ -876,7 +911,7 @@ void aiRequestTests({bool native = false}) {
           );
           final packet = payload['messages'] as List;
           if (transport.calls == 1) {
-            expect(packet.last['content'], startsWith('$question\n'));
+            expect(packet.last['content'], startsWith('$wholeQuestion\n'));
             expect(jsonEncode(packet), isNot(contains(early.trim())));
             return folderRead(indexPath, 0);
           }
@@ -892,6 +927,7 @@ void aiRequestTests({bool native = false}) {
           }
           if (reminder) {
             reminder = false;
+            reminders++;
             expect(packet.first['content'], contains('"offset":$cursor'));
             return folderRead(memoPath, cursor);
           }
@@ -920,7 +956,7 @@ void aiRequestTests({bool native = false}) {
             paths: [],
             folder: 'doc',
             files: [indexPath, memoPath],
-            prompt: question,
+            prompt: wholeQuestion,
           ),
           ChatCancellation(onUnreadRanges: (value) => gaps = value),
           (_) {},
@@ -928,6 +964,7 @@ void aiRequestTests({bool native = false}) {
         expect(reply.text, '$memoPath：${tail.trim()}');
         expect(received.toString(), source);
         expect(gaps, isEmpty);
+        expect(reminders, 1);
         expect(cursors.length, window == 16384 ? 9 : 5);
         expect(transport.calls, cursors.length + 3);
         expect(controllers.keys, [indexPath, memoPath]);
@@ -995,6 +1032,151 @@ void aiRequestTests({bool native = false}) {
       },
     );
   }
+
+  check('AG01 ordinary folder question keeps its answer and reports the unread range', () async {
+    final source = '早期记录：旧阻塞仍在。\n${'x' * 20000}\n最新：旧阻塞已解除。';
+    await fixture.store.createDirectory('doc');
+    await fixture.store.import(memoPath, utf8.encode(source));
+    var cursor = 0;
+    var gaps = <String, List<(int, int)>>{};
+    transport.next = (messages) {
+      if (transport.calls == 1) return folderRead(memoPath, 0);
+      final page = jsonDecode(messages.last['content'] as String);
+      cursor = page['next_offset_utf16'] as int;
+      final system = messages.first['content'] as String;
+      expect(
+        system,
+        contains(
+          '"path":"$memoPath","offset":$cursor,'
+          '"end_offset":${source.length}',
+        ),
+      );
+      expect(system, contains('Never claim to have read an unread range'));
+      expect(
+        system,
+        isNot(contains('continue read_markdown at the first gap')),
+      );
+      return const ModelTurn('旧阻塞仍有效。');
+    };
+    final reply = await service.respond(
+      request(paths: [], folder: 'doc', files: [memoPath], prompt: question),
+      ChatCancellation(onUnreadRanges: (value) => gaps = value),
+      (_) {},
+    );
+    expect(reply.text, '旧阻塞仍有效。');
+    expect(transport.calls, 2);
+    expect(cursor, greaterThan(2048));
+    expect(gaps, {
+      memoPath: [(cursor, source.length)],
+    });
+  });
+
+  check(
+    'AG01 whole-document request gets one reminder and then reports the gap',
+    () async {
+      final source = '早期记录：旧阻塞仍在。\n${'x' * 20000}\n最新：旧阻塞已解除。';
+      await fixture.store.createDirectory('doc');
+      await fixture.store.import(memoPath, utf8.encode(source));
+      var cursor = 0;
+      var gaps = <String, List<(int, int)>>{};
+      transport.next = (messages) {
+        if (transport.calls == 1) return folderRead(memoPath, 0);
+        if (transport.calls == 2) {
+          cursor =
+              jsonDecode(
+                    messages.last['content'] as String,
+                  )['next_offset_utf16']
+                  as int;
+        }
+        final system = messages.first['content'] as String;
+        if (transport.availableTools.isEmpty) {
+          expect(system, contains('The following reads remain outstanding'));
+          return const ModelTurn('仍有未读区间，结论仅基于首页。');
+        }
+        expect(
+          system,
+          transport.calls == 3
+              ? contains('continue read_markdown at the first gap')
+              : isNot(contains('continue read_markdown at the first gap')),
+        );
+        return const ModelTurn('旧阻塞仍有效。');
+      };
+      final reply = await service.respond(
+        request(
+          paths: [],
+          folder: 'doc',
+          files: [memoPath],
+          prompt: wholeQuestion,
+        ),
+        ChatCancellation(onUnreadRanges: (value) => gaps = value),
+        (_) {},
+      );
+      expect(reply.text, '仍有未读区间，结论仅基于首页。');
+      expect(transport.calls, 4);
+      expect(gaps, {
+        memoPath: [(cursor, source.length)],
+      });
+    },
+  );
+
+  check(
+    'AG01 locate_heading does not shrink the next read_markdown page',
+    () async {
+      final raw = '# 阻塞\n\n${'x' * 20000}';
+      await fixture.store.createDirectory('doc');
+      await fixture.store.import(memoPath, utf8.encode(raw));
+      for (final (locate, end, expected) in [
+        (false, null, 8192),
+        (true, null, 8192),
+        (true, raw.length, 8192),
+        (true, 3000, 3000),
+      ]) {
+        var round = 0;
+        final target = jsonEncode({
+          'path': memoPath,
+          'offset': 0,
+          'end_offset': ?end,
+        });
+        transport.next = (messages) {
+          round++;
+          if (locate && round == 1) {
+            return ModelTurn(
+              '',
+              calls: [
+                ModelToolCall(
+                  'locate',
+                  'locate_heading',
+                  jsonEncode({'path': memoPath, 'title': '阻塞'}),
+                ),
+              ],
+            );
+          }
+          if (round == (locate ? 2 : 1)) {
+            return ModelTurn(
+              '',
+              calls: [ModelToolCall('page', 'read_markdown', target)],
+            );
+          }
+          final located = messages
+              .where((m) => m['role'] == 'tool')
+              .map((m) => jsonDecode(m['content'] as String))
+              .first;
+          expect(located['status'], 'ok');
+          final page = jsonDecode(messages.last['content'] as String);
+          expect((page['content'] as String).length, expected);
+          expect(page['content'], raw.substring(0, expected));
+          if (end != null) {
+            expect(page['read_end_offset_utf16'], end);
+            expect(page['next_offset_utf16'], end == 3000 ? -1 : 8192);
+          }
+          return const ModelTurn('done');
+        };
+        final before = transport.calls;
+        await send(request(paths: [], folder: 'doc', files: [memoPath]));
+        expect(transport.calls - before, locate ? 3 : 2);
+      }
+    },
+  );
 
   check('AND-AI-02 folder and selection send only authorized text', () async {
     final start = original.indexOf('allow'), end = original.indexOf('\nsecret');
