@@ -241,7 +241,6 @@ void main() {
   for (final leaks in [
     <int>{},
     {2},
-    {1, 3},
   ]) {
     test(
       'AND-AI-04 design and single diff review after malformed rounds $leaks',
@@ -261,6 +260,29 @@ void main() {
       },
     );
   }
+
+  test('AND-AI-04 a second malformed round after a repair ends with a plain answer', () async {
+    // AG03 allows one automatic correction. A later leak disables tools at
+    // once instead of paying for a second full-context retry.
+    const leaks = {1, 3};
+    server.handler = (req) async {
+      startModelSse(req.response);
+      if (leaks.contains(server.bodies.length)) {
+        reply(req.response, _marker);
+      } else {
+        design(req.response, server.bodies.last);
+      }
+    };
+    await chat.send(model, service);
+    final turn = chat.turns.single;
+    expect(turn.state, ChatTurnState.complete, reason: turn.error?.name);
+    expect(turn.response, contains('证据不足'));
+    expect(turn.reply!.proposals, isEmpty);
+    verifyPackets();
+    expect(server.bodies.length, 4);
+    expect(server.bodies.last.containsKey('tools'), isFalse);
+    expect(_pages(server.bodies.last['messages'] as List), {_rules: _map});
+  });
 
   test(
     'AND-AI-05 repeated native and legacy edits leave one review per target',

@@ -422,6 +422,205 @@ void modelTransportTests({bool native = false}) {
     );
   });
 
+  const read = ModelTool('read_markdown', 'Read attached text', {
+    'path': {'type': 'string'},
+  });
+  Future<ModelTurn> turnWith({
+    ModelProtocol protocol = ModelProtocol.chatCompletions,
+    List<ModelTool> tools = const [read],
+  }) => ModelHttpTransport(clientFactory: server.client).sendTurn(
+    model: config(protocol),
+    key: 'synthetic',
+    messages: const [
+      {'role': 'user', 'content': 'read'},
+    ],
+    cancellation: ChatCancellation(),
+    onDelta: (_) {},
+    tools: tools,
+  );
+  void chatCalls(HttpResponse response, List<String?> ids) {
+    startModelSse(response);
+    for (final (index, id) in ids.indexed) {
+      writeChatToolFragment(response, {
+        'index': index,
+        'id': ?id,
+        'type': 'function',
+        'function': {'name': 'read_markdown', 'arguments': '{"path":"a.md"}'},
+      });
+    }
+    finishChatSse(response, tools: true);
+  }
+
+  Map<String, Object> responseCall(String? id, int index) => {
+    'type': 'function_call',
+    'id': 'fc_$index',
+    'call_id': ?id,
+    'name': 'read_markdown',
+    'arguments': '{"path":"a.md"}',
+  };
+  void responses(HttpResponse response, List<Map<String, Object>> output) {
+    startModelSse(response);
+    response.write(
+      'data: ${jsonEncode({
+        'type': 'response.completed',
+        'response': {'status': 'completed', 'output': output},
+      })}\n\n',
+    );
+  }
+
+  check(
+    'AG03 up to 64 parallel calls parse on both protocols, 65 is malformed',
+    () async {
+      for (final protocol in ModelProtocol.values) {
+        for (final count in [9, 64]) {
+          final ids = [for (var i = 0; i < count; i++) 'call_$i'];
+          server.handler = (request) async {
+            if (protocol == ModelProtocol.chatCompletions) {
+              chatCalls(request.response, ids);
+            } else {
+              responses(request.response, [
+                for (final (i, id) in ids.indexed) responseCall(id, i),
+              ]);
+            }
+          };
+          final turn = await turnWith(protocol: protocol);
+          expect(turn.calls.map((call) => call.id), ids);
+          expect(
+            turn.calls.every((call) => call.arguments == '{"path":"a.md"}'),
+            isTrue,
+          );
+          // One assistant item lists every call; Responses emits one per call.
+          expect(
+            turn.continuation,
+            hasLength(protocol == ModelProtocol.chatCompletions ? 1 : count),
+          );
+        }
+        server.handler = (request) async {
+          if (protocol == ModelProtocol.chatCompletions) {
+            chatCalls(request.response, [
+              for (var i = 0; i < 65; i++) 'call_$i',
+            ]);
+          } else {
+            responses(request.response, [
+              for (var i = 0; i < 65; i++) responseCall('call_$i', i),
+            ]);
+          }
+        };
+        await expectLater(
+          turnWith(protocol: protocol),
+          throwsA(failure(AppErrorCode.modelResponseInvalid)),
+        );
+      }
+    },
+  );
+
+  check(
+    'AG03 empty, oversized and repeated call ids are remapped with their pairs',
+    () async {
+      final ids = ['', 'x' * 257, 'dup', 'dup', 'ok'];
+      const expected = [
+        'starmd_call_1',
+        'starmd_call_2',
+        'dup',
+        'starmd_call_3',
+        'ok',
+      ];
+      server.handler = (request) async =>
+          chatCalls(request.response, [for (final id in ids) id]);
+      final chat = await turnWith();
+      expect(chat.calls.map((call) => call.id), expected);
+      // Chat Completions pairs through tool_call_id and the assistant item id.
+      // The first usable occurrence keeps its id; later clashes are renamed.
+      final offered = (chat.continuation.single['tool_calls'] as List)
+          .cast<Map<String, Object?>>();
+      expect(offered.map((call) => call['id']).toList(), expected);
+      for (final call in chat.calls) {
+        expect(
+          call.result(ModelProtocol.chatCompletions, 'out')['tool_call_id'],
+          call.id,
+        );
+      }
+      expect(offered.map((call) => call['type']), everyElement('function'));
+
+      // Responses pairs through call_id; the provider item id is left alone.
+      server.handler = (request) async => responses(request.response, [
+        for (final (index, id) in ids.indexed) responseCall(id, index),
+        responseCall(null, ids.length),
+      ]);
+      final api = await turnWith(protocol: ModelProtocol.responses);
+      expect(api.calls.map((call) => call.id), [...expected, 'starmd_call_4']);
+      final items = api.continuation
+          .where((item) => item['type'] == 'function_call')
+          .toList();
+      expect(
+        items.map((item) => item['call_id']),
+        api.calls.map((call) => call.id),
+      );
+      expect(items.map((item) => item['id']), [
+        for (var i = 0; i <= ids.length; i++) 'fc_$i',
+      ]);
+      expect(
+        api.calls.map(
+          (call) => call.result(ModelProtocol.responses, 'out')['call_id'],
+        ),
+        api.calls.map((call) => call.id),
+      );
+    },
+  );
+
+  check(
+    'AG03 malformed names and oversized arguments still reject the turn',
+    () async {
+      for (final (name, arguments) in [
+        ('', '{"path":"a.md"}'),
+        ('n' * 129, '{"path":"a.md"}'),
+        ('read_markdown', 'x' * (ModelHttpTransport.maxRequestBytes + 1)),
+      ]) {
+        server.handler = (request) async {
+          startModelSse(request.response);
+          writeChatToolFragment(request.response, {
+            'index': 0,
+            'id': 'call',
+            'type': 'function',
+            'function': {'name': name, 'arguments': arguments},
+          });
+          finishChatSse(request.response, tools: true);
+        };
+        await expectLater(
+          turnWith(),
+          throwsA(failure(AppErrorCode.modelResponseInvalid)),
+        );
+      }
+    },
+  );
+
+  check('AG03 calls offered without tools reach sendTurn untouched and never reach send', () async {
+    for (final text in ['Here is the answer.', '']) {
+      server.handler = (request) async {
+        startModelSse(request.response);
+        if (text.isNotEmpty) writeChatDelta(request.response, text);
+        writeChatToolFragment(request.response, {
+          'index': 0,
+          'id': 'unexpected',
+          'type': 'function',
+          'function': {'name': 'read_markdown', 'arguments': '{"path":"a.md"}'},
+        });
+        finishChatSse(request.response, tools: true);
+      };
+      // sendTurn leaves the decision to the caller, with or without text.
+      final turn = await turnWith(tools: const []);
+      expect(turn.text, text);
+      expect(turn.calls.single.id, 'unexpected');
+      // The plain-text entry returns text only and refuses a call-only reply.
+      await expectLater(
+        send(),
+        text.isEmpty
+            ? throwsA(failure(AppErrorCode.modelResponseInvalid))
+            : completion(text),
+      );
+    }
+  });
+
   check('request and response byte limits stop unbounded transfers', () async {
     await expectLater(
       ModelHttpTransport(clientFactory: server.client).send(

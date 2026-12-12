@@ -472,46 +472,104 @@ void main() {
     },
   );
 
-  test('all seven tools declared and wrong namespace, undeclared tool, duplicate call ID rejected', () async {
-    for (final items in [
-      [call('a', 'read_markdown', {}, namespace: 'other')],
-      [call('b', 'unknown', {})],
-      [call('same', 'git_status', {}), call('same', 'git_diff', {})],
-    ]) {
-      server.handler = (r) async => completed(r.response, items);
-      await expectLater(
-        turn(),
-        throwsA(
-          isA<AppError>().having(
-            (e) => e.code,
-            'code',
-            AppErrorCode.modelResponseInvalid,
+  test(
+    'all seven tools declared and wrong namespace and undeclared tool rejected',
+    () async {
+      for (final items in [
+        [call('a', 'read_markdown', {}, namespace: 'other')],
+        [call('b', 'unknown', {})],
+      ]) {
+        server.handler = (r) async => completed(r.response, items);
+        await expectLater(
+          turn(),
+          throwsA(
+            isA<AppError>().having(
+              (e) => e.code,
+              'code',
+              AppErrorCode.modelResponseInvalid,
+            ),
           ),
-        ),
+        );
+      }
+      final body = server.bodies.first;
+      final namespace = (body['tools'] as List).single;
+      expect(namespace['type'], 'namespace');
+      expect(namespace['name'], 'starmd');
+      expect(
+        [for (final t in namespace['tools']) t['name']],
+        [
+          'read_markdown',
+          'locate_heading',
+          'propose_markdown_edit',
+          'git_status',
+          'git_diff',
+          'git_stage',
+          'git_commit',
+        ],
       );
-    }
-    final body = server.bodies.first;
-    final namespace = (body['tools'] as List).single;
-    expect(namespace['type'], 'namespace');
-    expect(namespace['name'], 'starmd');
-    expect(
-      [for (final t in namespace['tools']) t['name']],
-      [
-        'read_markdown',
-        'locate_heading',
-        'propose_markdown_edit',
-        'git_status',
-        'git_diff',
-        'git_stage',
-        'git_commit',
-      ],
+      expect(body['input'], [
+        {'role': 'developer', 'content': 'Help'},
+      ]);
+      expect(body['store'], false);
+      expect(body['stream'], true);
+      expect(body.containsKey('max_output_tokens'), false);
+    },
+  );
+
+  test('AG03 repeated subscription call IDs are remapped and replay with matching pairs', () async {
+    final input = <Map<String, Object?>>[
+      {'role': 'user', 'content': 'Inspect'},
+    ];
+    server.handler = (r) async {
+      if (server.bodies.length == 1) {
+        completed(r.response, [
+          call('same', 'git_status', {}),
+          call('same', 'git_diff', {}),
+        ]);
+      } else {
+        completed(r.response, [answer('done')]);
+      }
+    };
+    final first = await transport.sendTurn(
+      model: config,
+      key: 'fixture',
+      messages: input,
+      cancellation: ChatCancellation(),
+      onDelta: (_) {},
+      tools: allTools,
     );
-    expect(body['input'], [
-      {'role': 'developer', 'content': 'Help'},
-    ]);
-    expect(body['store'], false);
-    expect(body['stream'], true);
-    expect(body.containsKey('max_output_tokens'), false);
+    expect(first.calls.map((call) => call.name), ['git_status', 'git_diff']);
+    expect(first.calls.map((call) => call.id), ['same', 'starmd_call_1']);
+    final offered = first.continuation
+        .where((item) => item['type'] == 'function_call')
+        .toList();
+    expect(offered.map((item) => item['call_id']), ['same', 'starmd_call_1']);
+    expect(offered.map((item) => item['namespace']), everyElement('starmd'));
+    input
+      ..addAll(first.continuation)
+      ..addAll([
+        for (final call in first.calls) call.result(config.protocol, 'ok'),
+      ]);
+    final second = await transport.sendTurn(
+      model: config,
+      key: 'fixture',
+      messages: input,
+      cancellation: ChatCancellation(),
+      onDelta: (_) {},
+      tools: allTools,
+    );
+    expect(second.text, 'done');
+    final items = (server.bodies.last['input'] as List).cast<Map>();
+    expect(
+      items
+          .where((i) => i['type'] == 'function_call_output')
+          .map((i) => i['call_id']),
+      unorderedEquals(['same', 'starmd_call_1']),
+    );
+    expect(
+      items.where((i) => i['type'] == 'function_call').map((i) => i['call_id']),
+      unorderedEquals(['same', 'starmd_call_1']),
+    );
   });
 
   test('usage limit, temporary unavailability, invalid identity and stream interruption remain distinct', () async {

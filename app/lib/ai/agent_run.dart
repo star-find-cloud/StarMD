@@ -16,6 +16,7 @@ class AgentRun {
     this.maxRounds = defaultMaxRounds,
     this.maxCalls = defaultMaxCalls,
     this.maxStalledRounds = defaultMaxStalledRounds,
+    this.maxBatchCalls = defaultMaxBatchCalls,
   });
   final ModelProtocol protocol;
   final ChatCancellation cancel;
@@ -27,7 +28,15 @@ class AgentRun {
   static const defaultMaxCalls = 48;
   static const defaultMaxStalledRounds = 3;
   static const absoluteMaxRounds = 64;
-  final int maxRounds, maxCalls, maxStalledRounds;
+
+  /// Calls executed from one model turn. The rest are answered in place with
+  /// [batchLimitStatus], so a wide batch never discards the whole turn.
+  static const defaultMaxBatchCalls = 16;
+  static const batchLimitStatus = 'tool_batch_limit_exceeded';
+
+  /// Automatic corrections for tool markup printed in the text channel.
+  static const maxRepairs = 1;
+  final int maxRounds, maxCalls, maxStalledRounds, maxBatchCalls;
 
   /// Rounds and calls grow with the usable input window, because a larger
   /// window keeps more tool results reachable. The ceiling bounds a runaway
@@ -62,6 +71,7 @@ class AgentRun {
     'unknown_or_expired_ref',
     'repeated_call_blocked',
     'tool_budget_exhausted',
+    batchLimitStatus,
   };
 
   Future<String> run({
@@ -81,7 +91,7 @@ class AgentRun {
     final replies = <String>[];
     var rounds = 0, executed = 0, repetitions = 0, stalled = 0;
     var previous = <String, int>{};
-    var repairs = 0, lastRepairRound = -1, repairing = false;
+    var repairs = 0, repairing = false;
     var protocolStopped = false;
     String? finishReason, readReminder;
     while (true) {
@@ -146,15 +156,18 @@ class AgentRun {
       stream.finish();
       // Responses may supply the authoritative text only in the terminal item.
       final terminal = _AgentText((_) {})..add(turn.text);
-      if (stream.leaked || terminal.leaked) {
+      // Provider-issued calls stay valid even when the text channel leaked.
+      // Only the text is dropped; nothing printed as markup is ever run.
+      final leaked = stream.leaked || terminal.leaked;
+      turn = turn.withUniqueCallIds(ids);
+      if (leaked && turn.calls.isEmpty) {
         if (finalOnly) throw ModelToolProtocolError(_readPages());
-        if (rounds == lastRepairRound || repairs >= 2) {
+        if (repairs >= maxRepairs) {
           repairing = false;
           protocolStopped = true;
           finishReason = 'native tool formatting failed after a correction';
         } else {
           repairs++;
-          lastRepairRound = rounds;
           repairing = true;
         }
         continue;
@@ -179,12 +192,21 @@ class AgentRun {
         return [...replies, turn.text].join('\n\n');
       }
       if (protocolStopped) throw ModelToolProtocolError(_readPages());
-      if (finalOnly) throw const AppError(AppErrorCode.aiToolLimit);
-      readReminder = null;
-      if (turn.text.trim().isNotEmpty) replies.add(turn.text);
-      if (!turn.calls.every((call) => ids.add(call.id))) {
-        throw const AppError(AppErrorCode.modelResponseInvalid);
+      final body = leaked ? null : turn.text;
+      if (finalOnly) {
+        // Tools are disabled here. Calls the model still emits are dropped;
+        // the text already paid for is the answer.
+        final text = [
+          ...replies,
+          if (body != null && body.trim().isNotEmpty) body,
+        ].join('\n\n');
+        if (text.trim().isEmpty) throw const AppError(AppErrorCode.aiToolLimit);
+        await validateScope();
+        cancel.check();
+        return text;
       }
+      readReminder = null;
+      if (body != null && body.trim().isNotEmpty) replies.add(body);
       await validateScope();
       rounds++;
       final batch = <String, int>{};
@@ -196,12 +218,14 @@ class AgentRun {
       previous = batch;
       continuation.addAll(turn.continuation);
       var progressed = false;
-      for (final call in turn.calls) {
+      for (final (index, call) in turn.calls.indexed) {
         cancel.check();
         final locator = locatorTools.contains(call.name);
         final String output;
         if (repetitions >= 3) {
           output = '{"status":"repeated_call_blocked"}';
+        } else if (index >= maxBatchCalls) {
+          output = '{"status":"$batchLimitStatus"}';
         } else if (!locator && executed >= maxCalls) {
           output = '{"status":"tool_budget_exhausted"}';
         } else {
@@ -279,35 +303,145 @@ class AgentRun {
   }
 }
 
-/// Buffer only a potential marker across SSE chunks. Quoted Markdown examples
-/// are ordinary text. Never interpret arguments from the content channel.
+/// Buffer only a potential marker across SSE chunks. Markdown examples in
+/// inline code or fenced blocks are ordinary text. Never interpret arguments
+/// from the content channel.
 class _AgentText {
   _AgentText(this.emit);
   final void Function(String) emit;
   static const _markers = ['<｜｜DSML｜｜', '<||DSML||', '<｜DSML｜', '<|DSML|'];
+  static const _backtick = 96, _tilde = 126, _lt = 60, _tab = 9;
   String _pending = '';
   bool leaked = false;
-  bool _quoted = false;
+  _Code _code = _Code.plain;
+  // Backtick or tilde run being measured. Three or more at the start of a
+  // line open a fenced block; a shorter backtick run opens an inline span.
+  int _candidate = 0, _run = 0;
+  bool _runAtStart = false;
+  // Open fenced block: its character, the opening length and the line being
+  // read. Only a line of whitespace plus a long enough run of the same
+  // character closes it.
+  int _fence = 0, _length = 0, _closer = 0;
+  _Line _line = _Line.leading;
+  // Open inline span: the length of its opening backtick run and of the run
+  // being read. Only an equal run closes it.
+  int _ticks = 0, _seen = 0;
+  // Line start, before or within up to three spaces.
+  bool _start = true;
+  int _indent = 0;
 
   void add(String delta) {
     if (leaked) return;
     final text = _pending + delta;
     _pending = '';
-    for (var i = 0; i < text.length; i++) {
-      if (text.codeUnitAt(i) == 96) _quoted = !_quoted;
-      if (_quoted || text.codeUnitAt(i) != 60) continue;
-      for (final marker in _markers) {
-        if (text.startsWith(marker, i)) {
-          leaked = true;
-        } else if (text.length - i < marker.length &&
-            marker.startsWith(text.substring(i))) {
-          _pending = text.substring(i);
-        } else {
-          continue;
-        }
-        if (i > 0) emit(text.substring(0, i));
-        return;
+    void endRun() {
+      if (_run >= 3 && _runAtStart) {
+        _fence = _candidate;
+        _length = _run;
+        _line = _Line.other;
+        _code = _Code.fence;
+      } else if (_candidate == _backtick) {
+        _ticks = _run;
+        _seen = 0;
+        _code = _Code.inline;
+      } else {
+        _code = _Code.plain;
       }
+    }
+
+    // True when scanning must stop: a marker leaked or may be completed by
+    // the next chunk.
+    bool plain(int unit, bool atStart, int i) {
+      if (unit == _backtick || unit == _tilde && atStart) {
+        _candidate = unit;
+        _run = 1;
+        _runAtStart = atStart;
+        _code = _Code.candidate;
+      } else if (unit == _lt) {
+        for (final marker in _markers) {
+          if (text.startsWith(marker, i)) {
+            leaked = true;
+          } else if (text.length - i < marker.length &&
+              marker.startsWith(text.substring(i))) {
+            _pending = text.substring(i);
+          } else {
+            continue;
+          }
+          if (i > 0) emit(text.substring(0, i));
+          return true;
+        }
+      }
+      return false;
+    }
+
+    for (var i = 0; i < text.length; i++) {
+      final unit = text.codeUnitAt(i);
+      final atStart = _start;
+      if (unit == 10 || unit == 13) {
+        if (_code == _Code.candidate) endRun();
+        if (_code == _Code.fence &&
+            (_line == _Line.trailing ||
+                _line == _Line.run && _closer >= _length)) {
+          _code = _Code.plain;
+        }
+        _line = _Line.leading;
+        _start = true;
+        _indent = 0;
+        continue;
+      }
+      if (atStart) {
+        if (unit == 32) {
+          if (++_indent > 3) _start = false;
+        } else {
+          _start = false;
+        }
+      }
+      var stop = false;
+      switch (_code) {
+        case _Code.plain:
+          stop = plain(unit, atStart, i);
+        case _Code.candidate:
+          if (unit == _candidate) {
+            _run++;
+          } else {
+            final wasTilde = _candidate == _tilde;
+            endRun();
+            // A short tilde run is ordinary text; its next character counts.
+            if (wasTilde && _code == _Code.plain) {
+              stop = plain(unit, atStart, i);
+            }
+          }
+        case _Code.inline:
+          if (unit == _backtick) {
+            if (++_seen == _ticks) {
+              _ticks = 0;
+              _seen = 0;
+              _code = _Code.plain;
+            }
+          } else {
+            _seen = 0;
+          }
+        case _Code.fence:
+          switch (_line) {
+            case _Line.leading:
+              if (unit == 32) break;
+              _line = unit == _fence ? _Line.run : _Line.other;
+              _closer = 1;
+            case _Line.run:
+              if (unit == _fence) {
+                _closer++;
+              } else {
+                _line = (unit == 32 || unit == _tab) && _closer >= _length
+                    ? _Line.trailing
+                    : _Line.other;
+              }
+            case _Line.trailing:
+              if (unit != 32 && unit != _tab) _line = _Line.other;
+            case _Line.other:
+              break;
+          }
+      }
+      if (stop) return;
     }
     if (text.isNotEmpty) emit(text);
   }
@@ -316,3 +450,7 @@ class _AgentText {
     if (_pending.isNotEmpty) emit(_pending);
   }
 }
+
+enum _Code { plain, candidate, inline, fence }
+
+enum _Line { leading, run, trailing, other }

@@ -755,7 +755,7 @@ Write Markdown directly. Fence code only unless asked for raw Markdown.''';
           key = await models.requestKey(model);
           await validateScope();
           evidence?.beginRound();
-          final response = await transport.sendTurn(
+          var response = await transport.sendTurn(
             model: request.model,
             effort: request.effort,
             key: key,
@@ -769,8 +769,17 @@ Write Markdown directly. Fence code only unless asked for raw Markdown.''';
             },
           );
           tools.confirmPages();
+          // A note turn offers no tools and runs none. Calls the model prints
+          // anyway are discarded; the paid text remains the answer.
           if (note != null && response.calls.isNotEmpty) {
-            throw const AppError(AppErrorCode.modelResponseInvalid);
+            if (response.text.trim().isEmpty) {
+              throw const AppError(AppErrorCode.modelResponseInvalid);
+            }
+            response = ModelTurn(
+              response.text,
+              inputTokens: response.inputTokens,
+              totalTokens: response.totalTokens,
+            );
           }
           if (response.inputTokens case final int used when used > 0) {
             calibration =

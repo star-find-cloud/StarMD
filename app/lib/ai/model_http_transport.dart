@@ -25,19 +25,27 @@ class ModelHttpTransport {
   static const maxResponseBytes = 4 * 1024 * 1024;
   static const _maxDiagnosticBytes = 16384;
 
+  /// Plain text only. Tool calls are neither run nor returned, and a reply
+  /// without any text is not a usable answer.
   Future<String> send({
     required ModelConfig model,
     required String key,
     required List<Map<String, String>> messages,
     required ChatCancellation cancellation,
     required void Function(String) onDelta,
-  }) async => (await sendTurn(
-    model: model,
-    key: key,
-    messages: messages,
-    cancellation: cancellation,
-    onDelta: onDelta,
-  )).text;
+  }) async {
+    final turn = await sendTurn(
+      model: model,
+      key: key,
+      messages: messages,
+      cancellation: cancellation,
+      onDelta: onDelta,
+    );
+    if (turn.text.trim().isEmpty) {
+      throw const AppError(AppErrorCode.modelResponseInvalid);
+    }
+    return turn.text;
+  }
 
   Future<ModelTurn> sendTurn({
     required ModelConfig model,
@@ -278,8 +286,10 @@ class ModelHttpTransport {
       );
       cancellation.check();
       if (timedOut) throw const AppError(AppErrorCode.modelTimeout);
-      if ((output.text.trim().isEmpty && output.calls.isEmpty) ||
-          (tools.isEmpty && output.calls.isNotEmpty)) {
+      // Only an entirely empty answer is invalid here. Calls nobody offered
+      // are returned for the caller to discard and never run; the caller
+      // decides whether their text is still a usable answer.
+      if (output.text.trim().isEmpty && output.calls.isEmpty) {
         throw const AppError(AppErrorCode.modelResponseInvalid);
       }
       if (subscription && evidence != null) {
@@ -463,7 +473,7 @@ class ModelHttpTransport {
         }
         calls.add(
           ModelToolCall(
-            item['call_id'] as String,
+            (item['call_id'] as String?) ?? '',
             item['name'] as String,
             item['arguments'] as String,
             namespace: subscriptionTools == null
@@ -477,33 +487,40 @@ class ModelHttpTransport {
         if (part['type'] == 'output_text') text.write(part['text'] as String);
       }
     }
-    return ModelTurn(
-      text.toString(),
-      inputTokens: (value['usage'] as Map?)?['input_tokens'] as int?,
-      totalTokens: (value['usage'] as Map?)?['total_tokens'] as int?,
-      calls: _checkedCalls(calls),
-      continuation: [
-        for (final item in items)
-          if (['function_call', 'message', 'reasoning'].contains(item['type']))
-            item,
-      ],
+    return _checkedTurn(
+      ModelTurn(
+        text.toString(),
+        inputTokens: (value['usage'] as Map?)?['input_tokens'] as int?,
+        totalTokens: (value['usage'] as Map?)?['total_tokens'] as int?,
+        calls: calls,
+        continuation: [
+          for (final item in items)
+            if ([
+              'function_call',
+              'message',
+              'reasoning',
+            ].contains(item['type']))
+              item,
+        ],
+      ),
     );
   }
 
-  static List<ModelToolCall> _checkedCalls(List<ModelToolCall> calls) {
+  /// Malformed names, oversized arguments and absurd call counts stay fatal.
+  /// Unusable call ids are remapped locally so the paid output is kept and
+  /// every result still pairs with its call.
+  static ModelTurn _checkedTurn(ModelTurn turn) {
+    final calls = turn.calls;
     if (calls.length > ChatToolFragments.maxCalls ||
-        calls.map((c) => c.id).toSet().length != calls.length ||
         calls.any(
           (c) =>
-              c.id.isEmpty ||
-              c.id.length > 256 ||
               c.name.isEmpty ||
               c.name.length > 128 ||
               c.arguments.length > maxRequestBytes,
         )) {
       throw const AppError(AppErrorCode.modelResponseInvalid);
     }
-    return List.unmodifiable(calls);
+    return turn.withUniqueCallIds(<String>{});
   }
 
   static Future<ModelTurn> _events(
@@ -616,27 +633,30 @@ class ModelHttpTransport {
       }
       return complete!;
     }
-    final calls = _checkedCalls(fragments.finish());
+    final calls = fragments.finish();
     if (!done ||
         finishReason == null ||
         (finishReason == 'tool_calls') != calls.isNotEmpty) {
       throw const AppError(AppErrorCode.modelResponseInvalid);
     }
     final text = output.toString();
-    return ModelTurn(
-      text,
-      inputTokens: inputTokens,
-      totalTokens: totalTokens,
-      calls: calls,
-      continuation: [
-        if (calls.isNotEmpty)
-          {
-            'role': 'assistant',
-            'content': text,
-            if (reasoning.isNotEmpty) 'reasoning_content': reasoning.toString(),
-            'tool_calls': [for (final call in calls) call.chatItem],
-          },
-      ],
+    return _checkedTurn(
+      ModelTurn(
+        text,
+        inputTokens: inputTokens,
+        totalTokens: totalTokens,
+        calls: calls,
+        continuation: [
+          if (calls.isNotEmpty)
+            {
+              'role': 'assistant',
+              'content': text,
+              if (reasoning.isNotEmpty)
+                'reasoning_content': reasoning.toString(),
+              'tool_calls': [for (final call in calls) call.chatItem],
+            },
+        ],
+      ),
     );
   }
 }

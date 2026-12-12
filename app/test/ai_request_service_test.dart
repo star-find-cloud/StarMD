@@ -305,6 +305,48 @@ void aiRequestTests({bool native = false}) {
     },
   );
   check(
+    'AG03 a note turn keeps its text and discards the calls it never offered',
+    () async {
+      const call = ModelToolCall(
+        'unexpected',
+        'read_markdown',
+        '{"path":"a.md"}',
+      );
+      transport.next = (_) => ModelTurn(
+        'Noted. I will answer in English.',
+        calls: const [call],
+        continuation: [
+          {
+            'role': 'assistant',
+            'tool_calls': [call.chatItem],
+          },
+        ],
+      );
+      final reply = await send(
+        ChatRequest(
+          workspace: fixture.store.root.absolute.path,
+          model: models.selected!,
+          prompt: '用英文简单回答',
+          paths: [],
+          folder: '',
+          folderPaths: ['a.md', 'private.md'],
+        ),
+      );
+      expect(reply.text, 'Noted. I will answer in English.');
+      expect(reply.proposals, isEmpty);
+      expect(controllers, isEmpty);
+      expect(transport.calls, 1);
+      expect(transport.availableTools, isEmpty);
+      // Only the acknowledgement travels; no call or continuation is replayed.
+      final wire = jsonEncode(transport.sent);
+      expect(wire, isNot(contains('read_markdown')));
+      expect(wire, isNot(contains('unexpected')));
+      for (final hidden in ['a.md', 'private.md', 'workspace_folder']) {
+        expect(wire, isNot(contains(hidden)));
+      }
+    },
+  );
+  check(
     'B3-01 mixed requests and explicit writes retain normal review tools',
     () async {
       for (final prompt in [

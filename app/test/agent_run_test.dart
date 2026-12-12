@@ -55,7 +55,7 @@ void main() {
           for (final unit in markup.split('')) {
             emit(unit);
           }
-          return ModelTurn(markup, calls: [read(2)]);
+          return const ModelTurn(markup);
         case 3:
           expect(guidance, contains('native function calls'));
           expect(agent.continuation.single['tool_call_id'], 'call-1');
@@ -71,6 +71,51 @@ void main() {
     expect(executed, ['call-1', 'call-3']);
     expect(progress, contains(AgentProgress.repairing));
   });
+
+  test(
+    'AG03 leaked text beside native calls keeps the calls and drops the text',
+    () async {
+      var n = 0;
+      final reply = await run((last, guidance, emit) async {
+        switch (++n) {
+          case 1:
+            return ModelTurn('', calls: [read(1)]);
+          case 2:
+            // The markup arrives split across chunks before the final item.
+            for (final unit in 'Checking more. $markup'.split('')) {
+              emit(unit);
+            }
+            return ModelTurn(
+              'Checking more. $markup',
+              calls: [read(2)],
+              continuation: [
+                {
+                  'role': 'assistant',
+                  'tool_calls': [read(2).chatItem],
+                },
+              ],
+            );
+          default:
+            // No correction round is spent on a turn that already ran.
+            expect(last, isFalse);
+            expect(guidance, isEmpty);
+            emit('done');
+            return const ModelTurn('done');
+        }
+      });
+      expect(reply, 'done');
+      expect(visible.toString(), 'Checking more. done');
+      expect(visible.toString(), isNot(contains('DSML')));
+      expect(executed, ['call-1', 'call-2']);
+      expect(progress, isNot(contains(AgentProgress.repairing)));
+      expect(
+        agent.continuation
+            .where((item) => item['role'] == 'tool')
+            .map((item) => item['tool_call_id']),
+        ['call-1', 'call-2'],
+      );
+    },
+  );
 
   test('terminal-only leaks stop after one native correction and one plain conclusion', () async {
     var n = 0;
@@ -103,9 +148,10 @@ void main() {
             return ModelTurn('', calls: [read(1)]);
           case 2:
           case 3:
+            // One correction is offered; the second leak disables tools.
             final invalid = 'I will check. $markup';
             emit(invalid);
-            return ModelTurn(invalid, calls: [read(n)]);
+            return ModelTurn(invalid);
           default:
             expect(last, isTrue);
             expect(guidance, contains('verified tool results'));
@@ -116,25 +162,174 @@ void main() {
       expect(answer, 'Only the first page was verified.');
       expect(executed, ['call-1']);
       expect(progress.last, AgentProgress.finishing);
+      expect(n, 4);
     },
   );
 
+  test('AG03 a second leak after native calls resume gets one tools-disabled round', () async {
+    var n = 0;
+    final answer = await run((last, guidance, emit) async {
+      n++;
+      switch (n) {
+        case 1:
+          return const ModelTurn(markup);
+        case 2:
+          expect(guidance, contains('native function calls'));
+          return ModelTurn('', calls: [read(n, n)]);
+        case 3:
+          return const ModelTurn(markup);
+        default:
+          expect(last, isTrue);
+          expect(guidance, contains('verified tool results'));
+          return const ModelTurn('Only page 2 was verified.');
+      }
+    });
+    expect(answer, 'Only page 2 was verified.');
+    expect(executed, ['call-2']);
+    expect(n, 4);
+    expect(AgentRun.maxRepairs, 1);
+  });
+
+  for (final ownText in [false, true]) {
+    test(
+      'AG03 a tools-disabled round that still emits calls keeps earlier text (own text: $ownText)',
+      () async {
+        agent = AgentRun(ModelProtocol.chatCompletions, token, maxRounds: 1);
+        var n = 0, validated = 0;
+        final answer = await agent.run(
+          infer: (last, guidance, emit) async {
+            if (++n == 1) {
+              emit('First page read.');
+              return ModelTurn('First page read.', calls: [read(1)]);
+            }
+            expect(last, isTrue);
+            if (ownText) emit('Conclusion.');
+            return ModelTurn(
+              ownText ? 'Conclusion.' : '',
+              calls: [read(2), read(3)],
+            );
+          },
+          validateScope: () async {
+            validated++;
+            token.check();
+          },
+          execute: (call) async {
+            executed.add(call.id);
+            return '{"status":"ok"}';
+          },
+          onDelta: visible.write,
+        );
+        expect(
+          answer,
+          ownText ? 'First page read.\n\nConclusion.' : 'First page read.',
+        );
+        expect(visible.toString(), answer);
+        expect(executed, ['call-1']);
+        expect(validated, 2);
+        // The ignored calls are neither paired nor sent back to the model.
+        expect(agent.continuation, hasLength(1));
+        expect(n, 2);
+      },
+    );
+  }
+
+  test('AG03 a tools-disabled round with calls but no text at all reports the limit', () async {
+    agent = AgentRun(ModelProtocol.chatCompletions, token, maxRounds: 1);
+    var n = 0;
+    await expectLater(
+      agent.run(
+        infer: (last, guidance, emit) async =>
+            ModelTurn('', calls: [read(++n)]),
+        validateScope: () async {},
+        execute: (call) async {
+          executed.add(call.id);
+          return '{"status":"ok"}';
+        },
+        onDelta: visible.write,
+      ),
+      throwsA(
+        isA<AppError>().having((e) => e.code, 'code', AppErrorCode.aiToolLimit),
+      ),
+    );
+    expect(executed, ['call-1']);
+    expect(visible.isEmpty, isTrue);
+  });
+
   test(
-    'two separate repairs are bounded even when native calls resume',
+    'AG03 a protocol stop still exposes the gap when calls are repeated',
     () async {
       var n = 0;
       await expectLater(
         run((last, guidance, emit) async {
-          n++;
-          if (last) return ModelTurn('', calls: [read(n)]);
-          if (n.isOdd) return const ModelTurn(markup);
-          expect(guidance, contains('native function calls'));
-          return ModelTurn('', calls: [read(n, n)]);
+          if (++n == 1) return ModelTurn('', calls: [read(1)]);
+          if (last) return ModelTurn('untrusted', calls: [read(n)]);
+          return const ModelTurn(markup);
         }),
         throwsA(isA<ModelToolProtocolError>()),
       );
-      expect(n, 6);
-      expect(executed, ['call-2', 'call-4']);
+      expect(n, 4);
+      expect(executed, ['call-1']);
+      expect(visible.isEmpty, isTrue);
+    },
+  );
+
+  const fenced =
+      '```md\n'
+      'Use `<｜DSML｜ example` and <｜｜DSML｜｜ calls> inside the fence.\n'
+      '```\n'
+      'A `gap <||DSML|| in line` and ``a ` <｜DSML｜ b`` stay inline.\n'
+      '~~~text\n'
+      '<｜｜DSML｜｜ invoke name="read_markdown">\n'
+      '<|DSML|>\n'
+      '~~~\n'
+      'End.';
+
+  test('AG03 markup inside fenced and inline code is ordinary text', () async {
+    // Every split position must give the same answer.
+    for (var cut = 0; cut <= fenced.length; cut++) {
+      visible.clear();
+      final reply = await run((last, guidance, emit) async {
+        emit(fenced.substring(0, cut));
+        emit(fenced.substring(cut));
+        return ModelTurn(fenced);
+      });
+      expect(reply, fenced, reason: 'split at $cut');
+      expect(visible.toString(), fenced, reason: 'split at $cut');
+      expect(progress, isNot(contains(AgentProgress.repairing)));
+    }
+  });
+
+  test(
+    'AG03 markup after a closed fence or a shorter closing fence still leaks',
+    () async {
+      const afterFence = '```\n<｜｜DSML｜｜ calls>\n```\nNext <｜｜DSML｜｜ calls>';
+      var n = 0;
+      await expectLater(
+        run((last, guidance, emit) async {
+          // The repair and final rounds are not streamed again.
+          if (++n > 1) return ModelTurn(afterFence);
+          for (final unit in afterFence.split('')) {
+            emit(unit);
+          }
+          return ModelTurn(afterFence);
+        }),
+        throwsA(isA<ModelToolProtocolError>()),
+      );
+      expect(n, 3);
+      expect(visible.toString(), '```\n<｜｜DSML｜｜ calls>\n```\nNext ');
+
+      agent = AgentRun(ModelProtocol.chatCompletions, token);
+      visible.clear();
+      // A fence closes only with a line of its own character and enough length.
+      const stillOpen = '````\n```not a closer\n<｜｜DSML｜｜ calls>\n````\nDone.';
+      final reply = await run((last, guidance, emit) async {
+        for (final unit in stillOpen.split('')) {
+          emit(unit);
+        }
+        return ModelTurn(stillOpen);
+      });
+      expect(reply, stillOpen);
+      expect(visible.toString(), stillOpen);
     },
   );
 
@@ -463,8 +658,163 @@ void main() {
       expect(executed, hasLength(calls));
     }
     expect(AgentRun.stalledStatuses, isNot(contains('ok')));
+    expect(AgentRun.stalledStatuses, contains(AgentRun.batchLimitStatus));
     expect(AgentRun.locatorTools, ['locate_heading', 'wiki_find_sources']);
   });
+
+  for (final protocol in ModelProtocol.values) {
+    test(
+      'AG03 ${protocol.name} runs the first calls of a wide batch and answers the rest in place',
+      () async {
+        expect(AgentRun.defaultMaxBatchCalls, 16);
+        agent = AgentRun(protocol, token, maxBatchCalls: 3, maxRounds: 1);
+        final calls = [for (var i = 1; i <= 7; i++) read(i, i * 2048)];
+        var n = 0;
+        final answer = await run((last, guidance, emit) async {
+          if (last || n++ > 0) return const ModelTurn('summary');
+          return ModelTurn(
+            '',
+            calls: calls,
+            continuation: protocol == ModelProtocol.chatCompletions
+                ? [
+                    {
+                      'role': 'assistant',
+                      'tool_calls': [for (final call in calls) call.chatItem],
+                    },
+                  ]
+                : [
+                    for (final call in calls)
+                      {
+                        'type': 'function_call',
+                        'call_id': call.id,
+                        'name': call.name,
+                        'arguments': call.arguments,
+                      },
+                  ],
+          );
+        });
+        expect(answer, 'summary');
+        expect(executed, ['call-1', 'call-2', 'call-3']);
+        final results = [
+          for (final item in agent.continuation)
+            if (item['role'] == 'tool' ||
+                item['type'] == 'function_call_output')
+              item,
+        ];
+        // Every call is paired exactly once, in order, on its own protocol.
+        final offered = protocol == ModelProtocol.chatCompletions
+            ? (agent.continuation.first['tool_calls'] as List)
+            : agent.continuation
+                  .where((item) => item['type'] == 'function_call')
+                  .toList();
+        expect(offered, hasLength(7));
+        expect(results, hasLength(7));
+        for (final (index, result) in results.indexed) {
+          final key = protocol == ModelProtocol.chatCompletions
+              ? 'tool_call_id'
+              : 'call_id';
+          expect(
+            result[key],
+            (offered[index] as Map)['id'] ?? (offered[index] as Map)['call_id'],
+          );
+          expect(
+            jsonDecode((result['content'] ?? result['output']) as String),
+            {'status': index < 3 ? 'ok' : 'tool_batch_limit_exceeded'},
+          );
+        }
+      },
+    );
+  }
+
+  test('AG03 the default batch limit admits sixteen calls and refuses the seventeenth', () async {
+    final calls = [for (var i = 1; i <= 17; i++) read(i, i * 2048)];
+    var n = 0;
+    final answer = await run((last, guidance, emit) async {
+      if (n++ > 0) {
+        expect(last, isFalse);
+        return const ModelTurn('summary');
+      }
+      return ModelTurn('', calls: calls);
+    });
+    expect(answer, 'summary');
+    expect(executed, calls.take(16).map((call) => call.id));
+    expect(
+      agent.continuation
+          .where((item) => item['role'] == 'tool')
+          .map((item) => item['tool_call_id']),
+      calls.map((call) => call.id),
+    );
+    expect(
+      jsonDecode(agent.continuation.last['content'] as String)['status'],
+      'tool_batch_limit_exceeded',
+    );
+  });
+
+  test(
+    'AG03 empty, oversized and repeated call ids are remapped across rounds',
+    () async {
+      ModelToolCall call(String id, int offset) => ModelToolCall(
+        id,
+        'read_markdown',
+        '{"path":"a.md","offset":$offset}',
+      );
+      var n = 0;
+      ModelTurn wide(List<ModelToolCall> calls) => ModelTurn(
+        '',
+        calls: calls,
+        continuation: [
+          {
+            'role': 'assistant',
+            'tool_calls': [for (final call in calls) call.chatItem],
+          },
+        ],
+      );
+      final answer = await run((last, guidance, emit) async {
+        switch (++n) {
+          case 1:
+            return wide([call('dup', 1), call('dup', 2)]);
+          case 2:
+            return wide([
+              call('', 3),
+              call('x' * 257, 4),
+              call('dup', 5),
+              call('starmd_call_1', 6),
+            ]);
+          default:
+            return const ModelTurn('done');
+        }
+      });
+      expect(answer, 'done');
+      expect(executed, [
+        'dup',
+        'starmd_call_1',
+        'starmd_call_2',
+        'starmd_call_3',
+        'starmd_call_4',
+        'starmd_call_5',
+      ]);
+      final offered = [
+        for (final item in agent.continuation)
+          if (item['role'] == 'assistant')
+            ...(item['tool_calls'] as List).cast<Map>(),
+      ];
+      final answered = [
+        for (final item in agent.continuation)
+          if (item['role'] == 'tool') item['tool_call_id'],
+      ];
+      expect(offered.map((call) => call['id']), executed);
+      expect(answered, executed);
+      for (final (index, call) in offered.indexed) {
+        // Arguments stay attached to their own remapped call.
+        expect(
+          jsonDecode(
+            (call['function'] as Map)['arguments'] as String,
+          )['offset'],
+          index + 1,
+        );
+      }
+    },
+  );
 
   test('cancellation between calls stops the batch', () async {
     await expectLater(
