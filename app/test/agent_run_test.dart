@@ -816,6 +816,36 @@ void main() {
     },
   );
 
+  test('AG05 batch validation receives tool names; the answer keeps the full check', () async {
+    final batches = <List<String>>[];
+    var full = 0, n = 0;
+    const status = ModelToolCall('g1', 'git_status', '{}');
+    final answer = await agent.run(
+      infer: (last, guidance, emit) async {
+        switch (++n) {
+          case 1:
+            return ModelTurn('', calls: [read(1)]);
+          case 2:
+            return ModelTurn('', calls: [read(2, 2048), status]);
+          default:
+            emit('done');
+            return const ModelTurn('done');
+        }
+      },
+      validateScope: () async => full++,
+      validateBatch: (tools) async => batches.add(tools),
+      execute: (call) async => '{"status":"ok"}',
+      onDelta: visible.write,
+    );
+    expect(answer, 'done');
+    expect(batches, [
+      ['read_markdown'],
+      ['read_markdown', 'git_status'],
+    ]);
+    // Only the final answer runs the full scope check.
+    expect(full, 1);
+  });
+
   test('cancellation between calls stops the batch', () async {
     await expectLater(
       agent.run(

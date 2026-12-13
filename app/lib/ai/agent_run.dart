@@ -86,6 +86,9 @@ class AgentRun {
     required void Function(String) onDelta,
     String? Function()? readingGuidance,
     bool forceFullRead = false,
+    // Replaces [validateScope] before a tool batch only. It receives the
+    // names of every call in that batch; the answer always uses the full check.
+    Future<void> Function(List<String> tools)? validateBatch,
   }) async {
     final ids = <String>{};
     final replies = <String>[];
@@ -207,7 +210,8 @@ class AgentRun {
       }
       readReminder = null;
       if (body != null && body.trim().isNotEmpty) replies.add(body);
-      await validateScope();
+      await (validateBatch?.call([for (final call in turn.calls) call.name]) ??
+          validateScope());
       rounds++;
       final batch = <String, int>{};
       for (final call in turn.calls) {

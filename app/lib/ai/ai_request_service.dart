@@ -428,11 +428,21 @@ Write Markdown directly. Fence code only unless asked for raw Markdown.''';
             sourcePaths.every(excludedSources.contains)
         ? null
         : WikiSourceTools(wikiWorkspace!(store), sourcePaths, excludedSources);
-    Future<void> validateScope() async {
+    // The captured Git state, serialized once for the equality check below.
+    final gitSnapshotJson = git == null ? null : jsonEncode(git);
+    // Without arguments this reads disk and Git. It runs before the first
+    // request, before a Git tool batch and before the answer. Intermediate
+    // rounds request neither, because every tool result comes from a snapshot
+    // whose bytes were already verified on the wire.
+    Future<void> validateScope({
+      bool checkDisk = true,
+      bool checkGit = true,
+    }) async {
       await wiki?.validate();
       await sources?.validate();
       cancel.check();
-      if (folder != null &&
+      if (checkDisk &&
+          folder != null &&
           !await (await store.resolveDirectory(folder)).exists()) {
         throw const AppError(AppErrorCode.aiContextChanged);
       }
@@ -440,12 +450,15 @@ Write Markdown directly. Fence code only unless asked for raw Markdown.''';
         throw const AppError(AppErrorCode.aiContextChanged);
       }
       checkAuthorization();
-      for (final snapshot in snapshots) {
-        await snapshot.validate(store, await document(snapshot.path));
+      if (checkDisk) {
+        for (final snapshot in snapshots) {
+          await snapshot.validate(store, await document(snapshot.path));
+        }
       }
-      if (git != null &&
+      if (checkGit &&
+          git != null &&
           jsonEncode(await readAiGitContext(store, gitPaths)) !=
-              jsonEncode(git)) {
+              gitSnapshotJson) {
         throw const AppError(AppErrorCode.aiContextChanged);
       }
       cancel.check();
@@ -457,6 +470,13 @@ Write Markdown directly. Fence code only unless asked for raw Markdown.''';
         snapshot.validateMemory(snapshot.controller);
       }
     }
+
+    // A Git tool answers from the captured Git state, so that state is read
+    // again before the batch runs. Other tools need no disk access here.
+    Future<void> validateBatch(List<String> tools) => validateScope(
+      checkDisk: false,
+      checkGit: tools.any(AiTools.gitTools.contains),
+    );
 
     final sink = evidenceSink;
     final evidence = model.chatGptSubscription && sink != null
@@ -714,6 +734,7 @@ Write Markdown directly. Fence code only unless asked for raw Markdown.''';
 
     var key = initialKey ?? '';
     final String text;
+    var dispatched = false;
     void authorizationChanged() {
       try {
         checkAuthorization();
@@ -798,6 +819,7 @@ Write Markdown directly. Fence code only unless asked for raw Markdown.''';
             tools.readingGuidance(requireComplete: forceFullRead),
         forceFullRead: forceFullRead,
         validateScope: validateScope,
+        validateBatch: validateBatch,
         execute: tools.execute,
         infer: (finalAnswerOnly, guidance, emit) async {
           final definitions = finalAnswerOnly || note != null
@@ -837,7 +859,11 @@ Write Markdown directly. Fence code only unless asked for raw Markdown.''';
           tunePageBudget();
           checkAuthorization();
           key = await models.requestKey(model);
-          await validateScope();
+          // Only the first request waits for disk and Git. Later rounds
+          // still reject a changed workspace, credential, revision or
+          // composition, and the answer repeats the full check.
+          await validateScope(checkDisk: !dispatched, checkGit: !dispatched);
+          dispatched = true;
           evidence?.beginRound();
           var response = await transport.sendTurn(
             model: request.model,

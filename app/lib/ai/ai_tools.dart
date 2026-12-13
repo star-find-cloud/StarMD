@@ -53,6 +53,9 @@ class AiTools {
   }) : pageByteBudget = pageByteBudget ?? folderPageBytes ?? defaultPageBytes;
   static const defaultPageBytes = 8192;
 
+  /// Tools that answer from the captured Git state.
+  static const gitTools = {'git_status', 'git_diff', 'git_stage', 'git_commit'};
+
   /// Smallest page worth a round trip once little window remains.
   static const minPageBytes = 2048;
   final List<AiDocumentSnapshot> documents;
