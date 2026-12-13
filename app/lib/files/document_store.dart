@@ -174,6 +174,12 @@ class DocumentStore {
   final Directory root;
   final WorkspaceQueue queue;
 
+  /// Git-tracked metadata used by the Wiki snapshot and merge flows.
+  static const wikiSnapshotPath = '.starmd/wiki.sqlite';
+
+  static bool isInternalDirectoryName(String name) =>
+      name.toLowerCase() == '.starmd';
+
   /// Platform replacement boundary, injectable for interruption/failure tests.
   final Future<void> Function(File temporary, File target) replace;
   final Future<void> Function(Directory temporary) cleanup;
@@ -206,7 +212,8 @@ class DocumentStore {
   }
 
   Future<void> _validateRoot() async {
-    if (await FileSystemEntity.type(root.path, followLinks: false) !=
+    if (p.split(root.absolute.path).any(isInternalDirectoryName) ||
+        await FileSystemEntity.type(root.path, followLinks: false) !=
             FileSystemEntityType.directory ||
         !p.equals(await root.resolveSymbolicLinks(), root.absolute.path)) {
       throw const AppError(AppErrorCode.invalidPath);
@@ -214,7 +221,13 @@ class DocumentStore {
   }
 
   /// Lexical validation shared by the workspace index and file resolution.
-  static bool validRelativePath(String relative, {bool markdownOnly = false}) =>
+  /// [legacyDraft] only identifies private recovery records written before
+  /// the metadata directory was reserved. It does not grant file access.
+  static bool validRelativePath(
+    String relative, {
+    bool markdownOnly = false,
+    bool legacyDraft = false,
+  }) =>
       !(p.isAbsolute(relative) ||
           relative.contains('\\') ||
           relative
@@ -225,6 +238,7 @@ class DocumentStore {
                     s == '.' ||
                     s == '..' ||
                     s.toLowerCase() == '.git' ||
+                    (!legacyDraft && isInternalDirectoryName(s)) ||
                     s.toLowerCase().startsWith('.starmd-') ||
                     s.endsWith('.') ||
                     s.endsWith(' ') ||
@@ -246,7 +260,10 @@ class DocumentStore {
     bool directory = false,
     bool allowMissingParents = false,
   }) async {
-    if (!validRelativePath(relative, markdownOnly: markdownOnly)) {
+    final wikiSnapshot =
+        !directory && !markdownOnly && relative == wikiSnapshotPath;
+    if (!wikiSnapshot &&
+        !validRelativePath(relative, markdownOnly: markdownOnly)) {
       throw const AppError(AppErrorCode.invalidPath);
     }
     final parts = relative.split('/');
@@ -272,12 +289,18 @@ class DocumentStore {
     return current;
   }
 
-  Future<void> createDirectory(String relative) => queue.run(() async {
+  /// Create a worktree directory under an existing parent. [beforeWrite] can
+  /// stop the queued operation by throwing immediately before creation.
+  Future<void> createDirectory(
+    String relative, {
+    void Function()? beforeWrite,
+  }) => queue.run(() async {
     try {
       final target = await resolveDirectory(relative);
       if (await target.exists()) {
         throw const AppError(AppErrorCode.pathAlreadyExists);
       }
+      beforeWrite?.call();
       await target.create();
     } on FileSystemException {
       throw const AppError(AppErrorCode.storageFailed);
@@ -297,7 +320,7 @@ class DocumentStore {
     String relative,
     String name,
     Iterable<DocumentSession> openDocuments,
-  ) => queue.run(() async {
+  ) async {
     if (!validRelativePath(relative) ||
         !validRelativePath(name) ||
         name.contains('/')) {
@@ -305,27 +328,56 @@ class DocumentStore {
     }
     final next = relative.substring(0, relative.lastIndexOf('/') + 1) + name;
     if (relative == next) return;
+    await moveDirectory(relative, next, openDocuments);
+  }
+
+  /// Move a worktree directory to the final workspace-relative [destination].
+  /// Its parent must exist. A successful move rekeys the supplied descendant
+  /// sessions while retaining their edits and disk baselines. [beforeWrite]
+  /// can stop the queued operation by throwing immediately before the move.
+  Future<void> moveDirectory(
+    String relative,
+    String destination,
+    Iterable<DocumentSession> sessions, {
+    void Function()? beforeWrite,
+  }) => queue.run(() async {
+    if (!validRelativePath(relative) || !validRelativePath(destination)) {
+      throw const AppError(AppErrorCode.invalidPath);
+    }
     try {
       final original = await resolveDirectory(relative);
-      final destination = Directory(p.join(original.parent.path, name));
-      final type = await FileSystemEntity.type(
-        destination.path,
-        followLinks: false,
+      final separator = destination.lastIndexOf('/');
+      final parent = await resolveDirectory(
+        separator < 0 ? '' : destination.substring(0, separator),
       );
+      final target = p.join(
+        parent.absolute.path,
+        destination.substring(separator + 1),
+      );
+      if (p.isWithin(original.path, target) ||
+          !await original.exists() ||
+          !await parent.exists()) {
+        throw const AppError(AppErrorCode.invalidPath);
+      }
+      final type = await FileSystemEntity.type(target, followLinks: false);
       if (type != FileSystemEntityType.notFound &&
-          !(Platform.isWindows &&
-              p.equals(original.path, destination.path) &&
-              await FileSystemEntity.identical(
-                original.path,
-                destination.path,
-              ))) {
+          !(type == FileSystemEntityType.directory &&
+              Platform.isWindows &&
+              relative != destination &&
+              p.equals(original.path, target) &&
+              await FileSystemEntity.identical(original.path, target))) {
         throw const AppError(AppErrorCode.pathAlreadyExists);
       }
-      await original.rename(destination.path);
-      for (final session in openDocuments) {
-        if (session.path.startsWith('$relative/')) {
-          session._renamed('$next${session.path.substring(relative.length)}');
-        }
+      beforeWrite?.call();
+      await original.rename(target);
+      final affected = sessions.where((session) {
+        return validRelativePath(session.path) &&
+            p.isWithin(original.path, p.join(root.absolute.path, session.path));
+      }).toSet();
+      for (final session in affected) {
+        session._renamed(
+          '$destination${session.path.substring(relative.length)}',
+        );
       }
     } on FileSystemException {
       throw const AppError(AppErrorCode.storageFailed);

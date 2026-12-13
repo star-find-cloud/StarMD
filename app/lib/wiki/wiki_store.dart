@@ -20,7 +20,7 @@ String wikiId() {
   ).join();
 }
 
-const wikiSnapshotPath = '.starmd/wiki.sqlite';
+const wikiSnapshotPath = DocumentStore.wikiSnapshotPath;
 
 /// Worktrees have independent runtime files even when they share Git objects.
 File wikiRuntimeFile(Directory privateRoot, Directory worktree) {

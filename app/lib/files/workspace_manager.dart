@@ -183,11 +183,15 @@ class WorkspaceManager {
     final root = selected.root.absolute.path;
     if (p.isWithin(root, managed.absolute.path) ||
         p.equals(root, managed.absolute.path) ||
-        p.split(root).any((s) => s.toLowerCase() == '.git')) {
+        p.split(root).any(_reservedRootComponent)) {
       throw const AppError(AppErrorCode.invalidPath);
     }
     await selected.resolveDirectory('');
   }
+
+  static bool _reservedRootComponent(String name) =>
+      name.toLowerCase() == '.git' ||
+      DocumentStore.isInternalDirectoryName(name);
 
   DocumentStore store(String id) {
     if (!entries.any((e) => e.id == id)) {
@@ -361,7 +365,7 @@ class WorkspaceManager {
       return store(clone.id);
     }
     if (!p.equals(canonical, directory.path) ||
-        p.split(canonical).any((s) => s.toLowerCase() == '.git') ||
+        p.split(canonical).any(_reservedRootComponent) ||
         p.isWithin(managed.path, canonical) ||
         p.isWithin(canonical, managed.absolute.path) ||
         p.equals(managed.path, canonical)) {

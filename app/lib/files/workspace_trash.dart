@@ -105,6 +105,7 @@ extension WorkspaceDirectories on WorkspaceManager {
     String relative, {
     required bool recycle,
     required String label,
+    void Function()? beforeWrite,
     DateTime? now,
   }) => _transaction(() async {
     final owner = store(workspaceId);
@@ -158,6 +159,7 @@ extension WorkspaceDirectories on WorkspaceManager {
         ? _DirectoryCatalog(_catalog.hidden, [...trash, item])
         : _DirectoryCatalog([..._catalog.hidden, path], trash);
     // Publish visibility together with the fallback selection after the move.
+    beforeWrite?.call();
     await _write(selected, nextEntries, catalog: next, publishCatalog: false);
     if (recycle) {
       try {

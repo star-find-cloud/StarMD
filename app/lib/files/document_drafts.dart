@@ -60,7 +60,11 @@ class DocumentDraft {
   // also work when the file (or one of its parents) has since disappeared.
   static String? _localPath(String root, String path) {
     if (!path.startsWith(LinkedDocument.keyPrefix)) {
-      if (!DocumentStore.validRelativePath(path, markdownOnly: true)) {
+      if (!DocumentStore.validRelativePath(
+        path,
+        markdownOnly: true,
+        legacyDraft: true,
+      )) {
         throw const AppError(AppErrorCode.draftIncompatible);
       }
       return p.normalize(p.join(root, path));
@@ -104,7 +108,12 @@ class DocumentDraft {
   /// Rebase a local document into a containing workspace without moving it.
   DocumentDraft? inWorkspace(DocumentStore workspace) {
     final target = p.normalize(workspace.root.absolute.path);
-    if (p.equals(root, target)) return this;
+    if (p.equals(root, target)) {
+      return path.startsWith(LinkedDocument.keyPrefix) ||
+              DocumentStore.validRelativePath(path, markdownOnly: true)
+          ? this
+          : null;
+    }
     final file = _localPath(root, path);
     if (file == null || !p.isWithin(target, file)) return null;
     final relative = p.relative(file, from: target).replaceAll('\\', '/');
@@ -267,7 +276,14 @@ class DraftStore {
         previous != null &&
         previous.text == draft.text &&
         listEquals(previous.baseline, draft.baseline);
-    if ((exact && !same) || (!remove && same)) return;
+    // Windows case-only renames keep the canonical key. Persist the new
+    // spelling while treating an unchanged backup from another alias as a no-op.
+    final renamed =
+        previous != null &&
+        previous.path != draft.path &&
+        p.equals(previous.root, draft.root) &&
+        p.equals(previous.path, draft.path);
+    if ((exact && !same) || (!remove && same && !renamed)) return;
     entries.removeWhere((e) => e.key == draft.key);
     if (!remove) entries.add(draft);
     Directory? temporary;
