@@ -202,6 +202,9 @@ enum AppErrorCode {
   /// The editor refused a requested block insertion.
   aiEditorLimit,
   editorInsertFailed,
+
+  /// The platform could not write the requested text to the clipboard.
+  clipboardWriteFailed,
 }
 
 /// Safe, structured failure. Platform exception text never reaches the UI.

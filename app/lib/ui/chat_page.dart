@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 
 import '../ai/chat_session.dart';
+import '../ai/clarification_choices.dart';
 import '../ai/debug_usage.dart';
 import '../ai/document_audit.dart';
 import '../l10n/audit_strings.dart';
@@ -16,6 +17,7 @@ import '../core/errors/app_error.dart';
 import '../l10n/strings.dart';
 import '../models/model_registry.dart';
 import 'chat_model_picker.dart';
+import 'chat_choice_menu.dart';
 import 'chat_reply_view.dart';
 import 'chat_scroll_view.dart';
 import 'chat_folder_dialog.dart';
@@ -665,7 +667,15 @@ class _ChatPageState extends State<ChatPage> {
                             padding: const EdgeInsets.symmetric(vertical: 12),
                             sliver: SliverList.builder(
                               itemCount: turns.length,
-                              itemBuilder: (_, index) => _turn(turns[index]),
+                              itemBuilder: (_, index) => _turn(
+                                turns[index],
+                                constraints.maxWidth,
+                                index == turns.length - 1 &&
+                                        authorized &&
+                                        widget.enabled
+                                    ? model
+                                    : null,
+                              ),
                             ),
                           ),
                       ],
@@ -1069,8 +1079,210 @@ class _ChatPageState extends State<ChatPage> {
     );
   }
 
-  Widget _turn(ChatTurn turn) => Padding(
-    padding: const EdgeInsets.symmetric(vertical: 8),
+  Future<void> _copyMessage(String text) async {
+    final session = widget.session;
+    AppErrorCode? error;
+    try {
+      await Clipboard.setData(ClipboardData(text: text));
+    } on PlatformException {
+      error = AppErrorCode.clipboardWriteFailed;
+    } on MissingPluginException {
+      error = AppErrorCode.clipboardWriteFailed;
+    }
+    if (!mounted || !identical(session, widget.session)) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: Text(error == null ? s.get('chatCopied') : s.error(error)),
+          duration: const Duration(seconds: 2),
+        ),
+      );
+  }
+
+  Widget _messageActions(ChatTurn turn, {required bool user}) {
+    final time = turn.startedAt;
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (user && time != null)
+          Flexible(
+            child: Padding(
+              padding: const EdgeInsets.only(right: 6),
+              child: Text(
+                TimeOfDay.fromDateTime(time.toLocal()).format(context),
+                style: TextStyle(fontSize: 12, color: context.secondaryText),
+              ),
+            ),
+          ),
+        IconButton(
+          tooltip: s.get(user ? 'chatCopyMessage' : 'chatCopyReply'),
+          visualDensity: VisualDensity.compact,
+          iconSize: 18,
+          color: context.secondaryText,
+          icon: const Icon(Icons.copy_outlined),
+          onPressed: () =>
+              _copyMessage(user ? turn.request.prompt : turn.response),
+        ),
+        if (user)
+          IconButton(
+            tooltip: s.get('chatEditMessage'),
+            visualDensity: VisualDensity.compact,
+            iconSize: 18,
+            color: context.secondaryText,
+            icon: const Icon(Icons.edit_outlined),
+            onPressed: widget.enabled && widget.session.canEditPrompt
+                ? () {
+                    if (widget.session.editPrompt(turn)) {
+                      inputFocus.requestFocus();
+                    }
+                  }
+                : null,
+          ),
+      ],
+    );
+  }
+
+  ({String question, List<String> options})? _choices(ChatTurn turn) {
+    if (turn.state != ChatTurnState.complete ||
+        turn.request.audit != null ||
+        turn.reply?.reselectHeading == true ||
+        turn.reviewableProposals.any((p) => p.pending) ||
+        turn.reviewableGitProposals.isNotEmpty ||
+        turn.reply?.wikiProposal != null) {
+      return null;
+    }
+    if (turn.reply?.headingChoices case final choices?) {
+      return (
+        question: turn.response,
+        options: [
+          for (final (index, h) in choices.items.indexed)
+            s.headingOption(
+              index + 1,
+              choices.path,
+              [...h.parents, h.title].join(' › '),
+              h.line,
+            ),
+        ],
+      );
+    }
+    final parsed = clarificationChoices(turn.response);
+    if (parsed == null || parsed.question.isNotEmpty) return parsed;
+    return (question: s.get('chatChoiceQuestion'), options: parsed.options);
+  }
+
+  void _answerChoice(ChatTurn turn, ModelConfig model, String answer) {
+    if (!widget.enabled ||
+        selectedModel?.fingerprint != model.fingerprint ||
+        !widget.models.isAuthorized(model)) {
+      return;
+    }
+    run(
+      () => widget.session.send(
+        model,
+        widget.responder,
+        effort: selectedEffort(model),
+        answer: (turn: turn, text: answer),
+      ),
+    );
+  }
+
+  // Offer a shortcut based on the user's request. Only the picker grants access.
+  static final _folderTopic = RegExp(
+    r'文件夹|目录(?:操作|工具|相关|权限|管理)|(?:创建|新建|新增|移动|重命名|删除|列出)[^。！？\n]{0,80}目录|\b(?:folders?|director(?:y|ies))\b',
+    caseSensitive: false,
+  );
+
+  Widget _turn(ChatTurn turn, double width, ModelConfig? activeModel) {
+    final request = turn.request;
+    final choices = activeModel == null ? null : _choices(turn);
+    final showChoices =
+        activeModel != null &&
+        choices != null &&
+        choices.options.isNotEmpty &&
+        widget.session.canAnswerChoice(turn, activeModel, widget.responder);
+    final metadata = TextStyle(fontSize: 12, color: context.secondaryText);
+    final userContent = [
+      if (request.prompt.isNotEmpty) _prompt(turn),
+      if (request.folder case final folder?)
+        Text(folderName(folder), style: metadata),
+      if (request.paths.isNotEmpty)
+        Text(request.paths.join('\n'), style: metadata),
+      if (request.audit == null && request.selections.isNotEmpty)
+        Text(
+          s.get('aiSelectionScope'),
+          style: Theme.of(context).textTheme.bodySmall,
+        ),
+    ];
+    final bounds = BoxConstraints(maxWidth: width * .88);
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 8),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        spacing: 8,
+        children: [
+          if (userContent.isNotEmpty)
+            Align(
+              alignment: Alignment.centerRight,
+              child: ConstrainedBox(
+                constraints: bounds,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  children: [
+                    PrototypePanel(
+                      color: context.panelColor,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: userContent,
+                      ),
+                    ),
+                    if (request.prompt.isNotEmpty)
+                      _messageActions(turn, user: true),
+                  ],
+                ),
+              ),
+            ),
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              _agentBubble(
+                turn,
+                bounds,
+                response: showChoices ? choices.question : turn.response,
+                showFolderAccess:
+                    activeModel != null &&
+                    turn.state == ChatTurnState.complete &&
+                    request.audit == null &&
+                    request.folder == null &&
+                    widget.session.folder == null &&
+                    !widget.session.sending &&
+                    _folderTopic.hasMatch(request.prompt),
+                menu: showChoices
+                    ? ChatChoiceMenu(
+                        key: ObjectKey(turn),
+                        options: choices.options,
+                        strings: s,
+                        onSubmit: (answer) =>
+                            _answerChoice(turn, activeModel, answer),
+                      )
+                    : null,
+              ),
+              if (turn.response.isNotEmpty) _messageActions(turn, user: false),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _agentBubble(
+    ChatTurn turn,
+    BoxConstraints bounds, {
+    required String response,
+    required bool showFolderAccess,
+    required Widget? menu,
+  }) => ConstrainedBox(
+    constraints: bounds,
     child: PrototypePanel(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -1085,40 +1297,27 @@ class _ChatPageState extends State<ChatPage> {
             ].join(' · '),
             style: TextStyle(fontSize: 12, color: context.secondaryText),
           ),
-          if (turn.request.prompt.isNotEmpty) _prompt(turn),
-          if (turn.request.folder case final folder?)
-            Text(
-              folderName(folder),
-              style: TextStyle(fontSize: 12, color: context.secondaryText),
-            ),
-          if (turn.request.paths.isNotEmpty)
-            Text(
-              turn.request.paths.join('\n'),
-              style: TextStyle(fontSize: 12, color: context.secondaryText),
-            ),
           if (turn.reply?.reselectHeading == true)
             Text(s.get('aiReselectHeading')),
           if (turn.reply?.headingChoices case final choices?) ...[
-            Text(s.get('aiHeadingChoices')),
-            for (final (index, h) in choices.items.indexed)
-              Text(
-                s.headingOption(
-                  index + 1,
-                  choices.path,
-                  [...h.parents, h.title].join(' › '),
-                  h.line,
+            Text(
+              s.get(menu == null ? 'aiHeadingChoices' : 'chatChoiceHeading'),
+            ),
+            if (menu == null)
+              for (final (index, h) in choices.items.indexed)
+                Text(
+                  s.headingOption(
+                    index + 1,
+                    choices.path,
+                    [...h.parents, h.title].join(' › '),
+                    h.line,
+                  ),
                 ),
-              ),
             if (choices.more) Text(s.get('aiMoreHeadings')),
           ],
           if (turn.reply?.headingOnlyPath != null)
             Text(
               s.get('aiHeadingOnly'),
-              style: Theme.of(context).textTheme.bodySmall,
-            ),
-          if (turn.request.audit == null && turn.request.selections.isNotEmpty)
-            Text(
-              s.get('aiSelectionScope'),
               style: Theme.of(context).textTheme.bodySmall,
             ),
           if (turn.request.audit case final audit?)
@@ -1153,12 +1352,12 @@ class _ChatPageState extends State<ChatPage> {
                     )
                   : null,
             ),
-          if (turn.response.isNotEmpty)
+          if (response.isNotEmpty)
             Padding(
               padding: const EdgeInsets.symmetric(vertical: 8),
               child: ChatReplyView(
                 key: ObjectKey(turn),
-                text: turn.response,
+                text: response,
                 prompt: turn.request.prompt,
                 strings: s,
                 enabled:
@@ -1198,6 +1397,20 @@ class _ChatPageState extends State<ChatPage> {
                 ),
               ),
             ),
+          ?menu,
+          if (showFolderAccess) ...[
+            const Divider(),
+            Text(
+              s.get('chatFolderAccessHint'),
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
+            TextButton.icon(
+              key: const ValueKey('chatChooseParentFolder'),
+              onPressed: () => run(chooseFolder),
+              icon: const Icon(Icons.folder_open_outlined, size: 18),
+              label: Text(s.get('chatFolder')),
+            ),
+          ],
           if (turn.state == ChatTurnState.pending) ...[
             const LinearProgressIndicator(),
             Text(

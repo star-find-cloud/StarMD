@@ -1,0 +1,143 @@
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:starmd/ai/chat_session.dart';
+import 'package:starmd/models/model_config.dart';
+import 'package:starmd/models/model_registry.dart';
+import 'package:starmd/ui/chat_page.dart';
+import 'package:starmd/ui/chat_reply_view.dart';
+import 'package:starmd/ui/prototype_widgets.dart';
+
+import 'chat_session_test.dart' show ControlledChatResponder;
+
+class _OfflineModels extends Fake with ChangeNotifier implements ModelRegistry {
+  @override
+  ModelConfig? get selected => null;
+
+  @override
+  ModelConfig? resolve(ModelConfig expected) => null;
+
+  @override
+  List<ModelConfig> get availableModels => const [];
+}
+
+void main() {
+  testWidgets('message actions copy the source and preserve chat history', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1000, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    const prompt = 'Compare  these lines\n保留空格';
+    const reply = '## Summary\n\n**保留空格**';
+    const previousDraft = 'Unsent follow-up';
+    final model = modelPreset(ModelProvider.deepseek);
+    final models = _OfflineModels();
+    final responder = ControlledChatResponder();
+    final chat = ChatSession('workspace')
+      ..updateIndex(['source.md'])
+      ..attach('source.md');
+    addTearDown(chat.dispose);
+    addTearDown(models.dispose);
+    chat.draft.text = prompt;
+    final sent = chat.send(model, responder);
+    responder.responses.single.complete(const ChatReply(reply));
+    await sent;
+    final turn = chat.turns.single;
+    chat.draft.text = previousDraft;
+
+    final copied = <String>[];
+    var failCopy = false;
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'Clipboard.setData') {
+        if (failCopy) throw PlatformException(code: 'clipboard-unavailable');
+        copied.add(call.arguments['text'] as String);
+      }
+      return null;
+    });
+    addTearDown(
+      () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        locale: const Locale('en'),
+        home: Scaffold(
+          body: ChatPage(
+            session: chat,
+            models: models,
+            responder: responder,
+            configure: () {},
+            switchFolder: (_, {composer}) {},
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final replyBubble = tester.getRect(
+      find.ancestor(
+        of: find.byType(ChatReplyView),
+        matching: find.byType(PrototypePanel),
+      ),
+    );
+    final copyReply = tester.getRect(
+      find.byWidgetPredicate(
+        (widget) => widget is IconButton && widget.tooltip == 'Copy reply',
+      ),
+    );
+    expect(copyReply.left, closeTo(replyBubble.left, 1));
+    expect(copyReply.top, greaterThanOrEqualTo(replyBubble.bottom));
+
+    Future<void> copy(String tooltip, String feedback) async {
+      await tester.tap(find.byTooltip(tooltip));
+      await tester.pumpAndSettle();
+      expect(find.text(feedback), findsOneWidget);
+      await tester.pump(const Duration(seconds: 2));
+      await tester.pumpAndSettle();
+    }
+
+    await copy('Copy message', 'Copied');
+    await copy('Copy reply', 'Copied');
+    failCopy = true;
+    await copy('Copy message', 'Copy failed. Try again.');
+    expect(copied, [prompt, reply]);
+    expect(chat.draft.text, previousDraft);
+    expect(chat.turns.single, same(turn));
+
+    final edit = find.byWidgetPredicate(
+      (widget) => widget is IconButton && widget.tooltip == 'Edit message',
+    );
+    await tester.tap(edit);
+    await tester.pumpAndSettle();
+    final composer = tester.widget<TextField>(
+      find.byKey(const ValueKey('chatInput')),
+    );
+    expect(composer.focusNode!.hasFocus, isTrue);
+    expect(chat.draft.text, '$prompt\n$previousDraft');
+    expect(
+      chat.draft.selection,
+      TextSelection.collapsed(offset: prompt.length),
+    );
+    await tester.tap(edit);
+    await tester.pumpAndSettle();
+    expect(chat.draft.text, '$prompt\n$previousDraft');
+    expect(chat.references, ['source.md']);
+    expect(chat.turns.single, same(turn));
+    expect(responder.requests, hasLength(1));
+
+    final pending = chat.send(model, responder);
+    await tester.pump();
+    expect(chat.sending, isTrue);
+    expect(edit, findsNWidgets(2));
+    for (final button in tester.widgetList<IconButton>(edit)) {
+      expect(button.onPressed, isNull);
+    }
+    responder.responses.last.complete(const ChatReply('Second reply'));
+    await pending;
+    await tester.pumpAndSettle();
+  });
+}

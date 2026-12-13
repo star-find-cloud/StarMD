@@ -16,6 +16,7 @@ import 'package:starmd/models/model_config.dart';
 import 'package:starmd/models/model_registry.dart';
 import 'package:starmd/models/preferences_store.dart';
 import 'package:starmd/ui/chat_page.dart';
+import 'package:starmd/ui/chat_scroll_view.dart';
 import 'package:starmd/ui/prototype_widgets.dart';
 
 import '../chat_session_test.dart' show ControlledChatResponder;
@@ -62,6 +63,9 @@ void chatUiTests() {
       await models.load();
       await models.addPreset(ModelProvider.deepseek);
       await models.addPreset(ModelProvider.kimi);
+      if (Platform.environment['STARMDS_TEST_DARK'] == '1') {
+        await models.setDisplay(dark: true);
+      }
       models.dispose();
       return f;
     }))!;
@@ -533,6 +537,18 @@ void chatUiTests() {
     await io(() async {
       service.responses.last.complete(const ChatReply('Follow-up answer'));
     });
+    Rect bubble(String text) => tester.getRect(
+      find.ancestor(of: find.text(text), matching: find.byType(PrototypePanel)),
+    );
+    final viewportRect = tester.getRect(find.byType(ChatScrollView));
+    final userBubble = bubble('Continue original conversation');
+    final agentBubble = bubble('Follow-up answer');
+    expect(userBubble.right, closeTo(viewportRect.right, 1));
+    expect(userBubble.left, greaterThan(viewportRect.left));
+    expect(agentBubble.left, closeTo(viewportRect.left, 1));
+    expect(agentBubble.right, lessThan(viewportRect.right));
+    expect(userBubble.bottom, lessThan(agentBubble.top));
+    await capture('chat-bubbles', region: viewportRect);
     await type(input, 'new draft stays');
     await click(find.byKey(const ValueKey('chatModel')));
     final modelButton = tester.getRect(find.byKey(const ValueKey('chatModel')));

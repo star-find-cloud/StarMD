@@ -669,21 +669,68 @@ class ChatSession extends ChangeNotifier {
 
   static String referenceToken(String path) =>
       '@${RegExp(r'[\s@"\\,;!?，。；！？：:）)】\]]').hasMatch(path) ? jsonEncode(path) : path}';
+
+  /// Only the most recent question can be answered in its original scope.
+  bool canAnswerChoice(
+    ChatTurn turn,
+    ModelConfig model,
+    ChatResponder responder,
+  ) {
+    final request = turn.request;
+    if (_disposed ||
+        !available ||
+        sending ||
+        !identical(_turns.lastOrNull, turn) ||
+        turn.state != ChatTurnState.complete ||
+        request.audit != null ||
+        request._submission.revoked ||
+        request.paths.length != _references.length ||
+        request.includeGit != _includeGit ||
+        request.wikiScope != _wikiScope ||
+        request.folder != folder ||
+        (folder != null && turn._folderDigest != _currentFolderDigest) ||
+        invalidReferences.isNotEmpty) {
+      return false;
+    }
+    if (turn.restored) {
+      return _allowsContext(request) &&
+          _canReplayRestored(
+            turn,
+            model,
+            responder is ChatHistoryAuthorization
+                ? (responder as ChatHistoryAuthorization).historyIdentityFor(
+                    model,
+                  )
+                : null,
+          );
+    }
+    return model.fingerprint == request.modelOrNull?.fingerprint &&
+        _authorized(request, responder);
+  }
+
   Future<void> send(
     ModelConfig? model,
     ChatResponder responder, {
     String? effort,
     DocumentAudit? audit,
+    ({ChatTurn turn, String text})? answer,
   }) async {
     if (sending) return;
     if (model == null && audit?.local != true) {
       throw const AppError(AppErrorCode.credentialMissing);
+    }
+    if (answer != null &&
+        (audit != null ||
+            model == null ||
+            !canAnswerChoice(answer.turn, model, responder))) {
+      throw const AppError(AppErrorCode.aiContextChanged);
     }
     final epoch = model != null && responder is ChatAuthorization
         ? (responder as ChatAuthorization).epochFor(model)
         : null;
     final request = prepareRequest(
       model,
+      promptOverride: answer?.text,
       effort: effort,
       epoch: epoch,
       historyAuthorization: responder is ChatHistoryAuthorization
@@ -692,20 +739,21 @@ class ChatSession extends ChangeNotifier {
       audit: audit,
     );
     if (model != null) chooseModel(model, effort);
-    draft.clear();
+    if (answer == null) draft.clear();
     await _run(ChatTurn(request), responder);
   }
 
   /// Freeze the authorized context without sending or clearing the draft.
   ChatRequest prepareRequest(
     ModelConfig? model, {
+    String? promptOverride,
     String? effort,
     int? epoch,
     String? historyIdentity,
     ChatHistoryAuthorization? historyAuthorization,
     DocumentAudit? audit,
   }) {
-    final prompt = draft.text.trim();
+    final prompt = (promptOverride ?? draft.text).trim();
     if (prompt.isEmpty && audit?.local != true) {
       throw const AppError(AppErrorCode.invalidInput);
     }
@@ -1056,14 +1104,34 @@ class ChatSession extends ChangeNotifier {
   bool recall(ChatTurn turn) {
     if (!canRecall(turn)) return false;
     _turns.removeLast();
+    _restorePrompt(turn.request.prompt, draft.text);
+    _notify();
+    return true;
+  }
+
+  bool get canEditPrompt =>
+      available && !sending && draft.value.composing.isCollapsed;
+
+  /// Reuse only the question. Keep history and the current attachment scope.
+  bool editPrompt(ChatTurn turn) {
     final prompt = turn.request.prompt;
+    if (!canEditPrompt || prompt.isEmpty || !_turns.contains(turn)) {
+      return false;
+    }
     final previous = draft.text;
+    if (previous == prompt || previous.startsWith('$prompt\n')) {
+      draft.selection = TextSelection.collapsed(offset: prompt.length);
+    } else {
+      _restorePrompt(prompt, previous);
+    }
+    return true;
+  }
+
+  void _restorePrompt(String prompt, String previous) {
     draft.value = TextEditingValue(
       text: previous.isEmpty ? prompt : '$prompt\n$previous',
       selection: TextSelection.collapsed(offset: prompt.length),
     );
-    _notify();
-    return true;
   }
 
   /// A released editor cannot be the baseline for a later continuation.
