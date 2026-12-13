@@ -57,6 +57,7 @@ import 'ai/chat_history_store.dart';
 import 'ui/chat_page.dart';
 import 'ui/chat_folder_dialog.dart';
 import 'ai/ai_request_service.dart';
+import 'ai/directory_tools.dart';
 import 'ai/audit_checkpoint_store.dart';
 import 'ai/pending_proposal_store.dart';
 import 'ai/ai_scope.dart';
@@ -642,6 +643,8 @@ class _HomeState extends State<Home> {
       currentStore: () => activeStore,
       wikiWorkspace: (store) => WikiWorkspace(store, workspaces.managed),
       document: aiDocument,
+      directoryAction: runDirectoryTool,
+      directoryIndex: () => browser?.directories ?? directories,
       transport: widget.modelTransport,
       auditCheckpoints: auditCheckpoints,
     );
@@ -961,9 +964,10 @@ class _HomeState extends State<Home> {
     return source;
   }
 
-  Future<bool> confirm(String prompt) async =>
+  Future<bool> confirm(String prompt, {Future<void>? cancelled}) async =>
       await showPanelDialog<bool>(
         context: context,
+        cancelled: cancelled,
         builder: (context) => AlertDialog(
           content: Text(prompt),
           actions: [

@@ -74,9 +74,12 @@ extension _DirectoryActions on _HomeState {
     if (!mounted) return;
     if (id == workspaces.activeId) {
       workspaceRootExpanded = true;
+      if (folder) showEmptyFolders = true;
       revealParents(target);
     }
-    if (id == workspaces.activeId) await refreshChanged([target]);
+    if (id == workspaces.activeId) {
+      await refreshChanged([target], waitForIndex: folder);
+    }
     if (mounted &&
         (id != workspaces.activeId ||
             (!folder &&
@@ -104,42 +107,139 @@ extension _DirectoryActions on _HomeState {
     );
     if (values == null || !mounted || values.single == label) return;
     final name = values.single;
-    final root = workspaces.store(id).root.path;
-    if (directoryOverlaps(p.join(root, relative))) {
-      throw const AppError(AppErrorCode.repositoryBusy);
-    }
     if (relative.isEmpty) {
       await workspaces.renameLabel(id, name);
-    } else {
-      final store = workspaces.store(id);
-      final next = relative.substring(0, relative.lastIndexOf('/') + 1) + name;
-      if (directoryOverlaps(p.join(root, next))) {
-        throw const AppError(AppErrorCode.repositoryBusy);
+      if (mounted) await refreshChanged([]);
+      return;
+    }
+    final next = relative.substring(0, relative.lastIndexOf('/') + 1) + name;
+    await relocateTreeDirectory(id, relative, next);
+  }
+
+  Future<bool> runDirectoryTool(
+    ChatRequest request,
+    DirectoryCommand command,
+    void Function() checkCurrent,
+  ) async {
+    final store = activeStore;
+    final id = workspaces.activeId;
+    final chat = activeChat;
+    void check() {
+      checkCurrent();
+      if (!mounted ||
+          !identical(chat, activeChat) ||
+          !chat.ownsRequest(request) ||
+          id != workspaces.activeId ||
+          !identical(store, activeStore)) {
+        throw const AppError(AppErrorCode.aiContextChanged);
       }
-      workspaces.checkDirectoryRename(store, relative, next);
-      if (sessions.keys.any((path) => path.startsWith('$next/'))) {
-        throw const AppError(AppErrorCode.pathAlreadyExists);
-      }
-      final affected = Map.of(sessions)
-        ..removeWhere((path, _) => !path.startsWith('$relative/'));
-      final dirty = affected.values.where((session) => session.dirty);
-      if (dirty.isNotEmpty) {
-        if (!await confirm(s.get('saveBeforeFileAction'))) return;
-        for (final session in dirty.toList()) {
-          await store.save(session);
+    }
+
+    check();
+    final path = command.path;
+    final absolute = p.join(store.root.absolute.path, path);
+    if (workspaces.isHidden(absolute)) {
+      throw const AppError(AppErrorCode.invalidPath);
+    }
+    if (busy || directoryOverlaps(absolute)) {
+      throw const AppError(AppErrorCode.repositoryBusy);
+    }
+    switch (command.operation) {
+      case DirectoryOperation.create:
+        rebuild(() => directoryTasks.add(absolute));
+        try {
+          await store.createDirectory(path, beforeWrite: check);
+          if (mounted && identical(store, activeStore)) {
+            workspaceRootExpanded = true;
+            showEmptyFolders = true;
+            revealParents(path);
+            await backgroundDirectoryAction(
+              () => refreshChanged([path], waitForIndex: true),
+            );
+          }
+        } finally {
+          if (mounted) rebuild(() => directoryTasks.remove(absolute));
+        }
+      case DirectoryOperation.move:
+      case DirectoryOperation.rename:
+        await relocateTreeDirectory(
+          id,
+          path,
+          command.destination!,
+          beforeWrite: check,
+          owner: request,
+        );
+      case DirectoryOperation.delete:
+        final target = await store.resolveDirectory(path);
+        if (!await target.exists()) {
+          throw const AppError(AppErrorCode.invalidPath);
+        }
+        check();
+        return hideTreeDirectory(
+          id,
+          path,
+          p.posix.basename(path),
+          recycle: true,
+          beforeWrite: check,
+          cancelled: chat.cancellationOf(request),
+          onHidden: () => chat.retireDeletedDirectory(request, path),
+        );
+    }
+    return true;
+  }
+
+  Future<void> relocateTreeDirectory(
+    String id,
+    String relative,
+    String next, {
+    void Function()? beforeWrite,
+    ChatRequest? owner,
+  }) async {
+    final store = workspaces.store(id);
+    final root = store.root.absolute.path;
+    final from = p.join(root, relative);
+    final to = p.join(root, next);
+    if (directoryOverlaps(from) || directoryOverlaps(to)) {
+      throw const AppError(AppErrorCode.repositoryBusy);
+    }
+    workspaces.checkDirectoryRename(store, relative, next);
+    final affected = <String, DocumentSession>{};
+    if (id == workspaces.activeId) {
+      for (final entry in sessions.entries) {
+        if (linkedDocuments.containsKey(entry.key)) continue;
+        final file = p.join(root, entry.key);
+        if (p.isWithin(from, file)) {
+          affected[entry.key] = entry.value;
+        } else if (p.isWithin(to, file)) {
+          throw const AppError(AppErrorCode.pathAlreadyExists);
         }
       }
+    }
+    rebuild(() => directoryTasks.addAll([from, to]));
+    try {
       await draftBackup.flush();
-      final from = p.join(store.root.absolute.path, relative);
-      final to = p.join(store.root.absolute.path, next);
-      if ((await draftStore.list(store)).any((draft) {
+      final previous = <DocumentDraft>[];
+      for (final draft in await draftStore.list(store)) {
         final file = draft.localPath;
-        return file != null && (p.isWithin(from, file) || p.isWithin(to, file));
-      })) {
-        throw const AppError(AppErrorCode.unsavedDocuments);
+        if (file == null || !(p.isWithin(from, file) || p.isWithin(to, file))) {
+          continue;
+        }
+        final session = affected[draft.path];
+        if (session == null || !session.dirty || session.text != draft.text) {
+          throw const AppError(AppErrorCode.unsavedDocuments);
+        }
+        previous.add(draft);
       }
-      await store.renameDirectory(relative, name, affected.values);
-      if (!mounted) return;
+      await store.moveDirectory(
+        relative,
+        next,
+        affected.values,
+        beforeWrite: () {
+          beforeWrite?.call();
+          workspaces.checkDirectoryRename(store, relative, next);
+        },
+      );
+      if (!mounted || id != workspaces.activeId) return;
       for (final entry in affected.entries) {
         final oldPath = entry.key, newPath = entry.value.path;
         rekeyOpenDocument(oldPath, newPath);
@@ -152,17 +252,29 @@ extension _DirectoryActions on _HomeState {
       expanded.addAll(
         moved.map((path) => '$next${path.substring(relative.length)}'),
       );
+      workspaceRootExpanded = true;
+      if (browser?.hasMarkdown(relative) != true) showEmptyFolders = true;
+      revealParents(next);
       for (final chat in rootChats) {
-        chat.renameDirectory(relative, next);
+        chat.renameDirectory(relative, next, owner: owner);
       }
-    }
-    if (mounted) {
-      await refreshChanged([
-        if (relative.isNotEmpty && id == workspaces.activeId) ...[
-          relative,
-          p.posix.normalize(p.posix.join(p.posix.dirname(relative), name)),
-        ],
-      ]);
+      // The path-change notification backs up the unchanged dirty buffers at
+      // their new paths. Keep old backups until the new copies are durable.
+      if (previous.isNotEmpty) {
+        await backgroundDirectoryAction(() async {
+          await draftBackup.flush();
+          for (final draft in previous) {
+            if (!draft.identifies(store, affected[draft.path]!.path)) {
+              await draftStore.discard(draft);
+            }
+          }
+        });
+      }
+      await backgroundDirectoryAction(
+        () => refreshChanged([relative, next], waitForIndex: true),
+      );
+    } finally {
+      if (mounted) rebuild(() => directoryTasks.removeAll([from, to]));
     }
   }
 
@@ -260,6 +372,7 @@ extension _DirectoryActions on _HomeState {
         'newDirectory',
         'new',
         relative.isEmpty ? 'renameWorkspace' : 'rename',
+        if (relative.isNotEmpty && id == workspaces.activeId) 'moveFile',
         openLocationAction,
         'removeDirectory',
         'delete',
@@ -271,6 +384,13 @@ extension _DirectoryActions on _HomeState {
         }
         if (action == 'rename' || action == 'renameWorkspace') {
           await renameTreeDirectory(id, relative, label);
+          return;
+        }
+        if (action == 'moveFile') {
+          final parent = await chooseTargetDirectory(exclude: relative);
+          if (parent == null || !mounted) return;
+          final next = p.posix.join(parent, p.posix.basename(relative));
+          if (relative != next) await relocateTreeDirectory(id, relative, next);
           return;
         }
         if (action == openLocationAction) {
@@ -291,19 +411,28 @@ extension _DirectoryActions on _HomeState {
     );
   }
 
-  Future<void> hideTreeDirectory(
+  Future<bool> hideTreeDirectory(
     String id,
     String relative,
     String label, {
     required bool recycle,
+    void Function()? beforeWrite,
+    void Function()? onHidden,
+    Future<void>? cancelled,
   }) async {
     final store = workspaces.store(id);
     final path = p.normalize(p.join(store.root.absolute.path, relative));
     if (recycle &&
-        !await confirm(s.get('recyclePrompt').replaceAll('{path}', path))) {
-      return;
+        !await confirm(
+          s.get('recyclePrompt').replaceAll('{path}', path),
+          cancelled: cancelled,
+        )) {
+      return false;
     }
-    if (!mounted || busy || directoryOverlaps(path)) return;
+    beforeWrite?.call();
+    if (!mounted || busy || directoryOverlaps(path)) {
+      throw const AppError(AppErrorCode.repositoryBusy);
+    }
     bool includes(String absolute) =>
         p.equals(path, absolute) || p.isWithin(path, absolute);
     bool affected(String key) {
@@ -329,7 +458,7 @@ extension _DirectoryActions on _HomeState {
       )) {
         throw const AppError(AppErrorCode.unsavedDocuments);
       }
-      if (!mounted) return;
+      if (!mounted) return false;
       if (sessions.entries.any(
         (entry) =>
             entry.value.dirty &&
@@ -342,13 +471,22 @@ extension _DirectoryActions on _HomeState {
         relative,
         recycle: recycle,
         label: label,
+        beforeWrite: beforeWrite,
       );
-      if (!mounted) return;
+      onHidden?.call();
+      if (!mounted) return true;
       final trashId = workspaces.trash
           .where((t) => p.equals(t.original, path))
           .firstOrNull
           ?.id;
       hideDirectoryChats(path, trashId);
+      for (final chat in {...conversations.values, ...inactiveChats}) {
+        if (chat.available && p.isWithin(chat.workspace, path)) {
+          chat.detachDirectory(
+            p.split(p.relative(path, from: chat.workspace)).join('/'),
+          );
+        }
+      }
       final root = activeStore.root.absolute.path;
       if (includes(root)) {
         releaseSessions();
@@ -361,12 +499,15 @@ extension _DirectoryActions on _HomeState {
             releaseDocument(key);
           }
         });
-        await refreshChanged([
-          if (p.isWithin(root, path))
-            p.split(p.relative(path, from: root)).join('/'),
-        ]);
+        await backgroundDirectoryAction(
+          () => refreshChanged([
+            if (p.isWithin(root, path))
+              p.split(p.relative(path, from: root)).join('/'),
+          ], waitForIndex: true),
+        );
       }
       scheduleTrashCleanup();
+      return true;
     } finally {
       if (mounted) rebuild(() => directoryTasks.remove(path));
     }

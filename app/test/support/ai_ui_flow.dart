@@ -312,7 +312,9 @@ void aiUiTests({bool autoSave = true}) {
       expect(messages.first, {
         'role': 'system',
         'content':
-            '${AiRequestService.instructions}\n${AiRequestService.selectionInstructions}',
+            '${AiRequestService.instructions}\n'
+            '${AiRequestService.noFolderInstructions}\n'
+            '${AiRequestService.selectionInstructions}',
       });
       final definitions = (server.bodies.first['tools'] as List).map(
         (tool) => tool['function']['name'],

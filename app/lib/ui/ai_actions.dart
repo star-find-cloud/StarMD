@@ -44,6 +44,7 @@ extension _AiActions on _HomeState {
         !documentLocked(proposal.snapshot.path) &&
         identical(owner, activeChat) &&
         turn != null &&
+        turn.reviewableProposals.contains(proposal) &&
         owner.allowsReview(turn, aiService);
     if (!authorized()) throw const AppError(AppErrorCode.aiContextChanged);
     final applied = await showPanelDialog<bool>(
@@ -104,6 +105,7 @@ extension _AiActions on _HomeState {
     bool authorizedFor(AiEditProposal proposal) =>
         !documentLocked(proposal.snapshot.path) &&
         identical(owner, activeChat) &&
+        turn.reviewableProposals.contains(proposal) &&
         owner.allowsReview(turn, aiService);
     if (!identical(owner, activeChat) || !owner.allowsReview(turn, aiService)) {
       throw const AppError(AppErrorCode.aiContextChanged);
@@ -184,12 +186,13 @@ extension _AiActions on _HomeState {
     final store = activeStore;
     final owner = activeChat;
     final turn = owner.turns
-        .where((t) => t.reply?.gitProposals.contains(proposal) == true)
+        .where((t) => t.reviewableGitProposals.contains(proposal))
         .firstOrNull;
     bool authorized() =>
         !repositoryLocked &&
         identical(owner, activeChat) &&
         turn != null &&
+        turn.reviewableGitProposals.contains(proposal) &&
         owner.allowsReview(turn, aiService);
     if (!authorized() ||
         proposal.applied ||

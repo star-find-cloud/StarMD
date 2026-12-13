@@ -48,14 +48,32 @@ Future<T?> showPanelDialog<T>({
   required BuildContext context,
   required WidgetBuilder builder,
   bool barrierDismissible = true,
-}) => showDialog<T>(
-  context: context,
-  barrierDismissible: barrierDismissible,
-  builder: (ctx) => Theme(
+  Future<void>? cancelled,
+}) {
+  Widget panel(BuildContext ctx) => Theme(
     data: panelTheme(ctx),
     child: Builder(builder: builder),
-  ),
-);
+  );
+  if (cancelled == null) {
+    return showDialog<T>(
+      context: context,
+      barrierDismissible: barrierDismissible,
+      builder: panel,
+    );
+  }
+  final navigator = Navigator.of(context, rootNavigator: true);
+  final route = DialogRoute<T>(
+    context: context,
+    builder: panel,
+    barrierDismissible: barrierDismissible,
+    themes: InheritedTheme.capture(from: context, to: navigator.context),
+  );
+  // A late cancellation must never pop a subsequently opened dialog.
+  cancelled.then((_) {
+    if (route.isActive) navigator.removeRoute(route);
+  });
+  return navigator.push(route);
+}
 
 /// Present the same choices with the platform's modal placement.
 Future<T?> showActionPanel<T>({

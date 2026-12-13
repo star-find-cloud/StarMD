@@ -64,13 +64,20 @@ extension _WorkspaceLoading on _HomeState {
   }
 
   /// A known mutation invalidates just its old/new entries and parents.
-  Future<void> refreshChanged(Iterable<String> changed) async {
+  Future<void> refreshChanged(
+    Iterable<String> changed, {
+    bool waitForIndex = false,
+  }) async {
     final listing = browser;
     if (listing == null) return refresh();
     await listing.refreshPaths(changed);
     if (!mounted || listing != browser) return;
     startWorkspaceMetadata();
-    unawaited(discoverPaths(listing));
+    if (waitForIndex) {
+      await discoverPaths(listing);
+    } else {
+      unawaited(discoverPaths(listing));
+    }
   }
 
   Future<void> waitForDrafts(DocumentStore owner) async {

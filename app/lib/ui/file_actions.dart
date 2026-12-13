@@ -22,7 +22,7 @@ extension _FileActions on _HomeState {
     ),
   );
 
-  Future<String?> chooseTargetDirectory() async {
+  Future<String?> chooseTargetDirectory({String? exclude}) async {
     if (directories.isEmpty) return '';
     return showActionPanel<String>(
       context: context,
@@ -30,10 +30,12 @@ extension _FileActions on _HomeState {
         title: Text(s.get('targetDirectory')),
         children: [
           for (final path in ['', ...directories])
-            SimpleDialogOption(
-              onPressed: () => Navigator.pop(context, path),
-              child: Text(path.isEmpty ? s.get('workspaceRoot') : path),
-            ),
+            if (exclude == null ||
+                (path != exclude && !path.startsWith('$exclude/')))
+              SimpleDialogOption(
+                onPressed: () => Navigator.pop(context, path),
+                child: Text(path.isEmpty ? s.get('workspaceRoot') : path),
+              ),
         ],
       ),
     );
