@@ -38,7 +38,7 @@ extension _AiActions on _HomeState {
     if (busy || !proposal.pending) return;
     final owner = activeChat;
     final turn = owner.turns
-        .where((t) => t.reply?.proposals.contains(proposal) == true)
+        .where((t) => t.reviewableProposals.contains(proposal))
         .firstOrNull;
     bool authorized() =>
         !documentLocked(proposal.snapshot.path) &&
@@ -56,6 +56,7 @@ extension _AiActions on _HomeState {
             throw const AppError(AppErrorCode.aiContextChanged);
           }
           owner.proposalStateChanged();
+          unawaited(savePendingProposals(owner));
           scheduleHistorySave(immediate: true);
         },
         apply: () async {
@@ -65,6 +66,7 @@ extension _AiActions on _HomeState {
           try {
             await aiService.apply(proposal, workspace, authorized: authorized);
             owner.proposalStateChanged();
+            unawaited(savePendingProposals(owner));
             scheduleHistorySave(immediate: true);
             if (mounted && workspace == activeStore.root.absolute.path) {
               final session = sessions[path];
@@ -80,9 +82,77 @@ extension _AiActions on _HomeState {
     );
     if (!mounted) return;
     if (applied == true) {
-      if (turn?.reply?.proposals.any((p) => p.pending) != true) {
+      if (turn?.reviewableProposals.any((p) => p.pending) != true) {
         rebuild(() {
           selected = sessionPath(proposal.snapshot.path);
+          tab = 0;
+          detail = null;
+        });
+      }
+      transientNotice(s.get('aiDraftApplied'));
+    }
+  }
+
+  Future<void> reviewAiBatchPatches(ChatTurn turn, String workspace) async {
+    if (busy) return;
+    final owner = activeChat;
+    final pending = [
+      for (final proposal in turn.reviewableProposals)
+        if (proposal.pending) proposal,
+    ];
+    if (pending.length < 2) return;
+    bool authorizedFor(AiEditProposal proposal) =>
+        !documentLocked(proposal.snapshot.path) &&
+        identical(owner, activeChat) &&
+        owner.allowsReview(turn, aiService);
+    if (!identical(owner, activeChat) || !owner.allowsReview(turn, aiService)) {
+      throw const AppError(AppErrorCode.aiContextChanged);
+    }
+    AiEditProposal? lastApplied;
+    final applied = await showPanelDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => AiBatchPatchReviewDialog(
+        proposals: pending,
+        reject: (proposal) {
+          if (!authorizedFor(proposal) || !proposal.reject()) {
+            throw const AppError(AppErrorCode.aiContextChanged);
+          }
+          owner.proposalStateChanged();
+          unawaited(savePendingProposals(owner));
+          scheduleHistorySave(immediate: true);
+        },
+        apply: (proposal) async {
+          final path = sessionPath(proposal.snapshot.path);
+          final previous = sessions[path];
+          if (previous != null) manualActions.add(previous);
+          try {
+            await aiService.apply(
+              proposal,
+              workspace,
+              authorized: () => authorizedFor(proposal),
+            );
+            lastApplied = proposal;
+            owner.proposalStateChanged();
+            unawaited(savePendingProposals(owner));
+            scheduleHistorySave(immediate: true);
+            if (mounted && workspace == activeStore.root.absolute.path) {
+              final session = sessions[path];
+              if (session != null) {
+                _holdReview(session, proposal.snapshot.raw);
+              }
+            }
+          } finally {
+            if (previous != null) manualActions.remove(previous);
+          }
+        },
+      ),
+    );
+    if (!mounted) return;
+    if (applied == true && lastApplied != null) {
+      if (turn.reviewableProposals.any((p) => p.pending) != true) {
+        rebuild(() {
+          selected = sessionPath(lastApplied!.snapshot.path);
           tab = 0;
           detail = null;
         });

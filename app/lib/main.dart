@@ -57,6 +57,7 @@ import 'ui/chat_page.dart';
 import 'ui/chat_folder_dialog.dart';
 import 'ai/ai_request_service.dart';
 import 'ai/audit_checkpoint_store.dart';
+import 'ai/pending_proposal_store.dart';
 import 'ai/ai_scope.dart';
 import 'ai/ai_tools.dart';
 import 'ai/model_http_transport.dart';
@@ -128,6 +129,7 @@ class StarMdApp extends StatefulWidget {
     this.chatResponder,
     this.chatHistoryStore,
     this.auditCheckpointStore,
+    this.pendingProposalStore,
     this.modelTransport,
   });
   final DocumentStore store;
@@ -136,6 +138,7 @@ class StarMdApp extends StatefulWidget {
   final ChatResponder? chatResponder;
   final ChatHistoryStore? chatHistoryStore;
   final AuditCheckpointStore? auditCheckpointStore;
+  final PendingProposalStore? pendingProposalStore;
   final ModelHttpTransport? modelTransport;
   @override
   State<StarMdApp> createState() => _StarMdAppState();
@@ -270,6 +273,7 @@ class _StarMdAppState extends State<StarMdApp> {
       chatResponder: widget.chatResponder,
       chatHistoryStore: widget.chatHistoryStore,
       auditCheckpointStore: widget.auditCheckpointStore,
+      pendingProposalStore: widget.pendingProposalStore,
       modelTransport: widget.modelTransport,
       onDark: (value) {
         if (dark != value) setState(() => dark = value);
@@ -290,6 +294,7 @@ class Home extends StatefulWidget {
     this.chatResponder,
     this.chatHistoryStore,
     this.auditCheckpointStore,
+    this.pendingProposalStore,
     this.modelTransport,
   });
   final DocumentStore store;
@@ -300,6 +305,7 @@ class Home extends StatefulWidget {
   final ChatResponder? chatResponder;
   final ChatHistoryStore? chatHistoryStore;
   final AuditCheckpointStore? auditCheckpointStore;
+  final PendingProposalStore? pendingProposalStore;
   final ModelHttpTransport? modelTransport;
   @override
   State<Home> createState() => _HomeState();
@@ -324,6 +330,13 @@ class _HomeState extends State<Home> {
       AuditCheckpointStore(
         Directory(p.join(workspaces.managed.path, 'audit-checkpoints')),
       );
+  late final pendingProposals =
+      widget.pendingProposalStore ??
+      PendingProposalStore(
+        Directory(p.join(workspaces.managed.path, 'pending-proposals')),
+      );
+  Future<void> pendingProposalWrite = Future.value();
+  final restoringProposalChats = <ChatSession>{};
   Timer? historyTimer;
   bool historyLoaded = false, historyDirty = false;
   bool historyHadRecords = false;
@@ -499,6 +512,9 @@ class _HomeState extends State<Home> {
       conversations[chat.workspace] = chat;
     });
     scheduleHistorySave();
+    if (browser?.discovered == true) {
+      unawaited(restorePendingProposalsFor(chat));
+    }
   }
 
   void newChat() {
@@ -911,16 +927,28 @@ class _HomeState extends State<Home> {
   SourceTextController sourceController(DocumentSession session) {
     final source = SourceTextController(session);
     var revision = session.revision;
+    void syncSelection() {
+      if (!mounted || sessions[session.path] != session) return;
+      if (revision == session.revision) return;
+      revision = session.revision;
+      for (final chat in rootChats) {
+        chat.syncDocumentSelection(
+          session.path,
+          session.text,
+          session.revision,
+        );
+      }
+      if (selected == session.path && externalStates.containsKey(session)) {
+        monitor?.recheck();
+      }
+      setState(() {});
+    }
+
+    session.addListener(syncSelection);
     source.addListener(() {
       if (!mounted || sessions[session.path] != session) return;
       autoSaves[session]?.inputChanged();
-      final changed = revision != session.revision;
-      revision = session.revision;
-      if (selected == session.path &&
-          changed &&
-          externalStates.containsKey(session)) {
-        monitor?.recheck();
-      }
+      syncSelection();
       setState(() {});
     });
     return source;

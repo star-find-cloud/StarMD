@@ -7,15 +7,19 @@ import '../editor/live_document_controller.dart';
 import '../files/document_store.dart';
 
 /// Half-open raw UTF-16 selection, tied to the document version at selection.
-/// Survives edits outside the selected passage when surrounding context anchors
-/// locate the exact passage uniquely; fails closed on in-selection edits or
-/// ambiguity.
+/// Survives edits ONLY when every minimal single edit transforming the
+/// document is mathematically disjoint from the selected span; fails closed on
+/// any in-selection edit, adjacent word edit, or ambiguity.
 class AiSelection {
   const AiSelection(this.start, this.end, this.revision, this.sourceText);
   final int start, end, revision;
   final String sourceText;
-  static const _anchorUnits = 32;
-  static const _minSingleAnchorExcerpt = 4;
+
+  static bool _isBoundary(int codeUnit) =>
+      codeUnit == 0x0A ||
+      codeUnit == 0x0D ||
+      codeUnit == 0x20 ||
+      codeUnit == 0x09;
 
   bool same(AiSelection? other) =>
       other != null &&
@@ -24,62 +28,94 @@ class AiSelection {
       revision == other.revision &&
       sourceText == other.sourceText;
 
-  /// Resolves the authorized half-open UTF-16 range in [currentText].
-  /// Returns null when the selected passage was modified, removed or cannot
-  /// be uniquely anchored.
-  ({int start, int end})? resolveIn(String currentText, int currentRevision) {
+  /// Transforms this selection across a single edit from [sourceText] to
+  /// [newText] only when every minimal single edit producing [newText] is
+  /// provably disjoint from [start, end). Returns null on any overlap,
+  /// adjacent word edit, ambiguous duplicate deletion, or revision regression.
+  AiSelection? transformForEdit(String newText, int newRevision) {
     if (start < 0 || end > sourceText.length || start >= end) return null;
-    if (currentRevision == revision && currentText == sourceText) {
-      return (start: start, end: end);
+    if (newRevision < revision) return null;
+    if (newText == sourceText) {
+      return newRevision == revision
+          ? this
+          : AiSelection(start, end, newRevision, newText);
     }
-    final excerpt = sourceText.substring(start, end);
-    final prefixStart = start > _anchorUnits ? start - _anchorUnits : 0;
-    final suffixEnd = end + _anchorUnits < sourceText.length
-        ? end + _anchorUnits
-        : sourceText.length;
-    final prefix = sourceText.substring(prefixStart, start);
-    final suffix = sourceText.substring(end, suffixEnd);
-    // A whole-file selection has no outside context to distinguish edits.
-    if (prefix.isEmpty && suffix.isEmpty) return null;
+    final oldLen = sourceText.length;
+    final newLen = newText.length;
+    // A whole-file selection has no outside region to edit independently.
+    if (start == 0 && end == oldLen) return null;
 
-    final matches = <int>[];
-    var cursor = currentText.indexOf(excerpt);
-    while (cursor >= 0) {
-      matches.add(cursor);
-      cursor = currentText.indexOf(excerpt, cursor + 1);
+    final minLen = oldLen < newLen ? oldLen : newLen;
+    var maxPrefix = 0;
+    while (maxPrefix < minLen &&
+        sourceText.codeUnitAt(maxPrefix) == newText.codeUnitAt(maxPrefix)) {
+      maxPrefix++;
     }
-    if (matches.isEmpty) return null;
-
-    bool hasPrefix(int pos) =>
-        prefix.isEmpty ||
-        (pos >= prefix.length &&
-            currentText.startsWith(prefix, pos - prefix.length));
-    bool hasSuffix(int pos) =>
-        suffix.isEmpty ||
-        (pos + excerpt.length + suffix.length <= currentText.length &&
-            currentText.startsWith(suffix, pos + excerpt.length));
-
-    final both = [
-      for (final pos in matches)
-        if (hasPrefix(pos) && hasSuffix(pos)) pos,
-    ];
-    if (both.length == 1) {
-      return (start: both.single, end: both.single + excerpt.length);
+    var maxSuffix = 0;
+    while (maxSuffix < minLen &&
+        sourceText.codeUnitAt(oldLen - 1 - maxSuffix) ==
+            newText.codeUnitAt(newLen - 1 - maxSuffix)) {
+      maxSuffix++;
     }
-    if (both.length > 1) return null;
 
-    // One side edited immediately next to the selection: accept only when the
-    // excerpt is long enough and uniquely matches with the intact anchor.
-    if (excerpt.length < _minSingleAnchorExcerpt || matches.length != 1) {
+    // Every minimal single edit preserves `unchanged` prefix+suffix units and
+    // deletes `removed` units at some offset p in [pMin, pMax].
+    final unchanged = (maxPrefix + maxSuffix) < minLen
+        ? (maxPrefix + maxSuffix)
+        : minLen;
+    final removed = oldLen - unchanged;
+    final pMin = unchanged - maxSuffix;
+    final pMax = maxPrefix;
+    final delta = newLen - oldLen;
+
+    // Case 1: Every minimal edit lies strictly before [start, end).
+    final beforeEnd = pMax + removed;
+    if (beforeEnd <= start) {
+      final newStart = start + delta;
+      final newEnd = end + delta;
+      final boundarySafe =
+          beforeEnd < start ||
+          ((start == 0 || _isBoundary(sourceText.codeUnitAt(start - 1))) &&
+              (newStart == 0 ||
+                  (newStart > 0 &&
+                      newStart <= newLen &&
+                      _isBoundary(newText.codeUnitAt(newStart - 1)))));
+      if (boundarySafe &&
+          newStart >= 0 &&
+          newEnd <= newLen &&
+          newText.substring(newStart, newEnd) ==
+              sourceText.substring(start, end)) {
+        return AiSelection(newStart, newEnd, newRevision, newText);
+      }
       return null;
     }
-    final pos = matches.single;
-    final leftIntact = prefix.isNotEmpty && hasPrefix(pos);
-    final rightIntact = suffix.isNotEmpty && hasSuffix(pos);
-    if (leftIntact || rightIntact) {
-      return (start: pos, end: pos + excerpt.length);
+
+    // Case 2: Every minimal edit lies strictly after [start, end).
+    if (pMin >= end) {
+      final boundarySafe =
+          pMin > end ||
+          ((end == oldLen || _isBoundary(sourceText.codeUnitAt(end))) &&
+              (end == newLen ||
+                  (end < newLen && _isBoundary(newText.codeUnitAt(end)))));
+      if (boundarySafe &&
+          end <= newLen &&
+          newText.substring(start, end) == sourceText.substring(start, end)) {
+        return AiSelection(start, end, newRevision, newText);
+      }
+      return null;
     }
+
+    // Any overlap or ambiguous duplicate edit fails closed immediately.
     return null;
+  }
+
+  /// Resolves the authorized half-open UTF-16 range in [currentText].
+  /// Returns null when the selected passage was modified, removed, or cannot
+  /// be provably mapped without heuristic substring search.
+  ({int start, int end})? resolveIn(String currentText, int currentRevision) {
+    final transformed = transformForEdit(currentText, currentRevision);
+    if (transformed == null) return null;
+    return (start: transformed.start, end: transformed.end);
   }
 }
 

@@ -58,6 +58,7 @@ extension _WorkspaceLoading on _HomeState {
           unreadableDirectories: listing.unreadableDirectories,
         );
       }
+      unawaited(restorePendingProposalsFor(activeChat));
     }
     rebuild(() {});
   }

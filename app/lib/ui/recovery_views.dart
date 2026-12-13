@@ -147,6 +147,11 @@ extension _RecoveryViews on _HomeState {
     final previousSource = controllers[oldPath];
     final previousLive = liveControllers[oldPath];
     if (previous != null) {
+      if (previous.text != session.text || previous.path != session.path) {
+        for (final chat in rootChats) {
+          chat.expireSelection(oldPath);
+        }
+      }
       if (previousSource != null) {
         transferExternalPosition(previousSource, previousLive, source, live);
       }

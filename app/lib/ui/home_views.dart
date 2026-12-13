@@ -390,6 +390,9 @@ extension _HomeViews on _HomeState {
       if (!mounted) return;
     }
     selectChat(chat);
+    if (browser?.discovered == true) {
+      unawaited(restorePendingProposalsFor(chat));
+    }
     if (changed) workspaceNotice(historyFolderName(chat));
   }
 
@@ -2028,6 +2031,8 @@ extension _HomeViews on _HomeState {
       enabled: !busy && browser?.discovered == true,
       responder: widget.chatResponder ?? aiService,
       reviewPatch: (proposal) => reviewAiPatch(proposal, activeChat.workspace),
+      reviewBatchPatches: (turn) =>
+          reviewAiBatchPatches(turn, activeChat.workspace),
       openWiki: Platform.isWindows ? () => run(openWiki) : null,
       reviewWiki: openWiki,
       wikiAuthorization: Platform.isWindows

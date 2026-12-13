@@ -248,10 +248,14 @@ class ChatTurn {
               reply!.gitProposals.isEmpty &&
               reply!.wikiProposal == null));
   ChatReply? _reply;
+  List<AiEditProposal> _restoredProposals = const [];
   ChatTurnState get state => _state;
   String get response => _response;
   AppErrorCode? get error => _error;
   ChatReply? get reply => _reply;
+  bool get hasRestoredProposals => _restoredProposals.isNotEmpty;
+  List<AiEditProposal> get reviewableProposals =>
+      _reply?.proposals ?? _restoredProposals;
 }
 
 /// One conversation in a workspace. Its draft survives page disposal;
@@ -374,6 +378,49 @@ class ChatSession extends ChangeNotifier {
     _expiredSelections.remove(path);
     _selections[path] = selection;
     _scopeChanged();
+  }
+
+  /// Tracks live edits on [path] so provably disjoint edits outside the
+  /// selected span update its offsets, while any overlapping or ambiguous edit
+  /// immediately and permanently expires the selection authorization.
+  void syncDocumentSelection(String path, String text, int revision) {
+    final current = _selections[path];
+    if (current == null) return;
+    final next = current.transformForEdit(text, revision);
+    if (next == null) {
+      _selections.remove(path);
+      if (_references.contains(path)) _expiredSelections.add(path);
+      _scopeChanged();
+      return;
+    }
+    if (!next.same(current)) {
+      _selections[path] = next;
+      _scopeChanged();
+    }
+  }
+
+  /// Expires an attached selection on [path] (e.g. after external reload).
+  void expireSelection(String path) {
+    if (_selections.remove(path) == null) return;
+    if (_references.contains(path)) _expiredSelections.add(path);
+    _scopeChanged();
+  }
+
+  /// Attaches verified pending proposals restored from PendingProposalStore to
+  /// a historical turn without mutating chat history receipts.
+  bool attachRestoredProposals(ChatTurn turn, List<AiEditProposal> proposals) {
+    if (_disposed ||
+        !turn.restored ||
+        turn._reply != null ||
+        turn.state != ChatTurnState.complete ||
+        !isLatestAttempt(turn) ||
+        turn.request._submission.revoked ||
+        proposals.isEmpty) {
+      return false;
+    }
+    turn._restoredProposals = List.unmodifiable(proposals);
+    _notify();
+    return true;
   }
 
   final _turns = <ChatTurn>[];
@@ -705,11 +752,20 @@ class ChatSession extends ChangeNotifier {
           request.authorizationEpoch;
 
   /// Recheck before opening a review and again when the user confirms.
-  bool allowsReview(ChatTurn turn, ChatResponder responder) =>
-      !turn.restored &&
-      turn.state == ChatTurnState.complete &&
-      isLatestAttempt(turn) &&
-      _authorized(turn.request, responder);
+  bool allowsReview(ChatTurn turn, ChatResponder responder) {
+    if (turn.state != ChatTurnState.complete || !isLatestAttempt(turn)) {
+      return false;
+    }
+    if (turn.restored) {
+      return turn.hasRestoredProposals &&
+          !turn.request._submission.revoked &&
+          _allowsContext(turn.request) &&
+          (_pickedModel == null ||
+              turn._stored?.modelDigest == null ||
+              turn._stored!.modelDigest == _modelDigest(_pickedModel!));
+    }
+    return _authorized(turn.request, responder);
+  }
 
   bool auditValid(ChatTurn turn, ChatResponder responder) =>
       isLatestAttempt(turn) &&

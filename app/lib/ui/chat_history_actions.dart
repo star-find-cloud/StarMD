@@ -6,9 +6,110 @@ extension _ChatHistoryActions on _HomeState {
     chat.addListener(() {
       final transition = sending != chat.sending;
       sending = chat.sending;
+      if (transition && !chat.sending) {
+        unawaited(savePendingProposals(chat));
+      }
       scheduleHistorySave(immediate: transition);
     });
     return chat;
+  }
+
+  Future<void> savePendingProposals(ChatSession chat) {
+    final snapshot = [
+      for (final (index, turn) in chat.turns.indexed)
+        if (turn.reviewableProposals.isNotEmpty)
+          (
+            index: index,
+            proposals: List<AiEditProposal>.of(turn.reviewableProposals),
+          ),
+    ];
+    final workspace = chat.workspace;
+    final sessionId = chat.historyId;
+    return pendingProposalWrite = pendingProposalWrite.catchError((_) {}).then((
+      _,
+    ) async {
+      for (final entry in snapshot) {
+        try {
+          await pendingProposals.save(
+            workspaceRoot: workspace,
+            sessionId: sessionId,
+            turnIndex: entry.index,
+            proposals: entry.proposals,
+          );
+        } catch (_) {
+          // Sidecar persistence is best-effort; history receipts remain authoritative.
+        }
+      }
+    });
+  }
+
+  Future<void> deletePendingProposals(ChatSession chat) {
+    final workspace = chat.workspace;
+    final sessionId = chat.historyId;
+    final count = chat.turns.length;
+    return pendingProposalWrite = pendingProposalWrite.catchError((_) {}).then((
+      _,
+    ) async {
+      for (var i = 0; i < count; i++) {
+        try {
+          await pendingProposals.delete(
+            workspaceRoot: workspace,
+            sessionId: sessionId,
+            turnIndex: i,
+          );
+        } catch (_) {}
+      }
+    });
+  }
+
+  Future<void> restorePendingProposalsFor(ChatSession chat) async {
+    if (!mounted ||
+        !chat.available ||
+        !p.equals(chat.workspace, activeStore.root.absolute.path) ||
+        restoringProposalChats.contains(chat)) {
+      return;
+    }
+    final candidates = [
+      for (final (index, turn) in chat.turns.indexed)
+        if (turn.restored &&
+            !turn.hasRestoredProposals &&
+            turn.state == ChatTurnState.complete &&
+            turn.historyProposals.any(
+              (item) =>
+                  item.kind == HistoryProposalKind.markdown &&
+                  item.state == AiEditProposalState.pending,
+            ))
+          (index: index, turn: turn),
+    ];
+    if (candidates.isEmpty) return;
+    restoringProposalChats.add(chat);
+    final store = activeStore;
+    try {
+      for (final entry in candidates) {
+        if (!mounted || !identical(activeStore, store) || !chat.available) {
+          return;
+        }
+        final restored = await pendingProposals.restore(
+          store: store,
+          document: aiDocument,
+          authorized: () =>
+              mounted &&
+              identical(activeStore, store) &&
+              chat.available &&
+              p.equals(chat.workspace, store.root.absolute.path),
+          sessionId: chat.historyId,
+          turnIndex: entry.index,
+        );
+        if (!mounted || !identical(activeStore, store) || !chat.available) {
+          return;
+        }
+        if (restored.isNotEmpty) {
+          chat.attachRestoredProposals(entry.turn, restored);
+        }
+      }
+    } finally {
+      restoringProposalChats.remove(chat);
+    }
   }
 
   Future<void> loadHistory() async {
@@ -70,15 +171,20 @@ extension _ChatHistoryActions on _HomeState {
     }
   }
 
-  Future<void> flushHistory() {
+  Future<void> flushHistory() async {
     historyTimer?.cancel();
     historyTimer = null;
-    if (!historyLoaded || !historyDirty) return historyWrite ?? Future.value();
-    return historyWrite ??= Future.microtask(drainHistory);
+    await pendingProposalWrite.catchError((_) {});
+    if (!historyLoaded || !historyDirty) {
+      await (historyWrite ?? Future<void>.value());
+      return;
+    }
+    await (historyWrite ??= Future.microtask(drainHistory));
   }
 
   Future<void> drainHistory() async {
     try {
+      await pendingProposalWrite.catchError((_) {});
       while (historyDirty) {
         historyDirty = false;
         final sessions = {...conversations.values, ...inactiveChats};
@@ -109,8 +215,9 @@ extension _ChatHistoryActions on _HomeState {
     if (!historyLoaded ||
         chat.sending ||
         !await confirm(s.get('chatHistoryDeletePrompt')) ||
-        !mounted)
+        !mounted) {
       return;
+    }
     final wasActive = identical(chat, activeChat);
     final wasRoot = identical(conversations[chat.workspace], chat);
     final oldIndex = inactiveChats.indexOf(chat);
@@ -140,6 +247,7 @@ extension _ChatHistoryActions on _HomeState {
       }
       return;
     }
+    unawaited(deletePendingProposals(chat));
     chat.dispose();
   }
 

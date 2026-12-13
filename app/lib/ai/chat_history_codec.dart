@@ -105,28 +105,42 @@ Map<String, Object?> _encodeTurn(ChatTurn turn) {
   final stored = turn._stored;
   final versions =
       stored?.versions ?? reply?.versions ?? const <String, String>{};
-  final proposals =
-      stored?.proposals ??
-      [
-        for (final edit in reply?.proposals ?? <AiEditProposal>[])
-          HistoryProposal(
-            HistoryProposalKind.markdown,
-            edit.snapshot.path,
-            edit.state,
-          ),
-        for (final edit in reply?.gitProposals ?? <AiGitProposal>[])
-          HistoryProposal(
-            HistoryProposalKind.git,
-            edit.path,
-            _binaryState(edit.applied),
-          ),
-        if (reply?.wikiProposal case final wiki?)
-          HistoryProposal(
-            HistoryProposalKind.wiki,
-            null,
-            _binaryState(wiki.applied),
-          ),
-      ];
+  final restoredStates = {
+    for (final edit in turn._restoredProposals) edit.snapshot.path: edit.state,
+  };
+  final proposals = stored != null
+      ? [
+          for (final item in stored.proposals)
+            item.kind == HistoryProposalKind.markdown &&
+                    item.path != null &&
+                    restoredStates.containsKey(item.path)
+                ? HistoryProposal(
+                    item.kind,
+                    item.path,
+                    restoredStates[item.path]!,
+                  )
+                : item,
+        ]
+      : [
+          for (final edit in reply?.proposals ?? <AiEditProposal>[])
+            HistoryProposal(
+              HistoryProposalKind.markdown,
+              edit.snapshot.path,
+              edit.state,
+            ),
+          for (final edit in reply?.gitProposals ?? <AiGitProposal>[])
+            HistoryProposal(
+              HistoryProposalKind.git,
+              edit.path,
+              _binaryState(edit.applied),
+            ),
+          if (reply?.wikiProposal case final wiki?)
+            HistoryProposal(
+              HistoryProposalKind.wiki,
+              null,
+              _binaryState(wiki.applied),
+            ),
+        ];
   final replay =
       stored?.replay ??
       (request.audit == null &&

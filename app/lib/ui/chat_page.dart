@@ -32,6 +32,7 @@ class ChatPage extends StatefulWidget {
     this.enabled = true,
     this.responder = const UnconfiguredChatResponder(),
     this.reviewPatch,
+    this.reviewBatchPatches,
     this.reviewGit,
     this.wikiAuthorization,
     this.reviewWiki,
@@ -53,6 +54,7 @@ class ChatPage extends StatefulWidget {
   final ChatResponder responder;
   final bool enabled;
   final Future<void> Function(AiEditProposal)? reviewPatch;
+  final Future<void> Function(ChatTurn)? reviewBatchPatches;
   final Future<void> Function(AiGitProposal)? reviewGit;
   final Future<void> Function(WikiProposal)? reviewWiki;
   final Future<String> Function()? wikiAuthorization;
@@ -1221,26 +1223,31 @@ class _ChatPageState extends State<ChatPage> {
           if (turn.state == ChatTurnState.interrupted)
             Text(s.get('chatHistoryInterrupted')),
           for (final proposal in turn.historyProposals)
-            Text(
-              s.get(switch ((proposal.kind, proposal.state)) {
-                    (
-                      HistoryProposalKind.markdown,
-                      AiEditProposalState.rejected,
-                    ) =>
-                      'aiPatchRejected',
-                    (
-                      HistoryProposalKind.markdown,
-                      AiEditProposalState.applied,
-                    ) =>
-                      'aiDraftHistory',
-                    (HistoryProposalKind.git, AiEditProposalState.applied) =>
-                      'aiGitApplied',
-                    (HistoryProposalKind.wiki, AiEditProposalState.applied) =>
-                      'wikiApplied',
-                    _ => 'chatHistoryRegenerate',
-                  }) +
-                  (proposal.path == null ? '' : ' · ${proposal.path}'),
-            ),
+            if (!(proposal.kind == HistoryProposalKind.markdown &&
+                proposal.path != null &&
+                turn.reviewableProposals.any(
+                  (live) => live.snapshot.path == proposal.path,
+                )))
+              Text(
+                s.get(switch ((proposal.kind, proposal.state)) {
+                      (
+                        HistoryProposalKind.markdown,
+                        AiEditProposalState.rejected,
+                      ) =>
+                        'aiPatchRejected',
+                      (
+                        HistoryProposalKind.markdown,
+                        AiEditProposalState.applied,
+                      ) =>
+                        'aiDraftHistory',
+                      (HistoryProposalKind.git, AiEditProposalState.applied) =>
+                        'aiGitApplied',
+                      (HistoryProposalKind.wiki, AiEditProposalState.applied) =>
+                        'wikiApplied',
+                      _ => 'chatHistoryRegenerate',
+                    }) +
+                    (proposal.path == null ? '' : ' · ${proposal.path}'),
+              ),
           if (turn.state != ChatTurnState.pending)
             for (final entry in turn.unreadRanges.entries)
               for (final range in entry.value)
@@ -1262,10 +1269,22 @@ class _ChatPageState extends State<ChatPage> {
             Text(gaps),
           if (turn.reply?.proposalError != null)
             Text(s.error(turn.reply!.proposalError!)),
-          if (turn.reply?.proposals.any((p) => p.pending) == true &&
+          if (turn.reviewableProposals.any((p) => p.pending) &&
               !widget.session.allowsReview(turn, widget.responder))
             Text(s.get('chatScopeExpired')),
-          for (final proposal in turn.reply?.proposals ?? <AiEditProposal>[])
+          if (turn.reviewableProposals.where((p) => p.pending).length >= 2 &&
+              widget.reviewBatchPatches != null)
+            OutlinedButton.icon(
+              key: ValueKey('review-batch-${turn.attempt}'),
+              onPressed:
+                  !widget.enabled ||
+                      !widget.session.allowsReview(turn, widget.responder)
+                  ? null
+                  : () => run(() => widget.reviewBatchPatches!(turn)),
+              icon: const Icon(Icons.checklist, size: 18),
+              label: Text(s.get('aiBatchReview')),
+            ),
+          for (final proposal in turn.reviewableProposals)
             TextButton(
               key: ValueKey('review-markdown-${proposal.snapshot.path}'),
               onPressed:
@@ -1322,7 +1341,7 @@ class _ChatPageState extends State<ChatPage> {
                     .replaceAll('{path}', proposal.path ?? ''),
               ),
             ),
-          if (turn.reply?.proposals.isNotEmpty == true &&
+          if (turn.reviewableProposals.isNotEmpty &&
               widget.openGit != null) ...[
             const Divider(),
             TextButton.icon(

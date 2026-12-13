@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:starmd/ai/ai_scope.dart';
+import 'package:starmd/ai/chat_session.dart';
 import 'package:starmd/ai/pending_proposal_store.dart';
 import 'package:starmd/core/errors/app_error.dart';
 import 'package:starmd/editor/live_document_controller.dart';
@@ -98,6 +99,120 @@ void main() {
           ),
         ),
       );
+    });
+
+    test('zero misalignment: duplicate deletion, adjacent word edit, and delete+paste never rebind or restore', () {
+      // 1) Deleting paragraph at offset 0 when a duplicate exists later MUST fail closed.
+      const duplicated = 'SAME_PARAGRAPH\nSAME_PARAGRAPH\n';
+      final firstCopy = AiSelection(0, 'SAME_PARAGRAPH'.length, 0, duplicated);
+      expect(firstCopy.transformForEdit('SAME_PARAGRAPH\n', 1), isNull);
+      expect(firstCopy.resolveIn('SAME_PARAGRAPH\n', 1), isNull);
+
+      // 2) Typing onto the boundary of a selected word invalidates it.
+      const words = 'foo bar baz';
+      final bar = AiSelection(4, 7, 0, words);
+      expect(bar.transformForEdit('foo bars baz', 1), isNull);
+      expect(bar.transformForEdit('foo rebar baz', 1), isNull);
+
+      // 3) Live ChatSession tracking handles sequential disjoint edits on both sides,
+      //    and permanently expires authorization on delete so pasting back NEVER restores it.
+      const doc = 'Intro\n\nTarget rule.\n\nFooter';
+      final start = doc.indexOf('Target rule.');
+      final end = start + 'Target rule.'.length;
+      final chat = ChatSession('/tmp/ws')
+        ..updateIndex(['doc.md'])
+        ..attachSelection('doc.md', AiSelection(start, end, 0, doc));
+      addTearDown(chat.dispose);
+
+      // Edit strictly before selection.
+      const editBefore = 'Updated Intro\n\nTarget rule.\n\nFooter';
+      chat.syncDocumentSelection('doc.md', editBefore, 1);
+      final afterBefore = chat.selectionFor('doc.md');
+      expect(afterBefore, isNotNull);
+      expect(
+        editBefore.substring(afterBefore!.start, afterBefore.end),
+        'Target rule.',
+      );
+      expect(chat.invalidReferences, isEmpty);
+
+      // Edit strictly after selection.
+      const editBoth = 'Updated Intro\n\nTarget rule.\n\nExpanded Footer';
+      chat.syncDocumentSelection('doc.md', editBoth, 2);
+      final afterBoth = chat.selectionFor('doc.md');
+      expect(afterBoth, isNotNull);
+      expect(
+        editBoth.substring(afterBoth!.start, afterBoth.end),
+        'Target rule.',
+      );
+      expect(chat.invalidReferences, isEmpty);
+
+      // Delete selection -> expires immediately.
+      const deleted = 'Updated Intro\n\n\n\nExpanded Footer';
+      chat.syncDocumentSelection('doc.md', deleted, 3);
+      expect(chat.selectionFor('doc.md'), isNull);
+      expect(chat.invalidReferences, contains('doc.md'));
+
+      // Paste exact same text back -> NEVER restores authorization!
+      chat.syncDocumentSelection('doc.md', editBoth, 4);
+      expect(chat.selectionFor('doc.md'), isNull);
+      expect(chat.invalidReferences, contains('doc.md'));
+    });
+
+    test('zero misalignment: duplicate deletion, adjacent word edit, and delete+paste never rebind or restore', () {
+      // 1) Deleting paragraph at offset 0 when a duplicate exists later MUST fail closed.
+      const duplicated = 'SAME_PARAGRAPH\nSAME_PARAGRAPH\n';
+      final firstCopy = AiSelection(0, 'SAME_PARAGRAPH'.length, 0, duplicated);
+      expect(firstCopy.transformForEdit('SAME_PARAGRAPH\n', 1), isNull);
+      expect(firstCopy.resolveIn('SAME_PARAGRAPH\n', 1), isNull);
+
+      // 2) Typing onto the boundary of a selected word invalidates it.
+      const words = 'foo bar baz';
+      final bar = AiSelection(4, 7, 0, words);
+      expect(bar.transformForEdit('foo bars baz', 1), isNull);
+      expect(bar.transformForEdit('foo rebar baz', 1), isNull);
+
+      // 3) Live ChatSession tracking handles sequential disjoint edits on both sides,
+      //    and permanently expires authorization on delete so pasting back NEVER restores it.
+      const doc = 'Intro\n\nTarget rule.\n\nFooter';
+      final start = doc.indexOf('Target rule.');
+      final end = start + 'Target rule.'.length;
+      final chat = ChatSession('/tmp/ws')
+        ..updateIndex(['doc.md'])
+        ..attachSelection('doc.md', AiSelection(start, end, 0, doc));
+      addTearDown(chat.dispose);
+
+      // Edit strictly before selection.
+      const editBefore = 'Updated Intro\n\nTarget rule.\n\nFooter';
+      chat.syncDocumentSelection('doc.md', editBefore, 1);
+      final afterBefore = chat.selectionFor('doc.md');
+      expect(afterBefore, isNotNull);
+      expect(
+        editBefore.substring(afterBefore!.start, afterBefore.end),
+        'Target rule.',
+      );
+      expect(chat.invalidReferences, isEmpty);
+
+      // Edit strictly after selection.
+      const editBoth = 'Updated Intro\n\nTarget rule.\n\nExpanded Footer';
+      chat.syncDocumentSelection('doc.md', editBoth, 2);
+      final afterBoth = chat.selectionFor('doc.md');
+      expect(afterBoth, isNotNull);
+      expect(
+        editBoth.substring(afterBoth!.start, afterBoth.end),
+        'Target rule.',
+      );
+      expect(chat.invalidReferences, isEmpty);
+
+      // Delete selection -> expires immediately.
+      const deleted = 'Updated Intro\n\n\n\nExpanded Footer';
+      chat.syncDocumentSelection('doc.md', deleted, 3);
+      expect(chat.selectionFor('doc.md'), isNull);
+      expect(chat.invalidReferences, contains('doc.md'));
+
+      // Paste exact same text back -> NEVER restores authorization!
+      chat.syncDocumentSelection('doc.md', editBoth, 4);
+      expect(chat.selectionFor('doc.md'), isNull);
+      expect(chat.invalidReferences, contains('doc.md'));
     });
   });
 
