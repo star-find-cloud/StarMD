@@ -17,8 +17,14 @@ import 'package:flutter/foundation.dart' show ChangeNotifier;
 import 'support/isolated_workspace.dart';
 
 const _path = 'history.md';
-const _budget = ContextBudget(22096);
-const _offsets = [0, 2048, 4096, 0];
+// AG04: tokens and wire bytes are separate caps. An 8K window leaves 6,144
+// tokens for input, so the pages below overflow it and older ones are omitted.
+const _budget = ContextBudget(8192);
+// Fourteen reads of a three-page document, the last one rereading the first.
+const _offsets = [
+  0, 512, 1024, 1536, 2048, 2560, 3072, 3584, 4096, //
+  256, 1280, 2304, 3328, 0,
+];
 const _separator = '\n\nAuthorized context (JSON data):\n';
 
 class _Registry extends Fake with ChangeNotifier implements ModelRegistry {
@@ -338,7 +344,14 @@ void main() {
           expect(reply.proposals, isEmpty);
           expect(fake.requests, hasLength(_offsets.length + 1));
           for (final (round, wire) in fake.requests.indexed) {
-            expect(wire.bytes, lessThanOrEqualTo(_budget.inputTokens));
+            expect(
+              wire.bytes,
+              lessThanOrEqualTo(ModelHttpTransport.maxRequestBytes),
+            );
+            expect(
+              _budget.estimate(wire.payload),
+              lessThanOrEqualTo(_budget.inputTokens),
+            );
             expect(wire.context['earlier_turns'], isNotNull);
             final text = jsonEncode(wire.payload);
             for (final marker in [
@@ -394,7 +407,7 @@ void main() {
           final last = fake.requests.last;
           expect(last.result(0)['status'], 'page_omitted_for_budget');
           expect(
-            last.result(3)['content'] as String,
+            last.result(_offsets.length - 1)['content'] as String,
             startsWith(pages.join().substring(0, 256)),
           );
         }
@@ -465,16 +478,46 @@ void main() {
     }
   });
   test(
-    'latest oversized page fails once and retry starts with no tool trace',
+    'AG04 a late page fits the room left; retry starts with no tool trace',
     () async {
-      fake.respond = (_) => _read('large', 0);
+      final budget = ContextBudget(13096);
+      fake.respond = (wire) => fake.requests.length <= 3
+          ? _read('page-${wire.results.length}', wire.results.length * 1024)
+          : _answer();
       final req = request(_history(50));
-      await expectLater(
-        service(const ContextBudget(13096))
-            .respond(req, ChatCancellation(), (_) {}),
-        throwsA(_failure(AppErrorCode.modelContextTooLarge)),
-      );
-      expect(fake.requests, hasLength(1));
+      final reply = await service(budget)
+          .respond(req, ChatCancellation(), (_) {});
+      expect(reply.text, 'Synthetic completion.');
+      expect(fake.requests, hasLength(4));
+      for (final wire in fake.requests) {
+        expect(
+          wire.bytes,
+          lessThanOrEqualTo(ModelHttpTransport.maxRequestBytes),
+        );
+        expect(
+          budget.estimate(wire.payload),
+          lessThanOrEqualTo(budget.inputTokens),
+        );
+      }
+      // Each page reached the model with its body. An older one may later
+      // keep only its locator, but the newest is never dropped.
+      for (final (round, request) in fake.requests.indexed) {
+        final pages = [
+          for (final result in request.results)
+            jsonDecode(result['content'] as String) as Map,
+        ];
+        if (round == 0) {
+          expect(pages, isEmpty);
+          continue;
+        }
+        expect(pages.last['status'], 'ok');
+        expect(
+          utf8.encode(jsonEncode(pages.last['content'] as String)).length,
+          lessThanOrEqualTo(ModelHttpTransport.maxRequestBytes ~/ 4),
+        );
+      }
+      expect(fake.requests[1].results, hasLength(1));
+      expect(fake.requests.last.results, hasLength(3));
       fake.respond = (_) => _answer();
       await service().respond(req, ChatCancellation(), (_) {});
       expect(fake.requests.last.results, isEmpty);

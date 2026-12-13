@@ -39,6 +39,7 @@ class _HistoryTransport extends ModelHttpTransport {
     List<ModelTool> tools = const [],
     String? effort,
     ChatGptEvidence? evidence,
+    int? outputTokens,
   }) async {
     sent = messages;
     return const ModelTurn('ok');

@@ -38,6 +38,7 @@ class _Proposals extends ModelHttpTransport {
     List<ModelTool> tools = const [],
     ChatGptEvidence? evidence,
     String? effort,
+    int? outputTokens,
   }) async {
     calls++;
     if (calls == 1) {

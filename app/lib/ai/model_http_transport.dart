@@ -56,6 +56,7 @@ class ModelHttpTransport {
     List<ModelTool> tools = const [],
     String? effort,
     ChatGptEvidence? evidence,
+    int? outputTokens,
   }) => _request(
     model: model,
     key: key,
@@ -65,6 +66,7 @@ class ModelHttpTransport {
     tools: tools,
     effort: effort,
     evidence: evidence,
+    outputTokens: outputTokens,
   );
 
   /// Checks one completed inference without sending conversation or tool data.
@@ -153,6 +155,7 @@ class ModelHttpTransport {
     String? effort,
     _IdentityFields? identity,
     ChatGptEvidence? evidence,
+    int? outputTokens,
   }) async {
     cancellation.check();
     model.scope.authorize(CredentialPurpose.model, model.endpoint, model.id);
@@ -177,7 +180,8 @@ class ModelHttpTransport {
           messages,
           tools,
           effort,
-          outputReserve: identity == null ? 4096 : 256,
+          // Callers send the reserve they subtracted from their input budget.
+          outputReserve: identity == null ? outputTokens ?? 4096 : 256,
         ),
       ),
     );

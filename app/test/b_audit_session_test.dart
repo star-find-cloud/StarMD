@@ -83,6 +83,7 @@ class _Transport extends ModelHttpTransport {
     required ChatCancellation cancellation,
     required void Function(String) onDelta,
     List<ModelTool> tools = const [],
+    int? outputTokens,
   }) async {
     cancellation.check();
     final wire = ModelHttpTransport.wirePayload(model, messages, tools, effort);

@@ -70,6 +70,7 @@ class _Replay extends ModelHttpTransport {
     required ChatCancellation cancellation,
     required void Function(String) onDelta,
     List<ModelTool> tools = const [],
+    int? outputTokens,
   }) async {
     cancellation.check();
     final output = messages.where((m) => m['role'] == 'tool').lastOrNull;

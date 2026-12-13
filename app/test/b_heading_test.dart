@@ -70,6 +70,7 @@ class _Replay extends ModelHttpTransport {
     required ChatCancellation cancellation,
     required void Function(String) onDelta,
     List<ModelTool> tools = const [],
+    int? outputTokens,
   }) async {
     final wire = ModelHttpTransport.wirePayload(model, messages, tools, effort);
     wireBytes += utf8.encode(jsonEncode(wire)).length;

@@ -34,6 +34,12 @@ class AiRequestReview {
   final Map<String, Object>? git;
 }
 
+/// A successful result that carries a document page or a Git diff page.
+bool _hasPageBody(Map result) =>
+    result.containsKey('offset_utf16') ||
+    result['index'] is Map ||
+    result['worktree'] is Map;
+
 class AiChatReply extends ChatReply {
   AiChatReply(
     super.text,
@@ -457,7 +463,8 @@ Write Markdown directly. Fence code only unless asked for raw Markdown.''';
         ? ChatGptEvidence(sink)
         : null;
     // The official /models directory can omit the documented 1M window.
-    // Keep the conservative fallback for unknown models and gateways.
+    // An owner-declared window wins; unknown models and gateways use the
+    // default fallback.
     final knownWindow =
         model.officialDeepSeekChat &&
             const {'deepseek-flash', 'deepseek-v4-pro'}.contains(model.model)
@@ -466,10 +473,20 @@ Write Markdown directly. Fence code only unless asked for raw Markdown.''';
     final limits =
         budget ??
         ContextBudget.forModel(
-          models.metadata(model).contextTokens ?? knownWindow,
+          model.contextTokens ??
+              models.metadata(model).contextTokens ??
+              knownWindow,
         );
     final explicitEdit = ConversationNote.namesEditTarget(request);
     final runBudget = AgentRun.budgetFor(limits.inputTokens);
+    // Leave room for UTF-8/JSON expansion, tool schemas and the running
+    // conversation. A larger model window needs fewer round trips. No page
+    // may take a ninth of the input window or a quarter of the request body
+    // on its own.
+    final basePageBytes = math.min(
+      limits.inputTokens ~/ ContextBudget.bytesPerToken,
+      ModelHttpTransport.maxRequestBytes ~/ 4,
+    );
     final tools = AiTools(
       snapshots,
       git,
@@ -478,13 +495,7 @@ Write Markdown directly. Fence code only unless asked for raw Markdown.''';
       folderScanPaths: prior != null || explicitEdit
           ? const {}
           : folderPaths.difference(request.selections.keys.toSet()),
-      // Leave room for UTF-8/JSON expansion, tool schemas and the running
-      // conversation. A larger model window needs fewer round trips. No page
-      // may take a quarter of the request body on its own.
-      pageByteBudget: math.min(
-        limits.inputTokens ~/ 3,
-        ModelHttpTransport.maxRequestBytes ~/ 4,
-      ),
+      pageByteBudget: basePageBytes,
       wiki: wiki,
       sources: sources,
       load: capture,
@@ -564,6 +575,9 @@ Write Markdown directly. Fence code only unless asked for raw Markdown.''';
     ];
     final digest = HistoryDigest(history, prompt: request.prompt);
     double calibration = 1;
+    // Tokens and wire bytes of the request sent last. Both limit the next
+    // page: tokens by the model window, bytes by the transport cap.
+    var usedTokens = 0, usedBytes = 0;
     List<Map<String, Object?>> fit(String system, List<ModelTool> definitions) {
       List<Map<String, Object?>> build(int skip, {bool compact = false}) => [
         ...assemble(
@@ -573,8 +587,8 @@ Write Markdown directly. Fence code only unless asked for raw Markdown.''';
         ),
         ...continuation,
       ];
-      int count(List<Map<String, Object?>> items) {
-        final bytes = limits.estimate(
+      (int, int) measure(List<Map<String, Object?>> items) {
+        final encoded = jsonEncode(
           ModelHttpTransport.wirePayload(
             model,
             items,
@@ -582,21 +596,35 @@ Write Markdown directly. Fence code only unless asked for raw Markdown.''';
             request.effort,
           ),
         );
-        return bytes > ModelHttpTransport.maxRequestBytes
-            ? limits.inputTokens + 1
-            : (calibration * bytes).ceil();
+        return (
+          (calibration * ContextBudget.estimateJson(encoded)).ceil(),
+          ContextBudget.wireBytes(encoded),
+        );
+      }
+
+      // Either the token estimate or the serialized size can exceed its cap.
+      bool over(List<Map<String, Object?>> items) {
+        final (tokens, bytes) = measure(items);
+        return tokens > limits.inputTokens ||
+            bytes > ModelHttpTransport.maxRequestBytes;
+      }
+
+      List<Map<String, Object?>> settle(List<Map<String, Object?>> items) {
+        (usedTokens, usedBytes) = measure(items);
+        limits.check(usedTokens);
+        if (usedBytes > ModelHttpTransport.maxRequestBytes) {
+          throw const AppError(AppErrorCode.modelContextTooLarge);
+        }
+        return items;
       }
 
       var items = build(0);
-      if (count(items) <= limits.inputTokens * .85 || history.length <= 2) {
-        limits.check(count(items));
-        return items;
-      }
+      if (!over(items) || history.length <= 2) return settle(items);
       // Search only complete pairs, preserving the newest exchange when possible.
       var low = 1, high = history.length ~/ 2 - 1;
       while (low < high) {
         final mid = (low + high) ~/ 2;
-        if (count(build(mid * 2)) > limits.inputTokens * .85) {
+        if (over(build(mid * 2))) {
           low = mid + 1;
         } else {
           high = mid;
@@ -604,15 +632,84 @@ Write Markdown directly. Fence code only unless asked for raw Markdown.''';
       }
       final full = items;
       items = build(low * 2);
-      if (count(items) > limits.inputTokens) {
+      if (over(items)) {
         items = build(low * 2, compact: true);
       }
-      if (count(items) >= count(full) && count(full) <= limits.inputTokens) {
-        return full;
+      if (!over(full) && measure(items).$1 >= measure(full).$1) {
+        return settle(full);
       }
-      limits.check(count(items));
+      settle(items);
       cancel.onCompressed?.call();
       return items;
+    }
+
+    // Replaces the body of a page the model already received with its
+    // locator. A page not yet sent must reach the model before it can count
+    // towards coverage, and the newest body stays available for the answer.
+    bool omitPages({required bool keepNewest}) {
+      Map? pageResult(Map<String, Object?> item) {
+        if (item['role'] != 'tool' && item['type'] != 'function_call_output') {
+          return null;
+        }
+        final result = jsonDecode(
+          (item['content'] ?? item['output']) as String,
+        );
+        return result is Map && result['status'] == 'ok' && _hasPageBody(result)
+            ? result
+            : null;
+      }
+
+      var newest = -1;
+      for (var i = continuation.length - 1; keepNewest && i >= 0; i--) {
+        if (pageResult(continuation[i]) != null) {
+          newest = i;
+          break;
+        }
+      }
+      var changed = false;
+      for (var i = 0; i < continuation.length; i++) {
+        final item = continuation[i];
+        // An undispatched folder page must reach the model before it can
+        // count towards coverage or be compacted on a later round.
+        if (tools.hasPendingPage(item['tool_call_id'] ?? item['call_id']) ||
+            (!keepNewest && i == continuation.length - 1) ||
+            i == newest ||
+            pageResult(item) == null) {
+          continue;
+        }
+        final field = item.containsKey('output') ? 'output' : 'content';
+        final result = jsonDecode(item[field] as String) as Map;
+        Map withoutText(Map page) => Map.of(page)
+          ..remove('content')
+          ..remove('diff');
+        if (result.containsKey('offset_utf16')) {
+          result.remove('content');
+          result.remove('following_context');
+        } else {
+          for (final key in ['index', 'worktree']) {
+            if (result[key] is Map) {
+              result[key] = withoutText(result[key] as Map);
+            }
+          }
+        }
+        result['status'] = 'page_omitted_for_budget';
+        continuation[i] = {...item, field: jsonEncode(result)};
+        changed = true;
+      }
+      return changed;
+    }
+
+    // Shrinks the next page with the room left after the last request, so a
+    // late read does not overflow the window or the request body.
+    void tunePageBudget() {
+      final room = math.min(
+        ModelHttpTransport.maxRequestBytes - usedBytes,
+        (limits.inputTokens - usedTokens) * ContextBudget.bytesPerToken,
+      );
+      tools.pageByteBudget = math.max(
+        AiTools.minPageBytes,
+        math.min(basePageBytes, room ~/ 2),
+      );
     }
 
     var key = initialKey ?? '';
@@ -639,18 +736,30 @@ Write Markdown directly. Fence code only unless asked for raw Markdown.''';
           {'role': 'user', 'content': '$question\n\nAuthorized data:\n$data'},
         ];
         final effort = request.effort;
-        int estimate(String data) => limits.estimate(
-          ModelHttpTransport.wirePayload(model, packet(data), const [], effort),
-        );
+        (int, int) measure(String data) {
+          final encoded = jsonEncode(
+            ModelHttpTransport.wirePayload(
+              model,
+              packet(data),
+              const [],
+              effort,
+            ),
+          );
+          return (
+            ContextBudget.estimateJson(encoded),
+            ContextBudget.wireBytes(encoded),
+          );
+        }
+
         final task = audit.semantic ??= SemanticAudit(
           source.content,
           inputLimit: limits.inputTokens,
-          estimate: estimate,
+          estimate: (data) => measure(data).$1,
         );
         var dispatched = false;
         final progressed = await task.advance((data) async {
-          final bytes = estimate(data);
-          limits.check(bytes);
+          final (tokens, bytes) = measure(data);
+          limits.check(tokens);
           if (bytes > ModelHttpTransport.maxRequestBytes) {
             throw const AppError(AppErrorCode.modelContextTooLarge);
           }
@@ -666,6 +775,7 @@ Write Markdown directly. Fence code only unless asked for raw Markdown.''';
             cancellation: cancel,
             evidence: evidence,
             tools: const [],
+            outputTokens: limits.responseTokens,
             onDelta: (_) {},
           );
           await validateScope();
@@ -712,45 +822,19 @@ Write Markdown directly. Fence code only unless asked for raw Markdown.''';
             }
             // Keep every call and its matching result. Older read pages can be
             // requested again by cursor. Never discard the newest tool result.
-            var changed = false;
-            for (var i = 0; i < continuation.length - 1; i++) {
-              final item = continuation[i];
-              if (item['role'] != 'tool' &&
-                  item['type'] != 'function_call_output') {
-                continue;
-              }
-              // An undispatched folder page must reach the model before it can
-              // count towards coverage or be compacted on a later round.
-              if (tools.hasPendingPage(
-                item['tool_call_id'] ?? item['call_id'],
-              )) {
-                continue;
-              }
-              final field = item.containsKey('output') ? 'output' : 'content';
-              final result = jsonDecode(item[field] as String);
-              if (result is! Map || result['status'] != 'ok') continue;
-              Map withoutText(Map page) => Map.of(page)
-                ..remove('content')
-                ..remove('diff');
-              if (result.containsKey('offset_utf16')) {
-                result.remove('content');
-                result.remove('following_context');
-              } else if (result['index'] is Map || result['worktree'] is Map) {
-                for (final key in ['index', 'worktree']) {
-                  if (result[key] is Map) {
-                    result[key] = withoutText(result[key] as Map);
-                  }
-                }
-              } else {
-                continue;
-              }
-              result['status'] = 'page_omitted_for_budget';
-              continuation[i] = {...item, field: jsonEncode(result)};
-              changed = true;
-            }
-            if (!changed) rethrow;
+            if (!omitPages(keepNewest: false)) rethrow;
             messages = fit(system, definitions);
           }
+          // Tools are disabled, so pages read in earlier rounds only inflate
+          // the final request. Once they take most of the room, keep their
+          // locators and the bodies the model has not answered from yet.
+          if (finalAnswerOnly &&
+              (usedTokens > limits.inputTokens * .6 ||
+                  usedBytes > ModelHttpTransport.maxRequestBytes * .6) &&
+              omitPages(keepNewest: true)) {
+            messages = fit(system, definitions);
+          }
+          tunePageBudget();
           checkAuthorization();
           key = await models.requestKey(model);
           await validateScope();
@@ -763,6 +847,7 @@ Write Markdown directly. Fence code only unless asked for raw Markdown.''';
             cancellation: cancel,
             evidence: evidence,
             tools: definitions,
+            outputTokens: limits.responseTokens,
             onDelta: (text) {
               checkAuthorization();
               emit(text);

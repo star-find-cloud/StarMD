@@ -63,6 +63,7 @@ class _Transport extends ModelHttpTransport {
     required ChatCancellation cancellation,
     required void Function(String) onDelta,
     List<ModelTool> tools = const [],
+    int? outputTokens,
   }) async {
     expect(jsonEncode(messages), isNot(contains('隐藏')));
     if (++calls == 2) {

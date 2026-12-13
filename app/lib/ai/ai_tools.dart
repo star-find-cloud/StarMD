@@ -52,6 +52,9 @@ class AiTools {
     this.folderScanPaths = const {},
   }) : pageByteBudget = pageByteBudget ?? folderPageBytes ?? defaultPageBytes;
   static const defaultPageBytes = 8192;
+
+  /// Smallest page worth a round trip once little window remains.
+  static const minPageBytes = 2048;
   final List<AiDocumentSnapshot> documents;
   final Map<String, Object>? git;
   final List<String> gitPaths;
@@ -66,8 +69,9 @@ class AiTools {
 
   /// Wire bytes allowed for one page of every authorized read. A folder scan,
   /// an explicit edit and a directly attached document all use it. Only
-  /// whole-document tracking is limited to [folderScanPaths].
-  final int pageByteBudget;
+  /// whole-document tracking is limited to [folderScanPaths]. The owner may
+  /// lower it between rounds as the context fills.
+  int pageByteBudget;
   final Set<String> folderScanPaths;
   final void Function(Map<String, List<(int, int)>>)? onUnreadRanges;
   // A read from offset zero through EOF tracks the whole file. Tracking only

@@ -36,6 +36,7 @@ class _WikiModel extends ModelHttpTransport {
     required ChatCancellation cancellation,
     required void Function(String) onDelta,
     List<ModelTool> tools = const [],
+    int? outputTokens,
   }) async {
     privateContentSent |= jsonEncode(messages).contains('PRIVATE RULE TEXT');
     ModelTurn call(String name, Map args) => ModelTurn(

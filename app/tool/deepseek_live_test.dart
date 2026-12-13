@@ -38,9 +38,16 @@ class _LiveTransport extends ModelHttpTransport {
     required ChatCancellation cancellation,
     required void Function(String) onDelta,
     List<ModelTool> tools = const [],
+    int? outputTokens,
   }) async {
     final payload = jsonEncode(
-      ModelHttpTransport.wirePayload(model, messages, tools, effort),
+      ModelHttpTransport.wirePayload(
+        model,
+        messages,
+        tools,
+        effort,
+        outputReserve: outputTokens ?? 4096,
+      ),
     );
     if (!model.officialDeepSeekChat ||
         model.endpoint != 'https://api.deepseek.com/' ||
@@ -60,6 +67,7 @@ class _LiveTransport extends ModelHttpTransport {
       onDelta: onDelta,
       tools: tools,
       effort: effort,
+      outputTokens: outputTokens,
     );
     if (turn.totalTokens == null) missingUsage++;
     tokens += turn.totalTokens ?? 0;

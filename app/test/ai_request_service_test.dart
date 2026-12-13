@@ -8,6 +8,7 @@ import 'package:starmd/ai/agent_run.dart';
 import 'package:starmd/ai/ai_git_context.dart';
 import 'package:starmd/ai/ai_request_service.dart';
 import 'package:starmd/ai/ai_scope.dart';
+import 'package:starmd/ai/ai_tools.dart';
 import 'package:starmd/ai/chat_session.dart';
 import 'package:starmd/ai/context_budget.dart';
 import 'package:starmd/ai/model_http_transport.dart';
@@ -43,6 +44,7 @@ class _ModelTransport extends ModelHttpTransport {
     required ChatCancellation cancellation,
     required void Function(String) onDelta,
     List<ModelTool> tools = const [],
+    int? outputTokens,
   }) async {
     calls++;
     availableTools = tools;
@@ -749,7 +751,7 @@ void aiRequestTests({bool native = false}) {
       budget: const ContextBudget(8400),
     );
     for (var i = 0; i < 6; i++) {
-      chat.draft.text = "long $i ${'x' * 750}";
+      chat.draft.text = "long $i ${'x' * 4000}";
       await chat.send(model, small);
       expect(chat.turns.last.state, ChatTurnState.complete);
     }
@@ -761,7 +763,10 @@ void aiRequestTests({bool native = false}) {
     );
     expect(jsonEncode(wire), contains('FIRST_AGREEMENT'));
     expect(jsonEncode(wire), contains('earlier_turns'));
-    expect(const ContextBudget(8400).estimate(wire), lessThanOrEqualTo(4304));
+    expect(
+      const ContextBudget(8400).estimate(wire),
+      lessThanOrEqualTo(const ContextBudget(8400).inputTokens),
+    );
     await models.authorize(model, 'rotated', remember: false);
     chat.draft.text = 'fresh scope';
     await chat.send(model, small);
@@ -779,7 +784,7 @@ void aiRequestTests({bool native = false}) {
     final model = models.selected!;
     final history = [
       for (var i = 0; i < 8; i++) ...[
-        ChatMessage(ChatRole.user, "SENSITIVE_GOAL $i ${'x' * 500}"),
+        ChatMessage(ChatRole.user, "SENSITIVE_GOAL $i ${'x' * 4000}"),
         const ChatMessage(ChatRole.assistant, 'pending review'),
       ],
     ];
@@ -805,7 +810,7 @@ void aiRequestTests({bool native = false}) {
       ..attach('a.md');
     addTearDown(chat.dispose);
     for (var i = 0; i < 8; i++) {
-      chat.draft.text = "SENSITIVE_GOAL $i ${'x' * 500}";
+      chat.draft.text = "SENSITIVE_GOAL $i ${'x' * 4000}";
       await chat.send(model, small);
     }
     expect(chat.turns.last.compressed, true);
@@ -877,7 +882,7 @@ void aiRequestTests({bool native = false}) {
   const memoPath = 'doc/设计文档备忘录.md', indexPath = 'doc/index.md';
   const question = '分析当前阻塞点';
   const wholeQuestion = '通读全文，分析当前阻塞点';
-  // A 16K window pages about 4088 ASCII units at a time, so a long memo
+  // A 16K window pages about 4700 ASCII units at a time, so a long memo
   // still needs several rounds and leaves gaps.
   AiRequestService smallWindow() => AiRequestService(
     models: models,
@@ -1107,14 +1112,14 @@ void aiRequestTests({bool native = false}) {
       (1000000, 'x' * 150000, 1),
       // The page budget stops at a quarter of the request body.
       (8388608, 'x' * 600000, 2),
-      (16384, '中\u{1F600}文x\n' * 1600, 6),
+      (16384, '中\u{1F600}文x\n' * 1600, 5),
     ]) {
       // Each case gets its own file: an import never replaces a document.
       final path = 'doc/memo-$window.md';
       await fixture.store.import(path, utf8.encode(source));
       final budget = ContextBudget(window);
       final pageBytes = math.min(
-        budget.inputTokens ~/ 3,
+        budget.inputTokens ~/ ContextBudget.bytesPerToken,
         ModelHttpTransport.maxRequestBytes ~/ 4,
       );
       final scoped = AiRequestService(
@@ -1126,25 +1131,21 @@ void aiRequestTests({bool native = false}) {
       );
       final received = StringBuffer();
       final pageSizes = <int>[];
-      var peak = 0;
+      var peakBytes = 0, peakTokens = 0;
       // The transport counter is shared by every case of this test.
       final first = transport.calls;
       transport.next = (messages) {
-        peak = math.max(
-          peak,
-          utf8
-              .encode(
-                jsonEncode(
-                  ModelHttpTransport.wirePayload(
-                    models.selected!,
-                    messages,
-                    transport.availableTools,
-                    null,
-                  ),
-                ),
-              )
-              .length,
+        final payload = ModelHttpTransport.wirePayload(
+          models.selected!,
+          messages,
+          transport.availableTools,
+          null,
         );
+        peakBytes = math.max(
+          peakBytes,
+          ContextBudget.wireBytes(jsonEncode(payload)),
+        );
+        peakTokens = math.max(peakTokens, budget.estimate(payload));
         if (transport.calls > first + 1) {
           final content =
               jsonDecode(messages.last['content'] as String)['content']
@@ -1184,11 +1185,14 @@ void aiRequestTests({bool native = false}) {
         lessThanOrEqualTo(AgentRun.defaultMaxRounds),
       );
       expect(pageSizes, hasLength(pages));
+      // AG04: a page shrinks with the room left, never above the base budget.
       for (final size in pageSizes) {
         expect(size, lessThanOrEqualTo(pageBytes));
+        expect(size, greaterThanOrEqualTo(AiTools.minPageBytes));
       }
-      expect(peak, lessThanOrEqualTo(ModelHttpTransport.maxRequestBytes));
-      expect(peak, lessThanOrEqualTo(budget.inputTokens));
+      // Wire bytes and token estimates are separate caps.
+      expect(peakBytes, lessThanOrEqualTo(ModelHttpTransport.maxRequestBytes));
+      expect(peakTokens, lessThanOrEqualTo(budget.inputTokens));
     }
   });
 
@@ -1807,7 +1811,7 @@ void aiRequestTests({bool native = false}) {
     () async {
       final chat = ChatSession(fixture.store.root.absolute.path);
       addTearDown(chat.dispose);
-      final prompt = 'question' * 130000;
+      final prompt = 'question' * 400000;
       chat.draft.text = prompt;
       await chat.send(models.selected!, service);
       expect(chat.turns.last.error, AppErrorCode.modelContextTooLarge);

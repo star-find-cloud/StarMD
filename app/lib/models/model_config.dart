@@ -45,6 +45,7 @@ class ModelConfig {
     this.credentialReference,
     this.chatGptSubscription = false,
     this.registration,
+    this.contextTokens,
   }) : name = name.trim(),
        model = model.trim(),
        endpoint = normalizeEndpoint(endpoint) {
@@ -61,7 +62,10 @@ class ModelConfig {
         this.model.length > 256 ||
         RegExp(r'[\x00-\x1f\x7f]').hasMatch(this.name + this.model) ||
         (credentialReference != null &&
-            credentialReference != scope.reference)) {
+            credentialReference != scope.reference) ||
+        (contextTokens != null &&
+            (contextTokens! < minContextTokens ||
+                contextTokens! > maxContextTokens))) {
       throw const AppError(AppErrorCode.invalidInput);
     }
   }
@@ -70,6 +74,11 @@ class ModelConfig {
   final ChatGptRegistration? registration;
   final ModelProvider provider;
   final ModelProtocol protocol;
+
+  /// Context window the owner declared for this model, overriding the
+  /// catalog and the fallback. Null defers to those sources.
+  static const minContextTokens = 4096, maxContextTokens = 10000000;
+  final int? contextTokens;
   bool get officialDeepSeekChat =>
       provider == ModelProvider.deepseek &&
       protocol == ModelProtocol.chatCompletions &&
@@ -115,6 +124,7 @@ class ModelConfig {
     credentialReference: remembered ? scope.reference : null,
     chatGptSubscription: chatGptSubscription,
     registration: registration,
+    contextTokens: contextTokens,
   );
   ModelConfig withModel(String apiId, String label) => ModelConfig(
     id: id,
@@ -126,6 +136,7 @@ class ModelConfig {
     credentialReference: credentialReference,
     chatGptSubscription: chatGptSubscription,
     registration: registration,
+    contextTokens: contextTokens,
   );
   Map<String, Object?> toJson() => {
     'id': id,
@@ -135,6 +146,7 @@ class ModelConfig {
     'endpoint': endpoint,
     'protocol': protocol.wire,
     'credential': credentialReference,
+    'contextTokens': ?contextTokens,
     if (chatGptSubscription) 'chatGptRegistration': registration!.toJson(),
   };
   factory ModelConfig.fromJson(Map<String, dynamic> data) => ModelConfig(
@@ -155,6 +167,8 @@ class ModelConfig {
         : ChatGptRegistration.fromJson(
             data['chatGptRegistration'] as Map<String, dynamic>,
           ),
+    // Records saved before this field existed leave it absent.
+    contextTokens: data['contextTokens'] as int?,
   );
 }
 
