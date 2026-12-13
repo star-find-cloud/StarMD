@@ -275,10 +275,17 @@ class _ModelsPageState extends State<ModelsPage> {
                     liveRegion: true,
                     child: Text(_verificationText(config)),
                   ),
-                  if (config.credentialReference != null)
+                  if (widget.registry.hasSavedCredential(config))
                     Text(
-                      s.get('modelSavedCredential'),
-                      style: const TextStyle(fontSize: 12),
+                      s.get(
+                        widget.registry.isAuthorized(config)
+                            ? 'modelRememberedCredential'
+                            : 'modelSavedCredential',
+                      ),
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: context.secondaryText,
+                      ),
                     ),
                   Wrap(
                     spacing: 4,
@@ -568,7 +575,8 @@ class ModelAuthorizationDialog extends StatefulWidget {
 
 class _ModelAuthorizationDialogState extends State<ModelAuthorizationDialog> {
   final keyInput = TextEditingController();
-  bool remember = false, busy = false;
+  late bool remember = widget.registry.hasSavedCredential(widget.config);
+  bool busy = false;
   AppErrorCode? error;
   @override
   void dispose() {
@@ -646,29 +654,32 @@ class _ModelAuthorizationDialogState extends State<ModelAuthorizationDialog> {
                     ),
                   ),
                 if (busy) const LinearProgressIndicator(),
-                Wrap(
-                  children: [
-                    TextButton(
-                      onPressed: busy
-                          ? null
-                          : () => run(
-                              () =>
-                                  widget.registry.loadCredential(widget.config),
-                            ),
-                      child: Text(s.get('loadCredential')),
-                    ),
-                    TextButton(
-                      onPressed: busy
-                          ? null
-                          : () => run(
-                              () => widget.registry.forgetCredential(
-                                widget.config,
+                if (widget.registry.hasSavedCredential(widget.config))
+                  Wrap(
+                    children: [
+                      if (widget.registry.canLoadSavedCredential(widget.config))
+                        TextButton(
+                          onPressed: busy
+                              ? null
+                              : () => run(
+                                  () => widget.registry.loadCredential(
+                                    widget.config,
+                                  ),
+                                ),
+                          child: Text(s.get('loadCredential')),
+                        ),
+                      TextButton(
+                        onPressed: busy
+                            ? null
+                            : () => run(
+                                () => widget.registry.forgetCredential(
+                                  widget.config,
+                                ),
                               ),
-                            ),
-                      child: Text(s.get('deleteCredential')),
-                    ),
-                  ],
-                ),
+                        child: Text(s.get('deleteCredential')),
+                      ),
+                    ],
+                  ),
               ],
             ),
           ),

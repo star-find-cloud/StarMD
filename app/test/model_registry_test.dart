@@ -153,9 +153,9 @@ void main() {
     await restored.load();
     config = restored.selected!;
     expect(config.credentialReference, config.scope.reference);
-    expect(restored.connection(config), ModelConnection.needsAuthorization);
-    expect(restored.historyIdentityFor(config), isNull);
-    await restored.loadCredential(config);
+    expect(restored.isAuthorized(config), isTrue);
+    expect(restored.hasSavedCredential(config), isTrue);
+    expect(restored.canLoadSavedCredential(config), isFalse);
     expect(restored.historyIdentityFor(config), savedIdentity);
     expect(restored.keyFor(config), 'synthetic-saved-key');
     expect(restored.connection(config), ModelConnection.needsVerification);
@@ -311,5 +311,103 @@ void main() {
     expect(registry.connection(config), ModelConnection.needsAuthorization);
     await registry.forgetCredential(config);
     expect(secrets.values, isEmpty);
+  });
+
+  test(
+    'API keys remain discoverable after a competing preferences write',
+    () async {
+      await registry.addPreset(ModelProvider.deepseek);
+      await registry.addPreset(ModelProvider.gemini);
+      final first = registry.value.models.first;
+      final second = registry.value.models.last;
+
+      final competing = ModelRegistry(PreferencesStore(file));
+      addTearDown(competing.dispose);
+      await competing.load();
+      await competing.setDisplay(language: 'zh');
+      for (final config in [first, second]) {
+        await expectLater(
+          registry.authorize(config, 'synthetic-interrupted', remember: true),
+          throwsA(failure(AppErrorCode.preferencesChanged)),
+        );
+      }
+
+      final restarted = ModelRegistry(
+        PreferencesStore(file),
+        vault: CredentialVault(secrets),
+      );
+      addTearDown(restarted.dispose);
+      await restarted.load();
+      expect(restarted.value.language, 'zh');
+      for (final config in restarted.value.models) {
+        expect(config.credentialReference, isNull);
+        expect(restarted.isAuthorized(config), isFalse);
+        expect(restarted.canLoadSavedCredential(config), isTrue);
+      }
+
+      await restarted.loadCredential(first);
+      expect(restarted.keyFor(first), 'synthetic-interrupted');
+      expect(restarted.selected!.credentialReference, first.scope.reference);
+      await restarted.forgetCredential(second);
+      expect(await restarted.vault.read(second.scope), isNull);
+      expect(restarted.hasSavedCredential(second), isFalse);
+    },
+  );
+
+  test('unchecking remember on reauthorization clears local saved credential across reload', () async {
+    await registry.addPreset(ModelProvider.deepseek);
+    var config = registry.selected!;
+    await registry.authorize(config, 'synthetic-remembered', remember: true);
+    expect(secrets.values, hasLength(1));
+    expect(registry.hasSavedCredential(config), isTrue);
+
+    config = registry.selected!;
+    await registry.authorize(config, 'synthetic-session', remember: false);
+    expect(secrets.values, isEmpty);
+    expect(registry.selected!.credentialReference, isNull);
+    expect(registry.hasSavedCredential(registry.selected!), isFalse);
+    expect(registry.keyFor(registry.selected!), 'synthetic-session');
+
+    final restarted = ModelRegistry(
+      PreferencesStore(file),
+      vault: CredentialVault(secrets),
+    );
+    addTearDown(restarted.dispose);
+    await restarted.load();
+    expect(restarted.isAuthorized(restarted.selected!), isFalse);
+    expect(restarted.hasSavedCredential(restarted.selected!), isFalse);
+    expect(
+      restarted.connection(restarted.selected!),
+      ModelConnection.needsAuthorization,
+    );
+  });
+
+  test('corrupt or missing saved credential during startup load preserves preferences and other models', () async {
+    await registry.setDisplay(language: 'zh', dark: true);
+    await registry.addPreset(ModelProvider.deepseek);
+    await registry.addPreset(ModelProvider.gemini);
+    final broken = registry.value.models.first;
+    final healthy = registry.value.models.last;
+    await registry.authorize(broken, 'synthetic-broken', remember: true);
+    await registry.authorize(healthy, 'synthetic-healthy', remember: true);
+    secrets.values[broken.scope.reference] = Uint8List.fromList(
+      utf8.encode('{damaged'),
+    );
+
+    final restarted = ModelRegistry(
+      PreferencesStore(file),
+      vault: CredentialVault(secrets),
+    );
+    addTearDown(restarted.dispose);
+    await restarted.load();
+    expect(restarted.value.language, 'zh');
+    expect(restarted.value.dark, isTrue);
+    expect(restarted.isAuthorized(broken), isFalse);
+    expect(restarted.hasSavedCredential(broken), isTrue);
+    expect(restarted.canLoadSavedCredential(broken), isTrue);
+    expect(secrets.values.containsKey(broken.scope.reference), isTrue);
+    expect(restarted.isAuthorized(healthy), isTrue);
+    expect(restarted.keyFor(healthy), 'synthetic-healthy');
+    expect(restarted.canLoadSavedCredential(healthy), isFalse);
   });
 }

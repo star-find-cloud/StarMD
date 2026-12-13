@@ -68,26 +68,41 @@ void main() {
           expect(registry.value.language, 'zh');
           expect(registry.value.cards, false);
           final config = registry.selected!;
-          expect(
-            registry.connection(config),
-            ModelConnection.needsAuthorization,
-          );
-          await registry.loadCredential(config);
+          expect(registry.hasSavedCredential(config), isTrue);
+          expect(registry.canLoadSavedCredential(config), isFalse);
           expect(registry.keyFor(config), 'synthetic-model-restart-only');
           expect(
             registry.connection(config),
             ModelConnection.needsVerification,
           );
-          await registry.remove(config.id);
+          await registry.authorize(
+            config,
+            'synthetic-session-only',
+            remember: false,
+          );
+          expect(registry.keyFor(config), 'synthetic-session-only');
           expect(await registry.vault.read(config.scope), isNull);
+          final reloaded = ModelRegistry(PreferencesStore(registry.store.file));
+          try {
+            await reloaded.load();
+            expect(reloaded.selected!.id, config.id);
+            expect(
+              reloaded.connection(reloaded.selected!),
+              ModelConnection.needsAuthorization,
+            );
+          } finally {
+            reloaded.dispose();
+          }
+          await registry.remove(config.id);
           expect(registry.value.models, isEmpty);
           await File('$evidence/models-restart-result.json').writeAsString(
             jsonEncode({
               'writePid': saved['pid'],
               'readPid': pid,
               'preferencesRestored': true,
-              'credentialLoaded': true,
+              'credentialAutomaticallyLoaded': true,
               'credentialDeleted': true,
+              'sessionOnlyCredentialNotRestored': true,
               'networkRequests': 0,
             }),
             flush: true,

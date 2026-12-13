@@ -39,12 +39,19 @@ class _Preferences extends Fake implements PreferencesStore {
 
 class _Vault extends Fake implements CredentialVault {
   @override
+  Future<Map<String, String>?> read(CredentialScope scope) async => null;
+
+  @override
   Future<void> forget(CredentialScope scope) async {}
 }
 
 class _Subscription extends Fake implements ChatGptSession {
   @override
   ChatGptRegistration? registration;
+
+  @override
+  Future<bool> hasSavedSession(ChatGptRegistration identity) async => true;
+
   @override
   Future<bool> restore(ChatGptRegistration identity) async {
     registration = identity;

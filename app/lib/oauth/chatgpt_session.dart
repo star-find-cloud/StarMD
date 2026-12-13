@@ -260,6 +260,10 @@ class ChatGptSession {
     });
   }
 
+  /// Checks for a published local record without changing the active session.
+  Future<bool> hasSavedSession(ChatGptRegistration identity) =>
+      _locked(identity, (key) async => await store.read(key) != null);
+
   Future<bool> restore(ChatGptRegistration identity) {
     final generation = ++_generation;
     return _sessionQueue.run(() async {

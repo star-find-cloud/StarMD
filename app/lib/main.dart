@@ -13,6 +13,7 @@ import 'package:path/path.dart' as p;
 import 'ui/prototype_widgets.dart';
 
 import 'core/errors/app_error.dart';
+import 'credentials/credential_vault.dart';
 import 'core/diagnostics/diagnostic_log.dart';
 import 'core/diagnostics/diagnostic_export.dart';
 import 'core/diagnostics/diagnostic_scope.dart';
@@ -131,6 +132,7 @@ class StarMdApp extends StatefulWidget {
     this.auditCheckpointStore,
     this.pendingProposalStore,
     this.modelTransport,
+    this.credentialVault,
   });
   final DocumentStore store;
   final DiagnosticLog? diagnostics;
@@ -140,6 +142,7 @@ class StarMdApp extends StatefulWidget {
   final AuditCheckpointStore? auditCheckpointStore;
   final PendingProposalStore? pendingProposalStore;
   final ModelHttpTransport? modelTransport;
+  final CredentialVault? credentialVault;
   @override
   State<StarMdApp> createState() => _StarMdAppState();
 }
@@ -275,6 +278,7 @@ class _StarMdAppState extends State<StarMdApp> {
       auditCheckpointStore: widget.auditCheckpointStore,
       pendingProposalStore: widget.pendingProposalStore,
       modelTransport: widget.modelTransport,
+      credentialVault: widget.credentialVault,
       onDark: (value) {
         if (dark != value) setState(() => dark = value);
       },
@@ -296,6 +300,7 @@ class Home extends StatefulWidget {
     this.auditCheckpointStore,
     this.pendingProposalStore,
     this.modelTransport,
+    this.credentialVault,
   });
   final DocumentStore store;
   final DiagnosticLog? diagnostics;
@@ -307,6 +312,7 @@ class Home extends StatefulWidget {
   final AuditCheckpointStore? auditCheckpointStore;
   final PendingProposalStore? pendingProposalStore;
   final ModelHttpTransport? modelTransport;
+  final CredentialVault? credentialVault;
   @override
   State<Home> createState() => _HomeState();
 }
@@ -612,6 +618,7 @@ class _HomeState extends State<Home> {
       File('${workspaces.managed.path}/preferences.json'),
       initializeEditor: supportsAutoSave,
     ),
+    vault: widget.credentialVault ?? const CredentialVault(),
     transport: widget.modelTransport,
   );
   late final draftStore = DraftStore(

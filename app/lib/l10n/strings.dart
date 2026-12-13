@@ -365,6 +365,7 @@ class Strings {
     'modelApiKey': 'API key',
     'modelPersonalKey': 'Use a key you are authorized to use for this endpoint. Session only unless remembered. Loading a key does not verify access.',
     'modelSavedCredential': 'A saved credential reference exists; load it to authorize this session.',
+    'modelRememberedCredential': 'Credential remembered on this device',
     'modelEndpointNote': 'Enter the HTTPS base URL, without a key, query or completion suffix. Changing the address removes its previous authorization.',
     'modelDeletePrompt':
         'Delete {name} and its local credential? Remote keys are not revoked.',
@@ -1014,6 +1015,7 @@ class Strings {
     'modelApiKey': 'API 密钥',
     'modelPersonalKey': '输入本人有权用于此地址的密钥；默认仅本次使用。读取密钥不代表连接验证成功。',
     'modelSavedCredential': '已保存凭据引用；读取后才授权本次会话。',
+    'modelRememberedCredential': '已在此设备记住凭据',
     'modelEndpointNote': '填写 HTTPS 基础地址，不含密钥、查询参数或请求路径后缀。修改地址后需重新授权。',
     'modelDeletePrompt': '删除 {name} 及其本机凭据？此操作不会撤销远端密钥。',
     'provider_openai': '使用 OpenAI API 密钥',

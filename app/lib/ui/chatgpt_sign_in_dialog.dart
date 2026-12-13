@@ -18,7 +18,10 @@ class ChatGptSignInDialog extends StatefulWidget {
 }
 
 class _SignInState extends State<ChatGptSignInDialog> {
-  bool remember = false, busy = false, canCancel = true;
+  late bool remember =
+      widget.config != null &&
+      widget.registry.hasSavedCredential(widget.config!);
+  bool busy = false, canCancel = true;
   AppErrorCode? error;
   static final browser = MethodChannel(
     Platform.isAndroid ? 'starmd/chatgpt' : 'starmd/credentials',
@@ -98,7 +101,8 @@ class _SignInState extends State<ChatGptSignInDialog> {
                   },
             child: Text(s.get('cancel')),
           ),
-          if (widget.config != null)
+          if (widget.config != null &&
+              widget.registry.canLoadSavedCredential(widget.config!))
             TextButton(
               onPressed: busy ? null : () => run(restore: true),
               child: Text(s.get('loadCredential')),

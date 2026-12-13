@@ -1,4 +1,6 @@
+import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -10,7 +12,10 @@ import 'package:starmd/models/preferences_store.dart';
 import 'package:starmd/oauth/chatgpt_login.dart';
 import 'package:starmd/oauth/chatgpt_session.dart';
 import 'package:starmd/oauth/chatgpt_types.dart';
+import 'package:starmd/ui/chatgpt_sign_in_dialog.dart';
 import 'package:starmd/ui/models_page.dart';
+
+import 'credential_vault_test.dart' show MemoryCredentialStore;
 
 class _Login extends ChatGptLogin {
   int registrations = 0;
@@ -41,9 +46,11 @@ class _Login extends ChatGptLogin {
 }
 
 class _Catalog extends ModelCatalogClient {
+  int requests = 0;
   List<CatalogModel>? entries;
   @override
   Future<List<CatalogModel>> fetch(ModelConfig model, String key) async {
+    requests++;
     expect(key, 'synthetic-access-${model.registration!.clientId}');
     return entries ??
         [
@@ -53,6 +60,66 @@ class _Catalog extends ModelCatalogClient {
           ),
         ];
   }
+}
+
+class _MemoryPreferences extends PreferencesStore {
+  _MemoryPreferences() : super(File('unused'));
+  Preferences _current = Preferences();
+  @override
+  Future<Preferences> load() async => _current;
+  @override
+  Future<void> save(Preferences value) async => _current = value;
+}
+
+class _UnavailableCredentialStore extends MemoryCredentialStore {
+  bool unavailable = false;
+
+  @override
+  Future<Uint8List?> read(String reference) async {
+    if (unavailable) {
+      throw const AppError(AppErrorCode.credentialStorageUnavailable);
+    }
+    return super.read(reference);
+  }
+}
+
+class _MemorySubscription extends ChatGptSession {
+  final saved = <ChatGptRegistration, ChatGptTokens>{};
+  ChatGptTokens? active;
+  @override
+  ChatGptRegistration? get registration => active?.registration;
+  @override
+  Future<void> activate(
+    ChatGptTokens value, {
+    bool remember = false,
+    bool clearRemembered = false,
+  }) async {
+    if (remember) {
+      saved[value.registration] = value;
+    } else if (clearRemembered) {
+      saved.remove(value.registration);
+    }
+    active = value;
+  }
+
+  @override
+  Future<bool> hasSavedSession(ChatGptRegistration identity) async =>
+      saved.containsKey(identity);
+
+  @override
+  Future<bool> restore(ChatGptRegistration identity) async {
+    final found = saved[identity];
+    if (found == null) return false;
+    active = found;
+    return true;
+  }
+
+  @override
+  Future<String> accessToken(ChatGptRegistration identity) async =>
+      active!.accessToken;
+
+  @override
+  Future<void> deactivate() async => active = null;
 }
 
 void main() {
@@ -144,6 +211,212 @@ void main() {
     );
     expect(restarted.isAuthorized(second), isFalse);
   });
+
+  test('remembered ChatGPT subscription auto-restores offline on startup including legacy records, and unchecking remember clears it', () async {
+    final temp = await Directory.systemTemp.createTemp('starmd-oauth-remember');
+    addTearDown(() => temp.delete(recursive: true));
+    final file = File('${temp.path}/prefs.json');
+    final locks = Directory('${temp.path}/locks');
+    final secrets = MemoryCredentialStore();
+    final login = _Login();
+    final catalog = _Catalog();
+
+    ChatGptSession newSession() => ChatGptSession(
+      store: secrets,
+      lockDirectory: locks,
+      revoke: (_) async => true,
+    );
+
+    final initial = ModelRegistry(
+      PreferencesStore(file),
+      login: login,
+      catalogClient: catalog,
+      subscription: newSession(),
+    );
+    addTearDown(initial.dispose);
+    await initial.load();
+    await initial.signInChatGpt(remember: true, openBrowser: (_) async {});
+    final first = initial.availableModels.single;
+    await initial.signInChatGpt(remember: true, openBrowser: (_) async {});
+    final second = initial.availableModels.single;
+    await initial.setDefault(second.id);
+    expect(catalog.requests, 2);
+
+    // Restart without any network calls during load().
+    final startupCatalog = _Catalog();
+    final restarted = ModelRegistry(
+      PreferencesStore(file),
+      login: login,
+      catalogClient: startupCatalog,
+      subscription: newSession(),
+    );
+    addTearDown(restarted.dispose);
+    await restarted.load();
+    expect(startupCatalog.requests, 0);
+    expect(restarted.selected!.id, second.id);
+    expect(restarted.isAuthorized(restarted.selected!), isTrue);
+    expect(restarted.hasSavedCredential(restarted.selected!), isTrue);
+    expect(restarted.canLoadSavedCredential(restarted.selected!), isFalse);
+    expect(
+      restarted.resolve(restarted.selected!)?.model,
+      'visible-${second.registration!.clientId}',
+    );
+    expect(restarted.availableModels.map((m) => m.id), [second.id]);
+    final inactiveFirst = restarted.value.models.firstWhere(
+      (m) => m.id == first.id,
+    );
+    expect(restarted.isAuthorized(inactiveFirst), isFalse);
+    expect(restarted.hasSavedCredential(inactiveFirst), isTrue);
+    expect(restarted.canLoadSavedCredential(inactiveFirst), isTrue);
+
+    final raw = jsonDecode(await file.readAsString()) as Map<String, dynamic>;
+    final records = (raw['models'] as List).cast<Map<String, dynamic>>();
+    records
+        .singleWhere((model) => model['id'] == second.id)
+        .remove('chatGptRemembered');
+    await file.writeAsString(jsonEncode(raw));
+    final mixed = ModelRegistry(
+      PreferencesStore(file),
+      catalogClient: startupCatalog,
+      subscription: newSession(),
+    );
+    addTearDown(mixed.dispose);
+    await mixed.load();
+    expect(mixed.isAuthorized(second), isTrue);
+    expect(mixed.resolve(second), isNotNull);
+    expect(mixed.availableModels.map((model) => model.id), [second.id]);
+    expect(mixed.canLoadSavedCredential(first), isTrue);
+
+    // Legacy accounts can be discovered even when another session is active.
+    for (final model in records) {
+      model.remove('chatGptRemembered');
+    }
+    await file.writeAsString(jsonEncode(raw));
+    final legacy = ModelRegistry(
+      PreferencesStore(file),
+      login: login,
+      catalogClient: startupCatalog,
+      subscription: newSession(),
+    );
+    addTearDown(legacy.dispose);
+    await legacy.load();
+    expect(startupCatalog.requests, 0);
+    expect(legacy.isAuthorized(legacy.selected!), isTrue);
+    expect(legacy.hasSavedCredential(legacy.selected!), isTrue);
+    expect(legacy.canLoadSavedCredential(first), isTrue);
+    await legacy.restoreChatGpt(first);
+    expect(legacy.isAuthorized(first), isTrue);
+    expect(legacy.isAuthorized(second), isFalse);
+    await legacy.restoreChatGpt(second);
+
+    // Re-authorizing the active registration with remember: false clears disk tokens.
+    await legacy.signInChatGpt(
+      expected: legacy.selected,
+      remember: false,
+      openBrowser: (_) async {},
+    );
+    expect(legacy.isAuthorized(legacy.selected!), isTrue);
+    expect(legacy.hasSavedCredential(legacy.selected!), isFalse);
+
+    final afterUncheck = ModelRegistry(
+      PreferencesStore(file),
+      login: login,
+      catalogClient: startupCatalog,
+      subscription: newSession(),
+    );
+    addTearDown(afterUncheck.dispose);
+    await afterUncheck.load();
+    final reloadedSecond = afterUncheck.value.models.firstWhere(
+      (m) => m.id == second.id,
+    );
+    expect(afterUncheck.isAuthorized(reloadedSecond), isFalse);
+    expect(afterUncheck.hasSavedCredential(reloadedSecond), isFalse);
+  });
+
+  test(
+    'legacy subscription remains manually retryable after a vault error',
+    () async {
+      final temp = await Directory.systemTemp.createTemp('starmd-oauth-retry');
+      addTearDown(() => temp.delete(recursive: true));
+      final secrets = _UnavailableCredentialStore();
+      final locks = Directory('${temp.path}/locks');
+      final prefs = _MemoryPreferences();
+      final catalog = _Catalog();
+      final registry = ModelRegistry(
+        prefs,
+        login: _Login(),
+        catalogClient: catalog,
+        subscription: ChatGptSession(store: secrets, lockDirectory: locks),
+      );
+      addTearDown(registry.dispose);
+      await registry.load();
+      await registry.signInChatGpt(remember: true, openBrowser: (_) async {});
+      final legacy = registry.selected!.withCredential(false);
+      await prefs.save(Preferences(models: [legacy], defaultModel: legacy.id));
+
+      secrets.unavailable = true;
+      await registry.load();
+      expect(catalog.requests, 1);
+      expect(registry.isAuthorized(legacy), isFalse);
+      expect(registry.hasSavedCredential(legacy), isFalse);
+      expect(registry.canLoadSavedCredential(legacy), isTrue);
+
+      secrets.unavailable = false;
+      await registry.restoreChatGpt(legacy);
+      expect(registry.isAuthorized(legacy), isTrue);
+      expect(registry.hasSavedCredential(legacy), isTrue);
+      expect(registry.canLoadSavedCredential(legacy), isFalse);
+      expect(registry.selected!.chatGptRemembered, isTrue);
+      expect(catalog.requests, 2);
+    },
+  );
+
+  testWidgets(
+    'ChatGPT sign-in dialog defaults remember to saved state and shows load button only when unloaded',
+    (tester) async {
+      final registry = ModelRegistry(
+        _MemoryPreferences(),
+        login: _Login(),
+        catalogClient: _Catalog(),
+        subscription: _MemorySubscription(),
+      );
+      addTearDown(registry.dispose);
+      await registry.load();
+      await registry.signInChatGpt(remember: true, openBrowser: (_) async {});
+      await registry.signInChatGpt(remember: true, openBrowser: (_) async {});
+      final inactive = registry.value.models.first;
+      final active = registry.value.models.last;
+
+      // Active remembered account: checkbox is true, "Use saved credential" is hidden.
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: ChatGptSignInDialog(registry: registry, config: active),
+          ),
+        ),
+      );
+      expect(
+        tester.widget<CheckboxListTile>(find.byType(CheckboxListTile)).value,
+        isTrue,
+      );
+      expect(find.text('Use saved credential'), findsNothing);
+      await tester.pumpWidget(const SizedBox.shrink());
+
+      // Inactive remembered account: checkbox is true, "Use saved credential" is visible.
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: ChatGptSignInDialog(registry: registry, config: inactive),
+          ),
+        ),
+      );
+      expect(
+        tester.widget<CheckboxListTile>(find.byType(CheckboxListTile)).value,
+        isTrue,
+      );
+      expect(find.text('Use saved credential'), findsOneWidget);
+    },
+  );
 
   testWidgets(
     'model settings offers separate ChatGPT browser and API key entry points',

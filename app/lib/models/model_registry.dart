@@ -9,6 +9,7 @@ import '../credentials/credential_vault.dart';
 import '../files/document_store.dart';
 import '../oauth/chatgpt_login.dart';
 import '../oauth/chatgpt_session.dart';
+import '../oauth/chatgpt_types.dart';
 import 'model_config.dart';
 import 'model_catalog.dart';
 import 'preferences_store.dart';
@@ -48,6 +49,9 @@ class ModelRegistry extends ChangeNotifier {
   }
 
   final _credentialEpochs = <String, int>{};
+  final _rememberedSubscriptions = <ChatGptRegistration>{};
+  late final _unreadableSubscriptions = <ChatGptRegistration>{};
+  final _knownVaultScopes = <String>{};
   int authorizationEpoch(String configId) =>
       _value.models.any((m) => m.id == configId && m.chatGptSubscription)
       ? _accountEpoch
@@ -62,8 +66,8 @@ class ModelRegistry extends ChangeNotifier {
       try {
         return await subscription.accessToken(registration);
       } finally {
-        if (subscription.registration == null &&
-            _catalogs.containsKey(config.id)) {
+        if (subscription.registration == null) {
+          _rememberedSubscriptions.remove(registration);
           _invalidateSubscriptionCatalogs();
         }
       }
@@ -76,6 +80,26 @@ class ModelRegistry extends ChangeNotifier {
       ? config.registration != null &&
             config.registration == subscription.registration
       : keyFor(config) != null;
+
+  bool hasSavedCredential(ModelConfig config) {
+    final current =
+        _value.models.where((m) => m.id == config.id).firstOrNull ?? config;
+    if (current.chatGptSubscription) {
+      final registration = current.registration;
+      return registration != null &&
+          _rememberedSubscriptions.contains(registration);
+    }
+    return _hasSavedApiKey(current);
+  }
+
+  bool _hasSavedApiKey(ModelConfig config) =>
+      config.credentialReference != null ||
+      _knownVaultScopes.contains(config.scope.reference);
+
+  bool canLoadSavedCredential(ModelConfig config) =>
+      !isAuthorized(config) &&
+      (hasSavedCredential(config) ||
+          _unreadableSubscriptions.contains(config.registration));
 
   Future<String> _hostId() => _queue.run(() async {
     final existing = value.chatGptHostId;
@@ -122,7 +146,7 @@ class ModelRegistry extends ChangeNotifier {
       final old = value.models
           .where((m) => m.registration == tokens.registration)
           .firstOrNull;
-      final config =
+      final base =
           old ??
           ModelConfig(
             id: ModelConfig.newId(),
@@ -134,12 +158,28 @@ class ModelRegistry extends ChangeNotifier {
             chatGptSubscription: true,
             registration: tokens.registration,
           );
-      if (old == null) await _save(_models([...value.models, config]));
+      final config = base.withCredential(remember);
       await subscription.activate(
         tokens,
         remember: remember,
         clearRemembered: !remember && old != null,
       );
+      _unreadableSubscriptions.remove(tokens.registration);
+      if (remember) {
+        _rememberedSubscriptions.add(tokens.registration);
+      } else {
+        _rememberedSubscriptions.remove(tokens.registration);
+      }
+      if (old == null) {
+        await _save(_models([...value.models, config]));
+      } else if (old.chatGptRemembered != remember) {
+        await _save(
+          _models([
+            for (final item in value.models)
+              item.id == config.id ? config : item,
+          ]),
+        );
+      }
       _invalidateSubscriptionCatalogs();
       return config;
     });
@@ -157,24 +197,65 @@ class ModelRegistry extends ChangeNotifier {
 
   Future<void> restoreChatGpt(ModelConfig expected) async {
     await _queue.run(() async {
-      final registration = _current(expected.id).registration;
-      if (registration == null ||
-          expected.registration != registration ||
-          !await subscription.restore(registration)) {
+      final current = _current(expected.id);
+      final registration = current.registration;
+      final previous = subscription.registration;
+      if (registration == null || expected.registration != registration) {
         throw const AppError(AppErrorCode.credentialMissing);
       }
-      _invalidateSubscriptionCatalogs();
+      final restored = await subscription.restore(registration);
+      _unreadableSubscriptions.remove(registration);
+      if (!restored) {
+        _rememberedSubscriptions.remove(registration);
+        _notify();
+        throw const AppError(AppErrorCode.credentialMissing);
+      }
+      _rememberedSubscriptions.add(registration);
+      if (!current.chatGptRemembered) {
+        try {
+          await _save(
+            _models([
+              for (final item in _value.models)
+                item.id == current.id ? item.withCredential(true) : item,
+            ]),
+          );
+        } on AppError {
+          // Keep the restored session active even if preferences cannot update.
+        }
+      }
+      if (previous != registration) {
+        _invalidateSubscriptionCatalogs();
+      } else {
+        _catalogs.remove(current.id);
+        _clearVerification(current.id);
+        _notify();
+      }
     });
     await refreshCatalog(expected);
   }
 
   Future<bool> signOutChatGpt(ModelConfig config) => _queue.run(() async {
-    if (!isAuthorized(config)) {
+    final current = _current(config.id);
+    if (!isAuthorized(current)) {
       throw const AppError(AppErrorCode.credentialScopeChanged);
     }
     try {
       return await subscription.signOut();
     } finally {
+      _rememberedSubscriptions.remove(current.registration);
+      _unreadableSubscriptions.remove(current.registration);
+      if (current.chatGptRemembered) {
+        try {
+          await _save(
+            _models([
+              for (final item in _value.models)
+                item.id == current.id ? item.withCredential(false) : item,
+            ]),
+          );
+        } on AppError {
+          // Local sign-out already deleted the OS token record.
+        }
+      }
       _invalidateSubscriptionCatalogs();
     }
   });
@@ -184,13 +265,17 @@ class ModelRegistry extends ChangeNotifier {
   List<CatalogModel> catalogFor(ModelConfig config) =>
       _catalogs[config.id] ?? const [];
 
+  bool _usableSubscription(ModelConfig config) =>
+      _catalogs.containsKey(config.id)
+      ? catalogFor(config).any((e) => e.id == config.model)
+      : isAuthorized(config) && config.model != 'pending-catalog';
+
   List<ModelConfig>? _choices;
   List<ModelConfig> get availableModels =>
       _choices ??= List.unmodifiable(_availableModels());
   Iterable<ModelConfig> _availableModels() sync* {
     for (final config in value.models) {
-      if (!config.chatGptSubscription ||
-          catalogFor(config).any((e) => e.id == config.model)) {
+      if (!config.chatGptSubscription || _usableSubscription(config)) {
         yield config;
       }
       for (final entry in catalogFor(config)) {
@@ -208,10 +293,17 @@ class ModelRegistry extends ChangeNotifier {
         base.provider != expected.provider ||
         base.protocol != expected.protocol ||
         base.registration != expected.registration ||
-        base.chatGptSubscription != expected.chatGptSubscription ||
-        (base.chatGptSubscription &&
-            !catalogFor(base).any((e) => e.id == expected.model))) {
+        base.chatGptSubscription != expected.chatGptSubscription) {
       return null;
+    }
+    if (base.chatGptSubscription) {
+      if (!isAuthorized(base)) return null;
+      if (!_catalogs.containsKey(base.id)) {
+        return base.model != 'pending-catalog' && base.model == expected.model
+            ? base
+            : null;
+      }
+      if (!catalogFor(base).any((e) => e.id == expected.model)) return null;
     }
     if (base.model == expected.model) return base;
     final entry = catalogFor(base)
@@ -405,8 +497,83 @@ class ModelRegistry extends ChangeNotifier {
       }
       rethrow;
     }
+    _keys.clear();
+    _knownVaultScopes.clear();
+    _rememberedSubscriptions.clear();
+    _unreadableSubscriptions.clear();
+    _catalogs.clear();
+    _verified.clear();
+    _probes.clear();
+    await subscription.deactivate();
+    await _restoreSavedCredentials();
     _notify();
   });
+
+  Future<void> _restoreSavedCredentials() async {
+    for (final config in _value.models) {
+      if (config.chatGptSubscription) continue;
+      final scope = config.scope;
+      try {
+        final data = await vault.read(scope);
+        if (data == null) continue;
+        _knownVaultScopes.add(scope.reference);
+        // An interrupted remember operation can leave a record without a reference.
+        // The user must explicitly load or delete that record.
+        if (config.credentialReference == null) continue;
+        final key = data['apiKey'] ?? '';
+        _validateKey(key);
+        var historyId = data['historyId'];
+        if (historyId == null ||
+            !RegExp(r'^model-[0-9a-f]{32}$').hasMatch(historyId)) {
+          historyId = ModelConfig.newId();
+          try {
+            await _rememberAuthorization(config, key, historyId);
+          } on AppError {
+            // Keep the restored key active even if upgrading historyId fails.
+          }
+        }
+        _credentialEpochs[config.id] = (_credentialEpochs[config.id] ?? 0) + 1;
+        _keys[config.id] = (scope.reference, key, historyId);
+      } on AppError catch (e) {
+        if (e.code == AppErrorCode.credentialInvalid) {
+          _knownVaultScopes.add(scope.reference);
+        }
+      }
+    }
+    final subscriptions = _value.models
+        .where((m) => m.chatGptSubscription && m.registration != null)
+        .toList();
+    final defaultId = _value.defaultModel;
+    subscriptions.sort((a, b) {
+      final byDefault = (a.id == defaultId ? 0 : 1).compareTo(
+        b.id == defaultId ? 0 : 1,
+      );
+      if (byDefault != 0) return byDefault;
+      return (a.chatGptRemembered ? 0 : 1).compareTo(
+        b.chatGptRemembered ? 0 : 1,
+      );
+    });
+    for (final config in subscriptions) {
+      final registration = config.registration!;
+      try {
+        final canActivate = subscription.registration == null;
+        final found = canActivate
+            ? await subscription.restore(registration)
+            : await subscription.hasSavedSession(registration);
+        if (!found) continue;
+        _rememberedSubscriptions.add(registration);
+        if (canActivate) _accountEpoch++;
+      } on AppError catch (e) {
+        if (config.chatGptRemembered ||
+            e.code == AppErrorCode.credentialInvalid) {
+          _rememberedSubscriptions.add(registration);
+        } else if (e.code == AppErrorCode.credentialStorageUnavailable) {
+          _unreadableSubscriptions.add(registration);
+        }
+      }
+    }
+  }
+
   Future<void> _save(Preferences next) async {
     await store.save(next);
     _value = next;
@@ -499,11 +666,14 @@ class ModelRegistry extends ChangeNotifier {
     }
     final sameScope = old?.scope.reference == config.scope.reference;
     var next = config.withCredential(
-      sameScope && old?.credentialReference != null,
+      config.chatGptSubscription
+          ? old?.chatGptRemembered == true
+          : sameScope && old?.credentialReference != null,
     );
     // Delete only this owned scope before detaching it; failure preserves config.
-    if (old != null && !sameScope && old.credentialReference != null) {
+    if (old != null && !sameScope && _hasSavedApiKey(old)) {
       await vault.forget(old.scope);
+      _knownVaultScopes.remove(old.scope.reference);
     }
     await _save(
       _models([
@@ -534,8 +704,12 @@ class ModelRegistry extends ChangeNotifier {
         _invalidateSubscriptionCatalogs();
       }
       await subscription.forget(registration);
+      _rememberedSubscriptions.remove(registration);
+      _unreadableSubscriptions.remove(registration);
+    } else if (_hasSavedApiKey(config)) {
+      await vault.forget(config.scope);
+      _knownVaultScopes.remove(config.scope.reference);
     }
-    if (config.credentialReference != null) await vault.forget(config.scope);
     await _save(_models(_value.models.where((m) => m.id != id).toList()));
     _keys.remove(id);
     _catalogs.remove(id);
@@ -602,12 +776,24 @@ class ModelRegistry extends ChangeNotifier {
     final historyId = ModelConfig.newId();
     if (remember) {
       await _rememberAuthorization(config, key, historyId);
+      _knownVaultScopes.add(config.scope.reference);
       await _save(
         _models([
           for (final item in _value.models)
             item.id == config.id ? item.withCredential(true) : item,
         ]),
       );
+    } else if (_hasSavedApiKey(config)) {
+      await vault.forget(config.scope);
+      _knownVaultScopes.remove(config.scope.reference);
+      if (config.credentialReference != null) {
+        await _save(
+          _models([
+            for (final item in _value.models)
+              item.id == config.id ? item.withCredential(false) : item,
+          ]),
+        );
+      }
     }
     _catalogs.remove(config.id);
     _credentialEpochs[config.id] = (_credentialEpochs[config.id] ?? 0) + 1;
@@ -622,7 +808,10 @@ class ModelRegistry extends ChangeNotifier {
       throw const AppError(AppErrorCode.credentialScopeChanged);
     }
     final data = await vault.read(config.scope);
-    if (data == null) throw const AppError(AppErrorCode.credentialMissing);
+    if (data == null) {
+      _knownVaultScopes.remove(config.scope.reference);
+      throw const AppError(AppErrorCode.credentialMissing);
+    }
     final key = data['apiKey'] ?? '';
     _validateKey(key);
     var historyId = data['historyId'];
@@ -631,8 +820,25 @@ class ModelRegistry extends ChangeNotifier {
       historyId = ModelConfig.newId();
       await _rememberAuthorization(config, key, historyId);
     }
+    _knownVaultScopes.add(config.scope.reference);
+    if (config.credentialReference == null) {
+      await _save(
+        _models([
+          for (final item in _value.models)
+            item.id == config.id ? item.withCredential(true) : item,
+        ]),
+      );
+    }
+    final existing = _keys[config.id];
+    final unchanged =
+        existing != null &&
+        existing.$1 == config.scope.reference &&
+        existing.$2 == key &&
+        existing.$3 == historyId;
     _catalogs.remove(config.id);
-    _credentialEpochs[config.id] = (_credentialEpochs[config.id] ?? 0) + 1;
+    if (!unchanged) {
+      _credentialEpochs[config.id] = (_credentialEpochs[config.id] ?? 0) + 1;
+    }
     _keys[config.id] = (config.scope.reference, key, historyId);
     _clearVerification(config.id);
     _notify();
@@ -644,17 +850,20 @@ class ModelRegistry extends ChangeNotifier {
       throw const AppError(AppErrorCode.credentialScopeChanged);
     }
     await vault.forget(config.scope);
+    _knownVaultScopes.remove(config.scope.reference);
     _catalogs.remove(config.id);
     _credentialEpochs[config.id] = (_credentialEpochs[config.id] ?? 0) + 1;
     _keys.remove(config.id);
     _clearVerification(config.id);
     _notify();
-    await _save(
-      _models([
-        for (final item in _value.models)
-          item.id == config.id ? item.withCredential(false) : item,
-      ]),
-    );
+    if (config.credentialReference != null) {
+      await _save(
+        _models([
+          for (final item in _value.models)
+            item.id == config.id ? item.withCredential(false) : item,
+        ]),
+      );
+    }
   });
 
   /// Called only after a transport result, and ignored after edits/reauthorization.

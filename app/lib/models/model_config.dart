@@ -44,12 +44,15 @@ class ModelConfig {
     required this.protocol,
     this.credentialReference,
     this.chatGptSubscription = false,
+    bool chatGptRemembered = false,
     this.registration,
     this.contextTokens,
   }) : name = name.trim(),
        model = model.trim(),
-       endpoint = normalizeEndpoint(endpoint) {
+       endpoint = normalizeEndpoint(endpoint),
+       _chatGptRemembered = chatGptRemembered {
     if (chatGptSubscription != (registration != null) ||
+        (chatGptRemembered && !chatGptSubscription) ||
         (chatGptSubscription &&
             (provider != ModelProvider.openai ||
                 this.endpoint != 'https://api.openai.com/v1' ||
@@ -71,6 +74,9 @@ class ModelConfig {
   }
   final String id, name, model, endpoint;
   final bool chatGptSubscription;
+  // Hot reload retains model configs constructed before this field existed.
+  final bool? _chatGptRemembered;
+  bool get chatGptRemembered => _chatGptRemembered ?? false;
   final ChatGptRegistration? registration;
   final ModelProvider provider;
   final ModelProtocol protocol;
@@ -121,8 +127,11 @@ class ModelConfig {
     model: model,
     endpoint: endpoint,
     protocol: protocol,
-    credentialReference: remembered ? scope.reference : null,
+    credentialReference: !chatGptSubscription && remembered
+        ? scope.reference
+        : null,
     chatGptSubscription: chatGptSubscription,
+    chatGptRemembered: chatGptSubscription && remembered,
     registration: registration,
     contextTokens: contextTokens,
   );
@@ -135,6 +144,7 @@ class ModelConfig {
     protocol: protocol,
     credentialReference: credentialReference,
     chatGptSubscription: chatGptSubscription,
+    chatGptRemembered: chatGptRemembered,
     registration: registration,
     contextTokens: contextTokens,
   );
@@ -148,6 +158,7 @@ class ModelConfig {
     'credential': credentialReference,
     'contextTokens': ?contextTokens,
     if (chatGptSubscription) 'chatGptRegistration': registration!.toJson(),
+    if (chatGptSubscription && chatGptRemembered) 'chatGptRemembered': true,
   };
   factory ModelConfig.fromJson(Map<String, dynamic> data) => ModelConfig(
     id: data['id'] as String,
@@ -162,6 +173,7 @@ class ModelConfig {
     ),
     credentialReference: data['credential'] as String?,
     chatGptSubscription: data['chatGptRegistration'] != null,
+    chatGptRemembered: data['chatGptRemembered'] as bool? ?? false,
     registration: data['chatGptRegistration'] == null
         ? null
         : ChatGptRegistration.fromJson(
