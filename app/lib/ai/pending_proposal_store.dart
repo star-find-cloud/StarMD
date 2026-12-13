@@ -21,7 +21,7 @@ class PendingProposalStore {
   PendingProposalStore(this.directory);
   final Directory directory;
 
-  static const formatVersion = 1;
+  static const formatVersion = 2;
   static final _queues = <String, _ProposalQueue>{};
 
   static String keyFor({
@@ -92,6 +92,9 @@ class PendingProposalStore {
         if (proposal.pending)
           {
             'path': proposal.snapshot.path,
+            'wholeFile': !proposal.snapshot.selectedRange,
+            'fullLength': proposal.snapshot.raw.length,
+            'fullContentHash': contentHash(proposal.snapshot.raw),
             'contentHash': contentHash(proposal.snapshot.content),
             'rangeStart': proposal.snapshot.start,
             'rangeEnd': proposal.snapshot.end,
@@ -189,15 +192,26 @@ class PendingProposalStore {
       if (!authorized()) return const [];
       if (rawItem is! Map<String, dynamic>) continue;
       final path = rawItem['path'];
+      final wholeFile = rawItem['wholeFile'];
+      final fullLength = rawItem['fullLength'];
+      final expectedFullHash = rawItem['fullContentHash'];
       final expectedHash = rawItem['contentHash'];
       final rangeStart = rawItem['rangeStart'];
       final rangeEnd = rawItem['rangeEnd'];
       final rawEdits = rawItem['edits'];
       if (path is! String ||
           !DocumentStore.validRelativePath(path, markdownOnly: true) ||
+          wholeFile is! bool ||
+          fullLength is! int ||
+          fullLength < 0 ||
+          expectedFullHash is! String ||
           expectedHash is! String ||
           rangeStart is! int ||
           rangeEnd is! int ||
+          rangeStart < 0 ||
+          rangeEnd < rangeStart ||
+          rangeEnd > fullLength ||
+          (wholeFile && (rangeStart != 0 || rangeEnd != fullLength)) ||
           rawEdits is! List ||
           rawEdits.isEmpty) {
         continue;
@@ -205,7 +219,11 @@ class PendingProposalStore {
       try {
         final controller = await document(path);
         final rawText = controller.source.session.text;
-        final selection = rangeStart == 0 && rangeEnd == rawText.length
+        if (rawText.length != fullLength ||
+            contentHash(rawText) != expectedFullHash) {
+          continue;
+        }
+        final selection = wholeFile
             ? null
             : AiSelection(
                 rangeStart,
@@ -218,8 +236,11 @@ class PendingProposalStore {
           controller,
           selection,
         );
-        if (snapshot.start != rangeStart ||
+        if (snapshot.selectedRange == wholeFile ||
+            snapshot.start != rangeStart ||
             snapshot.end != rangeEnd ||
+            snapshot.raw.length != fullLength ||
+            contentHash(snapshot.raw) != expectedFullHash ||
             contentHash(snapshot.content) != expectedHash) {
           continue;
         }

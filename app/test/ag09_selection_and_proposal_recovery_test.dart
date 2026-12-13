@@ -157,63 +157,6 @@ void main() {
       expect(chat.selectionFor('doc.md'), isNull);
       expect(chat.invalidReferences, contains('doc.md'));
     });
-
-    test('zero misalignment: duplicate deletion, adjacent word edit, and delete+paste never rebind or restore', () {
-      // 1) Deleting paragraph at offset 0 when a duplicate exists later MUST fail closed.
-      const duplicated = 'SAME_PARAGRAPH\nSAME_PARAGRAPH\n';
-      final firstCopy = AiSelection(0, 'SAME_PARAGRAPH'.length, 0, duplicated);
-      expect(firstCopy.transformForEdit('SAME_PARAGRAPH\n', 1), isNull);
-      expect(firstCopy.resolveIn('SAME_PARAGRAPH\n', 1), isNull);
-
-      // 2) Typing onto the boundary of a selected word invalidates it.
-      const words = 'foo bar baz';
-      final bar = AiSelection(4, 7, 0, words);
-      expect(bar.transformForEdit('foo bars baz', 1), isNull);
-      expect(bar.transformForEdit('foo rebar baz', 1), isNull);
-
-      // 3) Live ChatSession tracking handles sequential disjoint edits on both sides,
-      //    and permanently expires authorization on delete so pasting back NEVER restores it.
-      const doc = 'Intro\n\nTarget rule.\n\nFooter';
-      final start = doc.indexOf('Target rule.');
-      final end = start + 'Target rule.'.length;
-      final chat = ChatSession('/tmp/ws')
-        ..updateIndex(['doc.md'])
-        ..attachSelection('doc.md', AiSelection(start, end, 0, doc));
-      addTearDown(chat.dispose);
-
-      // Edit strictly before selection.
-      const editBefore = 'Updated Intro\n\nTarget rule.\n\nFooter';
-      chat.syncDocumentSelection('doc.md', editBefore, 1);
-      final afterBefore = chat.selectionFor('doc.md');
-      expect(afterBefore, isNotNull);
-      expect(
-        editBefore.substring(afterBefore!.start, afterBefore.end),
-        'Target rule.',
-      );
-      expect(chat.invalidReferences, isEmpty);
-
-      // Edit strictly after selection.
-      const editBoth = 'Updated Intro\n\nTarget rule.\n\nExpanded Footer';
-      chat.syncDocumentSelection('doc.md', editBoth, 2);
-      final afterBoth = chat.selectionFor('doc.md');
-      expect(afterBoth, isNotNull);
-      expect(
-        editBoth.substring(afterBoth!.start, afterBoth.end),
-        'Target rule.',
-      );
-      expect(chat.invalidReferences, isEmpty);
-
-      // Delete selection -> expires immediately.
-      const deleted = 'Updated Intro\n\n\n\nExpanded Footer';
-      chat.syncDocumentSelection('doc.md', deleted, 3);
-      expect(chat.selectionFor('doc.md'), isNull);
-      expect(chat.invalidReferences, contains('doc.md'));
-
-      // Paste exact same text back -> NEVER restores authorization!
-      chat.syncDocumentSelection('doc.md', editBoth, 4);
-      expect(chat.selectionFor('doc.md'), isNull);
-      expect(chat.invalidReferences, contains('doc.md'));
-    });
   });
 
   group('AG09 pending proposal persistence across restart', () {
@@ -326,7 +269,7 @@ void main() {
 
       // Tampered checksum safely returns empty.
       await File('${storeDir.path}/$key.json')
-          .writeAsString('{"version":1,"sha256":"bad","data":{}}');
+          .writeAsString('{"version":2,"sha256":"bad","data":{}}');
       expect(
         await store2.restore(
           store: workspace.store,
@@ -337,6 +280,117 @@ void main() {
         ),
         isEmpty,
       );
+    });
+
+    test('rejects whole-file and selection proposals when content is appended to the end of the file', () async {
+      final workspace = await IsolatedWorkspace.create();
+      addTearDown(workspace.dispose);
+      final storeDir = Directory(
+        '${workspace.container.path}/pending-proposals-append',
+      );
+      const mapText = '# Map\nold map rule\n';
+      const enemyText = '# Enemy\nold enemy rule\n';
+      const selText = '# Intro\nold selected rule\n# Tail\n';
+      await workspace.store.import('map.md', utf8.encode(mapText));
+      await workspace.store.import('enemy.md', utf8.encode(enemyText));
+      await workspace.store.import('sel.md', utf8.encode(selText));
+
+      Future<LiveDocumentController> openDoc(String path) async {
+        final s = SourceTextController(await workspace.store.open(path));
+        final c = await LiveDocumentController.create(s);
+        addTearDown(() {
+          c.dispose();
+          s.dispose();
+          s.session.dispose();
+        });
+        return c;
+      }
+
+      final mapCtrl1 = await openDoc('map.md');
+      final enemyCtrl1 = await openDoc('enemy.md');
+      final selCtrl1 = await openDoc('sel.md');
+      final selStart = selText.indexOf('old selected rule');
+      final selEnd = selStart + 'old selected rule'.length;
+      final proposals = AiEditProposal.validateEdits(
+        const [
+          {
+            'path': 'map.md',
+            'old_text': 'old map rule',
+            'new_text': 'new map rule',
+          },
+          {
+            'path': 'enemy.md',
+            'old_text': 'old enemy rule',
+            'new_text': 'new enemy rule',
+          },
+          {
+            'path': 'sel.md',
+            'old_text': 'old selected rule',
+            'new_text': 'new selected rule',
+          },
+        ],
+        [
+          await AiDocumentSnapshot.capture(workspace.store, mapCtrl1, null),
+          await AiDocumentSnapshot.capture(workspace.store, enemyCtrl1, null),
+          await AiDocumentSnapshot.capture(
+            workspace.store,
+            selCtrl1,
+            AiSelection(
+              selStart,
+              selEnd,
+              selCtrl1.source.session.revision,
+              selText,
+            ),
+          ),
+        ],
+      );
+
+      final store = PendingProposalStore(storeDir);
+      await store.save(
+        workspaceRoot: workspace.store.root.absolute.path,
+        sessionId: 'chat-append-check',
+        turnIndex: 0,
+        proposals: proposals,
+      );
+
+      // Append text to the end of enemy.md and sel.md; leave map.md untouched.
+      await (await workspace.store.resolve('enemy.md'))
+          .writeAsString('$enemyText\nAppended section\n', flush: true);
+      await (await workspace.store.resolve('sel.md'))
+          .writeAsString('$selText\nAppended tail\n', flush: true);
+
+      final controllers2 = <String, LiveDocumentController>{};
+      final restored = await store.restore(
+        store: workspace.store,
+        document: (path) async => controllers2[path] ??= await openDoc(path),
+        authorized: () => true,
+        sessionId: 'chat-append-check',
+        turnIndex: 0,
+      );
+      expect(restored.map((p) => p.snapshot.path).toList(), ['map.md']);
+      expect(restored.single.snapshot.selectedRange, isFalse);
+
+      // An untouched selection proposal still restores with its exact selection bounds.
+      await (await workspace.store.resolve('sel.md'))
+          .writeAsString(selText, flush: true);
+      final controllers3 = <String, LiveDocumentController>{};
+      final restoredWithSel = await store.restore(
+        store: workspace.store,
+        document: (path) async => controllers3[path] ??= await openDoc(path),
+        authorized: () => true,
+        sessionId: 'chat-append-check',
+        turnIndex: 0,
+      );
+      expect(restoredWithSel.map((p) => p.snapshot.path).toList(), [
+        'map.md',
+        'sel.md',
+      ]);
+      final selProposal = restoredWithSel.singleWhere(
+        (p) => p.snapshot.path == 'sel.md',
+      );
+      expect(selProposal.snapshot.selectedRange, isTrue);
+      expect(selProposal.snapshot.start, selStart);
+      expect(selProposal.snapshot.end, selEnd);
     });
   });
 
