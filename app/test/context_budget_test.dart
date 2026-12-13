@@ -502,7 +502,13 @@ void main() {
       return _reads([for (final o in offsets) (files[round - 1], o)]);
     };
     final reply = await service(budget).respond(
-      request(_model(), const [], folder: true, files: files),
+      request(
+        _model(),
+        const [],
+        folder: true,
+        files: files,
+        prompt: '查一下安装命令',
+      ),
       ChatCancellation(),
       (_) {},
     );
