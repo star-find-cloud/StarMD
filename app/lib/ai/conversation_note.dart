@@ -16,13 +16,24 @@ class ConversationNote {
     r'^(?:please )?(?:always )?(?:answer|reply|respond)(?: briefly| concisely)? in (?:english|chinese|french|german|japanese|spanish)(?: only| briefly| concisely)?$',
     caseSensitive: false,
   );
+  // A bare todo label followed by prose can be the subject of a request.
+  // A conversation qualifier, label punctuation or an item identifier makes
+  // the todo syntax explicit.
+  static const _todoId = r'(?:[a-z]|[0-9]+|[一二三四五六七八九十]+)';
   static final _todo = RegExp(
-    r'^(?:(?:对话|会话)?待办(?:事项)?|todo\b|to-do\b)(?:\s*[A-Za-z0-9一二三四五六七八九十]+)?(?:\s+|[,，:：、.])\s*\S',
+    r'^(?:(?:对话|会话)待办(?:事项)?[ \t]+|'
+    r'(?:(?:对话|会话)?待办(?:事项)?|to-?do\b)[ \t]*'
+    '(?:$_todoId?[ \t]*(?:[,，:：、][ \t]*|[.][ \t]+)|$_todoId[ \t]+))'
+    r'\S',
     caseSensitive: false,
   );
   static final _explicit = RegExp(
     r'写入|保存到|追加到|添加到|现在执行|立即执行|并(?:读取|修改|删除|执行)|[?？;；\n]|\b(?:write to|append to|save to)\b',
     caseSensitive: false,
+  );
+  static final _recordOnly = RegExp(
+    r'^(?:只记录|仅记录|只记下|仅记下|只需记录)[，,:：\s]|'
+    r'[,，\s](?:只记录|仅记录|只记下|仅记下|只需记录|只在对话中记录)$',
   );
 
   /// A fresh named-section edit replaces prior one-off lookups. Follow-ups
@@ -106,12 +117,14 @@ class ConversationNote {
       final value = _stripMentions(request, message.text);
       if (excludedExample(value)) continue;
       final compact = _compact(value);
+      final note = value.replaceFirst(RegExp(r'[。.!！]+$'), '').trim();
       if (_preference.hasMatch(compact) ||
           _style.hasMatch(compact) ||
           _english.hasMatch(value.replaceFirst(RegExp(r'[.!]$'), '')) ||
           _todo.hasMatch(value) ||
           _update(compact) ||
-          RegExp(r'^(?:决定|约定|只记录|仅记录)').hasMatch(value)) {
+          RegExp(r'^(?:决定|约定|只记录|仅记录)').hasMatch(value) ||
+          _recordOnly.hasMatch(note)) {
         notes.add(value);
       }
     }
@@ -145,10 +158,7 @@ class ConversationNote {
       return text;
     }
     if (_todo.hasMatch(note) && !_explicit.hasMatch(note)) return text;
-    if (RegExp(r'^(?:只记录|仅记录|只记下|仅记下|只需记录)[，,:：\s]').hasMatch(note) ||
-        RegExp(r'[,，\s](?:只记录|仅记录|只记下|仅记下|只需记录|只在对话中记录)$').hasMatch(note)) {
-      return text;
-    }
+    if (_recordOnly.hasMatch(note)) return text;
     return null;
   }
 }
