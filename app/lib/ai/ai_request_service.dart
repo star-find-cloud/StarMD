@@ -109,15 +109,23 @@ class AiRequestService
   final Future<LiveDocumentController> Function(String path) document;
   final Future<bool> Function(AiRequestReview, ChatCancellation)? confirm;
   final ModelHttpTransport transport;
-  // Only an explicit whole-document request makes outstanding reads block the
-  // answer. Ordinary and local questions keep partial answers with disclosed gaps.
+  // Whole-document requests and current-state/summary/exhaustive questions
+  // (where later entries can supersede earlier ones, such as "分析当前阻塞点")
+  // require completing open reads before answering. Narrow local point-lookups
+  // keep partial answers with disclosed unread gaps.
   static final _wholeDocument = RegExp(
-    r'全文|通读|通篇|整篇|整个文档|整份文档|完整文档|逐章|逐节|逐段|从头到尾|所有章节|全部章节|全面'
-    r'|(?:核查|检查|核对|排查|审查)全部'
+    r'全文|通读|通篇|整篇|整个文档|整份文档|完整文档|逐章|逐节|逐段|从头到尾|全面|汇总|总结|梳理|盘点|一致性'
+    r'|所有(?:章节|待办|阻塞|问题|风险|项)|全部(?:章节|待办|阻塞|问题|风险|项)'
+    r'|(?:核查|检查|核对|排查|审查)(?:全部|所有|全文|一致|阻塞|状态|问题)'
+    r'|(?:分析|查看|确认|检查|评估).{0,8}(?:当前|最新|目前|阻塞|进度|状态|待办|风险|结论)'
+    r'|(?:当前|最新|目前).{0,8}(?:阻塞|状态|进度|结论|待办|问题)'
+    r'|还有效吗|是否(?:仍|还|已)(?:有效|存在|解除|解决)'
     r'|entire (?:document|file|text)|whole (?:document|file|text)'
     r'|full (?:document|file|text)|comprehensive'
     r'|read (?:the )?(?:whole|entire|full|everything|all)\b|end[- ]to[- ]end'
-    r'|every section|all sections',
+    r'|every section|all sections|list all\b|summarize\b|summary\b'
+    r'|\b(?:current|latest) (?:blocker|status|state|conclusion)\b'
+    r'|\bwhat is the (?:current )?blocker\b|\bstill (?:valid|blocked|open)\b',
     caseSensitive: false,
   );
   static bool requiresFullRead(String prompt) =>

@@ -891,40 +891,37 @@ void aiRequestTests({bool native = false}) {
     transport: transport,
     budget: const ContextBudget(16384),
   );
-  check(
-    'AG01 only explicit whole-document requests force outstanding reads',
-    () async {
-      for (final prompt in [
-        wholeQuestion,
-        '全文总结这份文档',
-        '全面分析设计一致性',
-        '核查全部阻塞点',
-        'Summarize the entire document',
-        'Check every section for conflicts',
-      ]) {
-        expect(
-          AiRequestService.requiresFullRead(prompt),
-          isTrue,
-          reason: prompt,
-        );
-      }
-      for (final prompt in [
-        question,
-        '安装命令是什么',
-        '总结当前阻塞点',
-        '列出所有待办',
-        '旧阻塞还有效吗？',
-        'What is the blocker?',
-        'Summarize the blocker',
-      ]) {
-        expect(
-          AiRequestService.requiresFullRead(prompt),
-          isFalse,
-          reason: prompt,
-        );
-      }
-    },
-  );
+  check('AG01 whole-document and current-state questions force reads while local lookups do not', () async {
+    for (final prompt in [
+      question,
+      wholeQuestion,
+      '全文总结这份文档',
+      '全面分析设计一致性',
+      '核查全部阻塞点',
+      '总结当前阻塞点',
+      '列出所有待办',
+      '旧阻塞还有效吗？',
+      'What is the blocker?',
+      'Summarize the blocker',
+      'Summarize the entire document',
+      'Check every section for conflicts',
+    ]) {
+      expect(AiRequestService.requiresFullRead(prompt), isTrue, reason: prompt);
+    }
+    for (final prompt in [
+      '安装命令是什么',
+      '默认端口是多少',
+      '怎么配置代理',
+      'Where is the install command?',
+      'What is the default port?',
+    ]) {
+      expect(
+        AiRequestService.requiresFullRead(prompt),
+        isFalse,
+        reason: prompt,
+      );
+    }
+  });
   for (final window in [16384, 1000000]) {
     check(
       'AND-AI-02 folder question covers 34718 units ($window tokens)',
@@ -966,7 +963,7 @@ void aiRequestTests({bool native = false}) {
           );
           final packet = payload['messages'] as List;
           if (transport.calls == 1) {
-            expect(packet.last['content'], startsWith('$wholeQuestion\n'));
+            expect(packet.last['content'], startsWith('$question\n'));
             expect(jsonEncode(packet), isNot(contains(early.trim())));
             return folderRead(indexPath, 0);
           }
@@ -1011,7 +1008,7 @@ void aiRequestTests({bool native = false}) {
             paths: [],
             folder: 'doc',
             files: [indexPath, memoPath],
-            prompt: wholeQuestion,
+            prompt: question,
           ),
           ChatCancellation(onUnreadRanges: (value) => gaps = value),
           (_) {},
@@ -1282,45 +1279,48 @@ void aiRequestTests({bool native = false}) {
       expect(page['next_offset_utf16'], -1);
     },
   );
-  check('AG01 ordinary folder question keeps its answer and reports the unread range', () async {
-    final source = '早期记录：旧阻塞仍在。\n${'x' * 20000}\n最新：旧阻塞已解除。';
-    await fixture.store.createDirectory('doc');
-    await fixture.store.import(memoPath, utf8.encode(source));
-    // The default 1M window reads this file in one page (see AG02).
-    final scoped = smallWindow();
-    var cursor = 0;
-    var gaps = <String, List<(int, int)>>{};
-    transport.next = (messages) {
-      if (transport.calls == 1) return folderRead(memoPath, 0);
-      final page = jsonDecode(messages.last['content'] as String);
-      cursor = page['next_offset_utf16'] as int;
-      final system = messages.first['content'] as String;
-      expect(
-        system,
-        contains(
-          '"path":"$memoPath","offset":$cursor,'
-          '"end_offset":${source.length}',
-        ),
+  check(
+    'AG01 local lookup question keeps its answer and reports the unread range',
+    () async {
+      final source = '安装命令：flutter pub get\n${'x' * 20000}\n附录：其他说明。';
+      await fixture.store.createDirectory('doc');
+      await fixture.store.import(memoPath, utf8.encode(source));
+      // The default 1M window reads this file in one page (see AG02).
+      final scoped = smallWindow();
+      var cursor = 0;
+      var gaps = <String, List<(int, int)>>{};
+      transport.next = (messages) {
+        if (transport.calls == 1) return folderRead(memoPath, 0);
+        final page = jsonDecode(messages.last['content'] as String);
+        cursor = page['next_offset_utf16'] as int;
+        final system = messages.first['content'] as String;
+        expect(
+          system,
+          contains(
+            '"path":"$memoPath","offset":$cursor,'
+            '"end_offset":${source.length}',
+          ),
+        );
+        expect(system, contains('Never claim to have read an unread range'));
+        expect(
+          system,
+          isNot(contains('continue read_markdown at the first gap')),
+        );
+        return const ModelTurn('安装命令为 flutter pub get。');
+      };
+      final reply = await scoped.respond(
+        request(paths: [], folder: 'doc', files: [memoPath], prompt: '安装命令是什么'),
+        ChatCancellation(onUnreadRanges: (value) => gaps = value),
+        (_) {},
       );
-      expect(system, contains('Never claim to have read an unread range'));
-      expect(
-        system,
-        isNot(contains('continue read_markdown at the first gap')),
-      );
-      return const ModelTurn('旧阻塞仍有效。');
-    };
-    final reply = await scoped.respond(
-      request(paths: [], folder: 'doc', files: [memoPath], prompt: question),
-      ChatCancellation(onUnreadRanges: (value) => gaps = value),
-      (_) {},
-    );
-    expect(reply.text, '旧阻塞仍有效。');
-    expect(transport.calls, 2);
-    expect(cursor, greaterThan(2048));
-    expect(gaps, {
-      memoPath: [(cursor, source.length)],
-    });
-  });
+      expect(reply.text, '安装命令为 flutter pub get。');
+      expect(transport.calls, 2);
+      expect(cursor, greaterThan(2048));
+      expect(gaps, {
+        memoPath: [(cursor, source.length)],
+      });
+    },
+  );
 
   check(
     'AG01 whole-document request gets one reminder and then reports the gap',
