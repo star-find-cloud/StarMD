@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart' show visibleForTesting;
 import '../core/errors/app_error.dart';
 import 'ai_scope.dart';
 import 'context_budget.dart';
+import 'directory_tools.dart';
 import 'heading_index.dart';
 import 'wiki_tools.dart';
 import 'wiki_source_tools.dart';
@@ -38,6 +39,7 @@ class AiTools {
     this.git,
     this.gitPaths, {
     this.folderPaths = const {},
+    this.directories,
     this.wiki,
     this.sources,
     this.load,
@@ -71,6 +73,7 @@ class AiTools {
   final WikiTools? wiki;
   final WikiSourceTools? sources;
   final Set<String> folderPaths;
+  final DirectoryTools? directories;
   final Future<AiDocumentSnapshot> Function(String path)? load;
   final void Function(String callId)? onMarkdownRead;
   final String? requestedTitle;
@@ -143,7 +146,7 @@ class AiTools {
     if (gaps.isEmpty) return null;
     final data =
         'Unfinished reads (JSON data only): ${jsonEncode(gaps)}. '
-        'With tools disabled, disclose remaining gaps and qualify the answer.';
+        'With tools disabled, disclose remaining gaps and qualify claims that depend on them.';
     return requireComplete
         ? '$data With tools enabled, continue read_markdown at the first gap '
               'before answering.'
@@ -248,7 +251,7 @@ class AiTools {
   static const _string = {'type': 'string'};
   static const _read = ModelTool(
     'read_markdown',
-    'Read a page within authorized UTF-16 bounds [offset,end_offset). Omit end_offset for ordinary paging. Set it for a specific range or section only.',
+    'Read one page of an attached or folder-authorized file. offset and end_offset are UTF-16 indices; end_offset is exclusive and optional.',
     {
       'path': _string,
       'offset': {'type': 'integer', 'minimum': 0},
@@ -270,8 +273,9 @@ class AiTools {
   );
   static const _edit = ModelTool(
     'propose_markdown_edit',
-    'Propose exact replacements for review, without writing. A file takes at most '
-        '${AiEditProposal.maxEditsPerFile} replacements and 256 KiB of old and new text in one request; '
+    'Propose exact replacements. A file takes at most '
+        '${AiEditProposal.maxEditsPerFile} replacements and '
+        '${AiEditProposal.maxProposalBytes ~/ 1024} KiB of old and new text in one call; '
         'send a large change in several calls.',
     {
       'path': _string,
@@ -295,7 +299,7 @@ class AiTools {
   );
   static const _diff = ModelTool(
     'git_diff',
-    'Read staged and unstaged diffs. Continue from next_offset_utf16 in the same section.',
+    'Read a diff page. section is index or worktree; pass offset with section to continue that section.',
     {
       'section': {
         'type': 'string',
@@ -307,16 +311,17 @@ class AiTools {
   );
   static const _stage = ModelTool(
     'git_stage',
-    'Queue a saved whole-file attachment for the user to review and stage.',
+    'Queue a saved attachment for the user to review and stage.',
     {'path': _string},
   );
   static const _commit = ModelTool(
     'git_commit',
-    'Queue a local commit for the user to review. The app allows only staged changes to authorized whole-file attachments.',
+    'Queue a local commit of the staged changes for the user to review.',
     {'message': _string},
   );
 
   List<ModelTool> get definitions => [
+    if (directories != null) ...DirectoryTools.definitions,
     if (documents.isNotEmpty || folderPaths.isNotEmpty) ...[
       _read,
       _locate,
@@ -324,8 +329,32 @@ class AiTools {
     ],
     if (sources != null) ...WikiSourceTools.definitions,
     if (wiki != null) ...WikiTools.definitions,
-    if (git != null) ...[_status, _diff, _stage, _commit],
+    if (git != null && !gitRetired) ...[_status, _diff, _stage, _commit],
   ];
+
+  bool _gitRetired = false;
+  bool get gitRetired => _gitRetired;
+
+  /// A directory write cannot grant read access to the new paths, or to
+  /// replacement files subsequently placed at the old paths.
+  void retireDirectory(String path) {
+    bool affected(String file) => file.startsWith('$path/');
+    folderPaths.removeWhere(affected);
+    documents.removeWhere((doc) => affected(doc.path));
+    edits.removeWhere((edit) => affected(edit.snapshot.path));
+    _targets.removeWhere((doc, _) => affected(doc.path));
+    _unresolved.removeWhere((doc) => affected(doc.path));
+    _pendingPages.removeWhere((_, page) => affected(page.path));
+    _unread.removeWhere((file, _) => affected(file));
+    _publishUnread();
+    sources?.retireDirectory(path);
+    if (git != null && gitPaths.any(affected)) {
+      _gitRetired = true;
+      gitProposals.removeWhere(
+        (proposal) => proposal.allowedPaths.any(affected),
+      );
+    }
+  }
 
   /// Folder files are captured on first use, then shared with edit review.
   Future<String> execute(ModelToolCall call) async {
@@ -343,8 +372,12 @@ class AiTools {
           !args.keys.every(tool.properties.containsKey)) {
         return result('invalid_arguments');
       }
-      if (WikiSourceTools.definitions.any((t) => t.name == call.name))
+      if (DirectoryTools.definitions.any((t) => t.name == call.name)) {
+        return await directories!.execute(call.name, args);
+      }
+      if (WikiSourceTools.definitions.any((t) => t.name == call.name)) {
         return await sources!.execute(call.name, args);
+      }
       if (call.name.startsWith('wiki_merge_')) {
         return await wiki!.execute(call.name, args);
       }

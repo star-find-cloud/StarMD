@@ -81,6 +81,13 @@ class AgentRun {
     'invalid_proposal',
     'proposal_limit_exceeded',
     'path_not_authorized',
+    'invalid_path',
+    'path_already_exists',
+    'unsaved_documents',
+    'directory_contains_trash',
+    'repository_busy',
+    'storage_failed',
+    'cancelled',
     'heading_index_unavailable',
     'heading_not_found',
     'heading_scope_unresolved',
@@ -149,7 +156,7 @@ class AgentRun {
       final enforceReads = forceFullRead && !finalOnly && missingReads != null;
       final guidance = [
         if (finalOnly)
-          'Tools are disabled because $stop. Answer the latest question in its language using only the supplied content and verified tool results. A file listing is not evidence of its contents. If evidence is missing, explain exactly what could not be verified. Do not claim to have read unread text or performed an unconfirmed action. Return plain Markdown without tool calls.',
+          'Tools are disabled because $stop. Answer the latest question in its language using only the supplied content and verified tool results. A file listing is not evidence of its contents. State what is missing when it matters, and do not claim an unconfirmed action. Return plain Markdown without tool calls.',
         if (finalOnly && missingReads != null)
           'The following reads remain outstanding. Report the gaps in your answer: $missingReads',
         if (enforceReads && readReminder != null) readReminder,

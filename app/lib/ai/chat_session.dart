@@ -76,6 +76,11 @@ class ChatCancellation {
 class _Submission {
   int attempts = 0;
   bool revoked = false;
+  // The sent request stays immutable. Follow only known moves within its
+  // original folder when rechecking membership, never when dispatching a tool.
+  final movedPaths = <String, String>{};
+  String? movedFolderDigest;
+  String current(String original) => movedPaths[original] ?? original;
 }
 
 class ChatRequest {
@@ -211,7 +216,23 @@ class ChatTurn {
       _stored?.modelLabel ?? request.modelOrNull?.name;
   String? get displayModelApiId =>
       _stored?.modelApiId ?? request.modelOrNull?.model;
-  List<HistoryProposal> get historyProposals => _stored?.proposals ?? const [];
+  List<HistoryProposal> get historyProposals {
+    final receipts = _stored?.proposals ?? const <HistoryProposal>[];
+    final moved = request._submission.movedPaths;
+    if (moved.isEmpty) return receipts;
+    return List.unmodifiable(
+      receipts.where(
+        (item) =>
+            item.state != AiEditProposalState.pending ||
+            !moved.containsKey(item.path),
+      ),
+    );
+  }
+
+  String? get _folderDigest =>
+      request._submission.movedFolderDigest ??
+      _stored?.folderDigest ??
+      (request.folder == null ? null : request._folderFingerprint);
 
   /// One-based attempt within this user submission.
   final int attempt;
@@ -254,8 +275,29 @@ class ChatTurn {
   AppErrorCode? get error => _error;
   ChatReply? get reply => _reply;
   bool get hasRestoredProposals => _restoredProposals.isNotEmpty;
-  List<AiEditProposal> get reviewableProposals =>
-      _reply?.proposals ?? _restoredProposals;
+  List<AiEditProposal> get reviewableProposals {
+    final proposals = _reply?.proposals ?? _restoredProposals;
+    final moved = request._submission.movedPaths;
+    if (moved.isEmpty) return proposals;
+    return List.unmodifiable(
+      proposals.where(
+        (proposal) =>
+            !proposal.pending || !moved.containsKey(proposal.snapshot.path),
+      ),
+    );
+  }
+
+  List<AiGitProposal> get reviewableGitProposals {
+    final proposals = _reply?.gitProposals ?? const <AiGitProposal>[];
+    final moved = request._submission.movedPaths;
+    if (moved.isEmpty) return proposals;
+    return List.unmodifiable(
+      proposals.where(
+        (proposal) =>
+            proposal.applied || !proposal.allowedPaths.any(moved.containsKey),
+      ),
+    );
+  }
 }
 
 /// One conversation in a workspace. Its draft survives page disposal;
@@ -440,6 +482,25 @@ class ChatSession extends ChangeNotifier {
       )
       .toList();
   bool get sending => _active != null;
+  bool ownsRequest(ChatRequest request) =>
+      sending && identical(_pending?.request, request);
+
+  Future<void> cancellationOf(ChatRequest request) =>
+      ownsRequest(request) ? _active!.whenCancelled : Future.value();
+
+  // Only this running turn may finish after its own directory write. The
+  // original grant remains immutable for history, retries and reviews.
+  final _retiredPaths = <String>{};
+  void retireDeletedDirectory(ChatRequest request, String path) {
+    if (!ownsRequest(request)) return;
+    _retiredPaths.addAll(
+      request.folderPaths.where(
+        (p) => request._submission.current(p).startsWith('$path/'),
+      ),
+    );
+    if (_retiredPaths.isNotEmpty) request._submission.revoked = true;
+  }
+
   DateTime? get lastMessageAt => _turns.lastOrNull?.startedAt;
   bool get hasHistory => _turns.isNotEmpty;
   bool get isEmpty =>
@@ -459,7 +520,7 @@ class ChatSession extends ChangeNotifier {
     final request = _pending?.request;
     if (_active != null &&
         request != null &&
-        (!_allowsContext(request) ||
+        (!_allowsContext(request, retired: _retiredPaths) ||
             _pickedModel?.fingerprint != request.modelOrNull?.fingerprint)) {
       cancel();
       return;
@@ -517,6 +578,16 @@ class ChatSession extends ChangeNotifier {
     _scopeChanged();
   }
 
+  /// Remove references only after the directory is actually hidden or recycled.
+  void detachDirectory(String directory) {
+    bool affected(String path) => path.startsWith('$directory/');
+    if (!_references.any(affected)) return;
+    _references.removeWhere(affected);
+    _expiredSelections.removeWhere(affected);
+    _selections.removeWhere((path, _) => affected(path));
+    _scopeChanged();
+  }
+
   void rename(String oldPath, String next) {
     if (_expiredSelections.remove(oldPath)) _expiredSelections.add(next);
     _index = [for (final p in _index) p == oldPath ? next : p];
@@ -530,13 +601,60 @@ class ChatSession extends ChangeNotifier {
     _scopeChanged();
   }
 
-  void renameDirectory(String source, String target) {
+  void renameDirectory(String source, String target, {ChatRequest? owner}) {
     String moved(String path) => path == source || path.startsWith('$source/')
         ? '$target${path.substring(source.length)}'
         : path;
     final scope = folder;
+    final remapped = <_Submission>[];
+    if (scope != null && inside(source, scope) && inside(target, scope)) {
+      final updated = <_Submission>{};
+      for (final turn in _turns) {
+        final request = turn.request;
+        final grant = request._submission;
+        if (grant.revoked && !identical(request, owner) ||
+            request.folder != scope ||
+            request.audit != null ||
+            !updated.add(grant)) {
+          continue;
+        }
+        // Restored turns keep only a digest and explicit paths. Update that
+        // digest only when the complete pre-move manifest still matches.
+        if (turn.restored && turn._folderDigest == _currentFolderDigest) {
+          remapped.add(grant);
+        }
+        final originals = turn.restored
+            ? <String>{
+                ...request.paths,
+                ...turn._stored!.versions.keys,
+                for (final receipt in turn._stored!.proposals)
+                  if (receipt.path != null) receipt.path!,
+              }
+            : request.folderPaths;
+        var changed = false;
+        for (final original in originals) {
+          final current = grant.current(original);
+          final next = moved(current);
+          if (current == next) continue;
+          grant.movedPaths[original] = next;
+          changed = true;
+        }
+        if (!changed) continue;
+        if (!turn.restored) {
+          grant.movedFolderDigest = _historyDigest(
+            jsonEncode(request.folderPaths.map(grant.current).toList()..sort()),
+          );
+        }
+        if (identical(turn, _pending) && !identical(request, owner)) {
+          cancel();
+        }
+      }
+    }
     if (scope != null) _folder = moved(scope);
-    _index = _index.map(moved).toList();
+    _index = _index.map(moved).toList()..sort();
+    for (final grant in remapped) {
+      grant.movedFolderDigest = _currentFolderDigest;
+    }
     for (var i = 0; i < _references.length; i++) {
       final path = _references[i];
       final next = moved(path);
@@ -650,19 +768,22 @@ class ChatSession extends ChangeNotifier {
                 ChatMessage(
                   ChatRole.assistant,
                   turn.response,
-                  versions:
-                      turn._stored?.versions ??
-                      turn.reply?.versions ??
-                      const {},
+                  versions: {
+                    for (final entry
+                        in (turn._stored?.versions ??
+                                turn.reply?.versions ??
+                                const <String, String>{})
+                            .entries)
+                      turn.request._submission.current(entry.key): entry.value,
+                  },
                   review: [
-                    for (final edit
-                        in turn.reply?.proposals ?? <AiEditProposal>[])
-                      '${edit.snapshot.path}: ${_reviewStatus(edit.state)}',
+                    if (!turn.restored)
+                      for (final edit in turn.reviewableProposals)
+                        '${edit.snapshot.path}: ${_reviewStatus(edit.state)}',
                     for (final receipt in turn.historyProposals)
                       if (receipt.kind == HistoryProposalKind.markdown)
                         '${receipt.path}: ${_reviewStatus(receipt.state)}',
-                    for (final git
-                        in turn.reply?.gitProposals ?? <AiGitProposal>[])
+                    for (final git in turn.reviewableGitProposals)
                       git.applied ? 'git executed' : 'git proposed',
                   ].join(', '),
                 ),
@@ -692,7 +813,7 @@ class ChatSession extends ChangeNotifier {
     return turn.request.folder == null ||
         (_selections.isEmpty &&
             _expiredSelections.isEmpty &&
-            stored.folderDigest == _currentFolderDigest);
+            turn._folderDigest == _currentFolderDigest);
   }
 
   List<String>? _digestIndex;
@@ -706,30 +827,40 @@ class ChatSession extends ChangeNotifier {
     return _digestValue!;
   }
 
-  bool _allowsContext(ChatRequest request, {bool preserveUnverified = false}) =>
+  bool _allowsContext(
+    ChatRequest request, {
+    bool preserveUnverified = false,
+    Set<String> retired = const {},
+  }) =>
       (request.wikiScope == null || request.wikiScope == _wikiScope) &&
-      _allowsFolderRequest(request, preserveUnverified) &&
+      _allowsFolderRequest(request, preserveUnverified, retired) &&
       (!request.includeGit || _includeGit) &&
-      request.paths.every(
-        (p) =>
-            _hasPath(p, preserveUnverified) &&
-            _references.contains(p) &&
-            (request.selections[p]?.same(_selections[p]) ??
-                (_selections[p] == null)),
-      );
+      request.paths.every((original) {
+        final path = request._submission.current(original);
+        return retired.contains(original) ||
+            _hasPath(path, preserveUnverified) &&
+                _references.contains(path) &&
+                (request.selections[original]?.same(_selections[path]) ??
+                    (_selections[path] == null));
+      });
 
   bool allowsFolderRequest(ChatRequest request) =>
       _allowsFolderRequest(request, false);
 
-  bool _allowsFolderRequest(ChatRequest request, bool preserveUnverified) {
+  bool _allowsFolderRequest(
+    ChatRequest request,
+    bool preserveUnverified, [
+    Set<String> retired = const {},
+  ]) {
     if (request.folder != folder) return false;
     if (request.folderPaths.isEmpty) return true;
-    return request.folderPaths.every(
-      (p) =>
-          _hasPath(p, preserveUnverified) &&
-          (_selections[p] == null ||
-              _selections[p]!.same(request.selections[p])),
-    );
+    return request.folderPaths.every((original) {
+      final path = request._submission.current(original);
+      return retired.contains(original) ||
+          _hasPath(path, preserveUnverified) &&
+              (_selections[path] == null ||
+                  _selections[path]!.same(request.selections[original]));
+    });
   }
 
   bool isLatestAttempt(ChatTurn turn) =>
@@ -798,6 +929,7 @@ class ChatSession extends ChangeNotifier {
 
   bool _retryCandidate(ChatTurn turn) =>
       turn.request.audit == null &&
+      turn.request._submission.movedPaths.isEmpty &&
       !sending &&
       turn.retryable &&
       isLatestAttempt(turn);
@@ -849,6 +981,7 @@ class ChatSession extends ChangeNotifier {
       },
     );
     _active = token;
+    _retiredPaths.clear();
     _pending = turn;
     if (!resume) _turns.add(turn);
     _notify();
@@ -909,6 +1042,7 @@ class ChatSession extends ChangeNotifier {
           : ChatTurnState.failed;
     } finally {
       if (identical(_active, token)) {
+        _retiredPaths.clear();
         _active = null;
         _pending = null;
       }
@@ -945,6 +1079,7 @@ class ChatSession extends ChangeNotifier {
   void cancel() {
     _active?.cancel();
     _pending?._state = ChatTurnState.cancelled;
+    _retiredPaths.clear();
     _active = null;
     _pending = null;
     _notify();

@@ -349,4 +349,34 @@ void main() {
       expect(controllers['a.md']!.source.session.text, contains('edited'));
     },
   );
+
+  test(
+    'git_diff pages one section and rejects an offset without section',
+    () async {
+      final git = <String, Object>{
+        'index': {
+          'diff': 'a' * 6000,
+          'paths': ['a.md'],
+        },
+        'worktree': {
+          'diff': 'b' * 6000,
+          'paths': ['b.md'],
+        },
+      };
+      final tools = AiTools([], git, ['a.md']);
+      Future<Map<String, Object?>> run(Map<String, Object?> args) async =>
+          jsonDecode(
+            await tools.execute(
+              ModelToolCall('call', 'git_diff', jsonEncode(args)),
+            ),
+          ) as Map<String, Object?>;
+      // The model continues from next_offset_utf16 by passing it as offset;
+      // a page needs the section that offset belongs to.
+      expect((await run({'offset': 1}))['status'], 'invalid_arguments');
+      final page = await run({'section': 'index', 'offset': 1});
+      expect(page['status'], 'ok');
+      expect((page['index'] as Map)['diff'], isNotEmpty);
+      expect(page.containsKey('worktree'), isFalse);
+    },
+  );
 }

@@ -7,7 +7,9 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:starmd/ai/ai_request_service.dart';
 import 'package:starmd/ai/ai_tools.dart';
 import 'package:starmd/ai/chat_session.dart';
+import 'package:starmd/ai/directory_tools.dart';
 import 'package:starmd/ai/model_http_transport.dart';
+import 'package:starmd/ai/model_tool_protocol.dart';
 import 'package:starmd/core/errors/app_error.dart';
 import 'package:starmd/editor/live_document_controller.dart';
 import 'package:starmd/editor/source_text_controller.dart';
@@ -218,6 +220,39 @@ void main() {
   });
 
   final allTools = AiTools([], {}, [], folderPaths: {'fixture.md'}).definitions;
+
+  test('subscription description follows the tools on each request', () async {
+    server.handler = (request) async =>
+        completed(request.response, [answer('OK')]);
+    for (final tools in [
+      DirectoryTools.definitions,
+      [...allTools, ...DirectoryTools.definitions],
+      allTools,
+      const <ModelTool>[],
+    ]) {
+      await transport.sendTurn(
+        model: config,
+        key: 'fixture',
+        messages: const [
+          {'role': 'user', 'content': 'Check available operations'},
+        ],
+        cancellation: ChatCancellation(),
+        onDelta: (_) {},
+        tools: tools,
+      );
+      final body = server.bodies.last;
+      if (tools.isEmpty) {
+        expect(body.containsKey('tools'), isFalse);
+        continue;
+      }
+      final namespace = (body['tools'] as List).single;
+      final description = namespace['description'] as String;
+      for (final tool in [...allTools, ...DirectoryTools.definitions]) {
+        expect(description.contains(tool.name), tools.contains(tool));
+      }
+    }
+  });
+
   Future<void> turn() async {
     await transport.sendTurn(
       model: config,

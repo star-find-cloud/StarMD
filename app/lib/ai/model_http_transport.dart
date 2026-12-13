@@ -110,7 +110,8 @@ class ModelHttpTransport {
                   'type': 'namespace',
                   'name': ModelTool.subscriptionNamespace,
                   'description':
-                      'Authorized local Markdown and Git operations.',
+                      'Authorized local operations for this request: '
+                      '${tools.map((tool) => tool.name).join(', ')}.',
                   'tools': definitions,
                 },
               ]

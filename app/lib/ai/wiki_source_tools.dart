@@ -26,8 +26,23 @@ class WikiSourceTools {
   final Set<String> excluded;
   final _digests = <String, Digest>{};
 
+  void retireDirectory(String path) {
+    bool affected(String file) => file.startsWith('$path/');
+    paths.removeWhere(affected);
+    _digests.removeWhere((file, _) => affected(file));
+    if (!_ready || !_sources.values.any((source) => affected(source.path))) {
+      return;
+    }
+    // Assessments can cite multiple files. Rebuild them from the remaining
+    // authorized paths before answering another source search.
+    _ready = false;
+    _checks.clear();
+    _sources.clear();
+    _gaps.clear();
+  }
+
   Future<void> validate() async {
-    if (_ready && await workspace.snapshotDigest != _snapshot) {
+    if (_snapshot != null && await workspace.snapshotDigest != _snapshot) {
       throw const AppError(AppErrorCode.aiContextChanged);
     }
     for (final e in _digests.entries) {
@@ -55,7 +70,8 @@ class WikiSourceTools {
   static const definitions = [
     ModelTool(
       'wiki_find_sources',
-      'Find verified anchors in authorized saved sources. Query matches rank first; other passages follow in source order to check exceptions. Page through all candidates.',
+      'Find anchors in authorized saved sources. Query matches rank first, then passages that may affect them. '
+          'offset pages; for all-cases questions page to the end, otherwise stop once the answer is supported.',
       {
         'query': {'type': 'string'},
         'offset': {'type': 'integer', 'minimum': 0},
@@ -64,7 +80,7 @@ class WikiSourceTools {
     ),
     ModelTool(
       'wiki_read_source',
-      'Read exact current source by ref. Continue at next_offset_utf16 until -1.',
+      'Read the current text behind a ref. Pass the previous next_offset_utf16 as offset; -1 ends the source.',
       {
         'ref': {'type': 'string'},
         'offset': {'type': 'integer', 'minimum': 0},

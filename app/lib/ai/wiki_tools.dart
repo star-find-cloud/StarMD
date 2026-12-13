@@ -35,7 +35,7 @@ class WikiTools {
     ),
     ModelTool(
       'wiki_merge_conflicts',
-      'Read one conflict and scoped evidence. Pass next_offset to continue.',
+      'Read one conflict with scoped evidence. offset continues an earlier next_offset.',
       {
         'session': str,
         'offset': {'type': 'integer', 'minimum': 0},

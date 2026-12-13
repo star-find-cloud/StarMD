@@ -52,6 +52,50 @@ void main() {
   ChatSession restore(ChatSession chat) => ChatSession.fromHistoryJson(
     jsonDecode(jsonEncode(chat.toHistoryJson())) as Map<String, dynamic>,
   );
+  test(
+    'known directory moves preserve only the original grant across restarts',
+    () async {
+      final service = _Authorized();
+      final live = ChatSession('workspace')
+        ..updateIndex(['doc/old/a.md', 'doc/index.md'])
+        ..chooseFolder('doc')
+        ..attach('doc/old/a.md');
+      addTearDown(live.dispose);
+      live.draft.text = '回答用中文';
+      final sent = live.send(model, service);
+      service.responses.single.complete(const ChatReply('好的'));
+      await sent;
+      live.renameDirectory('doc/old', 'doc/archive');
+      expect(service.requests.single.paths, ['doc/old/a.md']);
+      final restored = restore(live)
+        ..updateIndex(['doc/archive/a.md', 'doc/index.md']);
+      addTearDown(restored.dispose);
+      List<ChatMessage> history(ChatSession chat) {
+        chat.draft.text = '继续';
+        return chat
+            .prepareRequest(model, historyIdentity: service.identity)
+            .history;
+      }
+
+      expect(history(restored), hasLength(2));
+      restored.renameDirectory('doc/archive', 'doc/new');
+      final again = restore(restored)
+        ..updateIndex(['doc/index.md', 'doc/new/a.md']);
+      addTearDown(again.dispose);
+      expect(again.references, ['doc/new/a.md']);
+      expect(history(again), hasLength(2));
+      again.updateIndex([
+        'doc/index.md',
+        'doc/new/a.md',
+        'doc/new/unrelated.md',
+      ]);
+      expect(history(again), isEmpty);
+      again.detach('doc/new/a.md');
+      again.updateIndex(['doc/index.md', 'doc/new/a.md']);
+      again.attach('doc/new/a.md');
+      expect(history(again), isEmpty);
+    },
+  );
   test('HIST-01/02 round trips drafts and revalidates folder, model and durable account', () async {
     final live = ChatSession('workspace')
       ..updateIndex(['doc/a.md'])

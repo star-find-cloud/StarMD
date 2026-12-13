@@ -110,7 +110,7 @@ Map<String, Object?> _encodeTurn(ChatTurn turn) {
   };
   final proposals = stored != null
       ? [
-          for (final item in stored.proposals)
+          for (final item in turn.historyProposals)
             item.kind == HistoryProposalKind.markdown &&
                     item.path != null &&
                     restoredStates.containsKey(item.path)
@@ -122,13 +122,13 @@ Map<String, Object?> _encodeTurn(ChatTurn turn) {
                 : item,
         ]
       : [
-          for (final edit in reply?.proposals ?? <AiEditProposal>[])
+          for (final edit in turn.reviewableProposals)
             HistoryProposal(
               HistoryProposalKind.markdown,
               edit.snapshot.path,
               edit.state,
             ),
-          for (final edit in reply?.gitProposals ?? <AiGitProposal>[])
+          for (final edit in turn.reviewableGitProposals)
             HistoryProposal(
               HistoryProposalKind.git,
               edit.path,
@@ -163,7 +163,7 @@ Map<String, Object?> _encodeTurn(ChatTurn turn) {
       'error': _errors[turn.error] ?? 'request_failed',
     'attempt': turn.attempt,
     'folder': request.folder,
-    'paths': request.paths,
+    'paths': request.paths.map(request._submission.current).toList(),
     'modelLabel': turn.displayModelName,
     'modelApiId': turn.displayModelApiId,
     'modelDigest':
@@ -173,13 +173,12 @@ Map<String, Object?> _encodeTurn(ChatTurn turn) {
         (request.historyIdentity == null
             ? null
             : _historyDigest(request.historyIdentity!)),
-    'folderDigest':
-        stored?.folderDigest ??
-        (request.folder == null ? null : request._folderFingerprint),
+    'folderDigest': turn._folderDigest,
     'replay': replay && !request._submission.revoked,
     'versions': {
       for (final v in versions.entries)
-        if (_validVersion.hasMatch(v.value)) v.key: v.value,
+        if (_validVersion.hasMatch(v.value))
+          request._submission.current(v.key): v.value,
     },
     'proposals': [
       for (final p in proposals)

@@ -1320,7 +1320,7 @@ class _ChatPageState extends State<ChatPage> {
                   : () => run(() => widget.reviewWiki!(wiki)),
               child: Text(s.get(wiki.applied ? 'wikiApplied' : 'wikiReview')),
             ),
-          for (final proposal in turn.reply?.gitProposals ?? <AiGitProposal>[])
+          for (final proposal in turn.reviewableGitProposals)
             TextButton(
               onPressed:
                   !widget.enabled ||

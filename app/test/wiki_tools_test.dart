@@ -36,6 +36,14 @@ void main() {
         'invalid_arguments',
       );
     }
+    // next_offset is the field the result returns; the parameter stays offset.
+    expect(
+      (await call('wiki_merge_conflicts', {
+        'session': session,
+        'next_offset': 0,
+      }))['status'],
+      'invalid_arguments',
+    );
     final page = await call('wiki_merge_conflicts', {'session': session});
     expect(page['ours']['evidence'], 'unavailable');
     expect(jsonEncode(page), isNot(contains('SECRET_UNSELECTED_BLOCK')));
