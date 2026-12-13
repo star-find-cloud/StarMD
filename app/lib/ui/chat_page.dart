@@ -420,7 +420,9 @@ class _ChatPageState extends State<ChatPage> {
           : null,
       audit: DocumentAudit(local: local),
     );
-    if (!await confirmAudit(context, request, local: local) || !mounted) return;
+    final decision = await confirmAudit(context, request, local: local);
+    if (!decision.confirmed || !mounted) return;
+    request.audit!.autoContinue = !local && decision.autoContinue;
     if (!identical(widget.session, session) ||
         !(local ? localReady : ready) ||
         selectedModel?.fingerprint != model?.fingerprint ||
@@ -1127,8 +1129,25 @@ class _ChatPageState extends State<ChatPage> {
                       audit.canContinue &&
                       widget.session.auditValid(turn, widget.responder)
                   ? () => run(
-                      () =>
-                          widget.session.continueAudit(turn, widget.responder),
+                      () => widget.session.continueAudit(
+                        turn,
+                        widget.responder,
+                        autoContinue: false,
+                      ),
+                    )
+                  : null,
+              onAutoContinue:
+                  !audit.local &&
+                      widget.enabled &&
+                      !widget.session.sending &&
+                      audit.canContinue &&
+                      widget.session.auditValid(turn, widget.responder)
+                  ? () => run(
+                      () => widget.session.continueAudit(
+                        turn,
+                        widget.responder,
+                        autoContinue: true,
+                      ),
                     )
                   : null,
             ),

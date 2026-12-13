@@ -56,6 +56,7 @@ import 'ai/chat_history_store.dart';
 import 'ui/chat_page.dart';
 import 'ui/chat_folder_dialog.dart';
 import 'ai/ai_request_service.dart';
+import 'ai/audit_checkpoint_store.dart';
 import 'ai/ai_scope.dart';
 import 'ai/ai_tools.dart';
 import 'ai/model_http_transport.dart';
@@ -126,6 +127,7 @@ class StarMdApp extends StatefulWidget {
     this.initialDocumentPath,
     this.chatResponder,
     this.chatHistoryStore,
+    this.auditCheckpointStore,
     this.modelTransport,
   });
   final DocumentStore store;
@@ -133,6 +135,7 @@ class StarMdApp extends StatefulWidget {
   final String? initialDocumentPath;
   final ChatResponder? chatResponder;
   final ChatHistoryStore? chatHistoryStore;
+  final AuditCheckpointStore? auditCheckpointStore;
   final ModelHttpTransport? modelTransport;
   @override
   State<StarMdApp> createState() => _StarMdAppState();
@@ -266,6 +269,7 @@ class _StarMdAppState extends State<StarMdApp> {
       initialDocumentPath: widget.initialDocumentPath,
       chatResponder: widget.chatResponder,
       chatHistoryStore: widget.chatHistoryStore,
+      auditCheckpointStore: widget.auditCheckpointStore,
       modelTransport: widget.modelTransport,
       onDark: (value) {
         if (dark != value) setState(() => dark = value);
@@ -285,6 +289,7 @@ class Home extends StatefulWidget {
     this.initialDocumentPath,
     this.chatResponder,
     this.chatHistoryStore,
+    this.auditCheckpointStore,
     this.modelTransport,
   });
   final DocumentStore store;
@@ -294,6 +299,7 @@ class Home extends StatefulWidget {
   final String? initialDocumentPath;
   final ChatResponder? chatResponder;
   final ChatHistoryStore? chatHistoryStore;
+  final AuditCheckpointStore? auditCheckpointStore;
   final ModelHttpTransport? modelTransport;
   @override
   State<Home> createState() => _HomeState();
@@ -312,6 +318,11 @@ class _HomeState extends State<Home> {
       widget.chatHistoryStore ??
       ChatHistoryStore(
         Directory(p.join(workspaces.managed.path, 'chat-history')),
+      );
+  late final auditCheckpoints =
+      widget.auditCheckpointStore ??
+      AuditCheckpointStore(
+        Directory(p.join(workspaces.managed.path, 'audit-checkpoints')),
       );
   Timer? historyTimer;
   bool historyLoaded = false, historyDirty = false;
@@ -609,6 +620,7 @@ class _HomeState extends State<Home> {
       wikiWorkspace: (store) => WikiWorkspace(store, workspaces.managed),
       document: aiDocument,
       transport: widget.modelTransport,
+      auditCheckpoints: auditCheckpoints,
     );
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) {

@@ -11,8 +11,10 @@ import '../l10n/audit_strings.dart';
 import '../l10n/strings.dart';
 import 'prototype_widgets.dart';
 
+typedef AuditConfirmation = ({bool confirmed, bool autoContinue});
+
 /// Confirms one read-only check and its first segment before dispatch.
-Future<bool> confirmAudit(
+Future<AuditConfirmation> confirmAudit(
   BuildContext context,
   ChatRequest request, {
   required bool local,
@@ -21,39 +23,58 @@ Future<bool> confirmAudit(
   if (request.paths.length != 1) {
     ScaffoldMessenger.of(context)
         .showSnackBar(SnackBar(content: Text(s.auditChooseOne)));
-    return false;
+    return (confirmed: false, autoContinue: false);
   }
-  return await showActionPanel<bool>(
-        context: context,
-        builder: (context) => AlertDialog(
-          title: Text(local ? s.auditLocal : s.auditSemantic),
-          scrollable: true,
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            spacing: 8,
-            children: [
-              Text(_scope(context, s, request)),
-              if (local)
-                Text(s.auditLocalCost)
-              else
-                ..._modelBudget(context, s, request),
-              Text(s.auditSession),
+  var autoContinue = request.audit?.autoContinue ?? false;
+  final result = await showActionPanel<AuditConfirmation>(
+    context: context,
+    builder: (context) => StatefulBuilder(
+      builder: (context, setState) => AlertDialog(
+        title: Text(local ? s.auditLocal : s.auditSemantic),
+        scrollable: true,
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          spacing: 8,
+          children: [
+            Text(_scope(context, s, request)),
+            if (local)
+              Text(s.auditLocalCost)
+            else ...[
+              ..._modelBudget(context, s, request),
+              CheckboxListTile(
+                key: const ValueKey('audit-auto-continue-checkbox'),
+                contentPadding: EdgeInsets.zero,
+                controlAffinity: ListTileControlAffinity.leading,
+                dense: true,
+                value: autoContinue,
+                title: Text(s.auditAutoContinueOption),
+                onChanged: (value) =>
+                    setState(() => autoContinue = value ?? false),
+              ),
+              if (autoContinue) Text(s.auditAutoContinueCost),
             ],
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(context, false),
-              child: Text(s.get('cancel')),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.pop(context, true),
-              child: Text(s.auditStart),
-            ),
+            Text(local ? s.auditSession : s.auditSemanticSession),
           ],
         ),
-      ) ??
-      false;
+        actions: [
+          TextButton(
+            onPressed: () =>
+                Navigator.pop(context, (confirmed: false, autoContinue: false)),
+            child: Text(s.get('cancel')),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, (
+              confirmed: true,
+              autoContinue: !local && autoContinue,
+            )),
+            child: Text(s.auditStart),
+          ),
+        ],
+      ),
+    ),
+  );
+  return result ?? (confirmed: false, autoContinue: false);
 }
 
 class AuditPanel extends StatelessWidget {
@@ -62,11 +83,13 @@ class AuditPanel extends StatelessWidget {
     required this.turn,
     required this.valid,
     this.onContinue,
+    this.onAutoContinue,
   });
 
   final ChatTurn turn;
   final bool valid;
   final VoidCallback? onContinue;
+  final VoidCallback? onAutoContinue;
 
   @override
   Widget build(BuildContext context) {
@@ -195,21 +218,34 @@ class AuditPanel extends StatelessWidget {
               semantic: semantic,
               showCost: !active && !expired && audit.canContinue,
             ),
-          if (!expired && !audit.complete) Text(s.auditSession),
+          if (!expired && !audit.complete)
+            Text(audit.local ? s.auditSession : s.auditSemanticSession),
           if (!active && !expired && audit.canContinue && onContinue != null)
-            OutlinedButton(
-              onPressed: onContinue,
-              child: Text(
-                allRead
-                    ? (audit.local
-                          ? s.auditRetrySummary
-                          : s.auditRetryPaidSummary)
-                    : audit.local
-                    ? s.auditContinue
-                    : turn.state == ChatTurnState.failed
-                    ? s.auditRetryPaidSection
-                    : s.auditContinuePaid,
-              ),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                OutlinedButton(
+                  onPressed: onContinue,
+                  child: Text(
+                    allRead
+                        ? (audit.local
+                              ? s.auditRetrySummary
+                              : s.auditRetryPaidSummary)
+                        : audit.local
+                        ? s.auditContinue
+                        : turn.state == ChatTurnState.failed
+                        ? s.auditRetryPaidSection
+                        : s.auditContinuePaid,
+                  ),
+                ),
+                if (!audit.local && !allRead && onAutoContinue != null)
+                  FilledButton.tonal(
+                    key: const ValueKey('audit-auto-continue-btn'),
+                    onPressed: onAutoContinue,
+                    child: Text(s.auditAutoContinuePaid),
+                  ),
+              ],
             ),
         ],
       ),

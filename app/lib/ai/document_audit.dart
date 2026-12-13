@@ -16,7 +16,7 @@ class DocumentAudit {
     this.checkpointStore,
   });
   final bool local;
-  final bool autoContinue;
+  bool autoContinue;
   final int? maxSteps;
   final AuditCheckpointStore? checkpointStore;
   AiDocumentSnapshot? _source;

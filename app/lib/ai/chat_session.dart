@@ -716,7 +716,11 @@ class ChatSession extends ChangeNotifier {
       _authorized(turn.request, responder) &&
       turn.request.audit?.invalid == false;
 
-  Future<void> continueAudit(ChatTurn turn, ChatResponder responder) async {
+  Future<void> continueAudit(
+    ChatTurn turn,
+    ChatResponder responder, {
+    bool? autoContinue,
+  }) async {
     final audit = turn.request.audit;
     if (sending || audit == null || audit.complete) return;
     if (!auditValid(turn, responder)) {
@@ -727,6 +731,9 @@ class ChatSession extends ChangeNotifier {
       return;
     }
     if (!audit.canContinue) return;
+    if (!audit.local && autoContinue != null) {
+      audit.autoContinue = autoContinue;
+    }
     turn._state = ChatTurnState.pending;
     turn._error = null;
     turn._reply = null;

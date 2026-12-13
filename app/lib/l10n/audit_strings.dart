@@ -25,6 +25,15 @@ extension AuditStrings on Strings {
   String get auditSession => zh
       ? '进度仅保留在当前会话中，重启后需重新发起。'
       : 'Progress is kept in this session. Start a new check after restarting.';
+  String get auditSemanticSession => zh
+      ? '已核查的语义进度会按文档指纹保存断点，文档未改动时重启后可自动续跑。'
+      : 'Verified semantic progress is saved by document fingerprint and resumes after restart while the document is unchanged.';
+  String get auditAutoContinueOption => zh
+      ? '自动连续完成全部段落（在当前预算上限内自动推进，可随时停止）'
+      : 'Automatically continue through remaining sections (within the budget limit; stop anytime)';
+  String get auditAutoContinueCost => zh
+      ? '开启自动连续模式时，本次核查会在预算上限内连续发送多段请求。'
+      : 'With auto-continue enabled, this check may send multiple section requests within the budget limit.';
   String auditCost(bool subscription) => subscription
       ? (zh
             ? '本段最多发出 1 次模型请求，可能消耗订阅额度。'
@@ -79,6 +88,9 @@ extension AuditStrings on Strings {
   String get auditContinuePaid => zh
       ? '继续下一段 · 可能产生费用'
       : 'Continue to the next section · Charges may apply';
+  String get auditAutoContinuePaid => zh
+      ? '自动连续完成剩余段 · 可能产生费用'
+      : 'Auto-continue remaining sections · Charges may apply';
   String get auditRetryPaidSection =>
       zh ? '重试本段 · 可能产生费用' : 'Retry this section · Charges may apply';
   String get auditRetrySummary => zh ? '重试汇总' : 'Retry summary';
