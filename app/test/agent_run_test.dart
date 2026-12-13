@@ -426,25 +426,203 @@ void main() {
     },
   );
 
-  test(
-    'third repeated batch is blocked, paired and finalized without tools',
-    () async {
-      var n = 0;
-      await run((last, guidance, emit) async {
-        if (++n <= 3) return ModelTurn('', calls: [read(n)]);
-        expect(last, isTrue);
-        expect(guidance, contains('repeated'));
-        expect(agent.continuation.last['tool_call_id'], 'call-3');
+  test('AG06 two identical results refuse the call from the third round and tools stay on for one more round', () async {
+    var n = 0;
+    await run((last, guidance, emit) async {
+      if (++n <= 4) {
+        expect(last, isFalse);
+        // The note follows only a round that really refused a call.
         expect(
-          agent.continuation.last['content'],
-          contains('repeated_call_blocked'),
+          guidance,
+          n == 4
+              ? contains('Some calls were refused')
+              : isNot(contains('Some calls were refused')),
         );
-        return const ModelTurn('partial');
-      });
-      expect(executed, ['call-1', 'call-2']);
-      expect(progress.last, AgentProgress.finishing);
+        return ModelTurn('', calls: [read(n)]);
+      }
+      expect(last, isTrue);
+      expect(guidance, contains('the same calls repeated'));
+      expect(agent.continuation.last['tool_call_id'], 'call-4');
+      expect(
+        agent.continuation.last['content'],
+        contains('repeated_call_blocked'),
+      );
+      return const ModelTurn('partial');
+    });
+    // Two identical results confirm the repetition; nothing runs after.
+    expect(executed, ['call-1', 'call-2']);
+    expect(progress.last, AgentProgress.finishing);
+    expect(n, 5);
+  });
+
+  test(
+    'AG06 identical calls are refused only while their results stay the same',
+    () async {
+      expect(AgentRun.repeatLimit, 2);
+      // Result of the same call in each round, and the rounds that run it.
+      for (final (revisions, ran) in [
+        ([1, 2, 3, 4, 5], 5),
+        ([1, 2, 2, 2, 2, 2], 3),
+        ([1, 1, 1, 1], 2),
+      ]) {
+        agent = AgentRun(ModelProtocol.chatCompletions, token);
+        executed.clear();
+        var n = 0;
+        await run(
+          (last, guidance, emit) async {
+            n++;
+            if (last || n > revisions.length) return const ModelTurn('done');
+            expect(last, isFalse);
+            return ModelTurn('', calls: [read(n)]);
+          },
+          output: (call) {
+            final round = int.parse(call.id.substring(5));
+            return '{"status":"ok","revision":${revisions[round - 1]}}';
+          },
+        );
+        expect(executed, [for (var i = 1; i <= ran; i++) 'call-$i']);
+        final refused = (revisions.length - ran).clamp(
+          0,
+          AgentRun.maxRefusedRounds,
+        );
+        expect(
+          [
+            for (final item in agent.continuation)
+              jsonDecode(item['content'] as String)['status'],
+          ],
+          [
+            for (var i = 1; i <= ran; i++) 'ok',
+            for (var i = 1; i <= refused; i++) AgentRun.repeatedCallStatus,
+          ],
+        );
+      }
     },
   );
+
+  test('AG06 rereading after another tool ran is not a repetition', () async {
+    var n = 0;
+    final answer = await run((last, guidance, emit) async {
+      switch (++n) {
+        case 1:
+        case 3:
+          return ModelTurn('', calls: [read(n)]);
+        case 2:
+          return ModelTurn('', calls: [read(2, 1)]);
+        default:
+          expect(guidance, isEmpty);
+          return const ModelTurn('done');
+      }
+    });
+    expect(answer, 'done');
+    expect(executed, ['call-1', 'call-2', 'call-3']);
+  });
+
+  test('AG06 a refusal keeps the tools on, blocks only the repeated call and another call recovers the run', () async {
+    var n = 0;
+    final answer = await run((last, guidance, emit) async {
+      switch (++n) {
+        case 1:
+        case 2:
+          // Same arguments, distinct ids.
+          return ModelTurn('', calls: [read(n)]);
+        case 3:
+          // Tools stay on. Only the repeated call is refused and paired
+          // like any call; its neighbour with new arguments runs. Nothing
+          // was refused before this round, so no note preceded it.
+          expect(last, isFalse);
+          expect(guidance, isNot(contains('Some calls were refused')));
+          return ModelTurn('', calls: [read(3), read(4, 2048)]);
+        case 4:
+          // That result lifted the refusal and the old count, so the
+          // earlier arguments run again and the note is gone.
+          expect(last, isFalse);
+          expect(guidance, isEmpty);
+          return ModelTurn('', calls: [read(5)]);
+        default:
+          expect(last, isFalse);
+          expect(guidance, isEmpty);
+          emit('done');
+          return const ModelTurn('done');
+      }
+    });
+    expect(answer, 'done');
+    expect(executed, ['call-1', 'call-2', 'call-4', 'call-5']);
+    expect(
+      [
+        for (final item in agent.continuation)
+          (jsonDecode(item['content'] as String) as Map)['status'],
+      ],
+      ['ok', 'ok', AgentRun.repeatedCallStatus, 'ok', 'ok'],
+    );
+    expect(agent.continuation.map((item) => item['tool_call_id']), [
+      'call-1',
+      'call-2',
+      'call-3',
+      'call-4',
+      'call-5',
+    ]);
+  });
+
+  for (final protocol in ModelProtocol.values) {
+    test(
+      'AG06 ${protocol.name} calls that stay on a refused signature finish without tools',
+      () async {
+        agent = AgentRun(protocol, token);
+        var n = 0;
+        final answer = await run((last, guidance, emit) async {
+          if (++n <= 4) {
+            expect(last, isFalse);
+            expect(
+              guidance,
+              n == 4
+                  ? contains('Some calls were refused')
+                  : isNot(contains('Some calls were refused')),
+            );
+            return ModelTurn('', calls: [read(n)]);
+          }
+          expect(last, isTrue);
+          expect(guidance, contains('the same calls repeated'));
+          return const ModelTurn('partial');
+        });
+        expect(answer, 'partial');
+        // Two rounds ran, two were refused, then the tools went off.
+        expect(n, 5);
+        expect(executed, ['call-1', 'call-2']);
+        expect(progress.last, AgentProgress.finishing);
+        expect(
+          progress.where((p) => p == AgentProgress.finishing),
+          hasLength(1),
+        );
+        final results = [
+          for (final item in agent.continuation)
+            if (item['role'] == 'tool' ||
+                item['type'] == 'function_call_output')
+              item,
+        ];
+        // Every call is answered once, in order, on its own protocol.
+        expect(results.map((item) => item['tool_call_id'] ?? item['call_id']), [
+          'call-1',
+          'call-2',
+          'call-3',
+          'call-4',
+        ]);
+        expect(
+          results.every((item) => item['role'] == 'tool'),
+          protocol == ModelProtocol.chatCompletions,
+        );
+        for (final (index, item) in results.indexed) {
+          final result =
+              jsonDecode((item['content'] ?? item['output']) as String) as Map;
+          expect(
+            result['status'],
+            index < 2 ? 'ok' : AgentRun.repeatedCallStatus,
+          );
+          // Every refused call says what to do instead.
+          expect(result.containsKey('hint'), index >= 2);
+        }
+      },
+    );
+  }
 
   for (final size in [1, 7]) {
     test(
@@ -590,8 +768,10 @@ void main() {
             calls: [locate(++n, repeated ? 'Same' : 'Title $n')],
           );
         });
-        expect(n, repeated ? 3 : 9);
-        // The third identical batch is never executed.
+        // The first two identical batches run and confirm the repetition.
+        // The refusal keeps the tools on for one more round before the
+        // tools-disabled round.
+        expect(n, repeated ? 4 : 9);
         expect(executed, hasLength(repeated ? 2 : 9));
       }
     },

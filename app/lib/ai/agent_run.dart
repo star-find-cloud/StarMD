@@ -1,6 +1,6 @@
 import 'dart:convert';
 
-import 'package:flutter/foundation.dart' show mapEquals;
+import 'package:flutter/foundation.dart' show listEquals;
 
 import '../core/errors/app_error.dart';
 import '../models/model_config.dart';
@@ -33,6 +33,24 @@ class AgentRun {
   /// [batchLimitStatus], so a wide batch never discards the whole turn.
   static const defaultMaxBatchCalls = 16;
   static const batchLimitStatus = 'tool_batch_limit_exceeded';
+
+  /// A call is refused once this many consecutive rounds returned the results
+  /// of the round before. Those rounds run first, so a call that would return
+  /// something new is never refused. Results that changed mean the state
+  /// moved on and start the count again.
+  static const repeatLimit = 2;
+
+  /// Rounds in which calls are actually refused before the tools go off. A
+  /// useful new result in between lifts the refusal.
+  static const maxRefusedRounds = 2;
+  static const repeatedCallStatus = 'repeated_call_blocked';
+  static const _repeatedCallOutput =
+      '{"status":"$repeatedCallStatus","hint":"This call repeats an earlier call that returned the same result. Do not send it again. Use another tool, change the arguments, or answer from the verified results."}';
+
+  /// A refusal blocks only the repeated calls. This note follows a round in
+  /// which calls really were refused while a signature is still refused.
+  static const _repetitionGuidance =
+      'Some calls were refused because they repeated earlier calls with the same results. Do not send those calls again. Use another tool or different arguments, or answer from the verified results.';
 
   /// Automatic corrections for tool markup printed in the text channel.
   static const maxRepairs = 1;
@@ -69,7 +87,7 @@ class AgentRun {
     'save_document_first',
     'no_unstaged_change',
     'unknown_or_expired_ref',
-    'repeated_call_blocked',
+    repeatedCallStatus,
     'tool_budget_exhausted',
     batchLimitStatus,
   };
@@ -92,14 +110,24 @@ class AgentRun {
   }) async {
     final ids = <String>{};
     final replies = <String>[];
-    var rounds = 0, executed = 0, repetitions = 0, stalled = 0;
-    var previous = <String, int>{};
+    var rounds = 0, executed = 0, stalled = 0;
+    // Per call signature: consecutive rounds that returned the results of the
+    // round before, and the latest results in call order. Signatures absent
+    // from a round are forgotten.
+    var repeats = <String, int>{};
+    var results = <String, List<String>>{};
+    // A signature that reached [repeatLimit] is due for refusal. Only rounds
+    // that refused a call count toward the limit.
+    var blocked = false, refusedRounds = 0, refusedLastRound = false;
     var repairs = 0, repairing = false;
     var protocolStopped = false;
     String? finishReason, readReminder;
     while (true) {
       cancel.check();
-      final repeated = repetitions >= 3;
+      // A refusal keeps the tools on while the model can still change its
+      // calls. It ends them once calls were refused in [maxRefusedRounds]
+      // rounds without a new result in between.
+      final repeated = blocked && refusedRounds >= maxRefusedRounds;
       final missingReads = readingGuidance?.call();
       // The first matching cause names the exhaustion for the final request.
       final stop =
@@ -124,6 +152,7 @@ class AgentRun {
           'The following reads remain outstanding. Report the gaps in your answer: $missingReads',
         if (enforceReads && readReminder != null) readReminder,
         if (!finalOnly && !forceFullRead && missingReads != null) missingReads,
+        if (!finalOnly && refusedLastRound && blocked) _repetitionGuidance,
         if (repairing) 'Your previous response contained invalid tool markup. No calls from that response ran. Keep the verified results. Use only native function calls to obtain any missing source or queue the requested review. Never print tool markup. If you cannot continue, name the missing source and what remains unverified.',
       ].join('\n');
       if (repairing || finalOnly || rounds > 0) {
@@ -213,21 +242,19 @@ class AgentRun {
       await (validateBatch?.call([for (final call in turn.calls) call.name]) ??
           validateScope());
       rounds++;
-      final batch = <String, int>{};
-      for (final call in turn.calls) {
-        final key = _signature(call);
-        batch[key] = (batch[key] ?? 0) + 1;
-      }
-      repetitions = mapEquals(previous, batch) ? repetitions + 1 : 1;
-      previous = batch;
       continuation.addAll(turn.continuation);
-      var progressed = false;
+      final latest = <String, List<String>>{};
+      final seen = {for (final call in turn.calls) _signature(call)};
+      final useful = <String>{};
+      var progressed = false, refusedThisRound = false;
       for (final (index, call) in turn.calls.indexed) {
         cancel.check();
         final locator = locatorTools.contains(call.name);
+        final signature = _signature(call);
         final String output;
-        if (repetitions >= 3) {
-          output = '{"status":"repeated_call_blocked"}';
+        if (_repeated(repeats[signature])) {
+          refusedThisRound = true;
+          output = _repeatedCallOutput;
         } else if (index >= maxBatchCalls) {
           output = '{"status":"$batchLimitStatus"}';
         } else if (!locator && executed >= maxCalls) {
@@ -244,14 +271,48 @@ class AgentRun {
           cancel.check();
           output = await execute(call);
           if (!locator) executed++;
+          latest.putIfAbsent(signature, () => []).add(output);
         }
         cancel.check();
-        if (!_stalled(output)) progressed = true;
+        if (!_stalled(output)) {
+          progressed = true;
+          useful.add(signature);
+        }
         continuation.add(call.result(protocol, output));
       }
       stalled = progressed ? 0 : stalled + 1;
+      // Each call that ran is compared with its previous results; refused
+      // calls keep their count and absent ones are forgotten.
+      final moved = latest.entries.any(
+        (entry) =>
+            useful.contains(entry.key) &&
+            !listEquals(results[entry.key], entry.value),
+      );
+      for (final signature in latest.keys) {
+        final output = latest[signature]!;
+        final before = results[signature];
+        repeats[signature] = before != null && listEquals(before, output)
+            ? (repeats[signature] ?? 0) + 1
+            : 1;
+        results[signature] = output;
+      }
+      repeats.removeWhere((signature, _) => !seen.contains(signature));
+      results.removeWhere((signature, _) => !seen.contains(signature));
+      // A useful result that differs from any before it is new information:
+      // the state moved on, so a refusal it followed is lifted.
+      if (moved) repeats.removeWhere((_, count) => _repeated(count));
+      blocked = repeats.values.any(_repeated);
+      refusedRounds = !blocked
+          ? 0
+          : refusedThisRound
+          ? refusedRounds + 1
+          : refusedRounds;
+      refusedLastRound = refusedThisRound;
     }
   }
+
+  static bool _repeated(int? identicalRounds) =>
+      identicalRounds != null && identicalRounds >= repeatLimit;
 
   static bool _stalled(String output) {
     try {

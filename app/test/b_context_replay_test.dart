@@ -524,14 +524,19 @@ void main() {
     },
   );
   test(
-    'third identical batch is paired and blocked before tool-free wrap-up',
+    'AG06 third identical batch is paired and blocked before tool-free wrap-up',
     () async {
       fake.respond = (wire) {
         final round = fake.requests.length - 1;
         wire.checkPairs(round);
-        if (round < 3) return _read('page-$round', 0);
+        // AG06: two identical pages confirm the repetition. Rounds 3 and 4
+        // are refused locally while the tools stay on.
+        if (round < 4) return _read('page-$round', 0);
         expect(wire.payload.containsKey('tools'), isFalse);
+        expect(wire.result(1)['status'], 'ok');
         expect(wire.result(2)['status'], 'repeated_call_blocked');
+        expect(wire.result(3)['status'], 'repeated_call_blocked');
+        expect(wire.result(3)['hint'], isA<String>());
         return _answer();
       };
       await service().respond(
@@ -539,7 +544,7 @@ void main() {
         ChatCancellation(),
         (_) {},
       );
-      expect(fake.requests, hasLength(4));
+      expect(fake.requests, hasLength(5));
     },
   );
   for (final failure in [
