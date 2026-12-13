@@ -15,6 +15,7 @@ import 'semantic_audit.dart';
 import 'ai_git_context.dart';
 import 'ai_scope.dart';
 import 'ai_tools.dart';
+import 'audit_checkpoint_store.dart';
 import 'wiki_tools.dart';
 import 'wiki_source_tools.dart';
 import '../wiki/wiki_workspace.dart';
@@ -88,12 +89,14 @@ class AiRequestService
     this.confirm,
     this.wikiWorkspace,
     this.budget,
+    this.auditCheckpoints,
     ChatGptEvidenceSink? evidenceSink,
     ModelHttpTransport? transport,
   }) : transport = transport ?? ModelHttpTransport(),
        evidenceSink = evidenceSink ?? ChatGptEvidence.debugSink;
   final WikiWorkspace Function(DocumentStore)? wikiWorkspace;
   final ContextBudget? budget;
+  final AuditCheckpointStore? auditCheckpoints;
   final ChatGptEvidenceSink? evidenceSink;
   final ModelRegistry models;
   final _reviewOwners = Expando<(ModelConfig, int)>();
@@ -771,40 +774,107 @@ Write Markdown directly. Fence code only unless asked for raw Markdown.''';
           );
         }
 
+        final checkpointStore = audit.checkpointStore ?? auditCheckpoints;
+        final contentHash = sha256
+            .convert(utf8.encode(source.content))
+            .toString();
+        final checkpointKey = checkpointStore == null
+            ? null
+            : AuditCheckpointStore.keyFor(
+                workspaceRoot: store.root.absolute.path,
+                relativePath: source.path,
+                start: source.start,
+                end: source.end,
+              );
+        if (audit.semantic == null &&
+            checkpointStore != null &&
+            checkpointKey != null) {
+          final saved = await checkpointStore.load(checkpointKey);
+          if (saved != null) {
+            final restored = SemanticAudit.fromCheckpointJson(
+              saved,
+              text: source.content,
+              path: source.path,
+              contentHash: contentHash,
+              inputLimit: limits.inputTokens,
+              outputReserve: limits.responseTokens,
+              estimate: (data) => measure(data).$1,
+            );
+            if (restored != null && !restored.complete) {
+              audit.semantic = restored;
+            } else {
+              await checkpointStore.delete(checkpointKey);
+            }
+          }
+        }
         final task = audit.semantic ??= SemanticAudit(
           source.content,
           inputLimit: limits.inputTokens,
+          outputReserve: limits.responseTokens,
           estimate: (data) => measure(data).$1,
         );
-        var dispatched = false;
-        final progressed = await task.advance((data) async {
-          final (tokens, bytes) = measure(data);
-          limits.check(tokens);
-          if (bytes > ModelHttpTransport.maxRequestBytes) {
-            throw const AppError(AppErrorCode.modelContextTooLarge);
+        final maxSteps = audit.stepBudget.clamp(1, SemanticAudit.maxRequests);
+        var steps = 0;
+        var anyDispatched = false;
+        while (steps < maxSteps && task.canContinue) {
+          cancel.check();
+          await validateScope();
+          var dispatched = false;
+          final bool progressed;
+          try {
+            progressed = await task.advance((data) async {
+              final (tokens, bytes) = measure(data);
+              limits.check(tokens);
+              if (bytes > ModelHttpTransport.maxRequestBytes) {
+                throw const AppError(AppErrorCode.modelContextTooLarge);
+              }
+              key = await models.requestKey(model);
+              await validateScope();
+              evidence?.beginRound();
+              dispatched = true;
+              anyDispatched = true;
+              final answer = await transport.sendTurn(
+                model: model,
+                effort: effort,
+                key: key,
+                messages: packet(data),
+                cancellation: cancel,
+                evidence: evidence,
+                tools: const [],
+                outputTokens: limits.responseTokens,
+                onDelta: (_) {},
+              );
+              await validateScope();
+              return answer;
+            }, dispatched: () => dispatched);
+          } on AppError catch (error) {
+            if (audit.autoContinue &&
+                SemanticAudit.transientRetryCodes.contains(error.code) &&
+                task.canContinue) {
+              continue;
+            }
+            rethrow;
           }
-          key = await models.requestKey(model);
-          await validateScope();
-          evidence?.beginRound();
-          dispatched = true;
-          final answer = await transport.sendTurn(
-            model: model,
-            effort: effort,
-            key: key,
-            messages: packet(data),
-            cancellation: cancel,
-            evidence: evidence,
-            tools: const [],
-            outputTokens: limits.responseTokens,
-            onDelta: (_) {},
-          );
-          await validateScope();
-          return answer;
-        }, dispatched: () => dispatched);
-        if (!progressed && !task.exhausted && !task.noProgress) {
-          throw const AppError(AppErrorCode.modelResponseInvalid);
+          if (checkpointStore != null && checkpointKey != null) {
+            if (task.complete) {
+              await checkpointStore.delete(checkpointKey);
+            } else {
+              await checkpointStore.save(
+                checkpointKey,
+                task.toCheckpointJson(
+                  path: source.path,
+                  contentHash: contentHash,
+                ),
+              );
+            }
+          }
+          if (!progressed && !task.exhausted && !task.noProgress) {
+            throw const AppError(AppErrorCode.modelResponseInvalid);
+          }
+          steps++;
+          if (!audit.autoContinue || task.complete || !progressed) break;
         }
-        if (dispatched) {
+        if (anyDispatched) {
           models.recordResult(model, key, success: true, epoch: epoch);
         }
 

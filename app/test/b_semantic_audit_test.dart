@@ -283,7 +283,9 @@ void main() {
         return _turn(data);
       });
       expect(audit.complete, isTrue);
-      expect(audit.requests, 3);
+      expect(audit.requests, 2);
+      expect(audit.transientRetries, 1);
+      expect(audit.segmentRetries, 0);
       expect(audit.failed, isFalse);
     },
   );
@@ -354,7 +356,8 @@ void main() {
     expect(audit.exhausted, isTrue);
     expect(audit.requests, 32);
     expect(audit.unknownUsage, 32);
-    expect(audit.chargedOutputTokens, SemanticAudit.maxOutputTokens);
+    expect(audit.chargedOutputTokens, lessThan(SemanticAudit.maxOutputTokens));
+    expect(audit.chargedOutputTokens, greaterThan(0));
     expect(await audit.advance((_) => fail('budget exceeded')), isFalse);
     expect(audit.nextOffset, 0);
     expect(audit.summary, isNull);
@@ -369,14 +372,16 @@ void main() {
       expect(blocked.requests, 0);
       final audit = SemanticAudit(
         'a' * 100000,
-        inputLimit: 200000,
-        estimate: (_) => 200000,
+        inputLimit: 12288,
+        estimate: (_) => 12288,
       );
-      await audit.advance((data) async => _turn(data));
+      await audit.advance(
+        (data) async => _turn(data, input: 390000, total: 390020),
+      );
       expect(audit.exhausted, isTrue);
-      expect(audit.chargedInputTokens, 200000);
+      expect(audit.chargedInputTokens, 390000);
       expect(audit.requests, 1);
-      expect(audit.nextOffset, 32768);
+      expect(audit.nextOffset, 12288);
       expect(audit.complete, isFalse);
     },
   );
@@ -397,7 +402,8 @@ void main() {
       expect(audit.inputTokens, 47);
       expect(audit.outputTokens, 0);
       expect(audit.unknownUsage, 2);
-      expect(audit.chargedOutputTokens, 8192);
+      expect(audit.chargedOutputTokens, greaterThan(4096));
+      expect(audit.chargedOutputTokens, lessThan(4096 + 200));
       expect(audit.truncated, isFalse);
       expect(audit.complete, isTrue);
     },

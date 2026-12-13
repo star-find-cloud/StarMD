@@ -391,23 +391,29 @@ void main() {
     await f.expectReadOnly();
   });
 
-  test('B4-06 network failure preserves the gap and cumulative cost', () async {
-    final f = await _Fixture.create(semanticText);
-    final turn = await f.start(local: false);
-    final semantic = turn.request.audit!.semantic!;
-    final offset = semantic.nextOffset;
-    f.transport.failNext = true;
-    await f.next(turn);
-    expect(semantic.nextOffset, offset);
-    expect(semantic.requests, 2);
-    expect(semantic.unknownUsage, 1);
-    expect(turn.request.audit!.canContinue, isTrue);
-    await f.next(turn);
-    expect(f.transport.packets[2], f.transport.packets[1]);
-    expect(semantic.nextOffset, greaterThan(offset));
-    expect(semantic.requests, 3);
-    expect(semantic.unknownUsage, 1);
-  });
+  test(
+    'B4-06 network failure preserves the gap without consuming segment budget',
+    () async {
+      final f = await _Fixture.create(semanticText);
+      final turn = await f.start(local: false);
+      final semantic = turn.request.audit!.semantic!;
+      final offset = semantic.nextOffset;
+      f.transport.failNext = true;
+      await f.next(turn);
+      expect(semantic.nextOffset, offset);
+      expect(semantic.requests, 1);
+      expect(semantic.transientRetries, 1);
+      expect(semantic.segmentRetries, 1);
+      expect(semantic.unknownUsage, 0);
+      expect(turn.request.audit!.canContinue, isTrue);
+      await f.next(turn);
+      expect(f.transport.packets[2], f.transport.packets[1]);
+      expect(semantic.nextOffset, greaterThan(offset));
+      expect(semantic.requests, 2);
+      expect(semantic.segmentRetries, 0);
+      expect(semantic.unknownUsage, 0);
+    },
+  );
 
   test('B4-05 selected snapshot never carries adjoining text and cannot resume after reselection', () async {
     const prefix = 'OUTSIDE_BEFORE';

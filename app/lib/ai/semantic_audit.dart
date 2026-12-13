@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:math';
 
 import '../core/errors/app_error.dart';
+import 'context_budget.dart';
 import 'model_tool_protocol.dart';
 
 /// Coarse diagnostic categories, never response data or parser exceptions.
@@ -30,17 +31,31 @@ class SemanticAudit {
   SemanticAudit(
     this._text, {
     this.inputLimit = 12288,
+    this.outputReserve = maxOutput,
     this.overhead = 2048,
     this.estimate,
   }) {
     if (overhead < 0) throw ArgumentError.value(overhead, 'overhead');
+    if (outputReserve <= 0 || outputReserve > maxOutputTokens) {
+      throw ArgumentError.value(outputReserve, 'outputReserve');
+    }
   }
 
+  static const checkpointVersion = 1;
   static const maxRequests = 32;
   static const maxOutput = 4096;
   static const maxInputTokens = 32 * 12288;
   static const maxOutputTokens = maxRequests * maxOutput;
+  static const maxSegmentRetries = 3;
   static const _segmentUnits = 32768;
+
+  /// Transient transport/provider errors that never yielded a segment result.
+  /// Retrying them uses [maxSegmentRetries] instead of burning [maxRequests].
+  static const transientRetryCodes = {
+    AppErrorCode.modelTimeout,
+    AppErrorCode.modelRequestFailed,
+    AppErrorCode.modelRateLimited,
+  };
 
   /// Send as trusted instructions, separately from the task and data JSON.
   static const instructions =
@@ -82,9 +97,10 @@ class SemanticAudit {
   int? responseUnits;
 
   final String _text;
-  final int inputLimit, overhead;
+  final int inputLimit, outputReserve, overhead;
   final int Function(String dataJson)? estimate;
   int _offset = 0, _requests = 0, _unknown = 0;
+  int _segmentRetries = 0, _transientRetries = 0;
   int _input = 0, _output = 0, _chargedInput = 0, _chargedOutput = 0;
   bool _busy = false, _failed = false, _stalled = false, _truncated = false;
   List<String> _facts = const [], _pending = const [];
@@ -107,6 +123,10 @@ class SemanticAudit {
   int get nextOffset => _offset;
   int get nextEnd => _packet?.end ?? _offset;
   int get requests => _requests;
+  int get segmentRetries => _segmentRetries;
+  int get transientRetries => _transientRetries;
+  int get _effectiveMaxInputTokens =>
+      max(maxInputTokens, maxRequests * inputLimit);
 
   /// Known provider usage only. Requests with incomplete usage are counted
   /// separately and keep their missing component reserved in the hard budget.
@@ -133,10 +153,10 @@ class SemanticAudit {
     if (complete ||
         _stalled ||
         _requests >= maxRequests ||
-        _chargedOutput + maxOutput > maxOutputTokens) {
+        _chargedOutput + outputReserve > maxOutputTokens) {
       return null;
     }
-    final limit = min(inputLimit, maxInputTokens - _chargedInput);
+    final limit = min(inputLimit, _effectiveMaxInputTokens - _chargedInput);
     if (limit <= 0) return null;
     _Packet? fit(int end) {
       final data = jsonEncode({
@@ -214,18 +234,28 @@ class SemanticAudit {
     responseUnits = null;
     _requests++;
     _chargedInput += packet.input;
-    _chargedOutput += maxOutput;
+    _chargedOutput += outputReserve;
     _unknown++;
     try {
       final ModelTurn turn;
       try {
         turn = await send(packet.json);
       } catch (error) {
-        if (dispatched?.call() == false) {
+        final preflight = dispatched?.call() == false;
+        final transient =
+            !preflight &&
+            error is AppError &&
+            transientRetryCodes.contains(error.code);
+        if (preflight || transient) {
           _requests--;
           _chargedInput -= packet.input;
-          _chargedOutput -= maxOutput;
+          _chargedOutput -= outputReserve;
           _unknown--;
+        }
+        if (transient) {
+          _transientRetries++;
+          _segmentRetries++;
+          if (_segmentRetries >= maxSegmentRetries) _stalled = true;
         }
         _failed = true;
         _truncated =
@@ -234,7 +264,9 @@ class SemanticAudit {
         rethrow;
       }
       _account(turn, packet.input);
-      return _accept(turn, packet.end);
+      final accepted = _accept(turn, packet.end);
+      if (accepted) _segmentRetries = 0;
+      return accepted;
     } finally {
       _planned = null;
       _busy = false;
@@ -243,16 +275,167 @@ class SemanticAudit {
 
   void _account(ModelTurn turn, int reserved) {
     final input = turn.inputTokens, total = turn.totalTokens;
+    final estimatedOutput = min(
+      outputReserve,
+      max(1, ContextBudget.estimateJson(turn.text)),
+    );
     if (input == null || input <= 0 || total != null && total < input) {
       _chargedInput += max(0, max(total ?? 0, input ?? 0) - reserved);
+      _chargedOutput += estimatedOutput - outputReserve;
       return;
     }
     _input += input;
     _chargedInput += input - reserved;
-    if (total == null) return;
+    if (total == null) {
+      _chargedOutput += estimatedOutput - outputReserve;
+      return;
+    }
     _unknown--;
     _output += total - input;
-    _chargedOutput += total - input - maxOutput;
+    _chargedOutput += total - input - outputReserve;
+  }
+
+  /// Versioned checkpoint without credentials or source text. Restoring it
+  /// requires the exact same relative path and SHA-256 content hash.
+  Map<String, Object?> toCheckpointJson({
+    required String path,
+    required String contentHash,
+  }) => {
+    'version': checkpointVersion,
+    'path': path,
+    'contentHash': contentHash,
+    'totalUnits': totalUnits,
+    'offset': _offset,
+    'requests': _requests,
+    'unknownUsage': _unknown,
+    'segmentRetries': _segmentRetries,
+    'transientRetries': _transientRetries,
+    'inputTokens': _input,
+    'outputTokens': _output,
+    'chargedInputTokens': _chargedInput,
+    'chargedOutputTokens': _chargedOutput,
+    'stalled': _stalled,
+    'facts': _facts,
+    'pending': _pending,
+    'origins': {
+      for (final entry in _origins.entries)
+        entry.key: [entry.value.start, entry.value.end],
+    },
+    'summary': _summary,
+    'provisional': _provisional,
+  };
+
+  /// Restores a verified checkpoint when [path], [contentHash] and length all
+  /// match [text]. Returns null for unknown versions, corruption or edits.
+  static SemanticAudit? fromCheckpointJson(
+    Map<String, dynamic> data, {
+    required String text,
+    required String path,
+    required String contentHash,
+    int inputLimit = 12288,
+    int outputReserve = maxOutput,
+    int overhead = 2048,
+    int Function(String dataJson)? estimate,
+  }) {
+    if (data['version'] != checkpointVersion ||
+        data['path'] != path ||
+        data['contentHash'] != contentHash ||
+        data['totalUnits'] != text.length) {
+      return null;
+    }
+    final offset = data['offset'];
+    final requests = data['requests'];
+    final unknown = data['unknownUsage'];
+    final segRetries = data['segmentRetries'] ?? 0;
+    final transRetries = data['transientRetries'] ?? 0;
+    final input = data['inputTokens'];
+    final output = data['outputTokens'];
+    final chargedIn = data['chargedInputTokens'];
+    final chargedOut = data['chargedOutputTokens'];
+    final stalled = data['stalled'];
+    final rawFacts = data['facts'];
+    final rawPending = data['pending'];
+    final rawOrigins = data['origins'];
+    final summary = data['summary'];
+    final provisional = data['provisional'];
+    if (offset is! int ||
+        offset < 0 ||
+        offset > text.length ||
+        requests is! int ||
+        requests < 0 ||
+        requests > maxRequests ||
+        unknown is! int ||
+        unknown < 0 ||
+        segRetries is! int ||
+        segRetries < 0 ||
+        transRetries is! int ||
+        transRetries < 0 ||
+        input is! int ||
+        input < 0 ||
+        output is! int ||
+        output < 0 ||
+        chargedIn is! int ||
+        chargedIn < 0 ||
+        chargedOut is! int ||
+        chargedOut < 0 ||
+        stalled is! bool ||
+        rawFacts is! List ||
+        rawPending is! List ||
+        rawOrigins is! Map ||
+        (summary != null && summary is! String) ||
+        (provisional != null && provisional is! String)) {
+      return null;
+    }
+    if (offset < text.length &&
+        text.codeUnitAt(offset) >= 0xdc00 &&
+        text.codeUnitAt(offset) <= 0xdfff) {
+      return null;
+    }
+    final facts = <String>[];
+    for (final item in rawFacts) {
+      if (item is! String || item.trim().isEmpty) return null;
+      facts.add(item);
+    }
+    final pending = <String>[];
+    for (final item in rawPending) {
+      if (item is! String || item.trim().isEmpty) return null;
+      pending.add(item);
+    }
+    final origins = <String, ({int start, int end})>{};
+    for (final entry in rawOrigins.entries) {
+      final key = entry.key;
+      final value = entry.value;
+      if (key is! String || value is! List || value.length != 2) return null;
+      final s = value[0], e = value[1];
+      if (s is! int || e is! int || s < 0 || e < s || e > text.length) {
+        return null;
+      }
+      origins[key] = (start: s, end: e);
+    }
+    final audit = SemanticAudit(
+      text,
+      inputLimit: inputLimit,
+      outputReserve: outputReserve,
+      overhead: overhead,
+      estimate: estimate,
+    );
+    audit
+      .._offset = offset
+      .._requests = requests
+      .._unknown = unknown
+      .._segmentRetries = segRetries
+      .._transientRetries = transRetries
+      .._input = input
+      .._output = output
+      .._chargedInput = chargedIn
+      .._chargedOutput = chargedOut
+      .._stalled = stalled
+      .._facts = List.unmodifiable(facts)
+      .._pending = List.unmodifiable(pending)
+      .._origins = Map.unmodifiable(origins)
+      .._summary = summary
+      .._provisional = provisional;
+    return audit;
   }
 
   bool _accept(ModelTurn turn, int end) {

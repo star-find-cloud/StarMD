@@ -1,12 +1,24 @@
 import '../core/errors/app_error.dart';
 import 'ai_scope.dart';
+import 'audit_checkpoint_store.dart';
 import 'reference_audit.dart';
 import 'semantic_audit.dart';
 
-/// Session-only checkpoint for one explicitly attached snapshot.
+/// Checkpoint for one explicitly attached snapshot. When [autoContinue] is true
+/// and [maxSteps] is provided (defaulting to [SemanticAudit.maxRequests]), a
+/// single user action advances through multiple segments while revalidating
+/// scope and cancellation before every segment.
 class DocumentAudit {
-  DocumentAudit({required this.local});
+  DocumentAudit({
+    required this.local,
+    this.autoContinue = false,
+    this.maxSteps,
+    this.checkpointStore,
+  });
   final bool local;
+  final bool autoContinue;
+  final int? maxSteps;
+  final AuditCheckpointStore? checkpointStore;
   AiDocumentSnapshot? _source;
   ReferenceAudit? references;
   SemanticAudit? semantic;
@@ -18,6 +30,9 @@ class DocumentAudit {
       !complete &&
       !stalled &&
       (local ? references?.exhausted != true : semantic?.canContinue ?? true);
+
+  int get stepBudget =>
+      autoContinue ? (maxSteps ?? SemanticAudit.maxRequests) : 1;
 
   void bind(AiDocumentSnapshot snapshot) {
     final previous = _source;
