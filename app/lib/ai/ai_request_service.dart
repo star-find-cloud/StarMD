@@ -786,6 +786,7 @@ Write Markdown directly. Fence code only unless asked for raw Markdown.''';
         final contentHash = sha256
             .convert(utf8.encode(source.content))
             .toString();
+        final promptHash = AuditCheckpointStore.promptHash(question);
         final checkpointKey = checkpointStore == null
             ? null
             : AuditCheckpointStore.keyFor(
@@ -793,6 +794,7 @@ Write Markdown directly. Fence code only unless asked for raw Markdown.''';
                 relativePath: source.path,
                 start: source.start,
                 end: source.end,
+                prompt: question,
               );
         if (audit.semantic == null &&
             checkpointStore != null &&
@@ -804,11 +806,14 @@ Write Markdown directly. Fence code only unless asked for raw Markdown.''';
               text: source.content,
               path: source.path,
               contentHash: contentHash,
+              promptHash: promptHash,
               inputLimit: limits.inputTokens,
               outputReserve: limits.responseTokens,
               estimate: (data) => measure(data).$1,
             );
-            if (restored != null && !restored.complete) {
+            if (restored != null &&
+                !restored.complete &&
+                restored.canContinue) {
               audit.semantic = restored;
             } else {
               await checkpointStore.delete(checkpointKey);
@@ -864,14 +869,17 @@ Write Markdown directly. Fence code only unless asked for raw Markdown.''';
             rethrow;
           }
           if (checkpointStore != null && checkpointKey != null) {
-            if (task.complete) {
+            if (task.complete || !task.canContinue) {
               await checkpointStore.delete(checkpointKey);
-            } else {
+            } else if (task.nextOffset > 0 ||
+                task.facts.isNotEmpty ||
+                task.pending.isNotEmpty) {
               await checkpointStore.save(
                 checkpointKey,
                 task.toCheckpointJson(
                   path: source.path,
                   contentHash: contentHash,
+                  promptHash: promptHash,
                 ),
               );
             }

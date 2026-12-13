@@ -216,7 +216,7 @@ void main() {
       final secondPage = tester.widget<ChatPage>(find.byType(ChatPage));
       secondPage.session
         ..attach(path)
-        ..draft.text = '继续核查全部章节';
+        ..draft.text = '核查全部章节';
       await settle();
 
       await tap(find.byIcon(Icons.add).first);

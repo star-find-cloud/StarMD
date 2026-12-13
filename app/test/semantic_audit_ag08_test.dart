@@ -286,6 +286,7 @@ void main() {
       relativePath: 'manual.md',
       start: 0,
       end: raw.length,
+      prompt: '核查全文',
     );
     final diskFile = File('${checkpointDir.path}/$key.json');
     expect(await diskFile.exists(), isTrue);
@@ -322,9 +323,14 @@ void main() {
 
     // Corrupted checksum or modified content is safely ignored.
     final hash = sha256.convert(utf8.encode(raw)).toString();
+    final pHash = AuditCheckpointStore.promptHash('核查全文');
     await store2.save(
       key,
-      audit1.semantic!.toCheckpointJson(path: 'manual.md', contentHash: hash),
+      audit1.semantic!.toCheckpointJson(
+        path: 'manual.md',
+        contentHash: hash,
+        promptHash: pHash,
+      ),
     );
     expect(
       SemanticAudit.fromCheckpointJson(
@@ -332,6 +338,17 @@ void main() {
         text: '${raw}EDITED',
         path: 'manual.md',
         contentHash: sha256.convert(utf8.encode('${raw}EDITED')).toString(),
+        promptHash: pHash,
+      ),
+      isNull,
+    );
+    expect(
+      SemanticAudit.fromCheckpointJson(
+        (await store2.load(key))!,
+        text: raw,
+        path: 'manual.md',
+        contentHash: hash,
+        promptHash: AuditCheckpointStore.promptHash('检查另一个问题'),
       ),
       isNull,
     );
@@ -339,5 +356,214 @@ void main() {
       '{"version":1,"sha256":"bad","checkpoint":{}}',
     );
     expect(await store2.load(key), isNull);
+  });
+
+  test('AG08 different semantic audit question starts from 0 instead of reusing another task checkpoint', () async {
+    final workspace = await IsolatedWorkspace.create();
+    addTearDown(workspace.dispose);
+    final checkpointDir = Directory(
+      '${workspace.container.path}/audit-checkpoints-task-isolation',
+    );
+    final raw =
+        '# One\n${'a' * 15000}\n# Two\n${'b' * 15000}\n# Three\n${'c' * 12000}';
+    await workspace.store.import('manual.md', utf8.encode(raw));
+    final source = SourceTextController(
+      await workspace.store.open('manual.md'),
+    );
+    final doc = await LiveDocumentController.create(source);
+    final registry = _Registry();
+    final model = _model();
+    addTearDown(() {
+      registry.dispose();
+      doc.dispose();
+      source.dispose();
+      source.session.dispose();
+    });
+
+    // Task 1: check amounts, run 1 step and save checkpoint.
+    final store = AuditCheckpointStore(checkpointDir);
+    final transport1 = _ScriptedTransport(
+      (packet, _) async => _okReply(packet, input: 100, total: 140),
+    );
+    final service1 = AiRequestService(
+      models: registry,
+      currentStore: () => workspace.store,
+      document: (_) async => doc,
+      transport: transport1,
+      budget: const ContextBudget(16384),
+      auditCheckpoints: store,
+    );
+    final chat1 = ChatSession(workspace.store.root.absolute.path)
+      ..updateIndex(['manual.md'])
+      ..attach('manual.md')
+      ..draft.text = '检查金额';
+    addTearDown(chat1.dispose);
+    final audit1 = DocumentAudit(local: false);
+    await chat1.send(model, service1, audit: audit1);
+    final firstEnd = audit1.semantic!.nextOffset;
+    expect(firstEnd, greaterThan(0));
+    expect(firstEnd, lessThan(raw.length));
+
+    // Task 2: new question on same unchanged file MUST start from 0.
+    final transport2 = _ScriptedTransport(
+      (packet, _) async => _okReply(packet, input: 100, total: 140),
+    );
+    final service2 = AiRequestService(
+      models: registry,
+      currentStore: () => workspace.store,
+      document: (_) async => doc,
+      transport: transport2,
+      budget: const ContextBudget(16384),
+      auditCheckpoints: AuditCheckpointStore(checkpointDir),
+    );
+    final chat2 = ChatSession(workspace.store.root.absolute.path)
+      ..updateIndex(['manual.md'])
+      ..attach('manual.md')
+      ..draft.text = '检查第一节日期';
+    addTearDown(chat2.dispose);
+    final audit2 = DocumentAudit(local: false);
+    await chat2.send(model, service2, audit: audit2);
+    expect(transport2.packets.first['start'], 0);
+
+    // Task 1 resumed with normalized whitespace STILL resumes from firstEnd.
+    final transport3 = _ScriptedTransport(
+      (packet, _) async => _okReply(packet, input: 100, total: 140),
+    );
+    final service3 = AiRequestService(
+      models: registry,
+      currentStore: () => workspace.store,
+      document: (_) async => doc,
+      transport: transport3,
+      budget: const ContextBudget(16384),
+      auditCheckpoints: AuditCheckpointStore(checkpointDir),
+    );
+    final chat3 = ChatSession(workspace.store.root.absolute.path)
+      ..updateIndex(['manual.md'])
+      ..attach('manual.md')
+      ..draft.text = '  检查金额  ';
+    addTearDown(chat3.dispose);
+    final audit3 = DocumentAudit(local: false, autoContinue: true);
+    await chat3.send(model, service3, audit: audit3);
+    expect(transport3.packets.first['start'], firstEnd);
+    expect(audit3.complete, isTrue);
+  });
+
+  test('AG08 stalled audit does not persist a dead checkpoint and restarts cleanly from 0', () async {
+    final workspace = await IsolatedWorkspace.create();
+    addTearDown(workspace.dispose);
+    final checkpointDir = Directory(
+      '${workspace.container.path}/audit-checkpoints-stalled',
+    );
+    final raw =
+        '# One\n${'a' * 15000}\n# Two\n${'b' * 15000}\n# Three\n${'c' * 12000}';
+    await workspace.store.import('manual.md', utf8.encode(raw));
+    final source = SourceTextController(
+      await workspace.store.open('manual.md'),
+    );
+    final doc = await LiveDocumentController.create(source);
+    final registry = _Registry();
+    final model = _model();
+    addTearDown(() {
+      registry.dispose();
+      doc.dispose();
+      source.dispose();
+      source.session.dispose();
+    });
+
+    // Run 1: invalid range reply stalls the audit.
+    final badTransport = _ScriptedTransport(
+      (packet, _) async => ModelTurn(
+        jsonEncode({
+          'start': 999,
+          'end': 1000,
+          'facts': ['wrong range'],
+          'pending': const <String>[],
+          'resolved': const <String>[],
+        }),
+        inputTokens: 100,
+        totalTokens: 130,
+      ),
+    );
+    final service1 = AiRequestService(
+      models: registry,
+      currentStore: () => workspace.store,
+      document: (_) async => doc,
+      transport: badTransport,
+      budget: const ContextBudget(16384),
+      auditCheckpoints: AuditCheckpointStore(checkpointDir),
+    );
+    final chat1 = ChatSession(workspace.store.root.absolute.path)
+      ..updateIndex(['manual.md'])
+      ..attach('manual.md')
+      ..draft.text = '核查全文';
+    addTearDown(chat1.dispose);
+    final audit1 = DocumentAudit(local: false);
+    await chat1.send(model, service1, audit: audit1);
+    expect(audit1.stalled, isTrue);
+    expect(audit1.canContinue, isFalse);
+
+    // Run 2 after restart: starts cleanly from 0 and dispatches requests.
+    final okTransport = _ScriptedTransport(
+      (packet, _) async => _okReply(packet, input: 100, total: 140),
+    );
+    final service2 = AiRequestService(
+      models: registry,
+      currentStore: () => workspace.store,
+      document: (_) async => doc,
+      transport: okTransport,
+      budget: const ContextBudget(16384),
+      auditCheckpoints: AuditCheckpointStore(checkpointDir),
+    );
+    final chat2 = ChatSession(workspace.store.root.absolute.path)
+      ..updateIndex(['manual.md'])
+      ..attach('manual.md')
+      ..draft.text = '核查全文';
+    addTearDown(chat2.dispose);
+    final audit2 = DocumentAudit(local: false, autoContinue: true);
+    await chat2.send(model, service2, audit: audit2);
+    expect(okTransport.packets, isNotEmpty);
+    expect(okTransport.packets.first['start'], 0);
+    expect(audit2.stalled, isFalse);
+    expect(audit2.complete, isTrue);
+
+    // Even if a stalled checkpoint is already on disk, loading discards it.
+    final store = AuditCheckpointStore(checkpointDir);
+    final key = AuditCheckpointStore.keyFor(
+      workspaceRoot: workspace.store.root.absolute.path,
+      relativePath: 'manual.md',
+      start: 0,
+      end: raw.length,
+      prompt: '核查全文',
+    );
+    final hash = sha256.convert(utf8.encode(raw)).toString();
+    await store.save(
+      key,
+      audit1.semantic!.toCheckpointJson(
+        path: 'manual.md',
+        contentHash: hash,
+        promptHash: AuditCheckpointStore.promptHash('核查全文'),
+      ),
+    );
+    final transport3 = _ScriptedTransport(
+      (packet, _) async => _okReply(packet, input: 100, total: 140),
+    );
+    final service3 = AiRequestService(
+      models: registry,
+      currentStore: () => workspace.store,
+      document: (_) async => doc,
+      transport: transport3,
+      budget: const ContextBudget(16384),
+      auditCheckpoints: store,
+    );
+    final chat3 = ChatSession(workspace.store.root.absolute.path)
+      ..updateIndex(['manual.md'])
+      ..attach('manual.md')
+      ..draft.text = '核查全文';
+    addTearDown(chat3.dispose);
+    final audit3 = DocumentAudit(local: false, autoContinue: true);
+    await chat3.send(model, service3, audit: audit3);
+    expect(transport3.packets, isNotEmpty);
+    expect(transport3.packets.first['start'], 0);
+    expect(audit3.complete, isTrue);
   });
 }

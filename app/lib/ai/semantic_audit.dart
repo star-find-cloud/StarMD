@@ -41,7 +41,7 @@ class SemanticAudit {
     }
   }
 
-  static const checkpointVersion = 1;
+  static const checkpointVersion = 2;
   static const maxRequests = 32;
   static const maxOutput = 4096;
   static const maxInputTokens = 32 * 12288;
@@ -300,10 +300,12 @@ class SemanticAudit {
   Map<String, Object?> toCheckpointJson({
     required String path,
     required String contentHash,
+    String? promptHash,
   }) => {
     'version': checkpointVersion,
     'path': path,
     'contentHash': contentHash,
+    'promptHash': ?promptHash,
     'totalUnits': totalUnits,
     'offset': _offset,
     'requests': _requests,
@@ -332,6 +334,7 @@ class SemanticAudit {
     required String text,
     required String path,
     required String contentHash,
+    String? promptHash,
     int inputLimit = 12288,
     int outputReserve = maxOutput,
     int overhead = 2048,
@@ -340,7 +343,8 @@ class SemanticAudit {
     if (data['version'] != checkpointVersion ||
         data['path'] != path ||
         data['contentHash'] != contentHash ||
-        data['totalUnits'] != text.length) {
+        data['totalUnits'] != text.length ||
+        (promptHash != null && data['promptHash'] != promptHash)) {
       return null;
     }
     final offset = data['offset'];

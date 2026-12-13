@@ -20,15 +20,22 @@ class AuditCheckpointStore {
 
   static final _queues = <String, _CheckpointQueue>{};
 
+  static String normalizePrompt(String prompt) =>
+      prompt.trim().replaceAll(RegExp(r'\s+'), ' ');
+
+  static String promptHash(String prompt) =>
+      sha256.convert(utf8.encode(normalizePrompt(prompt))).toString();
+
   static String keyFor({
     required String workspaceRoot,
     required String relativePath,
     required int start,
     required int end,
+    String prompt = '',
   }) => sha256
       .convert(
         utf8.encode(
-          '${p.canonicalize(workspaceRoot)}\n$relativePath\n$start:$end',
+          '${p.canonicalize(workspaceRoot)}\n$relativePath\n$start:$end\n${promptHash(prompt)}',
         ),
       )
       .toString();
