@@ -7,16 +7,80 @@ import '../editor/live_document_controller.dart';
 import '../files/document_store.dart';
 
 /// Half-open raw UTF-16 selection, tied to the document version at selection.
+/// Survives edits outside the selected passage when surrounding context anchors
+/// locate the exact passage uniquely; fails closed on in-selection edits or
+/// ambiguity.
 class AiSelection {
   const AiSelection(this.start, this.end, this.revision, this.sourceText);
   final int start, end, revision;
   final String sourceText;
+  static const _anchorUnits = 32;
+  static const _minSingleAnchorExcerpt = 4;
+
   bool same(AiSelection? other) =>
       other != null &&
       start == other.start &&
       end == other.end &&
       revision == other.revision &&
       sourceText == other.sourceText;
+
+  /// Resolves the authorized half-open UTF-16 range in [currentText].
+  /// Returns null when the selected passage was modified, removed or cannot
+  /// be uniquely anchored.
+  ({int start, int end})? resolveIn(String currentText, int currentRevision) {
+    if (start < 0 || end > sourceText.length || start >= end) return null;
+    if (currentRevision == revision && currentText == sourceText) {
+      return (start: start, end: end);
+    }
+    final excerpt = sourceText.substring(start, end);
+    final prefixStart = start > _anchorUnits ? start - _anchorUnits : 0;
+    final suffixEnd = end + _anchorUnits < sourceText.length
+        ? end + _anchorUnits
+        : sourceText.length;
+    final prefix = sourceText.substring(prefixStart, start);
+    final suffix = sourceText.substring(end, suffixEnd);
+    // A whole-file selection has no outside context to distinguish edits.
+    if (prefix.isEmpty && suffix.isEmpty) return null;
+
+    final matches = <int>[];
+    var cursor = currentText.indexOf(excerpt);
+    while (cursor >= 0) {
+      matches.add(cursor);
+      cursor = currentText.indexOf(excerpt, cursor + 1);
+    }
+    if (matches.isEmpty) return null;
+
+    bool hasPrefix(int pos) =>
+        prefix.isEmpty ||
+        (pos >= prefix.length &&
+            currentText.startsWith(prefix, pos - prefix.length));
+    bool hasSuffix(int pos) =>
+        suffix.isEmpty ||
+        (pos + excerpt.length + suffix.length <= currentText.length &&
+            currentText.startsWith(suffix, pos + excerpt.length));
+
+    final both = [
+      for (final pos in matches)
+        if (hasPrefix(pos) && hasSuffix(pos)) pos,
+    ];
+    if (both.length == 1) {
+      return (start: both.single, end: both.single + excerpt.length);
+    }
+    if (both.length > 1) return null;
+
+    // One side edited immediately next to the selection: accept only when the
+    // excerpt is long enough and uniquely matches with the intact anchor.
+    if (excerpt.length < _minSingleAnchorExcerpt || matches.length != 1) {
+      return null;
+    }
+    final pos = matches.single;
+    final leftIntact = prefix.isNotEmpty && hasPrefix(pos);
+    final rightIntact = suffix.isNotEmpty && hasSuffix(pos);
+    if (leftIntact || rightIntact) {
+      return (start: pos, end: pos + excerpt.length);
+    }
+    return null;
+  }
 }
 
 class AiDocumentSnapshot {
@@ -47,12 +111,8 @@ class AiDocumentSnapshot {
     if (raw.length > 1024 * 1024) {
       throw const AppError(AppErrorCode.modelContextTooLarge);
     }
-    if (selection != null &&
-        (selection.sourceText != raw ||
-            selection.revision != revision ||
-            selection.start < 0 ||
-            selection.end > raw.length ||
-            selection.start >= selection.end)) {
+    final resolved = selection?.resolveIn(raw, revision);
+    if (selection != null && resolved == null) {
       throw const AppError(AppErrorCode.aiContextChanged);
     }
     final snapshot = AiDocumentSnapshot._(
@@ -60,8 +120,8 @@ class AiDocumentSnapshot {
       session.path,
       revision,
       raw,
-      selection?.start ?? 0,
-      selection?.end ?? raw.length,
+      resolved?.start ?? 0,
+      resolved?.end ?? raw.length,
       session.dirty,
       session.baselineBytes,
     );
