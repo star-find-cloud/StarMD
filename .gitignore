@@ -87,5 +87,6 @@ x86/
 *.bak
 *.orig
 *.rej
+/.acl-reports/acl-report-*.jsonl
 
 docs
