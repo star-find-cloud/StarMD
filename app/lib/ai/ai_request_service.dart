@@ -186,7 +186,7 @@ Write Markdown directly. Fence code only unless asked for raw Markdown.''';
       throw const AppError(AppErrorCode.chatReferenceInvalid);
     }
     if (request.paths.toSet().length != request.paths.length ||
-        request.paths.length > 8 ||
+        request.paths.length > ChatSession.maxAttachments ||
         request.selections.keys.any((p) => !request.paths.contains(p))) {
       throw const AppError(AppErrorCode.chatReferenceInvalid);
     }
@@ -527,7 +527,6 @@ Write Markdown directly. Fence code only unless asked for raw Markdown.''';
       requestedTitle: explicitEdit && prior == null
           ? ConversationNote.editTitle(request)
           : null,
-      requireLocator: explicitEdit,
     );
     for (final doc in snapshots) {
       tools.bindTarget(doc);

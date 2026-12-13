@@ -79,6 +79,7 @@ class AgentRun {
     'tool_not_authorized',
     'invalid_arguments',
     'invalid_proposal',
+    'proposal_limit_exceeded',
     'path_not_authorized',
     'heading_index_unavailable',
     'heading_not_found',

@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:starmd/ai/agent_run.dart';
+import 'package:starmd/ai/ai_tools.dart';
 import 'package:starmd/ai/chat_session.dart';
 import 'package:starmd/ai/model_tool_protocol.dart';
 import 'package:starmd/core/errors/app_error.dart';
@@ -839,6 +840,7 @@ void main() {
     }
     expect(AgentRun.stalledStatuses, isNot(contains('ok')));
     expect(AgentRun.stalledStatuses, contains(AgentRun.batchLimitStatus));
+    expect(AgentRun.stalledStatuses, contains(AiTools.proposalLimitStatus));
     expect(AgentRun.locatorTools, ['locate_heading', 'wiki_find_sources']);
   });
 

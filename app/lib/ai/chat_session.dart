@@ -359,8 +359,15 @@ class ChatSession extends ChangeNotifier {
   }
 
   AiSelection? selectionFor(String path) => _selections[path];
+
+  /// Attachments one request may carry. It only stops runaway mentions; the
+  /// context budget decides how much of them reaches the model.
+  static const maxAttachments = 64;
+
   void attachSelection(String path, AiSelection selection) {
-    if (!_indexedPaths.contains(path) || !inside(path, folder)) {
+    if (!_indexedPaths.contains(path) ||
+        !inside(path, folder) ||
+        !_references.contains(path) && _references.length >= maxAttachments) {
       throw const AppError(AppErrorCode.chatReferenceInvalid);
     }
     if (!_references.contains(path)) _references.add(path);
@@ -441,7 +448,9 @@ class ChatSession extends ChangeNotifier {
   }
 
   void attach(String path) {
-    if (!_indexedPaths.contains(path) || !inside(path, folder)) {
+    if (!_indexedPaths.contains(path) ||
+        !inside(path, folder) ||
+        !_references.contains(path) && _references.length >= maxAttachments) {
       throw const AppError(AppErrorCode.chatReferenceInvalid);
     }
     final expired = _expiredSelections.remove(path);

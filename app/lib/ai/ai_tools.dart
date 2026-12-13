@@ -44,7 +44,6 @@ class AiTools {
     this.onMarkdownRead,
     this.requestedTitle,
     this.choice,
-    this.requireLocator = false,
     // folderPageBytes is the former name of pageByteBudget.
     int? pageByteBudget,
     int? folderPageBytes,
@@ -52,6 +51,10 @@ class AiTools {
     this.folderScanPaths = const {},
   }) : pageByteBudget = pageByteBudget ?? folderPageBytes ?? defaultPageBytes;
   static const defaultPageBytes = 8192;
+
+  static const proposalLimitStatus = 'proposal_limit_exceeded';
+  static const headingScopeHint =
+      'Call locate_heading first to resolve the target heading before propose_markdown_edit.';
 
   /// Tools that answer from the captured Git state.
   static const gitTools = {'git_status', 'git_diff', 'git_stage', 'git_commit'};
@@ -68,7 +71,6 @@ class AiTools {
   final void Function(String callId)? onMarkdownRead;
   final String? requestedTitle;
   final ({String path, HeadingCandidate heading})? choice;
-  final bool requireLocator;
 
   /// Wire bytes allowed for one page of every authorized read. A folder scan,
   /// an explicit edit and a directly attached document all use it. Only
@@ -187,9 +189,9 @@ class AiTools {
       return false;
     }
     final sections = _located[doc];
-    if (required == null &&
-        (requireLocator || requestedTitle != null) &&
-        sections == null) {
+    // A heading the user named, or a confirmed choice, has to be resolved
+    // before an edit. A request that does not name one is an ordinary edit.
+    if (required == null && requestedTitle != null && sections == null) {
       return false;
     }
     return sections == null ||
@@ -200,6 +202,31 @@ class AiTools {
                 edit.end <= doc.start + section.end,
           ),
         );
+  }
+
+  /// Where an old_text has to be unique for [doc]: UTF-16 ranges relative to
+  /// the authorized text. They are the confirmed choice or the uniquely named
+  /// heading, cut down to the sections located in this request. Null means no
+  /// heading was resolved, so the whole authorized text is searched.
+  List<({int start, int end})>? _editScope(AiDocumentSnapshot doc) {
+    final bound = choice;
+    final required = bound?.heading ?? _targets[doc]?.singleOrNull;
+    final sections = _located[doc];
+    if (required == null) {
+      return sections
+          ?.map((section) => (start: section.start, end: section.end))
+          .toList();
+    }
+    final ranges = [
+      for (final section in [...?sections, required])
+        if (required.start < section.end && section.start < required.end)
+          (
+            start: math.max(required.start, section.start),
+            end: math.min(required.end, section.end),
+          ),
+    ];
+    // Nothing is inside both, so the containment check rejects the proposal.
+    return ranges.isEmpty ? null : ranges;
   }
 
   static const _string = {'type': 'string'};
@@ -227,13 +254,15 @@ class AiTools {
   );
   static const _edit = ModelTool(
     'propose_markdown_edit',
-    'Propose exact replacements for review, without writing.',
+    'Propose exact replacements for review, without writing. A file takes at most '
+        '${AiEditProposal.maxEditsPerFile} replacements and 256 KiB of old and new text in one request; '
+        'send a large change in several calls.',
     {
       'path': _string,
       'edits': {
         'type': 'array',
         'minItems': 1,
-        'maxItems': 8,
+        'maxItems': AiEditProposal.maxEditsPerFile,
         'items': {
           'type': 'object',
           'properties': {'old_text': _string, 'new_text': _string},
@@ -351,8 +380,11 @@ class AiTools {
             return output;
           }
           final changes = args['edits'] as List;
-          if (changes.isEmpty || changes.length > 8) {
-            return result('invalid_arguments');
+          if (changes.isEmpty) return result('invalid_arguments');
+          if (changes.length > AiEditProposal.maxEditsPerFile) {
+            return result(proposalLimitStatus, {
+              'hint': AiEditProposal.limitHint,
+            });
           }
           final proposal = AiEditProposal.validateEdits(
             [
@@ -366,9 +398,12 @@ class AiTools {
                   throw const FormatException(),
             ],
             [doc],
+            scopedRanges: {path: ?_editScope(doc)},
           ).single;
           if (!allowsHeadingEdit(proposal)) {
-            return result('heading_scope_unresolved');
+            return result('heading_scope_unresolved', {
+              'hint': headingScopeHint,
+            });
           }
           return result(
             proposal.queueInto(edits)
@@ -426,6 +461,10 @@ class AiTools {
         default:
           return result('tool_not_authorized');
       }
+    } on AiProposalLimitExceeded {
+      return result(proposalLimitStatus, {'hint': AiEditProposal.limitHint});
+    } on AiProposalOutOfScope {
+      return result('heading_scope_unresolved', {'hint': headingScopeHint});
     } on AppError catch (e) {
       if (e.code != AppErrorCode.aiProposalInvalid) rethrow;
       return result('invalid_proposal');

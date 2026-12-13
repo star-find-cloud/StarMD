@@ -1739,6 +1739,28 @@ void aiRequestTests({bool native = false}) {
     expect(controllers['a.md']!.source.session.text, contains('new'));
   });
 
+  check('AG07 ten attachments are sent together and only an abusive count is refused', () async {
+    final paths = [
+      for (var i = 0; i <= ChatSession.maxAttachments; i++) 'part-$i.md',
+    ];
+    for (final path in paths) {
+      await fixture.store.import(path, utf8.encode('# Part\n\nSame text.\n'));
+    }
+    final ten = paths.take(10).toList();
+    final reply = await send(request(paths: ten));
+    expect(reply.text, 'synthetic answer');
+    expect(controllers.keys, unorderedEquals(ten));
+    expect(jsonEncode(transport.sent), contains('part-9.md'));
+    final calls = transport.calls;
+    await expectLater(
+      send(request(paths: paths)),
+      throwsA(failure(AppErrorCode.chatReferenceInvalid)),
+    );
+    // Refused before any request or document load.
+    expect(transport.calls, calls);
+    expect(controllers, hasLength(10));
+  });
+
   check('unauthorized paths, selection escapes, ambiguous edits and malformed blocks are rejected', () async {
     final start = original.indexOf('allow'), end = original.indexOf('\nsecret');
     for (final text in [

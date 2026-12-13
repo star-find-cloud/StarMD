@@ -41,12 +41,22 @@ class ConversationNote {
         ).hasMatch(text);
   }
 
+  /// Words that point at a section without naming it, such as "这一" or
+  /// "其中两".
+  static final _genericTitle = RegExp(
+    r'^(?:上述|上面|前面|以下|以上|其中|最后|最新|每一?|哪一?|各|本|该|此|这一?|那一?|同一?|另一?|上|下|前|后|[一二三四五六七八九十百千几多少半]+)+$',
+  );
+
+  /// The heading a fresh named-section edit asks for, or null when it does
+  /// not name one. Such a request is an ordinary edit: nothing has to be
+  /// located first.
   static String? editTitle(ChatRequest request) {
     final text = _stripMentions(request, request.prompt);
     final match = RegExp(
       r'(?:修改|编辑|润色|改写|重写|调整|替换|删除|更新)\s*[「“《"]?([^，。,；;？?\n]{1,128}?)[」”》"]?\s*(?:章节|小节)',
     ).firstMatch(text);
-    return match?[1]?.trim();
+    final title = match?[1]?.trim();
+    return title == null || _genericTitle.hasMatch(title) ? null : title;
   }
 
   static bool pastLookup(String text) {
