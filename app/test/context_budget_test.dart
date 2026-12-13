@@ -127,6 +127,7 @@ Matcher _failure(AppErrorCode code) =>
     isA<AppError>().having((error) => error.code, 'code', code);
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
   group('AG04 estimate', () {
     test('CJK and ASCII text is not over-estimated threefold', () {
       for (final text in [
@@ -556,6 +557,75 @@ void main() {
     for (final page in fresh) {
       expect(page['status'], 'ok');
       expect(page['content'], isNotEmpty);
+    }
+  });
+
+  test('AG04 32K window shares read budget across 10 and 16 concurrent file reads without overflow', () async {
+    const budget = ContextBudget(32768);
+    for (final count in [10, 16]) {
+      final files = [for (var i = 0; i < count; i++) 'doc/f${count}_$i.md'];
+      for (final path in files) {
+        await fixture.store.import(path, utf8.encode('a' * 12000));
+      }
+      transport.requests.clear();
+      transport.next = (messages, round) {
+        if (round == 1) {
+          return _reads([for (final path in files) (path, 0)]);
+        }
+        if (round == 2) {
+          final firstResults = _results(messages);
+          expect(firstResults, hasLength(count));
+          expect(firstResults.every((r) => r['status'] == 'ok'), isTrue);
+          expect(
+            firstResults.every((r) => (r['content'] as String).isNotEmpty),
+            isTrue,
+          );
+          final nextBatch = <(String, int)>[
+            for (final r in firstResults)
+              if ((r['next_offset_utf16'] as int) >= 0)
+                (r['path'] as String, r['next_offset_utf16'] as int),
+          ];
+          if (nextBatch.isNotEmpty) return _reads(nextBatch);
+        }
+        return const ModelTurn('batch read ok');
+      };
+      final reply = await service(budget).respond(
+        request(
+          _model(),
+          const [],
+          folder: true,
+          files: files,
+          prompt: '查一下这些文件的开头说明',
+        ),
+        ChatCancellation(),
+        (_) {},
+      );
+      expect(reply.text, 'batch read ok', reason: '$count files');
+      expect(
+        transport.requests.length,
+        greaterThanOrEqualTo(2),
+        reason: '$count files',
+      );
+      for (final items in transport.requests) {
+        final encoded = jsonEncode(
+          ModelHttpTransport.wirePayload(
+            _model(),
+            items,
+            transport.offeredTools,
+            null,
+          ),
+        );
+        expect(
+          ContextBudget.estimateJson(encoded),
+          lessThanOrEqualTo(budget.inputTokens),
+          reason: '$count files',
+        );
+        expect(
+          ContextBudget.wireBytes(encoded),
+          lessThanOrEqualTo(ModelHttpTransport.maxRequestBytes),
+          reason: '$count files',
+        );
+      }
     }
   });
 }

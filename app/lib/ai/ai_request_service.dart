@@ -607,7 +607,7 @@ Write Markdown directly. Fence code only unless asked for raw Markdown.''';
     double calibration = 1;
     // Tokens and wire bytes of the request sent last. Both limit the next
     // page: tokens by the model window, bytes by the transport cap.
-    var usedTokens = 0, usedBytes = 0;
+    var usedTokens = 0, rawUsedTokens = 0, usedBytes = 0;
     List<Map<String, Object?>> fit(String system, List<ModelTool> definitions) {
       List<Map<String, Object?>> build(int skip, {bool compact = false}) => [
         ...assemble(
@@ -617,7 +617,7 @@ Write Markdown directly. Fence code only unless asked for raw Markdown.''';
         ),
         ...continuation,
       ];
-      (int, int) measure(List<Map<String, Object?>> items) {
+      (int, int, int) measure(List<Map<String, Object?>> items) {
         final encoded = jsonEncode(
           ModelHttpTransport.wirePayload(
             model,
@@ -626,21 +626,23 @@ Write Markdown directly. Fence code only unless asked for raw Markdown.''';
             request.effort,
           ),
         );
+        final raw = ContextBudget.estimateJson(encoded);
         return (
-          (calibration * ContextBudget.estimateJson(encoded)).ceil(),
+          (calibration * raw).ceil(),
+          raw,
           ContextBudget.wireBytes(encoded),
         );
       }
 
       // Either the token estimate or the serialized size can exceed its cap.
       bool over(List<Map<String, Object?>> items) {
-        final (tokens, bytes) = measure(items);
+        final (tokens, _, bytes) = measure(items);
         return tokens > limits.inputTokens ||
             bytes > ModelHttpTransport.maxRequestBytes;
       }
 
       List<Map<String, Object?>> settle(List<Map<String, Object?>> items) {
-        (usedTokens, usedBytes) = measure(items);
+        (usedTokens, rawUsedTokens, usedBytes) = measure(items);
         limits.check(usedTokens);
         if (usedBytes > ModelHttpTransport.maxRequestBytes) {
           throw const AppError(AppErrorCode.modelContextTooLarge);
@@ -673,22 +675,40 @@ Write Markdown directly. Fence code only unless asked for raw Markdown.''';
       return items;
     }
 
+    Map? pageResult(Map<String, Object?> item) {
+      if (item['role'] != 'tool' && item['type'] != 'function_call_output') {
+        return null;
+      }
+      final result = jsonDecode((item['content'] ?? item['output']) as String);
+      return result is Map && result['status'] == 'ok' && _hasPageBody(result)
+          ? result
+          : null;
+    }
+
+    Map<String, Object?> stripPageResult(Map<String, Object?> item) {
+      final field = item.containsKey('output') ? 'output' : 'content';
+      final result = jsonDecode(item[field] as String) as Map;
+      Map withoutText(Map page) => Map.of(page)
+        ..remove('content')
+        ..remove('diff');
+      if (result.containsKey('offset_utf16')) {
+        result.remove('content');
+        result.remove('following_context');
+      } else {
+        for (final key in ['index', 'worktree']) {
+          if (result[key] is Map) {
+            result[key] = withoutText(result[key] as Map);
+          }
+        }
+      }
+      result['status'] = 'page_omitted_for_budget';
+      return {...item, field: jsonEncode(result)};
+    }
+
     // Replaces the body of a page the model already received with its
     // locator. A page not yet sent must reach the model before it can count
     // towards coverage, and the newest body stays available for the answer.
     bool omitPages({required bool keepNewest}) {
-      Map? pageResult(Map<String, Object?> item) {
-        if (item['role'] != 'tool' && item['type'] != 'function_call_output') {
-          return null;
-        }
-        final result = jsonDecode(
-          (item['content'] ?? item['output']) as String,
-        );
-        return result is Map && result['status'] == 'ok' && _hasPageBody(result)
-            ? result
-            : null;
-      }
-
       var newest = -1;
       for (var i = continuation.length - 1; keepNewest && i >= 0; i--) {
         if (pageResult(continuation[i]) != null) {
@@ -707,26 +727,70 @@ Write Markdown directly. Fence code only unless asked for raw Markdown.''';
             pageResult(item) == null) {
           continue;
         }
-        final field = item.containsKey('output') ? 'output' : 'content';
-        final result = jsonDecode(item[field] as String) as Map;
-        Map withoutText(Map page) => Map.of(page)
-          ..remove('content')
-          ..remove('diff');
-        if (result.containsKey('offset_utf16')) {
-          result.remove('content');
-          result.remove('following_context');
-        } else {
-          for (final key in ['index', 'worktree']) {
-            if (result[key] is Map) {
-              result[key] = withoutText(result[key] as Map);
-            }
-          }
-        }
-        result['status'] = 'page_omitted_for_budget';
-        continuation[i] = {...item, field: jsonEncode(result)};
+        continuation[i] = stripPageResult(item);
         changed = true;
       }
       return changed;
+    }
+
+    (int, int) omittableRoom() {
+      var savedTokens = 0, savedBytes = 0;
+      for (final item in continuation) {
+        if (tools.hasPendingPage(item['tool_call_id'] ?? item['call_id']) ||
+            pageResult(item) == null) {
+          continue;
+        }
+        final beforeEncoded = jsonEncode(item);
+        final afterEncoded = jsonEncode(stripPageResult(item));
+        savedTokens += math.max(
+          0,
+          ContextBudget.estimateJson(beforeEncoded) -
+              ContextBudget.estimateJson(afterEncoded),
+        );
+        savedBytes += math.max(
+          0,
+          ContextBudget.wireBytes(beforeEncoded) -
+              ContextBudget.wireBytes(afterEncoded),
+        );
+      }
+      return (savedTokens, savedBytes);
+    }
+
+    // Allocates a shared byte ceiling across all read_markdown calls in one
+    // batch using room that remains even after older confirmed pages are
+    // compacted, so a wide batch does not overflow the next request.
+    void prepareReadBatch(List<String> toolNames) {
+      final batchCalls = toolNames.take(agent.maxBatchCalls).toList();
+      final readCount = batchCalls
+          .where((name) => name == 'read_markdown')
+          .length;
+      // A single read already has a page limit. Its next request can compact
+      // history during fit(), even when the previous request filled the window.
+      if (readCount == 0 || batchCalls.length == 1) {
+        tools.beginReadBatch(count: 0);
+        return;
+      }
+      final (savedTokens, savedBytes) = omittableRoom();
+      final nonOmittableRawTokens = math.max(0, rawUsedTokens - savedTokens);
+      final nonOmittableTokens = (calibration * nonOmittableRawTokens).ceil();
+      final nonOmittableBytes = math.max(0, usedBytes - savedBytes);
+      final reclaimableBytes = math.max(
+        0,
+        ModelHttpTransport.maxRequestBytes - nonOmittableBytes,
+      );
+      final reclaimableTokenBytes = math.max(
+        0,
+        ((limits.inputTokens - nonOmittableTokens) / calibration).floor() *
+            ContextBudget.bytesPerToken,
+      );
+      final reclaimableRoom = math.min(reclaimableBytes, reclaimableTokenBytes);
+      const perCallEnvelopeBytes = 512;
+      final totalBatchBudget = math.max(
+        0,
+        (reclaimableRoom * 0.65).floor() -
+            batchCalls.length * perCallEnvelopeBytes,
+      );
+      tools.beginReadBatch(count: readCount, totalByteBudget: totalBatchBudget);
     }
 
     // Shrinks the next page with the room left after the last request, so a
@@ -904,7 +968,10 @@ Write Markdown directly. Fence code only unless asked for raw Markdown.''';
             tools.readingGuidance(requireComplete: forceFullRead),
         forceFullRead: forceFullRead,
         validateScope: validateScope,
-        validateBatch: validateBatch,
+        validateBatch: (batchTools) async {
+          await validateBatch(batchTools);
+          prepareReadBatch(batchTools);
+        },
         execute: tools.execute,
         infer: (finalAnswerOnly, guidance, emit) async {
           final definitions = finalAnswerOnly || note != null

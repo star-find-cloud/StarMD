@@ -53,6 +53,7 @@ class AiTools {
   static const defaultPageBytes = 8192;
 
   static const proposalLimitStatus = 'proposal_limit_exceeded';
+  static const batchDeferredStatus = 'page_budget_deferred';
   static const headingScopeHint =
       'Call locate_heading first to resolve the target heading before propose_markdown_edit.';
 
@@ -61,6 +62,9 @@ class AiTools {
 
   /// Smallest page worth a round trip once little window remains.
   static const minPageBytes = 2048;
+
+  /// Smallest page allocated to one read inside a wide multi-file batch.
+  static const minBatchPageBytes = 256;
   final List<AiDocumentSnapshot> documents;
   final Map<String, Object>? git;
   final List<String> gitPaths;
@@ -84,10 +88,22 @@ class AiTools {
   // A prepared page is evidence once its tool result reaches the transport.
   final _unread = <String, List<(int, int)>>{};
   final _pendingPages = <String, ({String path, int start, int end})>{};
+  final _undispatchedReads = <String>{};
+  int _batchReadRemaining = 0;
+  int? _batchBudgetRemaining;
 
-  bool hasPendingPage(Object? callId) => _pendingPages.containsKey(callId);
+  /// Allocates a shared wire-byte ceiling across [count] concurrent
+  /// `read_markdown` calls in one tool batch so wide batches stay within budget.
+  void beginReadBatch({required int count, int? totalByteBudget}) {
+    _batchReadRemaining = count > 0 ? count : 0;
+    _batchBudgetRemaining = count > 0 ? totalByteBudget : null;
+  }
+
+  bool hasPendingPage(Object? callId) =>
+      _pendingPages.containsKey(callId) || _undispatchedReads.contains(callId);
 
   void confirmPages() {
+    _undispatchedReads.clear();
     if (_pendingPages.isEmpty) return;
     _applyPending(_unread);
     _pendingPages.clear();
@@ -351,6 +367,22 @@ class AiTools {
           if (call.name == 'read_markdown') {
             final offset = args['offset'] as int? ?? 0;
             final end = args['end_offset'] as int?;
+            var budget = pageByteBudget;
+            final batched =
+                _batchReadRemaining > 0 && _batchBudgetRemaining != null;
+            if (batched) {
+              final slots = _batchReadRemaining--;
+              final remaining = _batchBudgetRemaining!;
+              if (remaining < minBatchPageBytes) {
+                return result(batchDeferredStatus, {
+                  'path': path,
+                  'offset_utf16': offset,
+                  'hint': 'Shared context budget for this batch is full. Continue reading this range in the next turn.',
+                });
+              }
+              final share = remaining ~/ slots;
+              budget = math.min(budget, math.max(minBatchPageBytes, share));
+            }
             // A prior locate_heading never shrinks later pages. An explicit
             // end_offset bounds the page inside _readPage.
             final scan = folderScanPaths.contains(path);
@@ -358,8 +390,22 @@ class AiTools {
               doc.content,
               offset,
               end,
-              byteBudget: pageByteBudget,
+              byteBudget: budget,
             );
+            if (batched) {
+              var consumed = utf8
+                  .encode(jsonEncode(jsonEncode(page['content'])))
+                  .length;
+              if (page.containsKey('following_context')) {
+                consumed += utf8
+                    .encode(jsonEncode(jsonEncode(page['following_context'])))
+                    .length;
+              }
+              _batchBudgetRemaining = math.max(
+                0,
+                _batchBudgetRemaining! - consumed,
+              );
+            }
             if (scan &&
                 offset == 0 &&
                 (end == null || end == doc.content.length) &&
@@ -375,6 +421,7 @@ class AiTools {
                 end: offset + (page['content'] as String).length,
               );
             }
+            _undispatchedReads.add(call.id);
             final output = result('ok', {...doc.contextMetadata(), ...page});
             onMarkdownRead?.call(call.id);
             return output;

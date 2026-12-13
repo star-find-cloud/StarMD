@@ -90,6 +90,7 @@ class AgentRun {
     'unknown_or_expired_ref',
     repeatedCallStatus,
     'tool_budget_exhausted',
+    'page_budget_deferred',
     batchLimitStatus,
   };
 
