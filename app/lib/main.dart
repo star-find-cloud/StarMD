@@ -644,6 +644,7 @@ class _HomeState extends State<Home> {
       wikiWorkspace: (store) => WikiWorkspace(store, workspaces.managed),
       document: aiDocument,
       directoryAction: runDirectoryTool,
+      fileAction: runFileTool,
       directoryIndex: () => browser?.directories ?? directories,
       transport: widget.modelTransport,
       auditCheckpoints: auditCheckpoints,

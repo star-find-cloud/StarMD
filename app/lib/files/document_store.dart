@@ -385,26 +385,43 @@ class DocumentStore {
   });
 
   /// Rename only the worktree file. Preserve the session and its edit history.
-  Future<void> rename(DocumentSession session, String target) =>
-      queue.run(() async {
-        try {
-          final original = await _unchanged(session);
-          if (session.path == target) return;
-          final destination = await resolve(target);
-          if (await destination.exists()) {
-            throw const AppError(AppErrorCode.pathAlreadyExists);
-          }
-          await original.rename(destination.path);
-          session._renamed(target);
-        } on FileSystemException {
-          throw const AppError(AppErrorCode.storageFailed);
-        }
-      });
+  Future<void> rename(
+    DocumentSession session,
+    String target, {
+    bool allowCaseOnly = false,
+    void Function()? beforeWrite,
+  }) => queue.run(() async {
+    try {
+      final original = await _unchanged(session);
+      if (session.path == target) return;
+      final destination = await resolve(target);
+      if (await destination.exists() &&
+          !(allowCaseOnly &&
+              Platform.isWindows &&
+              p.equals(original.path, destination.path) &&
+              await FileSystemEntity.identical(
+                original.path,
+                destination.path,
+              ))) {
+        throw const AppError(AppErrorCode.pathAlreadyExists);
+      }
+      beforeWrite?.call();
+      await original.rename(destination.path);
+      session._renamed(target);
+    } on FileSystemException {
+      throw const AppError(AppErrorCode.storageFailed);
+    }
+  });
 
   /// Delete a confirmed, unchanged file; never recursively remove a directory.
-  Future<void> delete(DocumentSession session) => queue.run(() async {
+  Future<void> delete(
+    DocumentSession session, {
+    void Function()? beforeWrite,
+  }) => queue.run(() async {
     try {
-      await (await _unchanged(session)).delete();
+      final file = await _unchanged(session);
+      beforeWrite?.call();
+      await file.delete();
     } on FileSystemException {
       throw const AppError(AppErrorCode.storageFailed);
     }
@@ -599,6 +616,24 @@ class DocumentStore {
   /// Import bytes unchanged. Duplicate names receive a suffix; never overwrite.
   Future<String> import(String name, List<int> bytes) =>
       _createFile(name, bytes, markdownOnly: true);
+
+  /// Create the exact Markdown path requested by a tool, without the import
+  /// suffix policy. Recheck the active grant inside the workspace queue.
+  Future<void> createEmptyMarkdown(
+    String path, {
+    required void Function() beforeWrite,
+  }) => queue.run(() async {
+    try {
+      final target = await resolve(path);
+      if (await target.exists()) {
+        throw const AppError(AppErrorCode.pathAlreadyExists);
+      }
+      beforeWrite();
+      await target.create(exclusive: true);
+    } on FileSystemException {
+      throw const AppError(AppErrorCode.storageFailed);
+    }
+  });
 
   Future<String> createDocument(String relative) {
     if (!validRelativePath(relative)) {

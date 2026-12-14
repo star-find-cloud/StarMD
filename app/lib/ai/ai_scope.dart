@@ -246,9 +246,38 @@ enum AiEditProposalState {
 /// Local proposal only. Its entire document baseline never goes on the wire.
 class AiEditProposal {
   AiEditProposal(this.snapshot, List<AiReplacement> edits)
-    : edits = List.unmodifiable(edits);
+    : edits = List.unmodifiable(edits),
+      isInitialContent = false;
+  AiEditProposal._initial(this.snapshot, String content)
+    : edits = List.unmodifiable([AiReplacement(0, 0, '', content)]),
+      isInitialContent = true;
+  final bool isInitialContent;
   final AiDocumentSnapshot snapshot;
   final List<AiReplacement> edits;
+
+  /// Check the proposed body before creating the empty file and when
+  /// restoring a pending creation from private storage.
+  static void validateInitialContent(String content) {
+    final bytes = utf8.encode(content);
+    if (bytes.length > maxProposalBytes) {
+      throw const AiProposalLimitExceeded();
+    }
+    if (content.isEmpty ||
+        content.contains('\u0000') ||
+        utf8.decode(bytes) != content) {
+      throw const AppError(AppErrorCode.aiProposalInvalid);
+    }
+  }
+
+  factory AiEditProposal.initialContent(
+    AiDocumentSnapshot empty,
+    String content,
+  ) {
+    if (empty.raw.isNotEmpty || empty.dirty || empty.baseline.isNotEmpty) {
+      throw const AppError(AppErrorCode.aiContextChanged);
+    }
+    return AiEditProposal._initial(empty, content);
+  }
 
   /// Anti-abuse ceilings for one file in one request. The byte budget counts
   /// the old and new text of every replacement together; what reaches the

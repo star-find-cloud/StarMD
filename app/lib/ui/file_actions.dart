@@ -63,6 +63,107 @@ extension _FileActions on _HomeState {
     }
   }
 
+  Future<bool> runFileTool(
+    ChatRequest request,
+    DirectoryCommand command,
+    void Function() checkCurrent,
+  ) async {
+    final check = workspaceToolGuard(request, checkCurrent);
+    final store = activeStore;
+    final chat = activeChat;
+    final path = command.path;
+    final next = command.destination;
+    final changed = [path, ?next];
+    final locked = changed
+        .map((item) => p.join(store.root.absolute.path, item))
+        .toSet();
+    if (locked.any(workspaces.isHidden)) {
+      throw const AppError(AppErrorCode.invalidPath);
+    }
+    if (busy || locked.any(directoryOverlaps)) {
+      throw const AppError(AppErrorCode.repositoryBusy);
+    }
+    final key = sessionPath(path);
+    final cached = sessions[key];
+    if (linkedDocuments.containsKey(key)) {
+      throw const AppError(AppErrorCode.repositoryBusy);
+    }
+    void beforeWrite() {
+      check();
+      if (busy || !identical(cached, sessions[key])) {
+        throw const AppError(AppErrorCode.repositoryBusy);
+      }
+      if (cached?.dirty == true) {
+        throw const AppError(AppErrorCode.unsavedDocuments);
+      }
+      if (next != null) {
+        final target = sessionPath(next);
+        if (target != key && sessions.containsKey(target)) {
+          throw const AppError(AppErrorCode.pathAlreadyExists);
+        }
+      }
+    }
+
+    rebuild(() => directoryTasks.addAll(locked));
+    DocumentSession? temporary;
+    try {
+      await protectFileDrafts(path, next);
+      beforeWrite();
+      if (command.operation == DirectoryOperation.create) {
+        if (cached != null) {
+          throw const AppError(AppErrorCode.pathAlreadyExists);
+        }
+        await store.createEmptyMarkdown(path, beforeWrite: beforeWrite);
+      } else {
+        final session = cached ?? (temporary = await store.open(path));
+        beforeWrite();
+        if (next != null) {
+          await store.rename(
+            session,
+            next,
+            allowCaseOnly: true,
+            beforeWrite: beforeWrite,
+          );
+          if (!mounted || !identical(store, activeStore)) return true;
+          if (cached != null && key != next) rekeyOpenDocument(key, next);
+          if (selected == key) selected = next;
+          for (final owner in rootChats) {
+            owner.renameFile(path, next, owner: request);
+          }
+        } else {
+          if (!await confirm(
+            s.fileDeletePrompt(path),
+            cancelled: chat.cancellationOf(request),
+          )) {
+            return false;
+          }
+          beforeWrite();
+          await store.delete(session, beforeWrite: beforeWrite);
+          if (!mounted || !identical(store, activeStore)) return true;
+          chat.retireDeletedPaths(request, (file) => file == path);
+          for (final owner in rootChats) {
+            if (owner.references.contains(path)) owner.detach(path);
+          }
+          releaseDocument(key);
+          navigationRevision++;
+        }
+      }
+      if (mounted && identical(store, activeStore)) {
+        if (command.operation != DirectoryOperation.delete) {
+          workspaceRootExpanded = true;
+          revealParents(next ?? path);
+        }
+        await backgroundDirectoryAction(
+          () => refreshChanged(changed, waitForIndex: true),
+        );
+      }
+      return true;
+    } finally {
+      temporary?.dispose();
+      if (mounted) rebuild(() => directoryTasks.removeAll(locked));
+    }
+  }
+
   Future<void> fileAction(String path, String action) async {
     if (documentLocked(path)) throw const AppError(AppErrorCode.repositoryBusy);
     if (action == openLocationAction) {

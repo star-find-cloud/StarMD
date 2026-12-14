@@ -116,11 +116,10 @@ extension _DirectoryActions on _HomeState {
     await relocateTreeDirectory(id, relative, next);
   }
 
-  Future<bool> runDirectoryTool(
+  void Function() workspaceToolGuard(
     ChatRequest request,
-    DirectoryCommand command,
     void Function() checkCurrent,
-  ) async {
+  ) {
     final store = activeStore;
     final id = workspaces.activeId;
     final chat = activeChat;
@@ -136,6 +135,18 @@ extension _DirectoryActions on _HomeState {
     }
 
     check();
+    return check;
+  }
+
+  Future<bool> runDirectoryTool(
+    ChatRequest request,
+    DirectoryCommand command,
+    void Function() checkCurrent,
+  ) async {
+    final check = workspaceToolGuard(request, checkCurrent);
+    final store = activeStore;
+    final id = workspaces.activeId;
+    final chat = activeChat;
     final path = command.path;
     final absolute = p.join(store.root.absolute.path, path);
     if (workspaces.isHidden(absolute)) {

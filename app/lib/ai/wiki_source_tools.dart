@@ -26,8 +26,7 @@ class WikiSourceTools {
   final Set<String> excluded;
   final _digests = <String, Digest>{};
 
-  void retireDirectory(String path) {
-    bool affected(String file) => file.startsWith('$path/');
+  void retirePaths(bool Function(String) affected) {
     paths.removeWhere(affected);
     _digests.removeWhere((file, _) => affected(file));
     if (!_ready || !_sources.values.any((source) => affected(source.path))) {

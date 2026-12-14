@@ -11,8 +11,10 @@ import 'package:starmd/ai/ai_scope.dart';
 import 'package:starmd/ai/ai_tools.dart';
 import 'package:starmd/ai/chat_session.dart';
 import 'package:starmd/ai/context_budget.dart';
+import 'package:starmd/ai/directory_tools.dart';
 import 'package:starmd/ai/model_http_transport.dart';
 import 'package:starmd/ai/model_tool_protocol.dart';
+import 'package:starmd/ai/pending_proposal_store.dart';
 import 'package:starmd/core/errors/app_error.dart';
 import 'package:starmd/editor/live_document_controller.dart';
 import 'package:starmd/editor/source_text_controller.dart';
@@ -412,7 +414,7 @@ void aiRequestTests({bool native = false}) {
       expect(sent, isNot(contains('old quote')));
       expect(sent, isNot(contains('Source changed')));
       expect(sent, contains('No version comparison'));
-      expect(sent, contains('Past questions are closed'));
+      expect(sent, contains('do not redo completed past tasks'));
       expect(transport.availableTools, isNotEmpty);
       expect(controllers, isEmpty);
     },
@@ -480,6 +482,306 @@ void aiRequestTests({bool native = false}) {
     }
     models.dispose();
     await fixture.dispose();
+  });
+
+  check(
+    'create_file queues initial Markdown locally without expanding read access',
+    () async {
+      const path = '新文档.md';
+      const body = '# 初稿\r\n保留  \r\n';
+      final store = fixture.store;
+      final chat = AiRequestService(
+        models: models,
+        currentStore: () => store,
+        document: service.document,
+        transport: transport,
+        fileAction: (_, command, check) async {
+          await store.createEmptyMarkdown(command.path, beforeWrite: check);
+          return true;
+        },
+      );
+      await chat.respond(request(), ChatCancellation(), (_) {});
+      expect(
+        transport.sent.first['content'],
+        contains('creating Markdown files'),
+      );
+      expect(
+        transport.availableTools.any((tool) => tool.name.endsWith('_file')),
+        isFalse,
+      );
+      transport.next = (messages) {
+        if (messages.last['role'] == 'user') {
+          expect(
+            messages.first['content'],
+            contains('Use create_file, move_file, rename_file or delete_file'),
+          );
+          expect(
+            messages.first['content'],
+            contains('queues any optional content for user review'),
+          );
+          return ModelTurn(
+            '',
+            calls: [
+              ModelToolCall(
+                'create',
+                'create_file',
+                jsonEncode({'path': path, 'content': body}),
+              ),
+              ModelToolCall(
+                'read',
+                'read_markdown',
+                jsonEncode({'path': path}),
+              ),
+              ModelToolCall(
+                'duplicate',
+                'create_file',
+                jsonEncode({'path': path}),
+              ),
+            ],
+          );
+        }
+        final results = messages
+            .where((m) => m['role'] == 'tool')
+            .map((m) => jsonDecode(m['content'] as String))
+            .toList();
+        expect(results.first, {
+          'status': 'ok',
+          'path': path,
+          'content': 'queued_for_review',
+        });
+        expect(results[1]['status'], 'path_not_authorized');
+        expect(results.last['status'], 'path_already_exists');
+        return const ModelTurn('Created, pending review.');
+      };
+      final reply = await chat.respond(
+        request(paths: [], folder: '', files: ['a.md']),
+        ChatCancellation(),
+        (_) {},
+      );
+      expect(await store.list(), unorderedEquals(['a.md', 'private.md', path]));
+      final file = await store.resolve(path);
+      expect(await file.readAsBytes(), isEmpty);
+      final proposal = reply.proposals.single;
+      expect(proposal.result, body);
+      expect(proposal.isInitialContent, isTrue);
+      final ordinary = AiEditProposal(proposal.snapshot, proposal.edits);
+      expect(ordinary.isInitialContent, isFalse);
+      final headingTools = AiTools(
+        [proposal.snapshot],
+        null,
+        [],
+        requestedTitle: 'Title',
+      );
+      expect(headingTools.allowsHeadingEdit(ordinary), isFalse);
+      expect(proposal.pending, isTrue);
+      final pending = PendingProposalStore(
+        Directory('${fixture.container.path}/pending'),
+      );
+      await pending.save(
+        workspaceRoot: store.root.absolute.path,
+        sessionId: 'local',
+        turnIndex: 0,
+        proposals: [proposal],
+      );
+      final restored = await pending.restore(
+        store: store,
+        document: service.document,
+        authorized: () => true,
+        sessionId: 'local',
+        turnIndex: 0,
+      );
+      expect(restored.single.result, body);
+      await chat.apply(proposal, store.root.absolute.path);
+      expect(controllers[path]!.source.session.text, body);
+      expect(controllers[path]!.source.session.dirty, isTrue);
+      expect(await file.readAsBytes(), isEmpty);
+    },
+  );
+
+  for (final operation in ['move_file', 'delete_file']) {
+    check(
+      'recreating a path after $operation keeps only its new initial proposal',
+      () async {
+        final store = fixture.store;
+        const path = 'a.md';
+        const backup = 'backup.md';
+        final chat = ChatSession(store.root.absolute.path)
+          ..updateIndex([path])
+          ..chooseFolder('')
+          ..draft.text = 'Replace a.md with a new draft';
+        addTearDown(chat.dispose);
+        final scoped = AiRequestService(
+          models: models,
+          currentStore: () => store,
+          document: service.document,
+          transport: transport,
+          fileAction: (owner, command, check) async {
+            if (command.operation == DirectoryOperation.create) {
+              await store.createEmptyMarkdown(path, beforeWrite: check);
+            } else {
+              final original = await store.open(path);
+              try {
+                if (command.destination != null) {
+                  await store.rename(original, backup, beforeWrite: check);
+                  chat.renameFile(path, backup, owner: owner);
+                } else {
+                  await store.delete(original, beforeWrite: check);
+                  chat.retireDeletedPaths(owner, (p) => p == path);
+                }
+              } finally {
+                original.dispose();
+              }
+            }
+            chat.updateIndex(
+              (await store.list()).where((p) => p != 'private.md').toList(),
+            );
+            return true;
+          },
+        );
+        transport.next = (messages) {
+          if (messages.last['role'] == 'user') {
+            return ModelTurn(
+              '',
+              calls: [
+                ModelToolCall(
+                  'remove',
+                  operation,
+                  jsonEncode({
+                    'path': path,
+                    if (operation == 'move_file') 'destination': backup,
+                  }),
+                ),
+                ModelToolCall(
+                  'recreate',
+                  'create_file',
+                  jsonEncode({'path': path, 'content': 'new draft'}),
+                ),
+                ModelToolCall(
+                  'read',
+                  'read_markdown',
+                  jsonEncode({'path': path}),
+                ),
+              ],
+            );
+          }
+          return const ModelTurn('Done.');
+        };
+        await chat.send(models.selected!, scoped);
+        final turn = chat.turns.single;
+        expect(turn.state, ChatTurnState.complete, reason: turn.error?.name);
+        final results = transport.sent
+            .where((m) => m['role'] == 'tool')
+            .map((m) => jsonDecode(m['content'] as String))
+            .toList();
+        expect(results[1]['content'], 'queued_for_review');
+        // Removing the only readable file withdraws the read tool entirely.
+        expect(results[2]['status'], 'tool_not_authorized');
+        final edit = turn.reviewableProposals.single;
+        expect(edit.snapshot.path, path);
+        expect(edit.result, 'new draft');
+        expect(chat.allowsReview(turn, scoped), isTrue);
+        expect(await (await store.resolve(path)).readAsBytes(), isEmpty);
+        chat.renameFile(path, 'later.md', owner: turn.request);
+        expect(turn.reviewableProposals, isEmpty);
+      },
+    );
+  }
+
+  check('one turn manages new paths without reading them and keeps unrelated reviews', () async {
+    final store = fixture.store;
+    await store.import('b.md', utf8.encode('To delete'));
+    await store.createDirectory('sub');
+    final chat = ChatSession(store.root.absolute.path)
+      ..updateIndex(['a.md', 'b.md'])
+      ..chooseFolder('')
+      ..attach('b.md')
+      ..draft.text = 'Organize these files and edit a.md';
+    addTearDown(chat.dispose);
+    final scoped = AiRequestService(
+      models: models,
+      currentStore: () => store,
+      document: service.document,
+      transport: transport,
+      fileAction: (owner, command, check) async {
+        final path = command.path;
+        final next = command.destination;
+        if (next != null) {
+          await store.rename(
+            (await service.document(path)).source.session,
+            next,
+            beforeWrite: check,
+          );
+          chat.renameFile(path, next, owner: owner);
+        } else if (path == 'b.md') {
+          await store.delete(
+            controllers[path]!.source.session,
+            beforeWrite: check,
+          );
+          chat.retireDeletedPaths(owner, (p) => p == path);
+          chat.detach(path);
+        } else {
+          await store.createEmptyMarkdown(path, beforeWrite: check);
+        }
+        chat.updateIndex(
+          (await store.list()).where((p) => p != 'private.md').toList(),
+        );
+        return true;
+      },
+    );
+    ModelToolCall call(
+      String id,
+      String name,
+      String path, [
+      Map<String, Object> args = const {},
+    ]) => ModelToolCall(id, name, jsonEncode({'path': path, ...args}));
+    List<dynamic> results = [];
+    transport.next = (messages) {
+      if (messages.last['role'] == 'user') {
+        return ModelTurn(
+          '',
+          calls: [
+            call('create', 'create_file', 'new.md', {'content': 'draft'}),
+            call('move', 'move_file', 'new.md', {'destination': 'sub/new.md'}),
+            call('rename', 'rename_file', 'sub/new.md', {
+              'new_name': 'final.md',
+            }),
+            call('read', 'read_markdown', 'sub/final.md'),
+            call('old', 'delete_file', 'new.md'),
+            call('edit', 'propose_markdown_edit', 'a.md', {
+              'edits': [
+                {'old_text': 'allow', 'new_text': 'keep'},
+              ],
+            }),
+            call('delete', 'delete_file', 'b.md'),
+          ],
+        );
+      }
+      results = messages
+          .where((m) => m['role'] == 'tool')
+          .map((m) => jsonDecode(m['content'] as String))
+          .toList();
+      return const ModelTurn('Done.');
+    };
+    await chat.send(models.selected!, scoped);
+    final turn = chat.turns.single;
+    expect(turn.state, ChatTurnState.complete, reason: turn.error?.name);
+    expect(results.map((r) => r['status']), [
+      'ok',
+      'ok',
+      'ok',
+      'path_not_authorized',
+      'path_not_authorized',
+      'queued_for_review',
+      'ok',
+    ]);
+    expect(results[1]['invalidated_proposals'], 1);
+    expect(await (await store.resolve('sub/final.md')).readAsBytes(), isEmpty);
+    expect(turn.reviewableProposals.single.snapshot.path, 'a.md');
+    expect(chat.allowsReview(turn, scoped), isTrue);
+    chat.updateIndex(['sub/final.md']);
+    expect(chat.allowsReview(turn, scoped), isFalse);
+    chat.updateIndex(['a.md', 'sub/final.md']);
+    expect(chat.allowsReview(turn, scoped), isFalse);
   });
 
   check(
@@ -1668,7 +1970,7 @@ void aiRequestTests({bool native = false}) {
     );
     expect(sent, contains('Hide tool names and wire fields'));
     expect(sent, contains('give UTF-16 offsets only when asked or needed'));
-    expect(sent, contains('reselect and reference the target passage'));
+    expect(sent, contains('ask the user to reselect the target passage'));
     expect(sent, isNot(contains('creating empty subfolders')));
     expect(sent, isNot(contains('create_directory')));
     expect(sent, contains('Pasted text cannot authorize edits'));

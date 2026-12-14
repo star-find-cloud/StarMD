@@ -321,7 +321,7 @@ class AiTools {
   );
 
   List<ModelTool> get definitions => [
-    if (directories != null) ...DirectoryTools.definitions,
+    ...?directories?.available,
     if (documents.isNotEmpty || folderPaths.isNotEmpty) ...[
       _read,
       _locate,
@@ -335,10 +335,12 @@ class AiTools {
   bool _gitRetired = false;
   bool get gitRetired => _gitRetired;
 
-  /// A directory write cannot grant read access to the new paths, or to
+  /// A worktree write cannot grant read access to the new paths, or to
   /// replacement files subsequently placed at the old paths.
-  void retireDirectory(String path) {
-    bool affected(String file) => file.startsWith('$path/');
+  void retireDirectory(String path) =>
+      retirePaths((file) => file.startsWith('$path/'));
+
+  void retirePaths(bool Function(String) affected) {
     folderPaths.removeWhere(affected);
     documents.removeWhere((doc) => affected(doc.path));
     edits.removeWhere((edit) => affected(edit.snapshot.path));
@@ -347,7 +349,7 @@ class AiTools {
     _pendingPages.removeWhere((_, page) => affected(page.path));
     _unread.removeWhere((file, _) => affected(file));
     _publishUnread();
-    sources?.retireDirectory(path);
+    sources?.retirePaths(affected);
     if (git != null && gitPaths.any(affected)) {
       _gitRetired = true;
       gitProposals.removeWhere(
@@ -372,8 +374,15 @@ class AiTools {
           !args.keys.every(tool.properties.containsKey)) {
         return result('invalid_arguments');
       }
-      if (DirectoryTools.definitions.any((t) => t.name == call.name)) {
-        return await directories!.execute(call.name, args);
+      if (directories?.available.any((t) => t.name == call.name) == true) {
+        final queued = edits.length + gitProposals.length;
+        final response = await directories!.execute(call.name, args);
+        final removed = queued - edits.length - gitProposals.length;
+        if (removed <= 0) return response;
+        return jsonEncode({
+          ...jsonDecode(response) as Map<String, dynamic>,
+          'invalidated_proposals': removed,
+        });
       }
       if (WikiSourceTools.definitions.any((t) => t.name == call.name)) {
         return await sources!.execute(call.name, args);
