@@ -90,7 +90,7 @@ void main() {
     await tap(
       find.descendant(
         of: find.byKey(const ValueKey('unstaged:hello.md')),
-        matching: find.text('Add'),
+        matching: find.text('暂存'),
       ),
     );
     await waitFor(find.byKey(const ValueKey('staged:hello.md')));

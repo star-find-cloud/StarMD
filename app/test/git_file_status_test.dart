@@ -52,6 +52,14 @@ void main() {
       );
       expect(state.staged, ['nested/a.md']);
       expect(state.stagedDiff, contains('deleted file'));
+      final deletion = state.stagedChanges['nested/a.md']!;
+      expect(deletion.kind, FileChangeKind.deleted);
+      expect(deletion.additions, 0);
+      expect(deletion.deletions, 1);
+      expect(deletion.lines.single.number, 1);
+      expect(deletion.lines.single.kind, ChangeLineKind.deletion);
+      expect(deletion.lines.single.text, 'A');
+      expect(deletion.lines.single.highlights, isEmpty);
       state = await service.execute(
         RepositoryCommand.unstage,
         path: 'nested/a.md',
@@ -83,10 +91,17 @@ void main() {
         state.unstaged,
         containsAll(['before.md', 'after.md', 'asset.bin']),
       );
+      expect(state.worktreeChanges['asset.bin']!.binary, isTrue);
+      expect(state.worktreeChanges['asset.bin']!.lines, isEmpty);
+      expect(state.worktreeChanges['asset.bin']!.additions, 0);
+      expect(state.worktreeChanges['asset.bin']!.deletions, 0);
+      expect(state.worktreeChanges['after.md']!.kind, FileChangeKind.added);
+      expect(state.worktreeChanges['before.md']!.kind, FileChangeKind.deleted);
       await service.execute(RepositoryCommand.stage, path: 'before.md');
       await service.execute(RepositoryCommand.stage, path: 'after.md');
       state = await service.execute(RepositoryCommand.stage, path: 'asset.bin');
       expect(state.staged, contains('asset.bin'));
+      expect(state.stagedChanges['asset.bin']!.binary, isTrue);
       await commit('rename and binary');
       expect(await git(['show', 'HEAD:after.md']), 'A');
       expect(
@@ -95,6 +110,109 @@ void main() {
       );
       expect(await git(['status', '--porcelain=v1']), isEmpty);
       await git(['fsck', '--full']);
+    },
+  );
+
+  test(
+    'patch rows keep real positions and words across both Git sides',
+    () async {
+      await fixture.store.createDirectory('文档');
+      const path = '文档/幽狼.md';
+      final file = File('${fixture.store.root.path}/$path');
+      final original = [
+        '标题',
+        '原生行号',
+        '活动时间为清晨。',
+        ...List.generate(10, (i) => '说明 ${i + 1}'),
+        '外观以灰色为主。',
+        'Behavior is active 🐺.',
+      ];
+      await file.writeAsString(original.join('\r\n'));
+      await service.execute(RepositoryCommand.stage, path: path);
+      await commit('original');
+
+      final index = [...original]
+        ..[2] = '活动时间为夜间。'
+        ..insert(3, '只在特殊季节出现。')
+        ..[14] = '外观以白色为主。';
+      await file.writeAsString(index.join('\r\n'));
+      await service.execute(RepositoryCommand.stage, path: path);
+      final worktree = [...index]..[15] = 'Behavior is inactive 🦊.';
+      await file.writeAsString(worktree.join('\r\n'));
+      await File('${fixture.store.root.path}/empty.md').create();
+
+      final snapshot = await service.execute(RepositoryCommand.status);
+      expect(snapshot.staged, [path]);
+      expect(snapshot.unstaged, unorderedEquals([path, 'empty.md']));
+      final staged = snapshot.stagedChanges[path]!;
+      expect((staged.additions, staged.deletions), (3, 2));
+      expect(staged.lines.first, (
+        kind: ChangeLineKind.context,
+        number: 1,
+        text: '标题',
+        highlights: const <({int start, int end})>[],
+      ));
+      final stagedChanged = staged.lines.where(
+        (row) => row.kind != ChangeLineKind.context,
+      );
+      List<String> words(RepositoryChangeLine row) => [
+        for (final range in row.highlights)
+          row.text.substring(range.start, range.end),
+      ];
+      expect(stagedChanged.map((row) => [row.number, row.kind, words(row)]), [
+        [
+          3,
+          ChangeLineKind.deletion,
+          ['清晨'],
+        ],
+        [
+          3,
+          ChangeLineKind.addition,
+          ['夜间'],
+        ],
+        [4, ChangeLineKind.addition, <String>[]],
+        [
+          14,
+          ChangeLineKind.deletion,
+          ['灰'],
+        ],
+        [
+          15,
+          ChangeLineKind.addition,
+          ['白'],
+        ],
+      ]);
+      expect(
+        staged.lines
+            .where((row) => row.kind == ChangeLineKind.context)
+            .map((row) => row.number),
+        [1, 2, 5, 6, 7, 12, 13, 14, 16],
+      );
+
+      final unstaged = snapshot.worktreeChanges[path]!;
+      expect((unstaged.additions, unstaged.deletions), (1, 1));
+      expect(unstaged.lines.first.number, 13);
+      expect(
+        unstaged.lines
+            .where((row) => row.kind != ChangeLineKind.context)
+            .map((row) => [row.number, row.kind, words(row)]),
+        [
+          [
+            16,
+            ChangeLineKind.deletion,
+            ['active', '🐺'],
+          ],
+          [
+            16,
+            ChangeLineKind.addition,
+            ['inactive', '🦊'],
+          ],
+        ],
+      );
+      final empty = snapshot.worktreeChanges['empty.md']!;
+      expect(empty.kind, FileChangeKind.added);
+      expect(empty.lines, isEmpty);
+      expect((empty.additions, empty.deletions), (0, 0));
     },
   );
 

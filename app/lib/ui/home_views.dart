@@ -141,6 +141,7 @@ extension _HomeViews on _HomeState {
     final controller = liveControllers[selected];
     final overlay = Theme.of(context).platform == TargetPlatform.android;
     final showChatControls = !nested && tab == 2;
+    final showingChanges = selected == null && detail == 'changes';
     final title =
         (session == null ? null : displayPath(session.path).split('/').last) ??
         (detail == null ? 'StarMD' : s.get(detail!));
@@ -173,156 +174,166 @@ extension _HomeViews on _HomeState {
                 ),
               )
             : null,
-        appBar: PreferredSize(
-          preferredSize: Size.fromHeight(nested ? 56 : 64),
-          child: SafeArea(
-            bottom: false,
-            child: Center(
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 860),
-                child: Container(
-                  height: nested ? 56 : 64,
-                  padding: EdgeInsets.symmetric(horizontal: nested ? 16 : 20),
-                  child: Row(
-                    children: [
-                      if (nested)
-                        SizedBox(
-                          width: 44,
-                          child: IconButton(
-                            tooltip: MaterialLocalizations.of(context)
-                                .backButtonTooltip,
-                            onPressed: back,
-                            icon: const Icon(Icons.arrow_back, size: 22),
-                          ),
-                        )
-                      else ...[
-                        ClipRRect(
-                          borderRadius: BorderRadius.circular(8),
-                          child: Image.asset(
-                            'assets/branding/red-panda-icon.png',
-                            width: 28,
-                            height: 28,
-                          ),
+        appBar: showingChanges
+            ? null
+            : PreferredSize(
+                preferredSize: Size.fromHeight(nested ? 56 : 64),
+                child: SafeArea(
+                  bottom: false,
+                  child: Center(
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 860),
+                      child: Container(
+                        height: nested ? 56 : 64,
+                        padding: EdgeInsets.symmetric(
+                          horizontal: nested ? 16 : 20,
                         ),
-                        const SizedBox(width: 10),
-                      ],
-                      Expanded(
-                        child: Text(
-                          title,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                            fontSize: 21,
-                            fontWeight: FontWeight.w700,
-                            height: 1.2,
-                          ),
-                        ),
-                      ),
-                      if (session != null &&
-                          (automaticWrites.contains(session) ||
-                              manualWrites.contains(session)))
-                        SizedBox.square(
-                          dimension: 15,
-                          child: CircularProgressIndicator(
-                            key: const ValueKey('document-saving'),
-                            strokeWidth: 2,
-                            semanticsLabel: s.get('savingDocument'),
-                          ),
-                        )
-                      else if (session != null && session.dirty)
-                        Icon(
-                          Icons.circle,
-                          key: const ValueKey('document-dirty'),
-                          size: 8,
-                          semanticLabel: s.get('dirty'),
-                        ),
-                      if (session != null &&
-                          externalStates.containsKey(session))
-                        externalIndicator(session),
-                      if (showChatControls)
-                        Builder(
-                          builder: (context) => IconButton(
-                            tooltip: s.get('chatHistory'),
-                            icon: const Icon(Icons.menu),
-                            onPressed: () => Scaffold.of(context).openDrawer(),
-                          ),
-                        ),
-                      if (controller != null)
-                        ListenableBuilder(
-                          listenable: controller.input,
-                          builder: (ctx, _) => controller.engine.sourceMode
-                              ? const SizedBox.shrink()
-                              : IconButton(
-                                  tooltip: s.get(
-                                    !overlay && outlineOpen
-                                        ? 'closeOutline'
-                                        : 'outline',
-                                  ),
-                                  icon: const Icon(Icons.toc),
-                                  onPressed: () {
-                                    if (overlay) {
-                                      Scaffold.of(ctx).openDrawer();
-                                    } else {
-                                      rebuild(() => outlineOpen = !outlineOpen);
-                                    }
-                                  },
+                        child: Row(
+                          children: [
+                            if (nested)
+                              SizedBox(
+                                width: 44,
+                                child: IconButton(
+                                  tooltip: MaterialLocalizations.of(context)
+                                      .backButtonTooltip,
+                                  onPressed: back,
+                                  icon: const Icon(Icons.arrow_back, size: 22),
                                 ),
-                        ),
-                      if (session != null) fileMenu(session.path),
-                      if (!nested && tab < 2)
-                        PopupMenuButton<String>(
-                          tooltip: s.get('more'),
-                          icon: const Icon(Icons.more_horiz, size: 20),
-                          onSelected: (key) {
-                            if (key == 'emptyFolders') {
-                              rebuild(
-                                () => showEmptyFolders = !showEmptyFolders,
-                              );
-                            } else if (key == 'workspace') {
-                              run(chooseWorkspace);
-                            } else {
-                              run(refresh);
-                            }
-                          },
-                          itemBuilder: (_) => [
-                            PopupMenuItem(
-                              value: 'workspace',
-                              child: Text(s.get('workspace')),
-                            ),
-                            PopupMenuItem(
-                              value: 'refresh',
-                              child: Text(s.get('refresh')),
-                            ),
-                            if (tab == 0)
-                              PopupMenuItem(
-                                value: 'emptyFolders',
-                                child: Text(
-                                  s.get(
-                                    showEmptyFolders
-                                        ? 'hideEmptyFolders'
-                                        : 'showEmptyFolders',
-                                  ),
+                              )
+                            else ...[
+                              ClipRRect(
+                                borderRadius: BorderRadius.circular(8),
+                                child: Image.asset(
+                                  'assets/branding/red-panda-icon.png',
+                                  width: 28,
+                                  height: 28,
                                 ),
+                              ),
+                              const SizedBox(width: 10),
+                            ],
+                            Expanded(
+                              child: Text(
+                                title,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  fontSize: 21,
+                                  fontWeight: FontWeight.w700,
+                                  height: 1.2,
+                                ),
+                              ),
+                            ),
+                            if (session != null &&
+                                (automaticWrites.contains(session) ||
+                                    manualWrites.contains(session)))
+                              SizedBox.square(
+                                dimension: 15,
+                                child: CircularProgressIndicator(
+                                  key: const ValueKey('document-saving'),
+                                  strokeWidth: 2,
+                                  semanticsLabel: s.get('savingDocument'),
+                                ),
+                              )
+                            else if (session != null && session.dirty)
+                              Icon(
+                                Icons.circle,
+                                key: const ValueKey('document-dirty'),
+                                size: 8,
+                                semanticLabel: s.get('dirty'),
+                              ),
+                            if (session != null &&
+                                externalStates.containsKey(session))
+                              externalIndicator(session),
+                            if (showChatControls)
+                              Builder(
+                                builder: (context) => IconButton(
+                                  tooltip: s.get('chatHistory'),
+                                  icon: const Icon(Icons.menu),
+                                  onPressed: () =>
+                                      Scaffold.of(context).openDrawer(),
+                                ),
+                              ),
+                            if (controller != null)
+                              ListenableBuilder(
+                                listenable: controller.input,
+                                builder: (ctx, _) =>
+                                    controller.engine.sourceMode
+                                    ? const SizedBox.shrink()
+                                    : IconButton(
+                                        tooltip: s.get(
+                                          !overlay && outlineOpen
+                                              ? 'closeOutline'
+                                              : 'outline',
+                                        ),
+                                        icon: const Icon(Icons.toc),
+                                        onPressed: () {
+                                          if (overlay) {
+                                            Scaffold.of(ctx).openDrawer();
+                                          } else {
+                                            rebuild(
+                                              () => outlineOpen = !outlineOpen,
+                                            );
+                                          }
+                                        },
+                                      ),
+                              ),
+                            if (session != null) fileMenu(session.path),
+                            if (!nested && tab < 2)
+                              PopupMenuButton<String>(
+                                tooltip: s.get('more'),
+                                icon: const Icon(Icons.more_horiz, size: 20),
+                                onSelected: (key) {
+                                  if (key == 'emptyFolders') {
+                                    rebuild(
+                                      () =>
+                                          showEmptyFolders = !showEmptyFolders,
+                                    );
+                                  } else if (key == 'workspace') {
+                                    run(chooseWorkspace);
+                                  } else {
+                                    run(refresh);
+                                  }
+                                },
+                                itemBuilder: (_) => [
+                                  PopupMenuItem(
+                                    value: 'workspace',
+                                    child: Text(s.get('workspace')),
+                                  ),
+                                  PopupMenuItem(
+                                    value: 'refresh',
+                                    child: Text(s.get('refresh')),
+                                  ),
+                                  if (tab == 0)
+                                    PopupMenuItem(
+                                      value: 'emptyFolders',
+                                      child: Text(
+                                        s.get(
+                                          showEmptyFolders
+                                              ? 'hideEmptyFolders'
+                                              : 'showEmptyFolders',
+                                        ),
+                                      ),
+                                    ),
+                                ],
+                              ),
+                            if (!nested && tab == 1)
+                              IconButton(
+                                tooltip: s.get('gitTutorial'),
+                                onPressed: () =>
+                                    rebuild(() => detail = 'gitTutorial'),
+                                icon: const Icon(Icons.menu_book_outlined),
                               ),
                           ],
                         ),
-                      if (!nested && tab == 1)
-                        IconButton(
-                          tooltip: s.get('gitTutorial'),
-                          onPressed: () =>
-                              rebuild(() => detail = 'gitTutorial'),
-                          icon: const Icon(Icons.menu_book_outlined),
-                        ),
-                    ],
+                      ),
+                    ),
                   ),
                 ),
               ),
-            ),
-          ),
-        ),
         body: Column(
           children: [
-            if (busy) const LinearProgressIndicator(minHeight: 2),
+            if (busy && !showingChanges)
+              const LinearProgressIndicator(minHeight: 2),
             if (remoteCancellation != null)
               TextButton(
                 onPressed: cancellingRemote ? null : cancelRemote,
@@ -1739,66 +1750,21 @@ extension _HomeViews on _HomeState {
     width: 720,
   );
 
-  Widget changesPage() => page(
-    ListView(
-      children: [
-        workspaceHeading(),
-        Align(
-          alignment: Alignment.centerRight,
-          child: TextButton.icon(
-            onPressed: busy ? null : () => run(refresh),
-            icon: const Icon(Icons.refresh),
-            label: Text(s.get('refresh')),
-          ),
-        ),
-        if (repositoryReadError case final error?)
-          Text(s.error(error))
-        else if (repository == null)
-          Text(s.get('noRepo')),
-        if (repositoryReadError == null)
-          for (final staged in [false, true]) ...[
-            Text(
-              s.get(staged ? 'staged' : 'unstaged'),
-              style: const TextStyle(fontSize: 19, fontWeight: FontWeight.w700),
-            ),
-            if (((staged ? repository?.staged : repository?.unstaged) ??
-                    <String>[])
-                .isEmpty)
-              Padding(
-                padding: const EdgeInsets.symmetric(vertical: 12),
-                child: Text(
-                  s.get(staged ? 'noStagedChanges' : 'noWorktreeChanges'),
-                ),
-              ),
-            for (final path
-                in (staged ? repository?.staged : repository?.unstaged) ??
-                    <String>[])
-              ListTile(
-                key: ValueKey('${staged ? 'staged' : 'unstaged'}:$path'),
-                contentPadding: EdgeInsets.zero,
-                title: Text(path),
-                trailing: TextButton(
-                  onPressed: busy || repositoryLocked
-                      ? null
-                      : () => run(
-                          () => command(
-                            staged
-                                ? RepositoryCommand.unstage
-                                : RepositoryCommand.stage,
-                            path: path,
-                          ),
-                        ),
-                  child: Text(s.get(staged ? 'unstage' : 'add')),
-                ),
-              ),
-            SelectableText(
-              (staged ? repository?.stagedDiff : repository?.worktreeDiff) ??
-                  '',
-              style: const TextStyle(fontFamily: 'monospace', fontSize: 13),
-            ),
-            const SizedBox(height: 16),
-          ],
-      ],
+  Widget changesPage() => GitChangesPage(
+    key: ValueKey(activeStore.root.path),
+    strings: s,
+    workspace: workspaceLabel,
+    repository: repository,
+    error: repositoryReadError == null ? null : s.error(repositoryReadError!),
+    busy: busy,
+    locked: repositoryLocked,
+    onBack: back,
+    onRefresh: () => run(refresh),
+    onChange: (path, staged) => run(
+      () => command(
+        staged ? RepositoryCommand.unstage : RepositoryCommand.stage,
+        path: path,
+      ),
     ),
   );
   Widget historyPage() => page(

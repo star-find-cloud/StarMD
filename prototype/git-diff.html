@@ -1,0 +1,506 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>文件变更 · StarMD</title>
+<style>
+  :root, [data-theme="light"], .menu {
+    color-scheme: light;
+    --ink: #171717;
+    --secondary: #525252;
+    --muted: #6b6b6b;
+    --rule: #ddd;
+    --hairline: #ededed;
+    --paper: #fff;
+    --page: #f7f7f7;
+    --canvas: #e9e9e9;
+    --soft: #f3f3f3;
+    --quiet: #e9e9e9;
+    --track: #bdbdbd;
+    --accent: #000;
+    --on-accent: #fff;
+    --red: #b63547;
+    --red-fill: #fff0f1;
+    --red-mark: #ffc9cf;
+    --red-bar: #eb6572;
+    --green: #08734d;
+    --green-fill: #e6f9f0;
+    --green-mark: #acebce;
+    --green-bar: #32b47e;
+    --art-edge: #999;
+    --art-front: #e4e4e4;
+    --art-back: #ccc;
+    --art-spark: #858585;
+    --shadow: 0 2px 5px rgb(0 0 0 / 4%);
+    --float: 0 10px 38px rgb(0 0 0 / 16%);
+    --frame: 0 18px 65px rgb(0 0 0 / 13%), 0 0 0 1px rgb(0 0 0 / 6%);
+  }
+  [data-theme="dark"] {
+    color-scheme: dark;
+    --ink: #ededed;
+    --secondary: #ccc;
+    --muted: #b0b0b0;
+    --rule: #424242;
+    --hairline: #363636;
+    --paper: #212121;
+    --page: #151515;
+    --canvas: #101010;
+    --soft: #303030;
+    --quiet: #363636;
+    --track: #757575;
+    --accent: #fff;
+    --on-accent: #000;
+    --red: #ff9fa9;
+    --red-fill: #3f262f;
+    --red-mark: #773843;
+    --red-bar: #f27682;
+    --green: #81e3b4;
+    --green-fill: #18392f;
+    --green-mark: #226748;
+    --green-bar: #46ce98;
+    --art-edge: #aaa;
+    --art-front: #484848;
+    --art-back: #383838;
+    --art-spark: #bcbcbc;
+  }
+
+  * { box-sizing: border-box }
+  [hidden] { display: none !important }
+  body {
+    margin: 0;
+    background: var(--canvas);
+    color: var(--ink);
+    font: 15px/1.5 system-ui, "PingFang SC", "Microsoft YaHei", sans-serif;
+    -webkit-font-smoothing: antialiased;
+    -webkit-tap-highlight-color: transparent;
+    min-height: 100dvh;
+    display: grid;
+    place-items: center;
+  }
+  button {
+    padding: 0;
+    font: inherit;
+    color: inherit;
+    background: transparent;
+    border: 0;
+    cursor: pointer;
+    touch-action: manipulation;
+  }
+  button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px }
+  button:active { opacity: .75 }
+  svg { flex: none; display: block; width: 20px; height: 20px; fill: none;
+        stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round }
+  h1, h2, p { margin: 0 }
+  .row { display: flex; align-items: center }
+  .push { margin-left: auto }
+  .app {
+    --gutter: 18px;
+    width: 390px;
+    height: min(844px, calc(100dvh - 40px));
+    border-radius: 26px;
+    overflow: hidden;
+    box-shadow: var(--frame);
+    background: var(--page);
+    position: relative;
+    display: flex;
+    flex-direction: column;
+  }
+  header {
+    flex: none;
+    background: var(--paper);
+    border-bottom: 1px solid var(--rule);
+    padding-top: env(safe-area-inset-top);
+  }
+  .toolbar { height: 64px; padding: 4px 8px 0 6px }
+  .toolbar h1 { font-size: 21px; letter-spacing: -.4px; margin-left: 4px }
+  .icon {
+    display: grid;
+    place-items: center;
+    width: 44px;
+    height: 44px;
+    border-radius: 50%;
+  }
+  .icon svg { width: 22px; height: 22px }
+  .repo { gap: 8px; padding: 0 var(--gutter) 15px; color: var(--secondary); font-size: 14px }
+  .repo > svg { width: 17px; height: 17px }
+  .slash { color: var(--track); margin-inline: 2px }
+  .branch { gap: 5px; padding: 3px 9px; border-radius: 7px; background: var(--soft);
+            color: var(--accent); font: 600 13px/19px Consolas, monospace }
+  .branch svg { width: 15px; height: 15px; stroke-width: 2 }
+  main { min-height: 0; overflow-y: auto; scrollbar-width: thin;
+         padding: 14px var(--gutter) calc(28px + env(safe-area-inset-bottom)) }
+  .groups { display: grid; gap: 19px }
+  .heading { min-height: 44px; gap: 8px; margin-bottom: 6px }
+  h2 { font-size: 17px; font-weight: 650 }
+  .count { font-size: 12px; font-weight: 650; color: var(--secondary); min-width: 22px;
+           text-align: center; line-height: 21px; padding: 0 6px; border-radius: 7px; background: var(--quiet) }
+  .switch { gap: 9px; min-height: 44px; color: var(--secondary); font-size: 13px }
+  .switch::after {
+    content: "";
+    width: 34px;
+    height: 20px;
+    background: radial-gradient(circle at 10px 50%, var(--paper) 7px, transparent 8px) var(--track);
+    border-radius: 15px;
+  }
+  .switch[aria-checked=true]::after {
+    background: radial-gradient(circle at 24px 50%, var(--on-accent) 7px, transparent 8px) var(--accent);
+  }
+  article, .overview {
+    background: var(--paper);
+    border: 1px solid var(--rule);
+    box-shadow: var(--shadow);
+    border-radius: 16px;
+    overflow: hidden;
+  }
+  article + article { margin-top: 12px }
+  .file { width: 100%; padding: 17px 13px 16px 15px; gap: 11px; text-align: left }
+  .doc { width: 40px; height: 44px; border-radius: 11px; display: grid; place-items: center;
+         color: var(--ink); background: var(--soft); flex: none }
+  .doc svg { width: 26px; height: 28px; stroke-width: 1.5 }
+  .identity { min-width: 0; flex: 1 }
+  .title { gap: 8px; flex-wrap: wrap }
+  .name { font-weight: 650; font-size: 16px; overflow-wrap: anywhere }
+  .label { display: inline-flex; gap: 5px; align-items: center; white-space: nowrap; font-size: 11px;
+           font-weight: 550; padding: 2px 7px; border-radius: 6px; line-height: 17px;
+           color: var(--secondary); background: var(--soft) }
+  .label::before { content: ""; width: 5px; height: 5px; border-radius: 50%; background: currentColor }
+  .path { display: block; color: var(--muted); font-size: 12px; margin-top: 4px; overflow-wrap: anywhere }
+  .chevron { color: var(--muted); width: 18px; transition: transform .18s }
+  [aria-expanded=false] .chevron { transform: rotate(-90deg) }
+  .diff { padding: 8px 0; border-top: 1px solid var(--hairline) }
+  .line {
+    display: grid;
+    align-items: stretch;
+    grid-template-columns: 39px 31px minmax(0,1fr);
+    padding-right: 12px;
+    color: var(--secondary);
+    line-height: 24px;
+    font-size: 15px;
+  }
+  .line > span { padding-block: 7px }
+  .number, .sign { user-select: none; text-align: center; font: 13px/24px Consolas, monospace }
+  .number { color: var(--muted); border-right: 1px solid var(--hairline) }
+  .sign { font-size: 17px; font-weight: 600 }
+  .text { white-space: pre-wrap; overflow-wrap: anywhere }
+  .minus { --tone: var(--red); --fill: var(--red-fill); --mark: var(--red-mark); --bar: var(--red-bar) }
+  .plus { --tone: var(--green); --fill: var(--green-fill); --mark: var(--green-mark); --bar: var(--green-bar) }
+  .line:is(.minus,.plus) { box-shadow: inset 3px 0 var(--bar); background: var(--fill); color: var(--ink) }
+  :is(.minus,.plus) .number, .sign { color: var(--tone); border-color: var(--mark) }
+  mark { background: var(--mark); color: inherit; border-radius: 4px; padding: 2px 3px }
+  .compact .line.context, .no-numbers .number { display: none }
+  .no-numbers .line { grid-template-columns: 39px minmax(0,1fr) }
+  .compact .diff { padding: 0 }
+  .footer { border-top: 1px solid var(--hairline); padding: 10px 14px 10px 17px; gap: 12px }
+  .stat { font: 600 14px/1.3 Consolas, monospace; color: var(--tone) }
+  .meter { display: flex; gap: 3px }
+  .meter i { width: 6px; height: 12px; border-radius: 1.5px; background: var(--bar) }
+  .stage {
+    justify-content: center;
+    gap: 5px;
+    background: var(--accent);
+    color: var(--on-accent);
+    font-size: 14px;
+    font-weight: 600;
+    min-width: 91px;
+    min-height: 44px;
+    border-radius: 10px;
+    padding: 0 14px;
+  }
+  .stage svg { width: 17px; stroke-width: 2.2 }
+  .unstage { background: var(--soft); color: var(--ink) }
+  .empty { text-align: center; color: var(--muted); font-size: 14px; padding: 22px 0 26px }
+  .empty svg { margin: 0 auto 12px; width: 130px; height: 90px; stroke: var(--art-edge); stroke-width: 1.5 }
+  .groups:has(section + section article) section:first-child .empty { padding: 10px 0 15px }
+  .menu { position: absolute; z-index: 2; right: 14px; top: calc(56px + env(safe-area-inset-top));
+          background: var(--paper); color: var(--ink); border: 1px solid var(--rule);
+          border-radius: 15px; box-shadow: var(--float); padding: 6px; width: 206px }
+  .menu button { width: 100%; padding-inline: 11px; border-radius: 9px; font-size: 14px; color: inherit }
+  .menu button::after { margin-left: auto }
+  .menu button:last-child { margin-top: 4px; border-top: 1px solid var(--rule); border-radius: 0 }
+  .overview { width: 100%; gap: 14px; padding: 18px; text-align: left; margin-top: 10px }
+  .overview small { display: block; margin-top: 4px; color: var(--muted); font-size: 13px }
+  .notice { position: absolute; left: 50%; transform: translateX(-50%); bottom: calc(26px + env(safe-area-inset-bottom));
+            width: max-content; max-width: 90%; background: var(--ink); color: var(--paper); padding: 10px 17px;
+            box-shadow: var(--float); font-size: 14px; border-radius: 12px; pointer-events: none }
+  .notice:empty { display: none }
+  .spin { animation: spin .5s ease-out }
+  @keyframes spin { to { transform: rotate(360deg) } }
+  @media (hover:hover) {
+    .icon:hover, .menu button:hover, .file:hover, .overview:hover { background: var(--soft) }
+    .stage:hover { filter: brightness(.92) }
+  }
+  @media (prefers-reduced-motion:reduce) {
+    * { animation: none !important; transition: none !important }
+  }
+  @media (max-width:500px) {
+    .app { width: 100vw; height: 100dvh; border-radius: 0; box-shadow: none }
+  }
+  @media (max-width:365px) {
+    .app { --gutter: 12px }
+    .file { gap: 7px; padding-inline: 10px }
+    .name { font-size: 15px }
+    .doc { width: 33px; height: 39px }
+    .title { gap: 5px }
+    .label { padding-inline: 5px }
+    .label::before { display: none }
+    .path { font-size: 11px }
+  }
+</style>
+</head>
+<body>
+<svg aria-hidden="true" style="position:absolute;width:0;height:0">
+  <defs>
+    <symbol id="back" viewBox="0 0 24 24"><path d="M20 12H4m8-8-8 8 8 8"/></symbol>
+    <symbol id="refresh" viewBox="0 0 24 24"><path d="M20 5v6h-6M20 11a8.2 8.2 0 1 0-1.3 5.6"/></symbol>
+    <symbol id="more" viewBox="0 0 24 24" stroke-width="3.5"><path d="M4.5 12h.01M12 12h.01M19.5 12h.01"/></symbol>
+    <symbol id="folder" viewBox="0 0 24 24"><path d="M2.5 6a2 2 0 0 1 2-2H10l2.5 3h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-15a2 2 0 0 1-2-2ZM3 10h18"/></symbol>
+    <symbol id="branch" viewBox="0 0 24 24"><path d="M6 3v12m1 1q11 0 11-9"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="5" r="3"/></symbol>
+    <symbol id="down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+    <symbol id="md" viewBox="0 0 26 28">
+      <path d="M5.5 1.8h9.8l7.2 7.1v15a2.3 2.3 0 0 1-2.3 2.3H5.5a2.3 2.3 0 0 1-2.3-2.3V4.1a2.3 2.3 0 0 1 2.3-2.3Z"/>
+      <path d="M15 2v5a2 2 0 0 0 2 2h5M7 20v-6l3 4 3-4v6m4.5-6v6m-2-2 2 2 2-2"/>
+    </symbol>
+    <symbol id="add" viewBox="0 0 24 24"><path d="M12 4v16M4 12h16"/></symbol>
+    <symbol id="undo" viewBox="0 0 24 24"><path d="m9 4-6 6 6 6M4 10h10a6 6 0 0 1 6 6v3"/></symbol>
+    <symbol id="number" viewBox="0 0 24 24"><path d="m10 3-4 18M18 3l-4 18M4 9h17M3 15h17"/></symbol>
+    <symbol id="moon" viewBox="0 0 24 24"><path d="M21 14A9 9 0 0 1 10 3a9 9 0 1 0 11 11Z"/></symbol>
+    <symbol id="files" viewBox="0 0 24 24"><rect x="8" y="3" width="13" height="14" rx="2"/><path d="M4 8v11a2 2 0 0 0 2 2h10M12 8h5m-5 4h3"/></symbol>
+    <symbol id="tray" viewBox="0 0 130 90">
+      <ellipse cx="65" cy="80" rx="42" ry="4.5" fill="var(--quiet)" stroke="none"/>
+      <path d="M16 52c-13-14 7-24 22-18m56-6c23-11 36 8 17 22" stroke-dasharray="2 5"/>
+      <path d="M30 57 42 37q1-2 4-2h38q3 0 4 2l12 20v14H30Z" fill="var(--art-back)"/>
+      <g transform="rotate(-10 63 41)">
+        <rect x="44" y="14" width="40" height="50" rx="5" fill="var(--paper)"/>
+        <path d="M53 26h14M53 33h22M53 40h19" stroke="var(--art-back)" stroke-width="2.5"/>
+      </g>
+      <path d="M30 55h19c4 0 4 9 9 9h14c5 0 5-9 9-9h19v16a6 6 0 0 1-6 6H36a6 6 0 0 1-6-6Z" fill="var(--art-front)"/>
+      <path d="M35 59v10a4 4 0 0 0 4 4h50" stroke="var(--paper)" opacity=".6"/>
+      <path d="M95 7q1 7 7 8-6 1-7 8-1-7-7-8 6-1 7-8ZM26 21v8m-4-4h8m79 34v6m-3-3h6" stroke="var(--art-spark)" fill="var(--art-spark)"/>
+    </symbol>
+  </defs>
+</svg>
+
+<div class="app">
+  <header>
+    <div class="row toolbar">
+      <button class="icon" id="goBack" aria-label="返回版本管理"><svg aria-hidden="true"><use href="#back"/></svg></button>
+      <h1>文件变更</h1>
+      <button class="icon push" id="reload" aria-label="刷新" title="刷新"><svg aria-hidden="true"><use href="#refresh"/></svg></button>
+      <button class="icon" id="options" aria-label="显示选项" aria-expanded="false" aria-controls="settings">
+        <svg aria-hidden="true"><use href="#more"/></svg>
+      </button>
+    </div>
+    <div class="row repo">
+      <svg aria-hidden="true"><use href="#folder"/></svg>本地文档
+      <span class="slash">/</span>
+      <span class="row branch"><svg aria-hidden="true"><use href="#branch"/></svg>main</span>
+    </div>
+    <div class="menu" id="settings" hidden>
+      <button class="row switch" role="switch" aria-checked="true" id="numbers"><svg aria-hidden="true"><use href="#number"/></svg>显示行号</button>
+      <button class="row switch" role="switch" aria-checked="false" id="dark"><svg aria-hidden="true"><use href="#moon"/></svg>深色模式</button>
+      <button class="row switch" role="switch" aria-checked="false" id="multiple"><svg aria-hidden="true"><use href="#files"/></svg>多文件示例</button>
+    </div>
+  </header>
+  <main>
+    <div class="groups">
+      <section>
+        <div class="row heading">
+          <h2>未暂存</h2><span class="count"></span>
+          <button class="row switch push" role="switch" aria-checked="false" id="compact">仅看改动</button>
+        </div>
+        <div class="list"></div>
+      </section>
+      <section>
+        <div class="row heading"><h2>已暂存</h2><span class="count"></span></div>
+        <div class="list"></div>
+      </section>
+    </div>
+    <button class="row overview" hidden>
+      <svg aria-hidden="true"><use href="#files"/></svg>
+      <span><b>文件变更</b><small></small></span>
+      <svg class="push" style="transform:rotate(-90deg)" aria-hidden="true"><use href="#down"/></svg>
+    </button>
+  </main>
+  <div class="notice" role="status"></div>
+</div>
+
+<script>
+  // 独立的界面示例。每个差异行使用对应版本的行号，数组中间一项为变化的词。
+  const samples = [
+    {
+      id: 'wolf', name: '幽狼设计文档.md', path: 'doc / 设计文档 / 敌怪子类设计',
+      staged: false, rows: [
+        [10, 'context', '## 行为特征'],
+        [11, 'context', '栖息于幽暗的森林深处。'],
+        [12, 'minus', '活动时间为', '清晨', '。'],
+        [12, 'plus', '活动时间为', '夜间', '。'],
+        [13, 'context', '通常以小群体的形式出现。']
+      ]
+    },
+    {
+      id: 'forest', name: '雾林深处的昼夜变化与生物分布.md',
+      path: 'doc / 设计文档 / 世界观 / 自然环境 / 森林区域 / 雾林深处',
+      staged: false, added: true, rows: [
+        [1, 'plus', '# 雾林深处'],
+        [2, 'plus', '日落之后，雾气沿溪谷向林间蔓延，幽狼开始在溪流两岸活动。']
+      ]
+    },
+    {
+      id: 'index', name: 'README.md', path: 'doc / 设计文档',
+      staged: true, rows: [
+        [5, 'context', '## 文档目录'],
+        [6, 'minus', '- ', '敌怪', '列表'],
+        [6, 'plus', '- ', '敌怪子类', '列表']
+      ]
+    }
+  ];
+
+  const $ = selector => document.querySelector(selector);
+  const icon = (id, cls = '') => `<svg aria-hidden="true" class="${cls}"><use href="#${id}"/></svg>`;
+  const checked = button => button.getAttribute('aria-checked') === 'true';
+  const groups = $('.groups');
+  const overview = $('.overview');
+  const container = $('main');
+  const options = $('#options');
+  const menu = $('#settings');
+
+  function line([number, type, prefix, word, suffix]) {
+    const sign = { plus: '+', minus: '−', context: '' }[type];
+    const text = word ? `${prefix}<mark>${word}</mark>${suffix}` : prefix;
+    return `<div class="line ${type}">
+      <span class="number" aria-hidden="true">${number}</span>
+      <span class="sign">${sign}</span><span class="text">${text}</span>
+    </div>`;
+  }
+
+  function fileCard(file) {
+    const { id, name, path, added, rows, collapsed, staged } = file;
+    const plus = rows.filter(row => row[1] === 'plus').length;
+    const minus = rows.filter(row => row[1] === 'minus').length;
+    const action = staged ? '取消暂存' : '暂存';
+    return `<article id="${id}">
+      <button class="row file" aria-expanded="${!collapsed}" aria-controls="diff-${id}">
+        <span class="doc">${icon('md')}</span>
+        <span class="identity">
+          <span class="row title">
+            <span class="name">${name}</span>
+            <span class="label">${added ? '新增' : '已修改'}</span>
+          </span>
+          <span class="path">${path}</span>
+        </span>
+        ${icon('down', 'chevron')}
+      </button>
+      <div class="diff" id="diff-${id}" ${collapsed ? 'hidden' : ''}>${rows.map(line).join('')}</div>
+      <div class="row footer">
+        <span class="stat plus" aria-label="新增 ${plus} 行">+${plus}</span>
+        <span class="stat minus" aria-label="删除 ${minus} 行">−${minus}</span>
+        <span class="meter" aria-hidden="true">
+          ${'<i class="plus"></i>'.repeat(plus)}${'<i class="minus"></i>'.repeat(minus)}
+        </span>
+        <button class="row stage push ${staged ? 'unstage' : ''}" aria-label="${action} ${name}">
+          ${icon(staged ? 'undo' : 'add')}${action}
+        </button>
+      </div>
+    </article>`;
+  }
+
+  function render() {
+    const files = checked($('#multiple')) ? samples : samples.slice(0, 1);
+    const unstaged = files.filter(file => !file.staged);
+    const staged = files.filter(file => file.staged);
+    const empty = [
+      '所有变更均已暂存',
+      `${icon('tray')}暂存区为空`
+    ];
+    groups.querySelectorAll('section').forEach((section, index) => {
+      const items = index ? staged : unstaged;
+      section.querySelector('.count').textContent = items.length;
+      section.querySelector('.list').innerHTML = items.length
+        ? items.map(fileCard).join('')
+        : `<div class="empty">${empty[index]}</div>`;
+    });
+    $('small').textContent = `未暂存 ${unstaged.length}　已暂存 ${staged.length}`;
+  }
+
+  let timer;
+  function notify(message) {
+    clearTimeout(timer);
+    $('.notice').textContent = message;
+    timer = setTimeout(() => $('.notice').textContent = '', 1550);
+  }
+
+  groups.addEventListener('click', event => {
+    const button = event.target.closest('article button');
+    if (!button) return;
+    const article = button.closest('article');
+    const file = samples.find(item => item.id === article.id);
+    if (button.classList.contains('file')) {
+      file.collapsed = !file.collapsed;
+      button.setAttribute('aria-expanded', !file.collapsed);
+      article.querySelector('.diff').hidden = file.collapsed;
+      return;
+    }
+    file.staged = !file.staged;
+    render();
+    const target = document.getElementById(file.id);
+    target.querySelector('.stage').focus({ preventScroll: true });
+    target.scrollIntoView({ block: 'nearest' });
+    notify(file.staged ? '文件已暂存' : '已取消暂存');
+  });
+
+  function toggleMenu(open) {
+    menu.hidden = !open;
+    options.setAttribute('aria-expanded', open);
+  }
+  options.onclick = () => toggleMenu(menu.hidden);
+  document.addEventListener('click', event => {
+    if (!event.target.closest('#settings, #options')) toggleMenu(false);
+  });
+  document.addEventListener('keydown', event => {
+    if (event.key === 'Escape' && !menu.hidden) {
+      toggleMenu(false);
+      options.focus();
+    }
+  });
+  document.addEventListener('focusin', event => {
+    if (!event.target.closest('#settings, #options')) toggleMenu(false);
+  });
+
+  function setSwitch(id, change) {
+    const button = $(id);
+    button.onclick = () => {
+      button.setAttribute('aria-checked', !checked(button));
+      change(checked(button));
+    };
+  }
+  setSwitch('#compact', value => groups.classList.toggle('compact', value));
+  setSwitch('#numbers', value => groups.classList.toggle('no-numbers', !value));
+  setSwitch('#dark', value => document.documentElement.dataset.theme = value ? 'dark' : 'light');
+  setSwitch('#multiple', () => {
+    render();
+    container.scrollTop = 0;
+    toggleMenu(false);
+    options.focus();
+  });
+
+  $('#reload').onclick = () => {
+    const svg = $('#reload svg');
+    svg.classList.add('spin');
+    svg.onanimationend = () => svg.classList.remove('spin');
+    render();
+    notify('已刷新示例变更');
+  };
+  function showOverview(show) {
+    groups.hidden = show;
+    overview.hidden = !show;
+    $('#goBack').hidden = show;
+    $('h1').textContent = show ? '版本管理' : '文件变更';
+    (show ? overview : $('#goBack')).focus();
+  }
+  $('#goBack').onclick = () => showOverview(true);
+  overview.onclick = () => showOverview(false);
+  render();
+</script>
+</body>
+</html>

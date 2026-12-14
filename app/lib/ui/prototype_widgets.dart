@@ -25,6 +25,47 @@ extension StarPalette on BuildContext {
   Color get surfaceColor => Theme.of(this).colorScheme.surface;
 }
 
+/// Colors for the repository changes page in the current application theme.
+class GitDiffPalette {
+  const GitDiffPalette._(this._dark);
+  static const panel = GitDiffPalette._(false);
+
+  factory GitDiffPalette.of(BuildContext context) =>
+      Theme.of(context).brightness == Brightness.dark
+      ? const GitDiffPalette._(true)
+      : panel;
+
+  final bool _dark;
+
+  Color get ink => _color(0xff171717, 0xffededed);
+  Color get secondary => _color(0xff525252, 0xffcccccc);
+  Color get muted => _color(0xff6b6b6b, 0xffb0b0b0);
+  Color get rule => _color(0xffdddddd, 0xff424242);
+  Color get hairline => _color(0xffededed, 0xff363636);
+  Color get paper => _color(0xffffffff, 0xff212121);
+  Color get page => _color(0xfff7f7f7, 0xff151515);
+  Color get soft => _color(0xfff3f3f3, 0xff303030);
+  Color get quiet => _color(0xffe9e9e9, 0xff363636);
+  Color get track => _color(0xffbdbdbd, 0xff757575);
+  Color get accent => _dark ? Colors.white : Colors.black;
+  Color get onAccent => _dark ? Colors.black : Colors.white;
+  Color get red => _color(0xffb63547, 0xffff9fa9);
+  Color get redFill => _color(0xfffff0f1, 0xff3f262f);
+  Color get redMark => _color(0xffffc9cf, 0xff773843);
+  Color get redBar => _color(0xffeb6572, 0xfff27682);
+  Color get green => _color(0xff08734d, 0xff81e3b4);
+  Color get greenFill => _color(0xffe6f9f0, 0xff18392f);
+  Color get greenMark => _color(0xffacebce, 0xff226748);
+  Color get greenBar => _color(0xff32b47e, 0xff46ce98);
+  Color get artEdge => _color(0xff999999, 0xffaaaaaa);
+  Color get artFront => _color(0xffe4e4e4, 0xff484848);
+  Color get artBack => _color(0xffcccccc, 0xff383838);
+  Color get artSpark => _color(0xff858585, 0xffbcbcbc);
+  Color get shadow => const Color(0x0a000000);
+
+  Color _color(int light, int dark) => Color(_dark ? dark : light);
+}
+
 // White modal surfaces need their own foreground, field and button colors.
 ThemeData panelTheme(BuildContext context) {
   final theme = Theme.of(context);

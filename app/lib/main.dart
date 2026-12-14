@@ -38,6 +38,7 @@ import 'git/repository_service.dart';
 import 'git/remote_access.dart';
 import 'git/remote_repository_service.dart';
 import 'git/remote_cancellation.dart';
+import 'ui/git_changes_page.dart';
 import 'ui/remote_access_dialog.dart';
 import 'ui/fields_dialog.dart';
 import 'ui/document_review_dialog.dart';

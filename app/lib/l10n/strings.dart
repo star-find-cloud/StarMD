@@ -6,6 +6,11 @@ class Strings {
   final bool zh;
   String get(String key) => (zh ? _zh : _en)[key] ?? _en[key]!;
   String error(AppErrorCode code) => get('error_${code.name}');
+  String gitLineCount(bool added, int count, String formatted) {
+    if (zh) return '${added ? "新增" : "删除"} $formatted 行';
+    return '$formatted ${count == 1 ? "line" : "lines"} ${added ? "added" : "deleted"}';
+  }
+
   String toolProtocolGap(ModelReadPage? page, String? path) {
     if (page != null) {
       return zh
@@ -718,6 +723,22 @@ class Strings {
     'staged': 'Staged',
     'unstaged': 'Unstaged',
     'unstage': 'Unstage',
+    'gitStage': 'Stage',
+    'gitDisplayOptions': 'Display options',
+    'gitShowNumbers': 'Show line numbers',
+    'gitOnlyChanges': 'Changes only',
+    'gitAllStaged': 'All changes are staged',
+    'gitEmptyIndex': 'Staging area is empty',
+    'gitEmptyAdded': 'New empty file',
+    'gitFileAdded': 'Added',
+    'gitFileDeleted': 'Deleted',
+    'gitFileModified': 'Modified',
+    'gitFileRenamed': 'Renamed',
+    'gitFileConflicted': 'File has conflicts',
+    'gitModeChanged': 'File type or permissions changed',
+    'gitBinaryAdded': 'New binary file',
+    'gitBinaryDeleted': 'Binary file deleted',
+    'gitBinaryModified': 'Binary file modified',
     'history': 'History',
     'name': 'Name',
     'email': 'Email',
@@ -1361,6 +1382,22 @@ class Strings {
     'staged': '已暂存',
     'unstaged': '未暂存',
     'unstage': '取消暂存',
+    'gitStage': '暂存',
+    'gitDisplayOptions': '显示选项',
+    'gitShowNumbers': '显示行号',
+    'gitOnlyChanges': '仅看改动',
+    'gitAllStaged': '所有变更均已暂存',
+    'gitEmptyIndex': '暂存区为空',
+    'gitEmptyAdded': '新增空文件',
+    'gitFileAdded': '新增',
+    'gitFileDeleted': '已删除',
+    'gitFileModified': '已修改',
+    'gitFileRenamed': '已重命名',
+    'gitFileConflicted': '文件存在冲突',
+    'gitModeChanged': '文件类型或权限已更改',
+    'gitBinaryAdded': '新增二进制文件',
+    'gitBinaryDeleted': '已删除二进制文件',
+    'gitBinaryModified': '已修改二进制文件',
     'history': '提交历史',
     'name': '姓名',
     'email': '邮箱',

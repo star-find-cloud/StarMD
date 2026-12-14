@@ -2,6 +2,7 @@ import 'dart:io';
 import 'dart:convert';
 import 'dart:isolate';
 
+import 'package:diff_match_patch/diff_match_patch.dart' as dmp;
 import 'package:git2dart/git2dart.dart';
 import 'package:git2dart_binaries/git2dart_binaries.dart' show LibGit2Error;
 import 'package:path/path.dart' as p;
@@ -13,8 +14,27 @@ import 'remote_access.dart';
 export 'branch_stash.dart' show BranchStashRecovery;
 
 part 'repository_branches.dart';
+part 'git_change_lines.dart';
 
 enum RepositoryCommand { init, status, stage, unstage, commit }
+
+enum FileChangeKind {
+  added,
+  deleted,
+  modified,
+  renamed,
+  conflicted,
+  modeChanged,
+}
+
+/// Changes for one side of a repository snapshot, in patch order.
+typedef RepositoryFileChange = ({
+  FileChangeKind kind,
+  bool binary,
+  List<RepositoryChangeLine> lines,
+  int additions,
+  int deletions,
+});
 
 abstract interface class RepositoryHead {
   String get branch;
@@ -29,6 +49,8 @@ class RepositorySnapshot implements RepositoryHead {
     this.stagedDiff,
     this.worktreeDiff,
     this.history, {
+    required this.stagedChanges,
+    required this.worktreeChanges,
     this.headOid,
     this.pathDiff,
     this.stagedIdentity,
@@ -37,6 +59,8 @@ class RepositorySnapshot implements RepositoryHead {
   final String branch;
   final List<String> staged;
   final List<String> unstaged;
+  final Map<String, RepositoryFileChange> stagedChanges;
+  final Map<String, RepositoryFileChange> worktreeChanges;
   final String stagedDiff;
   final String worktreeDiff;
   final List<String> history;
@@ -261,8 +285,8 @@ RepositorySnapshot _execute(
       try {
         // Read both sides independently. The wrapper's status map collapses
         // renamed paths and can omit the new worktree path.
-        final staged = _changedPaths(cached);
-        final unstaged = _changedPaths(working);
+        final staged = _fileChanges(cached);
+        final unstaged = _fileChanges(working);
         var current = head;
         // Bounded first-parent history; no unbounded native traversal on mobile.
         for (var i = 0; current != null && i < 50; i++) {
@@ -284,11 +308,13 @@ RepositorySnapshot _execute(
         try {
           return RepositorySnapshot(
             _branch(repo, ref),
-            List.unmodifiable(staged),
-            List.unmodifiable(unstaged),
+            List.unmodifiable(staged.keys.toList()..sort()),
+            List.unmodifiable(unstaged.keys.toList()..sort()),
             cached.patch,
             working.patch,
             List.unmodifiable(history),
+            stagedChanges: staged,
+            worktreeChanges: unstaged,
             headOid: head?.oid.sha,
             stagedIdentity: _stagedIdentity(cached),
             pathDiff: command == RepositoryCommand.status && path != null
@@ -399,17 +425,66 @@ void _checkReviewed(
   }
 }
 
-List<String> _changedPaths(Diff diff) {
-  final paths = <String>{};
-  for (final delta in diff.deltas) {
+Map<String, RepositoryFileChange> _fileChanges(Diff diff) {
+  final changes = <String, RepositoryFileChange>{};
+  final deltas = diff.deltas;
+  for (var i = 0; i < deltas.length; i++) {
+    final delta = deltas[i];
     if (delta.status == GitDelta.unmodified ||
         delta.status == GitDelta.ignored) {
       continue;
     }
+    final kind = switch (delta.status) {
+      GitDelta.added ||
+      GitDelta.untracked ||
+      GitDelta.copied => FileChangeKind.added,
+      GitDelta.deleted => FileChangeKind.deleted,
+      GitDelta.renamed => FileChangeKind.renamed,
+      GitDelta.conflicted => FileChangeKind.conflicted,
+      _ =>
+        delta.oldFile.mode != delta.newFile.mode
+            ? FileChangeKind.modeChanged
+            : FileChangeKind.modified,
+    };
+    final change = _fileChange(diff, i, kind);
     if (delta.status == GitDelta.deleted || delta.status == GitDelta.renamed) {
-      paths.add(delta.oldFile.path);
+      changes[delta.oldFile.path] = change;
     }
-    if (delta.status != GitDelta.deleted) paths.add(delta.newFile.path);
+    if (delta.status != GitDelta.deleted) {
+      changes[delta.newFile.path] = change;
+    }
   }
-  return paths.toList()..sort();
+  return Map.unmodifiable(changes);
+}
+
+RepositoryFileChange _fileChange(Diff diff, int index, FileChangeKind kind) {
+  if (kind == FileChangeKind.conflicted) {
+    return (
+      kind: kind,
+      binary: false,
+      lines: const [],
+      additions: 0,
+      deletions: 0,
+    );
+  }
+  final patch = Patch.fromDiff(diff: diff, index: index);
+  try {
+    final lines = <RepositoryChangeLine>[];
+    var additions = 0;
+    var deletions = 0;
+    for (final hunk in patch.hunks) {
+      final counts = _appendHunkLines(hunk, lines);
+      additions += counts.additions;
+      deletions += counts.deletions;
+    }
+    return (
+      kind: kind,
+      binary: patch.delta.flags.contains(GitDiffFlag.binary),
+      lines: List.unmodifiable(lines),
+      additions: additions,
+      deletions: deletions,
+    );
+  } finally {
+    patch.free();
+  }
 }
