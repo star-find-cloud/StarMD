@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -23,6 +24,7 @@ void main() {
 void streamFileRecoveryTests({bool native = false}) {
   for (final scenario in [
     'EOF',
+    'EOF with partial tool input',
     'cancel',
     'cancel during refresh',
     'cancel before write',
@@ -90,6 +92,31 @@ void streamFileRecoveryTests({bool native = false}) {
         } else {
           chat.draft.text = 'next question';
           writeChatDelta(response, 'North');
+          if (scenario == 'EOF with partial tool input') {
+            response.write(
+              'data: ${jsonEncode({
+                'choices': [
+                  {
+                    'delta': {
+                      'tool_calls': [
+                        {
+                          'index': 0,
+                          'id': 'incomplete-south',
+                          'type': 'function',
+                          'function': {'name': 'create_file', 'arguments': '{"path":"maps/south'},
+                        },
+                      ],
+                    },
+                  },
+                ],
+              })}\n\n',
+            );
+            // Keep usage in the partial round without signaling finish.
+            response.write(
+              'data: {"choices":[],"usage":{"prompt_tokens":100,"completion_tokens":2}}\n\n',
+            );
+            return;
+          }
           writeChatTool(response, 0, 'create_file', {'path': 'maps/south.md'});
           response.write(
             'data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":100,"completion_tokens":2}}\n\n',

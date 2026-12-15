@@ -34,6 +34,30 @@ void main() {
   Matcher failure(AppErrorCode code) =>
       isA<AppError>().having((e) => e.code, 'code', code);
 
+  test('native commit uses the staged bytes and leaves newer edits', () async {
+    const path = 'note.md';
+    final file = File('${fixture.store.root.path}/$path');
+    await file.writeAsString('Original\n');
+    await service.execute(RepositoryCommand.stage, path: path);
+    await commit('initial');
+
+    await file.writeAsString('A\n');
+    await service.execute(RepositoryCommand.stage, path: path);
+    await file.writeAsString('B\n');
+
+    final before = await service.execute(RepositoryCommand.status);
+    expect(before.staged, [path]);
+    expect(before.unstaged, [path]);
+    final after = await commit('staged only');
+
+    // Git CLI is only an independent oracle here, not the implementation.
+    expect(await git(['show', 'HEAD:$path']), 'A\n');
+    expect(await git(['show', ':$path']), 'A\n');
+    expect(await file.readAsString(), 'B\n');
+    expect(after.staged, isEmpty);
+    expect(after.unstaged, [path]);
+  });
+
   test(
     'deleted nested directories stage and unstage without recreating files',
     () async {

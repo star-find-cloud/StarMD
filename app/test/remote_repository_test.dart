@@ -722,6 +722,10 @@ void remoteTests({bool native = false}) {
     expect(plan.targetRef, 'refs/heads/main');
     final hook = File('${origin.path}/hooks/pre-receive');
     await hook.writeAsString('#!/bin/sh\nexit 1\n');
+    if (!Platform.isWindows) {
+      final chmod = await Process.run('chmod', ['u+x', hook.path]);
+      expect(chmod.exitCode, 0, reason: chmod.stderr as String);
+    }
     await expectLater(
       a.push(plan, const RemoteAccess()),
       throwsA(failure(AppErrorCode.pushRejected)),
