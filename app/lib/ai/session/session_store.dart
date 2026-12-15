@@ -47,6 +47,7 @@ enum SessionEventKind {
   inboxDelivered('session.inbox.delivered'),
   inboxCancelled('session.inbox.cancelled'),
   inboxDeliveryChanged('session.inbox.delivery.changed'),
+  synthetic('session.synthetic'),
   executionStarted('session.execution.started'),
   executionSucceeded('session.execution.succeeded'),
   executionFailed('session.execution.failed'),
@@ -262,6 +263,14 @@ final class OpenCodeSessionStore {
     }
     return admitted;
   }
+
+  /// Publishes a runner notice directly to the transcript without admitting
+  /// or waking an inbox item, as for output-limit continuation.
+  SessionEvent recordSynthetic(String sessionId, String text) =>
+      _transaction(() {
+        _requireSession(sessionId);
+        return _publish(sessionId, SessionEventKind.synthetic, {'text': text});
+      });
 
   void _wakeExecution(String sessionId) =>
       SessionRunCoordinator._forSubmission(this, sessionId)?.wake(sessionId);
@@ -605,6 +614,18 @@ final class OpenCodeSessionStore {
           [data['delivery'], data['inboxID'], sessionId, data['delivery']],
         );
         _requireOneInboxChange();
+      case SessionEventKind.synthetic:
+        _db.execute(
+          'INSERT INTO session_message (id, session_id, type, sequence, created_ms, payload) VALUES (?, ?, ?, ?, ?, ?)',
+          [
+            event.id.replaceFirst('evt_', 'msg_'),
+            sessionId,
+            SessionMessageKind.synthetic.wire,
+            event.sequence,
+            event.createdMs,
+            jsonEncode(data),
+          ],
+        );
       case SessionEventKind.executionStarted:
         _db.execute('UPDATE session SET time_busy = ? WHERE id = ?', [
           event.createdMs,

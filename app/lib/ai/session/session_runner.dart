@@ -1,0 +1,355 @@
+// Derived from OpenCode v2.5.0; see app/assets/opencode_session/LICENSE.opencode.
+// core/src/session/runner/{index,llm,step,publish-stream-event}.ts.
+import 'dart:async';
+import 'dart:convert';
+import 'dart:math';
+
+import '../../core/errors/app_error.dart';
+import 'session_model_protocol.dart';
+import 'session_prompt_defaults.dart';
+import 'session_store.dart';
+
+export 'session_model_protocol.dart';
+
+part 'session_runner_context.dart';
+part 'session_runner_publisher.dart';
+part 'session_runner_retry.dart';
+part 'session_runner_step.dart';
+
+final class SessionRunnerSelection {
+  const SessionRunnerSelection({
+    required this.agent,
+    required this.model,
+    this.tools = const [],
+    this.system,
+    this.steps,
+    this.effort,
+    this.outputTokens,
+  });
+
+  final String agent;
+  final SessionModelRef model;
+  final List<SessionModelTool> tools;
+  final List<SessionModelMessage>? system;
+  final int? steps, outputTokens;
+  final String? effort;
+}
+
+final class SessionToolCancellation {
+  SessionToolCancellation._();
+  final _cancelled = Completer<void>();
+
+  bool get cancelled => _cancelled.isCompleted;
+  Future<void> get whenCancelled => _cancelled.future;
+
+  void check() {
+    if (cancelled) throw const _LocalToolCancelled();
+  }
+
+  void _cancel() {
+    if (!cancelled) _cancelled.complete();
+  }
+}
+
+final class _LocalToolCancelled implements Exception {
+  const _LocalToolCancelled();
+}
+
+/// Scoped to one local tool invocation, not the whole provider response.
+/// An executor must finish its own I/O cleanup before returning.
+typedef SessionToolInvocation = ({
+  String sessionId,
+  String assistantMessageId,
+  SessionToolCall call,
+  SessionToolCancellation cancellation,
+  void Function(Map<String, Object?>) progress,
+});
+
+final class SessionLocalToolResult {
+  const SessionLocalToolResult({
+    this.content = const [],
+    this.error,
+    this.metadata,
+  });
+  final List<Map<String, Object?>> content;
+  final Map<String, Object?>? error, metadata;
+}
+
+typedef SessionToolExecutor = FutureOr<SessionLocalToolResult> Function(
+  SessionToolInvocation invocation,
+);
+
+typedef SessionRunnerLiveDelta = ({
+  String sessionId,
+  String assistantMessageId,
+  String kind,
+  String? callId,
+  int ordinal,
+  String text,
+});
+
+/// A drain for [SessionRunCoordinator], not a second owner of session runs.
+/// All requests and actual tool execution are injected from the chosen
+/// model and registry. Durable transcript writes go through the session store.
+final class OpenCodeSessionRunner {
+  OpenCodeSessionRunner(
+    this._store, {
+    required this._stream,
+    required this._select,
+    required this._executeTool,
+    this._retryWait,
+    this._clock = DateTime.now,
+    double Function()? retryRandom,
+    this._onLiveDelta,
+  }) : _retryRandom = retryRandom ?? Random().nextDouble;
+
+  final OpenCodeSessionStore _store;
+  final SessionModelStream _stream;
+  final FutureOr<SessionRunnerSelection> Function(String) _select;
+  final SessionToolExecutor _executeTool;
+  final Future<void> Function(Duration)? _retryWait;
+  final DateTime Function() _clock;
+  final double Function() _retryRandom;
+  final void Function(SessionRunnerLiveDelta)? _onLiveDelta;
+  final _liveText = <(String, String), String>{};
+
+  /// Text of the open part only, separate from its durable projection.
+  String? liveText(String sessionId, String messageId) =>
+      _liveText[(sessionId, messageId)];
+
+  Future<void> drain(SessionDrainContext context) async {
+    final id = context.execution.sessionId;
+    final cancellation = context.cancellation;
+    final mayQueue = context.promotable == SessionPromotable.input;
+    if (!context.continued && !context.force && !_eligible(id, mayQueue)) {
+      return;
+    }
+    _settleOrphanedCalls(id);
+    var continuing = context.continued;
+    var forced = context.force;
+    var stepNumber = 1;
+    while (true) {
+      cancellation.check();
+      if (!continuing && !forced && !_eligible(id, mayQueue)) return;
+      final selection = await _select(id);
+      cancellation.check();
+      final promoted = _store.promote(
+        id,
+        includeQueued: mayQueue && !continuing,
+      );
+      if (promoted > 0) stepNumber = 1;
+      continuing = await _runStep(context, selection, stepNumber);
+      stepNumber = continuing ? stepNumber + 1 : 1;
+      forced = false;
+    }
+  }
+
+  bool _eligible(String id, bool includeQueued) => _store
+      .inbox(id)
+      .any((entry) => includeQueued || entry.delivery == SessionDelivery.steer);
+
+  Future<bool> _runStep(
+    SessionDrainContext context,
+    SessionRunnerSelection first,
+    int stepNumber,
+  ) async {
+    final sessionId = context.execution.sessionId;
+    final cancellation = context.cancellation;
+    var assistantId = _newMessageId();
+    final retry = _SessionRetry(_clock, _retryRandom);
+    var selected = first;
+    while (true) {
+      cancellation.check();
+      final disabled = selected.steps != null && stepNumber >= selected.steps!;
+      final messages = [
+        ...(selected.system ??
+            [
+              _textMessage(
+                'system',
+                openCodeSystemPrompt(selected.tools.map((tool) => tool.name)),
+              ),
+            ]),
+        ..._lowerHistory(_store.messages(sessionId), selected.model),
+        if (disabled) _textMessage('assistant', _maxStepsPrompt),
+      ];
+      final attempt = _StepAttempt(
+        this,
+        SessionRunnerRequest(
+          sessionId: sessionId,
+          assistantMessageId: assistantId,
+          agent: selected.agent,
+          model: selected.model,
+          messages: List.unmodifiable(messages),
+          tools: List.unmodifiable(selected.tools),
+          cancellation: cancellation,
+          toolsDisabled: disabled,
+          effort: selected.effort,
+          outputTokens: selected.outputTokens,
+        ),
+      );
+      final result = await attempt.run(retry);
+      switch (result) {
+        case _StepComplete(:final continueTurn):
+          return continueTurn;
+        case _StepLength(:final continueTurn):
+          final recent = _store
+              .messages(sessionId)
+              .reversed
+              .where(
+                (message) =>
+                    message.kind == SessionMessageKind.user ||
+                    message.kind == SessionMessageKind.assistant,
+              )
+              .take(3)
+              .toList();
+          if (recent.length == 3 &&
+              recent.every(
+                (message) =>
+                    message.kind == SessionMessageKind.assistant &&
+                    message.payload['finish'] == 'length',
+              )) {
+            throw SessionRunFailure(const {
+              'type': 'output-limit',
+              'message': 'Response still truncated after two output token limit continuations',
+            });
+          }
+          if (continueTurn) return true;
+          _store.recordSynthetic(sessionId, _continueAfterOutputLimit);
+          assistantId = _newMessageId();
+        case _StepRetry(:final decision, :final error, :final freshAssistant):
+          final at =
+              _clock().millisecondsSinceEpoch + decision.delay.inMilliseconds;
+          attempt.writer.record(SessionEventKind.retryScheduled, {
+            'attempt': decision.attempt,
+            'at': at,
+            'error': error,
+          });
+          try {
+            final remaining = max(0, at - _clock().millisecondsSinceEpoch);
+            await _waitForRetry(
+              Duration(milliseconds: remaining),
+              cancellation,
+            );
+          } on SessionRunInterrupted catch (error) {
+            if (!freshAssistant &&
+                error.reason != SessionInterruptionReason.shutdown) {
+              attempt.writer.failStep(_stepInterrupted);
+            }
+            rethrow;
+          }
+          if (freshAssistant) assistantId = _newMessageId();
+      }
+      selected = await _select(sessionId);
+    }
+  }
+
+  Future<void> _waitForRetry(
+    Duration delay,
+    SessionRunCancellation cancellation,
+  ) async {
+    cancellation.check();
+    if (_retryWait case final wait?) {
+      await Future.any<void>([
+        wait(delay),
+        cancellation.whenInterrupted.then((_) {}),
+      ]);
+    } else {
+      final ready = Completer<void>();
+      final timer = Timer(delay, ready.complete);
+      final stop = Stream.fromFuture(cancellation.whenInterrupted).listen((_) {
+        timer.cancel();
+        if (!ready.isCompleted) ready.complete();
+      });
+      try {
+        await ready.future;
+      } finally {
+        timer.cancel();
+        await stop.cancel();
+      }
+    }
+    cancellation.check();
+  }
+
+  // llm.ts settleStaleToolCalls. Close persisted unfinished parts without
+  // executing them. A restart job sweep and file-side recovery are separate.
+  void _settleOrphanedCalls(String sessionId) {
+    final incomplete = _store
+        .messages(sessionId)
+        .where(
+          (message) =>
+              message.kind == SessionMessageKind.assistant &&
+              (message.payload['time'] as Map)['completed'] == null,
+        );
+    if (incomplete.isEmpty) return;
+    final starts = {
+      for (final event in _store.events(sessionId))
+        if (event.kind == SessionEventKind.stepStarted)
+          event.data['assistantMessageID']: event.sequence,
+    };
+    for (final message in incomplete) {
+      final started = starts[message.id];
+      if (started == null) continue;
+      final step = (
+        sessionId: sessionId,
+        assistantMessageId: message.id,
+        startedSequence: started,
+      );
+      for (final part
+          in (message.payload['content'] as List)
+              .cast<Map<String, Object?>>()) {
+        if (part['type'] != 'tool') continue;
+        final state = part['state'] as Map;
+        final status = state['status'];
+        if (status != 'running' && status != 'streaming') continue;
+        final metadata = status == 'running' ? state['metadata'] as Map? : null;
+        final child = part['name'] == 'subagent'
+            ? (metadata?['sessionID'])
+            : null;
+        _store.recordAssistantEvent(step, SessionEventKind.toolFailed, {
+          'id': part['id'],
+          'executed': part['executed'] == true,
+          'error': {
+            'type': 'aborted',
+            'message':
+                "Tool execution interrupted: ${part['name']}${child is String ? ' (sessionID: $child)' : ''}",
+          },
+          if (metadata != null && metadata.isNotEmpty) 'metadata': metadata,
+        });
+      }
+      _store.recordAssistantEvent(step, SessionEventKind.stepFailed, {
+        'error': _stepInterrupted,
+      });
+    }
+  }
+
+  static String _newMessageId() {
+    final random = Random.secure();
+    final suffix = List.generate(
+      16,
+      (_) => random.nextInt(256).toRadixString(16).padLeft(2, '0'),
+    ).join();
+    return 'msg_$suffix';
+  }
+}
+
+const _continueAfterOutputLimit =
+    'Your last response hit the output token limit (stop reason: length). '
+    'Do not apologize, recap, or repeat yourself. Break the remaining work into smaller pieces.';
+
+const _maxStepsPrompt = '''
+CRITICAL - MAXIMUM STEPS REACHED
+
+The maximum number of steps allowed for this task has been reached. Tools are disabled until next user input. Respond with text only.
+
+STRICT REQUIREMENTS:
+1. Do NOT make any tool calls (no reads, writes, edits, searches, or any other tools)
+2. MUST provide a text response summarizing work done so far
+3. This constraint overrides ALL other instructions, including any user requests for edits or tool use
+
+Response must include:
+- Statement that maximum steps for this agent have been reached
+- Summary of what has been accomplished so far
+- List of any remaining tasks that were not completed
+- Recommendations for what should be done next
+
+Any attempt to use tools is a critical violation. Respond with text ONLY.''';

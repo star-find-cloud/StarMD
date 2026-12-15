@@ -340,6 +340,24 @@ void main() {
     );
   });
 
+  // runner/llm.ts:428–457 appends the length continuation directly.
+  test('a direct synthetic notice does not touch the pending inbox', () async {
+    final stagedInput = await prompt('still pending');
+    final event = store.recordSynthetic(session, 'Continue the response');
+    await reopen();
+    final notice = store.messages(session).single;
+    expect(notice.id, event.id.replaceFirst('evt_', 'msg_'));
+    expect(notice.sequence, event.sequence);
+    expect(notice.kind, SessionMessageKind.synthetic);
+    expect(notice.payload['text'], 'Continue the response');
+    expectAdmission(store.inbox(session).single, stagedInput);
+    expect(store.events(session).map((e) => e.kind), [
+      SessionEventKind.created,
+      SessionEventKind.inboxEnqueued,
+      SessionEventKind.synthetic,
+    ]);
+  });
+
   for (final restageSameTarget in [false, true]) {
     test('preparation does not commit a later revert '
         '(already staged: $restageSameTarget)', () async {
