@@ -70,8 +70,23 @@ final class _RunPeriod {
   final done = Completer<_RunExit?>();
   final cancellation = SessionRunCancellation._();
   SessionPromotable promotable;
-  SessionPromotable? pendingWake;
+  // One coalesced wake, while retaining its requesting connections so closing
+  // the old owner cannot discard another live connection's accepted intent.
+  final pending = <SessionRunCoordinator, SessionPromotable>{};
   bool settling = false;
+
+  SessionPromotable? get pendingScope => pending.isEmpty
+      ? null
+      : pending.containsValue(SessionPromotable.input)
+      ? SessionPromotable.input
+      : SessionPromotable.steer;
+
+  void wake(SessionRunCoordinator requester, SessionPromotable scope) {
+    final previous = pending.remove(requester);
+    pending[requester] = previous == SessionPromotable.input
+        ? previous!
+        : scope;
+  }
 }
 
 /// Coordinates actual handler drains, not model requests. One busy period per
@@ -83,7 +98,9 @@ final class SessionRunCoordinator {
     required this._drain,
     required this._reportLifecycleFailure,
     this._beforeTerminal,
-  });
+  }) {
+    _bindings.putIfAbsent(_store._location, () => {})[_store] = this;
+  }
 
   final OpenCodeSessionStore _store;
   final SessionDrain _drain;
@@ -94,6 +111,23 @@ final class SessionRunCoordinator {
   // Like the upstream coordinator this is isolate-local, not an on-disk lock.
   // Aliases of one local SQLite database share the same busy periods.
   static final _scheduled = <String, Map<String, _RunPeriod>>{};
+  static final _bindings =
+      <String, Map<OpenCodeSessionStore, SessionRunCoordinator>>{};
+
+  // Local connections share the execution service. Prefer the submitter's
+  // binding, or the active owner/location service for a storage-only alias.
+  static SessionRunCoordinator? _forSubmission(
+    OpenCodeSessionStore store,
+    String sessionId,
+  ) {
+    final bindings = _bindings[store._location];
+    final active = _scheduled[store._location]?[sessionId]?.owner;
+    return bindings?[store] ??
+        (active != null && !active._closed
+            ? active
+            : bindings?.values.firstOrNull);
+  }
+
   bool _closed = false;
 
   static bool _isScheduled(String location, String id) =>
@@ -150,23 +184,29 @@ final class SessionRunCoordinator {
     final current = _periods?[sessionId];
     if (current == null) {
       _start(sessionId, promotable);
-    } else if (current.pendingWake != SessionPromotable.input) {
-      current.pendingWake = promotable;
+    } else {
+      current.wake(this, promotable);
     }
   }
 
   /// Acknowledge the stop now; terminal release is owned by the drain.
-  bool interrupt(String sessionId) {
+  /// [resume] re-wakes only pending steering work, not queued next-turn input.
+  bool interrupt(String sessionId, {bool resume = false}) {
     final current = _periods?[sessionId];
-    return current != null &&
+    final interrupted =
+        current != null &&
         _requestStop(current, SessionInterruptionReason.user);
+    if (resume && _store._hasPendingSteer(sessionId)) {
+      wake(sessionId, promotable: SessionPromotable.steer);
+    }
+    return interrupted;
   }
 
   bool _requestStop(_RunPeriod period, SessionInterruptionReason reason) {
     if (period.cancellation.reason != null) return false;
-    // Stopping while settling cannot change its decided terminal. It still
-    // retires any doorbell already recorded for that old intent.
-    period.pendingWake = null;
+    // A user stop retires preceding wakes. Scope teardown is not a stop
+    // request for the other connections sharing this location.
+    if (reason == SessionInterruptionReason.user) period.pending.clear();
     if (period.settling) return false;
     period.cancellation._interrupt(reason);
     return true;
@@ -185,12 +225,19 @@ final class SessionRunCoordinator {
   /// terminal. Call before closing the SQLite connection.
   Future<void> close() async {
     _closed = true;
+    final bindings = _bindings[_store._location];
+    if (identical(bindings?[_store], this)) {
+      bindings!.remove(_store);
+      if (bindings.isEmpty) _bindings.remove(_store._location);
+    }
+    for (final period in _periods?.values ?? const <_RunPeriod>[]) {
+      period.pending.remove(this);
+    }
     final periods = [
       for (final period in _periods?.values ?? const <_RunPeriod>[])
         if (identical(period.owner, this)) period,
     ];
     for (final period in periods) {
-      period.pendingWake = null;
       _requestStop(period, SessionInterruptionReason.shutdown);
     }
     await Future.wait([for (final period in periods) period.done.future]);
@@ -230,11 +277,10 @@ final class SessionRunCoordinator {
             continued: continued,
             cancellation: period.cancellation,
           ));
-          final next = period.pendingWake;
+          final next = period.pendingScope;
           if (period.cancellation.reason != null || next == null) break;
-          period
-            ..promotable = next
-            ..pendingWake = null;
+          period.promotable = next;
+          period.pending.clear();
           force = false;
           continued = false;
           await Future<void>(() {});
@@ -269,9 +315,10 @@ final class SessionRunCoordinator {
       if (lease != null) _store._forgetExecution(lease);
       _reportLifecycleFailure(error, stack);
     } finally {
-      final next = period.pendingWake;
-      if (next != null && !_closed) {
-        _start(period.sessionId, next);
+      final next = period.pendingScope;
+      final successor = period.pending.keys.lastOrNull;
+      if (next != null && successor != null) {
+        successor._start(period.sessionId, next);
       } else {
         final periods = _periods!;
         periods.remove(period.sessionId);

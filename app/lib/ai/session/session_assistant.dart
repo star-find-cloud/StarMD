@@ -340,8 +340,10 @@ extension SessionAssistantProjection on OpenCodeSessionStore {
         };
       case SessionEventKind.stepEnded:
       case SessionEventKind.stepFailed:
-        if (time['completed'] != null) return;
         final failed = event.kind == SessionEventKind.stepFailed;
+        // Asymmetric upstream terminals: a late failure cannot replace a
+        // completed projection, but an Ended event still supplies final data.
+        if (failed && time['completed'] != null) return;
         time['completed'] = event.createdMs;
         data['finish'] = fields['finish'] ?? 'error';
         for (final key in ['rawFinish', 'native']) {

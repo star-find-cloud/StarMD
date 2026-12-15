@@ -179,25 +179,26 @@ final class OpenCodeSessionStore {
     _forgetConnectionExecutions();
   }
 
-  /// Creates a session scoped to an opaque workspace identity.
-  void create({required String sessionId, required String workspaceId}) {
-    _transaction(() {
-      if (_session(sessionId) != null) {
-        throw const AppError(AppErrorCode.invalidInput);
-      }
-      _publish(sessionId, SessionEventKind.created, {
-        'workspaceId': workspaceId,
-      });
-    });
-  }
+  /// Creates a session, or returns the original identity for an ID retry.
+  ({String id, String workspaceId}) create({
+    required String sessionId,
+    required String workspaceId,
+  }) => _transaction(() {
+    final existing = _session(sessionId);
+    if (existing != null) {
+      return (id: sessionId, workspaceId: existing['workspace_id'] as String);
+    }
+    _publish(sessionId, SessionEventKind.created, {'workspaceId': workspaceId});
+    return (id: sessionId, workspaceId: workspaceId);
+  });
 
   /// Resolves a retry before calling [prepare], even after promotion. A fresh
-  /// prompt is prepared before any staged revert is committed. Admission and
-  /// the subsequent wake are separate; the owner may wake only after return.
+  /// prompt commits only the unchanged revert it observed before preparation.
   Future<SessionAdmission> prompt({
     required String sessionId,
     String? messageId,
     SessionDelivery delivery = SessionDelivery.steer,
+    bool resume = true,
     required FutureOr<Map<String, Object?>> Function(String id) prepare,
   }) async {
     _requireSession(sessionId);
@@ -208,22 +209,26 @@ final class OpenCodeSessionStore {
       SessionPromptKind.user,
       delivery,
     );
-    if (existing != null) return existing;
+    if (existing != null) {
+      if (resume) _wakeExecution(sessionId);
+      return existing;
+    }
 
+    final revertSequence = _stagedRevertSequence(sessionId);
     final payload = _jsonMap(jsonEncode(await prepare(id)));
     if (payload['text'] is! String) {
       throw const AppError(AppErrorCode.invalidInput);
     }
-    // Preparation can yield, so recheck identity and the current revert.
-    final admitted = _reconcile(
+    final admitted = _admit(
       sessionId,
       id,
       SessionPromptKind.user,
       delivery,
+      payload,
+      commitRevertSequence: revertSequence,
     );
-    if (admitted != null) return admitted;
-    _commitStagedRevert(sessionId);
-    return _admit(sessionId, id, SessionPromptKind.user, delivery, payload);
+    if (resume) _wakeExecution(sessionId);
+    return admitted;
   }
 
   /// Records a synthetic notice without committing a staged revert. When
@@ -232,27 +237,51 @@ final class OpenCodeSessionStore {
     required String sessionId,
     String? messageId,
     SessionDelivery delivery = SessionDelivery.steer,
+    bool resume = true,
     required String text,
     String? description,
     Map<String, Object?>? metadata,
-  }) => _admit(
-    sessionId,
-    messageId ?? _newId('msg'),
-    SessionPromptKind.synthetic,
-    delivery,
-    {'text': text, 'description': ?description, 'metadata': ?metadata},
-  );
+  }) {
+    final admitted = _admit(
+      sessionId,
+      messageId ?? _newId('msg'),
+      SessionPromptKind.synthetic,
+      delivery,
+      {'text': text, 'description': ?description, 'metadata': ?metadata},
+    );
+    if (resume && stagedBoundary(sessionId) == null) {
+      _wakeExecution(sessionId);
+    }
+    return admitted;
+  }
+
+  void _wakeExecution(String sessionId) =>
+      SessionRunCoordinator._forSubmission(this, sessionId)?.wake(sessionId);
+
+  // Control rows are not part of this prompt/synthetic inbox slice. Its
+  // interrupt-continuation boundary can reach only pending steering prompts.
+  bool _hasPendingSteer(String sessionId) =>
+      _one(
+        'SELECT 1 FROM session_inbox WHERE session_id = ? AND delivery = ? LIMIT 1',
+        [sessionId, SessionDelivery.steer.wire],
+      ) !=
+      null;
 
   SessionAdmission _admit(
     String sessionId,
     String id,
     SessionPromptKind kind,
     SessionDelivery delivery,
-    Map<String, Object?> payload,
-  ) => _transaction(() {
+    Map<String, Object?> payload, {
+    int? commitRevertSequence,
+  }) => _transaction(() {
     _requireSession(sessionId);
     final existing = _reconcile(sessionId, id, kind, delivery);
     if (existing != null) return existing;
+    if (commitRevertSequence != null &&
+        _stagedRevertSequence(sessionId) == commitRevertSequence) {
+      _commitStagedRevert(sessionId);
+    }
     final event = _publish(sessionId, SessionEventKind.inboxEnqueued, {
       'inboxID': id,
       'item': {
@@ -347,16 +376,29 @@ final class OpenCodeSessionStore {
   });
 
   /// Changes pending delivery without changing its admission order.
-  void changeDelivery(String sessionId, String id, SessionDelivery delivery) =>
-      _transaction(() {
-        _publish(sessionId, SessionEventKind.inboxDeliveryChanged, {
-          'inboxID': id,
-          'delivery': delivery.wire,
-        });
+  void changeDelivery(String sessionId, String id, SessionDelivery delivery) {
+    _transaction(() {
+      _publish(sessionId, SessionEventKind.inboxDeliveryChanged, {
+        'inboxID': id,
+        'delivery': delivery.wire,
       });
+    });
+    if (delivery == SessionDelivery.steer) _wakeExecution(sessionId);
+  }
 
   String? stagedBoundary(String sessionId) =>
       _requireSession(sessionId)['revert_message_id'] as String?;
+
+  // Use the Staged event identity, not just its target message: the same
+  // message can be staged again while a preparation or a clear is in flight.
+  int? _stagedRevertSequence(String sessionId) =>
+      _one(
+            'SELECT e.sequence FROM session_event e JOIN session s ON s.id = e.session_id '
+            'WHERE s.id = ? AND s.revert_message_id IS NOT NULL AND e.type = ? '
+            'ORDER BY e.sequence DESC LIMIT 1',
+            [sessionId, SessionEventKind.revertStaged.wire],
+          )?['sequence']
+          as int?;
 
   /// Validates the boundary before the caller's restore work. Publication does
   /// not itself restore anything. The execution owner must be idle.
@@ -382,28 +424,36 @@ final class OpenCodeSessionStore {
     String sessionId, {
     FutureOr<void> Function()? beforeClear,
   }) async {
+    _requireSession(sessionId);
     _requireIdle(sessionId);
-    if (stagedBoundary(sessionId) == null) return;
+    final sequence = _stagedRevertSequence(sessionId);
+    if (sequence == null) {
+      _wakeExecution(sessionId);
+      return;
+    }
     if (beforeClear != null) await beforeClear();
-    _transaction(() {
+    final cleared = _transaction(() {
+      if (_stagedRevertSequence(sessionId) != sequence) return false;
       _requireIdle(sessionId);
       _publish(sessionId, SessionEventKind.revertCleared, {});
+      return true;
     });
+    if (cleared) _wakeExecution(sessionId);
   }
 
   /// Deletes projected messages and pending input at or after the boundary.
   /// Keeps the existing durable log and never rewrites file or Git state.
   void commitRevert(String sessionId) {
     _requireIdle(sessionId);
-    _commitStagedRevert(sessionId);
+    _transaction(() => _commitStagedRevert(sessionId));
   }
 
-  void _commitStagedRevert(String sessionId) => _transaction(() {
+  void _commitStagedRevert(String sessionId) {
     final to = stagedBoundary(sessionId);
     if (to != null) {
       _publish(sessionId, SessionEventKind.revertCommitted, {'to': to});
     }
-  });
+  }
 
   /// Reads visible transcript, optionally including the staged-away suffix.
   List<SessionMessage> messages(

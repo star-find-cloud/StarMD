@@ -69,6 +69,23 @@ void main() {
     expect(actual.payload, expected.payload);
   }
 
+  // core/src/session.ts:310–357: first projection owns the ID.
+  test('create retries reuse the first identity after reopening', () async {
+    final pending = await prompt('keep the original inbox');
+    final first = store.create(sessionId: session, workspaceId: 'workspace');
+    await reopen();
+    expect(
+      store.create(sessionId: session, workspaceId: 'different-workspace'),
+      first,
+    );
+    expect(first, (id: session, workspaceId: 'workspace'));
+    expect(store.events(session).map((event) => event.kind), [
+      SessionEventKind.created,
+      SessionEventKind.inboxEnqueued,
+    ]);
+    expectAdmission(store.inbox(session).single, pending);
+  });
+
   // session-prompt.test.ts:338,984,999,1056,1080.
   test(
     'reopens pending and promoted input, reconciling retries by ID',
@@ -322,6 +339,96 @@ void main() {
       pending.id,
     );
   });
+
+  for (final restageSameTarget in [false, true]) {
+    test('preparation does not commit a later revert '
+        '(already staged: $restageSameTarget)', () async {
+      final keep = await prompt('keep');
+      final boundary = await prompt('behind the boundary');
+      store.promote(session, includeQueued: false);
+      if (restageSameTarget) await store.stageRevert(session, boundary.id);
+      final prepared = Completer<Map<String, Object?>>();
+      final waiting = store.prompt(
+        sessionId: session,
+        prepare: (_) => prepared.future,
+      );
+
+      final another = await OpenCodeSessionStore.open(file);
+      addTearDown(another.close);
+      await another.stageRevert(session, boundary.id);
+      prepared.complete({'text': 'new user input'});
+      final admitted = await waiting;
+
+      expect(another.stagedBoundary(session), boundary.id);
+      expect(another.messages(session).single.id, keep.id);
+      expect(
+        another.messages(session, includeStaged: true).last.id,
+        boundary.id,
+      );
+      expect(another.inbox(session).single.id, admitted.id);
+      expect(
+        another.events(session).map((event) => event.kind),
+        isNot(contains(SessionEventKind.revertCommitted)),
+      );
+    });
+  }
+
+  test('an admission failure does not partially commit a revert', () async {
+    final boundary = await prompt('keep on failure');
+    store.promote(session, includeQueued: false);
+    await store.stageRevert(session, boundary.id);
+    final injector = sqlite3.open(file.path);
+    addTearDown(injector.close);
+    injector.execute('''
+      CREATE TRIGGER refuse_admission BEFORE INSERT ON session_inbox
+      BEGIN SELECT RAISE(ABORT, 'injected admission failure'); END
+      ''');
+    await expectLater(
+      prompt('cannot be admitted'),
+      throwsA(
+        isA<AppError>().having(
+          (error) => error.code,
+          'code',
+          AppErrorCode.storageFailed,
+        ),
+      ),
+    );
+    await reopen();
+    expect(store.stagedBoundary(session), boundary.id);
+    expect(store.messages(session, includeStaged: true).single.id, boundary.id);
+    expect(store.events(session).last.kind, SessionEventKind.revertStaged);
+    expect(store.inbox(session), isEmpty);
+  });
+
+  test(
+    'an old asynchronous clear cannot clear a newly staged revert',
+    () async {
+      final boundary = await prompt('stage the same target twice');
+      store.promote(session, includeQueued: false);
+      await store.stageRevert(session, boundary.id);
+      final release = Completer<void>();
+      final clearing = store.clearRevert(
+        session,
+        beforeClear: () => release.future,
+      );
+      final another = await OpenCodeSessionStore.open(file);
+      addTearDown(another.close);
+      await another.stageRevert(session, boundary.id);
+      release.complete();
+      await clearing;
+
+      expect(another.stagedBoundary(session), boundary.id);
+      expect(another.messages(session), isEmpty);
+      expect(
+        another.messages(session, includeStaged: true).single.id,
+        boundary.id,
+      );
+      expect(
+        another.events(session).map((event) => event.kind),
+        isNot(contains(SessionEventKind.revertCleared)),
+      );
+    },
+  );
 
   // revert.ts:61-75. Applies only to event state here, not worktree restoration.
   test('clears a staged boundary without deleting any messages', () async {

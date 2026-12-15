@@ -69,6 +69,7 @@ void main() {
   }) => store.prompt(
     sessionId: session,
     delivery: delivery,
+    resume: false,
     prepare: (_) => {'text': text},
   );
 
@@ -77,6 +78,340 @@ void main() {
       .map((event) => event.kind)
       .where((kind) => kind.wire.startsWith('session.execution.'))
       .toList();
+
+  // session-prompt.test.ts:1036,1271–1298 and session/synthetic.ts:47.
+  test('ordinary and duplicate submissions wake only after admission, and resume false parks', () async {
+    final seen = <List<String>>[];
+    final coord = coordinator((input) {
+      seen.add(store.inbox(session).map((item) => item.id).toList());
+      store.promote(
+        session,
+        includeQueued: input.promotable == SessionPromotable.input,
+      );
+    });
+    final alias = await OpenCodeSessionStore.open(file);
+    connections.add(alias);
+    final first = await alias.prompt(
+      sessionId: session,
+      prepare: (_) => {'text': 'default through a storage-only connection'},
+    );
+    expect(coord.isActive(session), true);
+    expect(store.inbox(session).single.id, first.id);
+    expect(store.events(session).last.kind, SessionEventKind.inboxEnqueued);
+    await coord.awaitIdle(session);
+    expect(seen, [
+      [first.id],
+    ]);
+
+    final parked = await store.prompt(
+      sessionId: session,
+      messageId: 'retry',
+      resume: false,
+      prepare: (_) => {'text': 'first payload'},
+    );
+    expect(coord.isActive(session), false);
+    final pendingRetry = await alias.prompt(
+      sessionId: session,
+      messageId: parked.id,
+      prepare: (_) => throw StateError('A retry must not prepare'),
+    );
+    expect(pendingRetry.payload, {'text': 'first payload'});
+    await coord.awaitIdle(session);
+    expect(seen, [
+      [first.id],
+      [parked.id],
+    ]);
+
+    final promotedRetry = await alias.prompt(
+      sessionId: session,
+      messageId: parked.id,
+      prepare: (_) => throw StateError('A delivered retry must not prepare'),
+    );
+    expect(promotedRetry.payload, {'text': 'first payload'});
+    await coord.awaitIdle(session);
+    expect(seen, [
+      [first.id],
+      [parked.id],
+      [],
+    ]);
+    expect(
+      store
+          .events(session)
+          .where((event) => event.kind == SessionEventKind.inboxEnqueued),
+      hasLength(2),
+    );
+  });
+
+  // session-prompt.test.ts:394,1322–1383 and session.ts:337–345.
+  test(
+    'synthetic input stays parked behind a staged revert and clear wakes it',
+    () async {
+      final scopes = <SessionPromotable>[];
+      final coord = coordinator((input) {
+        scopes.add(input.promotable);
+        store.promote(
+          session,
+          includeQueued: input.promotable == SessionPromotable.input,
+        );
+      });
+      final anchor = await prompt('anchor');
+      store.promote(session, includeQueued: false);
+      await store.stageRevert(session, anchor.id);
+      final staged = store.synthetic(sessionId: session, text: 'completion');
+      expect(coord.isActive(session), false);
+      expect(store.inbox(session).single.id, staged.id);
+      await expectLater(
+        store.clearRevert('missing'),
+        throwsA(
+          isA<AppError>().having(
+            (error) => error.code,
+            'code',
+            AppErrorCode.invalidInput,
+          ),
+        ),
+      );
+      final enteredClear = Completer<void>();
+      final releaseClear = gate();
+      final staleClear = store.clearRevert(
+        session,
+        beforeClear: () async {
+          enteredClear.complete();
+          await releaseClear.future;
+        },
+      );
+      await enteredClear.future;
+      // Same target, different Staged event: the stale clear must not wake.
+      await store.stageRevert(session, anchor.id);
+      releaseClear.complete();
+      await staleClear;
+      expect(coord.active, isEmpty);
+      expect(store.stagedBoundary(session), anchor.id);
+
+      await store.clearRevert(session);
+      await coord.awaitIdle(session);
+      expect(scopes, [SessionPromotable.input]);
+      expect(
+        store
+            .messages(session)
+            .where((message) => message.kind == SessionMessageKind.synthetic)
+            .single
+            .id,
+        staged.id,
+      );
+      final parked = store.synthetic(
+        sessionId: session,
+        text: 'later',
+        resume: false,
+      );
+      expect(coord.isActive(session), false);
+      final retry = store.synthetic(
+        sessionId: session,
+        text: 'not the original',
+        messageId: parked.id,
+      );
+      expect(retry.payload, {'text': 'later'});
+      await coord.awaitIdle(session);
+      expect(scopes, [SessionPromotable.input, SessionPromotable.input]);
+
+      store.synthetic(
+        sessionId: session,
+        text: 'wake even on empty clear',
+        resume: false,
+      );
+      expect(coord.isActive(session), false);
+      await store.clearRevert(session);
+      await coord.awaitIdle(session);
+      expect(store.inbox(session), isEmpty);
+      expect(scopes, hasLength(3));
+    },
+  );
+
+  test(
+    'only steering a pending row wakes execution; re-queueing does not',
+    () async {
+      final scopes = <SessionPromotable>[];
+      final coord = coordinator((input) {
+        scopes.add(input.promotable);
+        store.promote(
+          session,
+          includeQueued: input.promotable == SessionPromotable.input,
+        );
+      });
+      final entry = await prompt('keep', delivery: SessionDelivery.queue);
+      store.changeDelivery(session, entry.id, SessionDelivery.steer);
+      expect(coord.active, {session});
+      await coord.awaitIdle(session);
+      expect(scopes, [SessionPromotable.input]);
+      final next = await prompt('still pending');
+      store.changeDelivery(session, next.id, SessionDelivery.queue);
+      expect(coord.active, isEmpty);
+      expect(store.inbox(session).single.id, next.id);
+    },
+  );
+
+  // session-execution.test.ts:2427–2507.
+  for (final steer in [false, true]) {
+    test(
+      'interrupt with resume preserves queued input (steer pending: $steer)',
+      () async {
+        final entered = Completer<void>();
+        final cleaning = Completer<void>();
+        final release = gate();
+        final scopes = <SessionPromotable>[];
+        final coord = coordinator((input) async {
+          scopes.add(input.promotable);
+          if (scopes.length == 1) {
+            entered.complete();
+            await input.cancellation.whenInterrupted;
+            cleaning.complete();
+            await release.future;
+          }
+          input.cancellation.check();
+          store.promote(
+            session,
+            includeQueued: input.promotable == SessionPromotable.input,
+          );
+        });
+        final done = expectLater(
+          coord.run(session),
+          throwsA(isA<SessionRunInterrupted>()),
+        );
+        await entered.future;
+        final queued = await prompt('next', delivery: SessionDelivery.queue);
+        final current = steer ? await prompt('current') : null;
+        coord.wake(session); // The pre-stop input wake does not survive.
+        expect(coord.interrupt(session, resume: true), true);
+        await cleaning.future;
+        expect(scopes, [SessionPromotable.input]);
+        release.complete();
+        await done;
+        await coord.awaitIdle(session);
+        expect(scopes, [
+          SessionPromotable.input,
+          if (steer) SessionPromotable.steer,
+        ]);
+        expect(store.inbox(session).single.id, queued.id);
+        expect(
+          store
+              .messages(session)
+              .where((message) => message.kind == SessionMessageKind.user)
+              .map((message) => message.id),
+          [if (current != null) current.id],
+        );
+      },
+    );
+  }
+
+  test('idle interrupt with resume wakes pending steers but reports no owner was stopped', () async {
+    final scopes = <SessionPromotable>[];
+    final coord = coordinator((input) {
+      scopes.add(input.promotable);
+      store.promote(
+        session,
+        includeQueued: input.promotable == SessionPromotable.input,
+      );
+    });
+    final queued = await prompt('later', delivery: SessionDelivery.queue);
+    final steer = await prompt('now');
+    expect(coord.interrupt(session, resume: true), false);
+    await coord.awaitIdle(session);
+    expect(scopes, [SessionPromotable.steer]);
+    expect(store.inbox(session).single.id, queued.id);
+    expect(store.messages(session).first.id, steer.id);
+  });
+
+  for (final (shutdown, explicit) in [
+    (true, false),
+    (true, true),
+    (false, true),
+  ]) {
+    test(
+      "another connection's wake survives owner cleanup (shutdown: $shutdown, explicit: $explicit)",
+      () async {
+        final entered = Completer<void>();
+        final cleaning = Completer<void>();
+        final release = gate();
+        var originalCalls = 0;
+        final original = coordinator((input) async {
+          originalCalls++;
+          entered.complete();
+          expect(
+            await input.cancellation.whenInterrupted,
+            shutdown
+                ? SessionInterruptionReason.shutdown
+                : SessionInterruptionReason.user,
+          );
+          cleaning.complete();
+          await release.future;
+        });
+        final alias = await OpenCodeSessionStore.open(file);
+        connections.add(alias);
+        final next = <SessionDrainContext>[];
+        final second = coordinator((input) {
+          next.add(input);
+          alias.promote(
+            session,
+            includeQueued: input.promotable == SessionPromotable.input,
+          );
+        }, connection: alias);
+        final done = expectLater(
+          original.run(session),
+          throwsA(isA<SessionRunInterrupted>()),
+        );
+        await entered.future;
+        original.wake(session); // Retire the old owner's volatile intent.
+        Future<void>? closing;
+        if (shutdown) {
+          closing = original.close();
+        } else {
+          expect(original.interrupt(session), true);
+        }
+        await cleaning.future;
+        final queued = await alias.prompt(
+          sessionId: session,
+          delivery: SessionDelivery.queue,
+          resume: false,
+          prepare: (_) => {'text': 'park when explicitly steering'},
+        );
+        final fresh = await alias.prompt(
+          sessionId: session,
+          resume: !explicit,
+          prepare: (_) => {'text': 'other connection'},
+        );
+        if (explicit) second.wake(session, promotable: SessionPromotable.steer);
+        expect(second.active, {session});
+        expect(next, isEmpty);
+        expect(store.claimedSessions(), [session]);
+        release.complete();
+        await done;
+        if (closing != null) await closing;
+        await second.awaitIdle(session);
+        expect(originalCalls, 1);
+        expect(
+          next.single.promotable,
+          explicit ? SessionPromotable.steer : SessionPromotable.input,
+        );
+        expect(
+          store.messages(session).any((message) => message.id == fresh.id),
+          true,
+        );
+        expect(
+          store.inbox(session).map((item) => item.id),
+          [queued.id],
+          reason:
+              'A steer takes precedence over a queued prompt at this boundary',
+        );
+        expect(executionEvents(session), [
+          SessionEventKind.executionStarted,
+          SessionEventKind.executionInterrupted,
+          SessionEventKind.executionStarted,
+          SessionEventKind.executionSucceeded,
+        ]);
+        expect(store.claimedSessions(), isEmpty);
+        expect(lifecycleFailures, isEmpty);
+      },
+    );
+  }
 
   // run-coordinator.test.ts:10,30,54,64,576.
   test('one same-session owner across connections; a different session can settle first', () async {

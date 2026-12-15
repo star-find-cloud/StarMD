@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -254,7 +255,6 @@ void main() {
     store.recordAssistantEvent(step, SessionEventKind.stepFailed, {
       'error': aborted,
     });
-    store.recordAssistantEvent(step, SessionEventKind.stepEnded, succeeded);
     await reopen();
 
     final content = parts(step);
@@ -273,6 +273,117 @@ void main() {
     expect(assistant(step)['finish'], 'error');
     expect(assistant(step)['error'], aborted);
   });
+
+  // message-updater.ts:276–305; projector.ts:1140–1156.
+  test(
+    'an ended event after failure still projects finish, usage and files',
+    () async {
+      final step = start('assistant', snapshot: 'before');
+      const failure = {
+        'error': aborted,
+        'rawFinish': 'transport_interrupted',
+        'native': {'response': 'partial'},
+        'snapshot': 'partial',
+        'files': ['earlier.md'],
+      };
+      final failed = store.recordAssistantEvent(
+        step,
+        SessionEventKind.stepFailed,
+        failure,
+      )!;
+      final firstProjection = assistant(step);
+      expect(firstProjection['finish'], 'error');
+      expect(firstProjection['error'], aborted);
+      expect(firstProjection['time'], {'created': 9, 'completed': 10});
+
+      now = 11;
+      final repeated = store.recordAssistantEvent(
+        step,
+        SessionEventKind.stepFailed,
+        failure,
+      )!;
+      expect(repeated.data, failed.data);
+      expect(repeated.id, isNot(failed.id));
+      expect(assistant(step), firstProjection);
+
+      now = 12;
+      const finish = {
+        ...succeeded,
+        'rawFinish': 'end_turn',
+        'native': {'response': 'finished'},
+        'snapshot': 'after',
+        'files': ['notes.md'],
+      };
+      final ended = store.recordAssistantEvent(
+        step,
+        SessionEventKind.stepEnded,
+        finish,
+      )!;
+      now = 13;
+      final late = store.recordAssistantEvent(
+        step,
+        SessionEventKind.stepFailed,
+        {
+          'error': {'type': 'aborted', 'message': 'Later interruption'},
+          'snapshot': 'discarded',
+          'files': ['discarded.md'],
+        },
+      )!;
+
+      await reopen();
+      final terminal = store.events(
+        parent,
+        afterSequence: step.startedSequence,
+      );
+      final emitted = [failed, repeated, ended, late];
+      expect(
+        terminal.map((event) => event.id),
+        emitted.map((event) => event.id),
+      );
+      expect(terminal.map((event) => event.sequence), [
+        step.startedSequence + 1,
+        step.startedSequence + 2,
+        step.startedSequence + 3,
+        step.startedSequence + 4,
+      ]);
+      expect(terminal.map((event) => event.kind), [
+        SessionEventKind.stepFailed,
+        SessionEventKind.stepFailed,
+        SessionEventKind.stepEnded,
+        SessionEventKind.stepFailed,
+      ]);
+      expect(
+        terminal.map((event) => event.data),
+        emitted.map((event) => event.data),
+      );
+      final projected = assistant(step);
+      expect(projected['time'], {'created': 9, 'completed': 12});
+      expect(projected['finish'], 'stop');
+      expect(projected['rawFinish'], 'end_turn');
+      expect(projected['native'], {'response': 'finished'});
+      expect(projected['cost'], 1.25);
+      expect(projected['tokens'], tokens);
+      expect(projected['snapshot'], {
+        'start': 'before',
+        'end': 'after',
+        'files': ['notes.md'],
+      });
+      // The upstream Ended updater does not erase an already recorded error.
+      expect(projected['error'], aborted);
+
+      final db = sqlite3.open(file.path);
+      addTearDown(db.close);
+      final row = db.select(
+        'SELECT sequence, payload FROM session_message WHERE session_id = ? AND id = ?',
+        [step.sessionId, step.assistantMessageId],
+      ).single;
+      expect(row['sequence'], step.startedSequence);
+      expect(
+        jsonDecode(row['payload'] as String),
+        Map.of(projected)..remove('content'),
+      );
+    },
+  );
 
   // projector.ts:491–506,742–781 and message-updater.ts:220–266.
   test('isolates call identity across messages and sessions, including a reused assistant ID', () async {
