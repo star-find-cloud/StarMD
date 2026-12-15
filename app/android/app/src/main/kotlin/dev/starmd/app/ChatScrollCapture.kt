@@ -6,13 +6,17 @@ import android.graphics.Rect
 import android.os.CancellationSignal
 import android.view.ScrollCaptureCallback
 import android.view.ScrollCaptureSession
+import android.view.View
 import io.flutter.plugin.common.MethodChannel
 import java.nio.ByteBuffer
 import java.util.function.Consumer
 
 /** One requested tile at a time. All coordinates on this channel are physical pixels. */
 @TargetApi(31)
-internal class ChatScrollCapture(private val channel: MethodChannel) : ScrollCaptureCallback {
+internal class ChatScrollCapture(
+    private val channel: MethodChannel,
+    private val viewport: View
+) : ScrollCaptureCallback {
     private var active: ScrollCaptureSession? = null
 
     private fun invoke(method: String, arguments: Any? = null, complete: (Any?) -> Unit) {
@@ -30,7 +34,8 @@ internal class ChatScrollCapture(private val channel: MethodChannel) : ScrollCap
     }
 
     override fun onScrollCaptureSearch(signal: CancellationSignal, onReady: Consumer<Rect>) {
-        invoke("search") { if (!signal.isCanceled) onReady.accept(rect(it)) }
+        // The target itself occupies the message area. Search is in view-local pixels.
+        if (!signal.isCanceled) onReady.accept(Rect(0, 0, viewport.width, viewport.height))
     }
 
     override fun onScrollCaptureStart(

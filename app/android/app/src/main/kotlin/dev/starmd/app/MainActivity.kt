@@ -8,7 +8,7 @@ import android.os.Build
 import android.os.Bundle
 import android.provider.DocumentsContract
 import android.provider.OpenableColumns
-import android.view.View
+import android.widget.FrameLayout
 import android.widget.TextView
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -22,15 +22,14 @@ class MainActivity : FlutterActivity() {
     private var credentials: MethodChannel? = null
     private var diagnostics: MethodChannel? = null
     private var diagnosticExport: DiagnosticLogExport? = null
+    private var chatViewport: ChatViewport? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        if (Build.VERSION.SDK_INT >= 31) {
-            flutterEngine?.let { engine ->
-                val view = findViewById<View>(FLUTTER_VIEW_ID)
-                val channel = MethodChannel(engine.dartExecutor.binaryMessenger, "starmd/chat_scroll_capture")
-                view.setScrollCaptureCallback(ChatScrollCapture(channel))
-            }
+        flutterEngine?.let { engine ->
+            val view = findViewById<FrameLayout>(FLUTTER_VIEW_ID)
+            val channel = MethodChannel(engine.dartExecutor.binaryMessenger, "starmd/chat_scroll_capture")
+            chatViewport = ChatViewport(view, channel)
         }
     }
 
@@ -53,6 +52,8 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun cleanUpFlutterEngine(engine: FlutterEngine) {
+        chatViewport?.dispose()
+        chatViewport = null
         diagnostics?.setMethodCallHandler(null)
         diagnostics = null
         diagnosticExport?.dispose()

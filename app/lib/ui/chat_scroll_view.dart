@@ -6,7 +6,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 
-/// Exposes the message viewport to Android system scroll capture (API 31+).
+typedef _Viewport = ({Rect bounds, int offset, int maxOffset});
+
+/// Exposes the message viewport to Android's scroll capture and OEM scroll probes.
 class ChatScrollView extends StatefulWidget {
   const ChatScrollView({
     super.key,
@@ -24,7 +26,11 @@ class ChatScrollView extends StatefulWidget {
 class ChatScrollViewState extends State<ChatScrollView> {
   static const _channel = MethodChannel('starmd/chat_scroll_capture');
   static ChatScrollViewState? _owner;
+  // The native target outlives a conversation switch, including when the new
+  // state takes ownership before the previous one is disposed.
+  static _Viewport? _published;
   final _boundary = GlobalKey();
+  bool _syncScheduled = false;
   double? _origin;
   int _generation = 0;
   bool get capturing => _origin != null;
@@ -44,10 +50,73 @@ class ChatScrollViewState extends State<ChatScrollView> {
   void dispose() {
     ++_generation;
     if (_owner == this) {
+      _publish(null);
       _owner = null;
       _channel.setMethodCallHandler(null);
     }
     super.dispose();
+  }
+
+  // Some screenshot services inspect native views without asking Flutter to
+  // start a capture. All coordinates and scroll distances are physical pixels.
+  void _publish(_Viewport? viewport) {
+    final previous = _published;
+    if (viewport == previous) return;
+    _published = viewport;
+    if (viewport != null &&
+        previous?.bounds == viewport.bounds &&
+        previous?.maxOffset == viewport.maxOffset) {
+      _channel.invokeMethod<void>('offset', viewport.offset);
+      return;
+    }
+    _channel.invokeMethod<void>(
+      'viewport',
+      viewport == null
+          ? null
+          : {
+              'bounds': [
+                viewport.bounds.left.toInt(),
+                viewport.bounds.top.toInt(),
+                viewport.bounds.right.toInt(),
+                viewport.bounds.bottom.toInt(),
+              ],
+              'offset': viewport.offset,
+              'maxOffset': viewport.maxOffset,
+            },
+    );
+  }
+
+  // A screenshot service can check for progress while a swipe is still in
+  // flight. Coalesce pointer updates to one position per rendered frame.
+  void _scheduleSync() {
+    if (_syncScheduled || capturing) return;
+    _syncScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _syncScheduled = false;
+      _syncViewport();
+    });
+  }
+
+  void _syncViewport() {
+    if (_owner != this || capturing) return;
+    final box = _visibleBoundary;
+    if (box == null) return _publish(null);
+    final ratio = View.of(context).devicePixelRatio;
+    final offset = box.localToGlobal(Offset.zero) * ratio;
+    final position = widget.controller.position;
+    final range = position.maxScrollExtent - position.minScrollExtent;
+    final maxOffset = (range * ratio).round();
+    if (maxOffset == 0) return _publish(null);
+    _publish((
+      bounds: Rect.fromLTWH(
+        offset.dx.roundToDouble(),
+        offset.dy.roundToDouble(),
+        (box.size.width * ratio).floorToDouble(),
+        (box.size.height * ratio).floorToDouble(),
+      ),
+      offset: (position.extentBefore.clamp(0.0, range) * ratio).round(),
+      maxOffset: maxOffset,
+    ));
   }
 
   _TileRenderBox? get _visibleBoundary {
@@ -78,7 +147,10 @@ class ChatScrollViewState extends State<ChatScrollView> {
         );
         await WidgetsBinding.instance.endOfFrame;
       }
-      if (generation == _generation) _origin = null;
+      if (generation == _generation) {
+        _origin = null;
+        _syncViewport();
+      }
       return null;
     }
     final box = _visibleBoundary;
@@ -88,11 +160,19 @@ class ChatScrollViewState extends State<ChatScrollView> {
     final width = (box.size.width * ratio).floor();
     final height = (box.size.height * ratio).floor();
     switch (call.method) {
-      case 'search':
-        final offset = box.localToGlobal(Offset.zero) * ratio;
-        final left = offset.dx.round();
-        final top = offset.dy.round();
-        return [left, top, left + width, top + height];
+      case 'scrollBy':
+      case 'scrollTo':
+        if (capturing) return false;
+        final base = call.method == 'scrollTo'
+            ? position.minScrollExtent
+            : position.pixels;
+        position.jumpTo(
+          (base + (call.arguments as int) / ratio).clamp(
+            position.minScrollExtent,
+            position.maxScrollExtent,
+          ),
+        );
+        return true;
       case 'start':
         ++_generation;
         _origin = position.pixels.clamp(
@@ -164,11 +244,24 @@ class ChatScrollViewState extends State<ChatScrollView> {
       slivers: widget.slivers,
     );
     if (!_android) return scrollView;
+    _scheduleSync();
     return _TileBoundary(
       key: _boundary,
       child: ColoredBox(
         color: Theme.of(context).scaffoldBackgroundColor,
-        child: scrollView,
+        child: NotificationListener<ScrollMetricsNotification>(
+          onNotification: (notification) {
+            if (notification.depth == 0) _syncViewport();
+            return false;
+          },
+          child: NotificationListener<ScrollUpdateNotification>(
+            onNotification: (notification) {
+              if (notification.depth == 0) _scheduleSync();
+              return false;
+            },
+            child: scrollView,
+          ),
+        ),
       ),
     );
   }
