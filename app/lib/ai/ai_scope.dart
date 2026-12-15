@@ -255,8 +255,7 @@ class AiEditProposal {
   final AiDocumentSnapshot snapshot;
   final List<AiReplacement> edits;
 
-  /// Check the proposed body before creating the empty file and when
-  /// restoring a pending creation from private storage.
+  /// Check the proposed body before creating the empty file.
   static void validateInitialContent(String content) {
     final bytes = utf8.encode(content);
     if (bytes.length > maxProposalBytes) {
@@ -345,7 +344,11 @@ class AiEditProposal {
             body.keys.any((k) => !['version', 'edits'].contains(k))) {
           throw const FormatException();
         }
-        items.addAll(body['edits'] as List);
+        for (final edit in body['edits'] as List) {
+          // Version 1 reply blocks require an existing text anchor.
+          if (edit['old_text'] == '') throw const FormatException();
+          items.add(edit);
+        }
       }
       return validateEdits(items, snapshots);
     } catch (_) {
@@ -353,7 +356,7 @@ class AiEditProposal {
     }
   }
 
-  /// Validates structured tool arguments against the same rules as reply blocks.
+  /// An empty old_text anchors the first edit of an empty whole document.
   ///
   /// [scopedRanges] maps a path to the sections that were resolved for it:
   /// half-open UTF-16 ranges relative to the authorized text. For such a path
@@ -384,15 +387,19 @@ class AiEditProposal {
           continue;
         }
         final snapshot = snapshots.where((s) => s.path == path).single;
-        if (before.isEmpty ||
-            before == after ||
+        if (before == after ||
             after.contains('\u0000') ||
             utf8.decode(utf8.encode(before)) != before ||
             utf8.decode(utf8.encode(after)) != after) {
           throw const FormatException();
         }
         final ranges = scopedRanges?[path];
-        final match = _uniqueMatch(snapshot.content, before, ranges);
+        if (before.isEmpty && (snapshot.raw.isNotEmpty || ranges != null)) {
+          throw const FormatException();
+        }
+        final match = before.isEmpty
+            ? (offset: 0, inside: true)
+            : _uniqueMatch(snapshot.content, before, ranges);
         if (match.offset < 0) {
           // Absent from every range is a scope problem. Repeated inside them,
           // or absent from the whole text, is an invalid proposal.
@@ -498,7 +505,8 @@ class AiEditProposal {
           old.after == next.after) {
         return 0;
       }
-      if (old.start < next.end && next.start < old.end) {
+      // Two different bodies at [0, 0) conflict despite their zero width.
+      if (old.before.isEmpty || old.start < next.end && next.start < old.end) {
         throw const AppError(AppErrorCode.aiProposalInvalid);
       }
     }

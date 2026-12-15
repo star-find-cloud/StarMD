@@ -484,6 +484,97 @@ void aiRequestTests({bool native = false}) {
     await fixture.dispose();
   });
 
+  for (final folder in [false, true]) {
+    check(
+      'write an empty Markdown ${folder ? "folder file" : "attachment"} through review',
+      () async {
+        const path = '空文档.md';
+        const body = '# 标题\r\n首段 📝  \r\n';
+        final store = fixture.store;
+        final originalBytes = folder ? [0xef, 0xbb, 0xbf] : <int>[];
+        await store.import(path, originalBytes);
+        final file = await store.resolve(path);
+        transport.next = (messages) {
+          if (transport.calls == 1) {
+            return ModelTurn(
+              '',
+              calls: [
+                ModelToolCall(
+                  'read',
+                  'read_markdown',
+                  jsonEncode({'path': path}),
+                ),
+                ModelToolCall(
+                  'edit',
+                  'propose_markdown_edit',
+                  jsonEncode({
+                    'path': path,
+                    'edits': [
+                      {'old_text': '', 'new_text': body},
+                    ],
+                  }),
+                ),
+              ],
+            );
+          }
+          return const ModelTurn('待审阅');
+        };
+        final reply = await send(
+          request(
+            prompt: '给空文档写入首段',
+            paths: folder ? [] : [path],
+            folder: folder ? '' : null,
+            files: folder ? [path] : [],
+          ),
+        );
+        final outputs = transport.sent
+            .where((m) => m['role'] == 'tool')
+            .map((m) => jsonDecode(m['content'] as String))
+            .toList();
+        expect(outputs.first['content'], '');
+        expect(outputs.last['status'], 'queued_for_review');
+        final edit = reply.proposals.single;
+        expect(edit.result, body);
+        expect(edit.isInitialContent, isFalse);
+        expect(
+          () => AiEditProposal.parse(proposal(path, '', body), [edit.snapshot]),
+          throwsA(failure(AppErrorCode.aiProposalInvalid)),
+        );
+        final session = controllers[path]!.source.session;
+        expect(session.text, isEmpty);
+        final pending = PendingProposalStore(
+          Directory('${fixture.container.path}/pending'),
+        );
+        await pending.save(
+          workspaceRoot: store.root.absolute.path,
+          sessionId: 'local',
+          turnIndex: 0,
+          proposals: [edit],
+        );
+        final restored = await pending.restore(
+          store: store,
+          document: service.document,
+          authorized: () => true,
+          sessionId: 'local',
+          turnIndex: 0,
+        );
+        expect(restored.single.result, body);
+        await service.apply(
+          folder ? restored.single : edit,
+          store.root.absolute.path,
+        );
+        expect(session.text, body);
+        expect(session.dirty, isTrue);
+        expect(await file.readAsBytes(), originalBytes);
+        await store.save(session);
+        expect(await file.readAsBytes(), [
+          ...originalBytes,
+          ...utf8.encode(body),
+        ]);
+      },
+    );
+  }
+
   check(
     'create_file queues initial Markdown locally without expanding read access',
     () async {

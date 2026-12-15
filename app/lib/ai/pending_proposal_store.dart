@@ -256,13 +256,6 @@ class PendingProposalStore {
               },
         ];
         if (items.length != rawEdits.length) continue;
-        if (items.singleOrNull
-            case {'old_text': '', 'new_text': final String content}
-            when wholeFile && rawText.isEmpty) {
-          AiEditProposal.validateInitialContent(content);
-          restored.add(AiEditProposal.initialContent(snapshot, content));
-          continue;
-        }
         final proposal = AiEditProposal.validateEdits(items, [snapshot]).single;
         restored.add(proposal);
       } catch (_) {

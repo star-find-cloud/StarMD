@@ -201,6 +201,64 @@ void main() {
     return (reply: reply, replay: replay);
   }
 
+  group('empty document edits', () {
+    const tool = 'propose_markdown_edit';
+    final fill = _edit(path, [('', 'first')]);
+
+    test(
+      'the first body is unique across a batch and across repeated calls',
+      () async {
+        final editor = await open(path, '');
+        final runner = AiTools([await snapshot(editor)], null, []);
+        Future<Object?> edit(List<(String, String)> pairs) async =>
+            (await run(runner, tool, _edit(path, pairs)))['status'];
+        expect(await edit([('', '')]), 'invalid_proposal');
+        expect(await edit([('', 'first'), ('', 'other')]), 'invalid_proposal');
+        expect(
+          await edit([('', 'x' * (AiEditProposal.maxProposalBytes + 1))]),
+          AiTools.proposalLimitStatus,
+        );
+        expect(runner.edits, isEmpty);
+        expect(await edit([('', 'first')]), 'queued_for_review');
+        expect(await edit([('', 'first')]), 'proposal_already_queued');
+        expect(await edit([('', 'other')]), 'invalid_proposal');
+        expect(runner.edits.single.result, 'first');
+        final file = await fixture.store.resolve(path);
+        await file.writeAsString('written outside StarMD');
+        await expectLater(
+          runner.edits.single.snapshot.validate(fixture.store, editor),
+          throwsA(_failed(AppErrorCode.aiContextChanged)),
+        );
+        expect(await file.readAsString(), 'written outside StarMD');
+      },
+    );
+
+    test('empty old_text cannot replace whitespace, selections or missing headings', () async {
+      final whitespace = await open(path, ' \r\n');
+      final normal = AiTools([await snapshot(whitespace)], null, []);
+      expect((await run(normal, tool, fill))['status'], 'invalid_proposal');
+      final selection = await AiDocumentSnapshot.capture(
+        fixture.store,
+        whitespace,
+        AiSelection(0, 1, whitespace.source.session.revision, ' \r\n'),
+      );
+      final selected = AiTools([selection], null, []);
+      expect((await run(selected, tool, fill))['status'], 'invalid_proposal');
+      const other = 'empty.md';
+      final editor = await open(other, '');
+      final args = _edit(other, [('', 'first')]);
+      final doc = await snapshot(editor);
+      final scoped = AiTools([doc], null, [], requestedTitle: 'Missing')
+        ..bindTarget(doc);
+      expect(
+        (await run(scoped, tool, args))['status'],
+        'heading_scope_unresolved',
+      );
+      expect(scoped.edits, isEmpty);
+      expect(editor.source.session.text, isEmpty);
+    });
+  });
+
   group('section scope', () {
     test(
       'AG07 a repeated table rule is editable once its section is located',

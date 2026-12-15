@@ -145,6 +145,7 @@ class AiRequestService
 Named section: locate_heading first. For duplicates show parents, check next_cursor, ask then locate again. If not found by exact title, read the document to locate it; ask for a selection only when the target or boundary still cannot be determined.
 Cite paths, headings and exact quotes. Give line numbers only from a tool result for that target, else say the exact line is unknown. Hide tool names and wire fields; give UTF-16 offsets only when asked or needed to verify.
 read_markdown: attachments or workspace_folder.files, relative UTF-16, exclusive end_offset. Follow next_offset_utf16 to -1 even for diffs. following_context is lookahead. State gaps. Edit via propose_markdown_edit with exact text. Preserve other content and line endings.
+For an existing empty whole file, propose_markdown_edit with one edit: old_text="" and new_text containing the full proposed Markdown. Whitespace counts as content.
 Focus on the document. Discuss Git, Wiki or index maintenance only on request. Stage/commit saved files only on request. Markdown edits/Git writes require review. Report failures.
 Use current authorized text over history, including after manual edits or undo. For content claims or edits read the target now if missing or incomplete. State any uncertainty.
 Reviews are past actions. Proposed or rejected edits did not change text. Applied to draft does not mean saved or still present. After queuing an edit, briefly describe the suggestion and leave review to the app, never ask for approval or saving in chat.
@@ -1085,6 +1086,7 @@ Only for a concrete content or target ambiguity, ask one separate question start
                 if (tools.directories?.runFile != null)
                   'Use create_file, move_file, rename_file or delete_file for Markdown files as requested; '
                       'create_file creates an empty file immediately and queues any optional content for user review instead of saving it automatically. '
+                      'When creating a file with text, include content in that same call. '
                       'New or moved paths can be managed again in this turn without granting new read access. Report any invalidated proposals.',
                 'Paths are workspace-relative, strictly below workspace_folder.path, with / separators and no trailing slash. '
                     'Include the folder prefix unless it is ".". The files list only includes Markdown and may omit empty directories. '
