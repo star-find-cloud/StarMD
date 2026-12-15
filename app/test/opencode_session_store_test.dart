@@ -373,32 +373,85 @@ void main() {
     });
   }
 
-  test('an admission failure does not partially commit a revert', () async {
-    final boundary = await prompt('keep on failure');
-    store.promote(session, includeQueued: false);
-    await store.stageRevert(session, boundary.id);
-    final injector = sqlite3.open(file.path);
-    addTearDown(injector.close);
-    injector.execute('''
+  // session/session.ts:174–194 commits the captured revert before admission.
+  test(
+    'rewind survives a subsequent SQLite admission failure and reopen',
+    () async {
+      final keep = await prompt('visible prefix');
+      final boundary = await prompt('removed on commit');
+      store.promote(session, includeQueued: false);
+      await store.stageRevert(session, boundary.id);
+      store.synthetic(
+        sessionId: session,
+        text: 'discarded when rewind commits',
+      );
+      final injector = sqlite3.open(file.path);
+      addTearDown(injector.close);
+      injector.execute('''
       CREATE TRIGGER refuse_admission BEFORE INSERT ON session_inbox
       BEGIN SELECT RAISE(ABORT, 'injected admission failure'); END
       ''');
-    await expectLater(
-      prompt('cannot be admitted'),
-      throwsA(
-        isA<AppError>().having(
-          (error) => error.code,
-          'code',
-          AppErrorCode.storageFailed,
+      await expectLater(
+        prompt('cannot be admitted'),
+        throwsA(
+          isA<AppError>().having(
+            (error) => error.code,
+            'code',
+            AppErrorCode.storageFailed,
+          ),
         ),
-      ),
-    );
-    await reopen();
-    expect(store.stagedBoundary(session), boundary.id);
-    expect(store.messages(session, includeStaged: true).single.id, boundary.id);
-    expect(store.events(session).last.kind, SessionEventKind.revertStaged);
-    expect(store.inbox(session), isEmpty);
-  });
+      );
+      await reopen();
+      expect(store.stagedBoundary(session), isNull);
+      expect(store.messages(session, includeStaged: true).single.id, keep.id);
+      final committed = store.events(session).last;
+      expect(committed.kind, SessionEventKind.revertCommitted);
+      expect(committed.data['to'], boundary.id);
+      expect(store.inbox(session), isEmpty);
+    },
+  );
+
+  test(
+    'rewind survives an ID acquired by another session during preparation',
+    () async {
+      final keep = await prompt('visible prefix');
+      final boundary = await prompt('removed on commit');
+      store.promote(session, includeQueued: false);
+      await store.stageRevert(session, boundary.id);
+      store.synthetic(
+        sessionId: session,
+        text: 'discarded when rewind commits',
+      );
+
+      final prepared = Completer<Map<String, Object?>>();
+      const id = 'cross-session-race';
+      final waiting = store.prompt(
+        sessionId: session,
+        messageId: id,
+        prepare: (_) => prepared.future,
+      );
+      final rejected = expectLater(waiting, throwsA(invalid));
+      final otherConnection = await OpenCodeSessionStore.open(file);
+      addTearDown(otherConnection.close);
+      final winner = await otherConnection.prompt(
+        sessionId: other,
+        messageId: id,
+        prepare: (_) => {'text': 'winning input'},
+      );
+      prepared.complete({'text': 'losing input'});
+      await rejected;
+      await reopen();
+
+      expect(store.stagedBoundary(session), isNull);
+      expect(store.messages(session, includeStaged: true).single.id, keep.id);
+      final committed = store.events(session).last;
+      expect(committed.kind, SessionEventKind.revertCommitted);
+      expect(committed.data['to'], boundary.id);
+      expect(store.inbox(session), isEmpty);
+      expectAdmission(store.inbox(other).single, winner);
+      expect(store.events(other).last.kind, SessionEventKind.inboxEnqueued);
+    },
+  );
 
   test(
     'an old asynchronous clear cannot clear a newly staged revert',

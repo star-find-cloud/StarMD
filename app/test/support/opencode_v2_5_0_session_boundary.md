@@ -13,7 +13,7 @@
 | 中断后窄范围续跑 | `packages/core/src/session/execution.ts:200–216` | 中断确认不等待清理；`resume: true` 只启动 steering drain，下一轮 queue 保持待处理。此阶段 inbox 不实现控制项，未宣称覆盖上游 control 分支。 |
 | 跨连接清理时保留新唤醒 | `packages/core/src/session/run-coordinator.ts:122–128,146–175` | 清理中收到的另一连接新唤醒保留发起方，前一个 owner 结算后由仍存活的连接启动后继；同一数据库同一 isolate，不宣称跨进程所有权。 |
 | 步骤结束后的事件与投影一致 | `packages/core/src/session/message-updater.ts:276–305` | 先 Failed 后 Ended 时更新结束时间、结束原因、用量及文件依据，原错误保留；之后的迟到 Failed 不覆盖结束结果。 |
-| 异步撤回不改较新的边界 | `packages/core/src/session/session.ts:174–202,337–349`、`packages/core/src/session/revert.ts:61–80` | 新输入只提交准备开始时看到且仍未更换的 Staged 事件，旧清除不会清掉后来暂存（即使目标消息 ID 相同）。暂存提交与新入队同用 SQLite 事务，失败均不落库；未执行文件回滚。 |
+| 异步撤回不改较新的边界 | `packages/core/src/session/session.ts:174–202,337–349`、`packages/core/src/session/revert.ts:61–80` | 新输入只提交准备开始时看到且仍未更换的 Staged 事件，旧清除不会清掉后来暂存（即使目标消息 ID 相同）。准备成功后先单独持久化撤回，再尝试入队。注入 SQLite 入队失败与准备期间另一会话抢占 ID，两例重开后撤回仍已提交、旧通知已删除，且拒绝的新输入未入队；未执行文件回滚。 |
 
 ## 源码与实现
 
@@ -43,7 +43,7 @@ flutter test --no-pub --reporter expanded \
   test/chat_history_codec_test.dart
 ```
 
-本次整改 Dot Linux 实测 **59 项通过**（43 项会话模块、4 项旧档案、12 项既有回归）。离线锁文件、格式、定向静态分析和 Git 空白检查均通过。首次送审的 Windows Debug 复验仅归属原提交；此增量待 Windows 独立复验。此云端仅提供系统 `libsqlite3.so.0`，复验命令进程临时向加载器提供其 `libsqlite3.so` 别名，未安装库、改项目依赖或改变生产加载配置；其他 Linux 主机按正常系统 SQLite 解析执行。没有运行固定版本的 Bun 套件。
+本次整改 Dot Linux 实测 **60 项通过**（44 项会话模块、4 项旧档案、12 项既有回归）。离线锁文件、格式、定向静态分析和 Git 空白检查均通过。上一提交的 Windows Debug 与独立补充探针仅归属上一提交；此增量待 Windows 独立复验。此云端仅提供系统 `libsqlite3.so.0`，复验命令进程临时向加载器提供其 `libsqlite3.so` 别名，未安装库、改项目依赖或改变生产加载配置；其他 Linux 主机按正常系统 SQLite 解析执行。没有运行固定版本的 Bun 套件。
 
 ## 本次未验
 

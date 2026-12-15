@@ -219,13 +219,21 @@ final class OpenCodeSessionStore {
     if (payload['text'] is! String) {
       throw const AppError(AppErrorCode.invalidInput);
     }
+    if (revertSequence != null) {
+      // A prepared prompt commits its observed revert before inbox admission.
+      // A later admission failure must not undo that durable history change.
+      _transaction(() {
+        if (_stagedRevertSequence(sessionId) == revertSequence) {
+          _commitStagedRevert(sessionId);
+        }
+      });
+    }
     final admitted = _admit(
       sessionId,
       id,
       SessionPromptKind.user,
       delivery,
       payload,
-      commitRevertSequence: revertSequence,
     );
     if (resume) _wakeExecution(sessionId);
     return admitted;
@@ -272,16 +280,11 @@ final class OpenCodeSessionStore {
     String id,
     SessionPromptKind kind,
     SessionDelivery delivery,
-    Map<String, Object?> payload, {
-    int? commitRevertSequence,
-  }) => _transaction(() {
+    Map<String, Object?> payload,
+  ) => _transaction(() {
     _requireSession(sessionId);
     final existing = _reconcile(sessionId, id, kind, delivery);
     if (existing != null) return existing;
-    if (commitRevertSequence != null &&
-        _stagedRevertSequence(sessionId) == commitRevertSequence) {
-      _commitStagedRevert(sessionId);
-    }
     final event = _publish(sessionId, SessionEventKind.inboxEnqueued, {
       'inboxID': id,
       'item': {
