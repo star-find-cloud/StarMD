@@ -89,6 +89,11 @@ class ModelHttpTransport {
     return (model: identity.model, fingerprint: identity.fingerprint);
   }
 
+  static bool _requestsUsageFrame(ModelConfig model) =>
+      model.protocol == ModelProtocol.chatCompletions &&
+      model.provider == ModelProvider.openai &&
+      Uri.parse(model.endpoint).host == 'api.openai.com';
+
   static Map<String, Object?> wirePayload(
     ModelConfig model,
     List<Map<String, Object?>> messages,
@@ -129,6 +134,8 @@ class ModelHttpTransport {
         if (!subscription) 'max_output_tokens': outputReserve,
         if (tools.isNotEmpty) 'include': ['reasoning.encrypted_content'],
       } else ...{
+        if (_requestsUsageFrame(model))
+          'stream_options': {'include_usage': true},
         if (effort != null && !(model.officialDeepSeekChat && effort == 'none'))
           'reasoning_effort': effort,
         'messages': messages,
@@ -214,6 +221,7 @@ class ModelHttpTransport {
       final settle = DebugUsage.active != null && DebugUsage.covers(model)
           ? DebugUsage.active!.begin()
           : null;
+      final report = cancellation.beginUsage(payload.length);
       request.add(payload);
       final response = await request.close().timeout(idleTimeout);
       cancellation.check();
@@ -293,6 +301,7 @@ class ModelHttpTransport {
         identity,
         subscription ? tools.map((t) => t.name).toSet() : null,
         settle,
+        report,
       );
       cancellation.check();
       if (timedOut) throw const AppError(AppErrorCode.modelTimeout);
@@ -464,6 +473,12 @@ class ModelHttpTransport {
     }
   }
 
+  static int? _tokenCount(Object? usage, String field) {
+    if (usage is! Map) return null;
+    final count = usage[field];
+    return count is int && count >= 0 ? count : null;
+  }
+
   static ModelTurn _completedResponse(
     Map<String, dynamic> value,
     Set<String>? subscriptionTools,
@@ -501,8 +516,8 @@ class ModelHttpTransport {
     return _checkedTurn(
       ModelTurn(
         text.toString(),
-        inputTokens: (value['usage'] as Map?)?['input_tokens'] as int?,
-        totalTokens: (value['usage'] as Map?)?['total_tokens'] as int?,
+        inputTokens: _tokenCount(value['usage'], 'input_tokens'),
+        totalTokens: _tokenCount(value['usage'], 'total_tokens'),
         calls: calls,
         continuation: [
           for (final item in items)
@@ -558,6 +573,7 @@ class ModelHttpTransport {
     _IdentityFields? identity,
     Set<String>? subscriptionTools,
     void Function(int?, int?)? settle,
+    void Function(Map?) report,
   ) async {
     final output = StringBuffer();
     final reasoning = StringBuffer();
@@ -584,6 +600,19 @@ class ModelHttpTransport {
           throw const AppError(AppErrorCode.modelStreamInterrupted);
         }
         rethrow;
+      }
+      // Error and incomplete events may carry usage for a billable request.
+      final source = protocol == ModelProtocol.responses
+          ? value['response']
+          : value;
+      final usage = source is Map ? source['usage'] : null;
+      if (usage is Map) {
+        report(usage);
+        if (protocol == ModelProtocol.chatCompletions) {
+          inputTokens = _tokenCount(usage, 'prompt_tokens') ?? inputTokens;
+          totalTokens = _tokenCount(usage, 'total_tokens') ?? totalTokens;
+          settle?.call(inputTokens, totalTokens);
+        }
       }
       if (value['error'] != null ||
           value['type'] == 'error' ||
@@ -630,13 +659,7 @@ class ModelHttpTransport {
         }
       } else {
         identity?.read(value);
-        inputTokens =
-            (value['usage'] as Map?)?['prompt_tokens'] as int? ?? inputTokens;
-        final total = (value['usage'] as Map?)?['total_tokens'];
-        if (total is int) totalTokens = total;
-        // DeepSeek includes usage on the finish chunk, including tool turns.
-        // Capture it before output-limit or protocol errors abandon the turn.
-        if (value['usage'] != null) settle?.call(inputTokens, totalTokens);
+        if (value['choices'] == null && value.containsKey('usage')) return;
         final choices = value['choices'] as List;
         if (choices.isEmpty) {
           return; // Usage-only events are legal for compatible providers.

@@ -101,7 +101,6 @@ Map<String, Object?> _encodeSession(ChatSession chat) => {
 
 Map<String, Object?> _encodeTurn(ChatTurn turn) {
   final request = turn.request;
-  final model = request.modelOrNull;
   final reply = turn.reply;
   final stored = turn._stored;
   final versions =
@@ -147,6 +146,8 @@ Map<String, Object?> _encodeTurn(ChatTurn turn) {
     'state': _states[turn.state],
     if (turn.filesChanged) 'filesChanged': true,
     'at': turn.startedAt?.toUtc().toIso8601String(),
+    if (turn._usage case final items? when items.isNotEmpty)
+      'usage': [for (final item in items) item.toJson()],
     if (turn.state == ChatTurnState.failed)
       'error': _errors[turn.error] ?? 'request_failed',
     'attempt': turn.attempt,
@@ -154,8 +155,7 @@ Map<String, Object?> _encodeTurn(ChatTurn turn) {
     'paths': request.paths.map(request._submission.current).toList(),
     'modelLabel': turn.displayModelName,
     'modelApiId': turn.displayModelApiId,
-    'modelDigest':
-        stored?.modelDigest ?? (model == null ? null : _modelDigest(model)),
+    'modelDigest': turn.usageModelKey,
     'identityDigest':
         stored?.identity ??
         (request.historyIdentity == null
@@ -296,6 +296,11 @@ ChatTurn _decodeTurn(String workspace, Map<String, dynamic> data, int version) {
         proposals: List.unmodifiable(receipts),
       ),
     )
+    .._usage = switch (data['usage']) {
+      final List items =>
+        items.map(TokenUsage.restore).whereType<TokenUsage>().toList(),
+      _ => null,
+    }
     .._fileOperation = data['filesChanged'] == true
         ? ChatFileOperation.changed
         : null

@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 
+import '../ai/chat_session.dart';
 import '../core/diagnostics/diagnostic_scope.dart';
 import '../core/errors/app_error.dart';
 import '../l10n/strings.dart';
@@ -9,10 +10,18 @@ import '../models/model_config.dart';
 import '../models/model_registry.dart';
 import 'prototype_widgets.dart';
 import 'chatgpt_sign_in_dialog.dart';
+import 'token_usage_view.dart';
 
 class ModelsPage extends StatefulWidget {
-  const ModelsPage({super.key, required this.registry});
+  const ModelsPage({
+    super.key,
+    required this.registry,
+    this.sessions = const [],
+  });
   final ModelRegistry registry;
+
+  /// Borrowed local conversations, including retained history.
+  final List<ChatSession> sessions;
   @override
   State<ModelsPage> createState() => _ModelsPageState();
 }
@@ -176,6 +185,12 @@ class _ModelsPageState extends State<ModelsPage> {
           spacing: 8,
           runSpacing: 8,
           children: [
+            TextButton.icon(
+              key: const ValueKey('usage-summary'),
+              onPressed: () => showTokenUsage(context, widget.sessions),
+              icon: const Icon(Icons.bar_chart_outlined),
+              label: Text(s.get('usageSummary')),
+            ),
             TextButton(
               onPressed: busy ? null : () => run(edit),
               child: Text(s.get('manualAdd')),

@@ -24,6 +24,7 @@ import 'chat_folder_dialog.dart';
 import 'fields_dialog.dart';
 import '../models/model_config.dart';
 import 'prototype_widgets.dart';
+import 'token_usage_view.dart';
 
 class ChatPage extends StatefulWidget {
   const ChatPage({
@@ -731,6 +732,8 @@ class _ChatPageState extends State<ChatPage> {
                                     widget.session.folder != null)
                                   Wrap(
                                     spacing: 4,
+                                    crossAxisAlignment:
+                                        WrapCrossAlignment.center,
                                     children: [
                                       if (widget.session.folder
                                           case final folder?)
@@ -1268,7 +1271,21 @@ class _ChatPageState extends State<ChatPage> {
                       )
                     : null,
               ),
-              if (turn.response.isNotEmpty) _messageActions(turn, user: false),
+              Row(
+                children: [
+                  if (turn.response.isNotEmpty)
+                    _messageActions(turn, user: false),
+                  if (turn.state != ChatTurnState.pending &&
+                      turn.usage.isNotEmpty)
+                    Flexible(
+                      child: TurnUsageButton(
+                        key: ValueKey(('usage-turn', turn)),
+                        turn: turn,
+                        session: widget.session,
+                      ),
+                    ),
+                ],
+              ),
             ],
           ),
         ],

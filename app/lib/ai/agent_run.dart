@@ -118,6 +118,7 @@ class AgentRun {
     Future<void> Function(List<String> tools)? validateBatch,
   }) async {
     final ids = <String>{};
+    final readSignatures = <String>{};
     final replies = <String>[];
     var rounds = 0, executed = 0, stalled = 0;
     // Per call signature: consecutive rounds that returned the results of the
@@ -282,6 +283,11 @@ class AgentRun {
             _ => AgentProgress.usingTool,
           });
           cancel.check();
+          final read = call.name == 'read_markdown';
+          cancel.recordTool(
+            read: read,
+            repeated: read && !readSignatures.add(signature),
+          );
           output = await execute(call);
           if (!locator) executed++;
           latest.putIfAbsent(signature, () => []).add(output);

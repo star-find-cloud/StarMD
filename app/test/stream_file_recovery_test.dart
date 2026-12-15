@@ -134,9 +134,13 @@ void streamFileRecoveryTests({bool native = false}) {
       expect(turn.state, stop ? ChatTurnState.cancelled : ChatTurnState.failed);
       if (!stop) {
         expect(turn.error, AppErrorCode.modelStreamInterrupted);
+        expect(turn.usage.last.total, 102);
       }
       expect(turn.filesChanged, isTrue);
       expect(turn.response, 'North');
+      expect(turn.usage, hasLength(2));
+      expect(turn.usage.first.tools, 1);
+      expect(turn.usage.last.tools, 0);
       expect(chat.draft.text, 'next question');
       expect(chat.canRetry(turn, service), isFalse);
       await chat.retry(turn, service);

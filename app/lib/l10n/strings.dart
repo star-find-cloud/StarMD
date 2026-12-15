@@ -6,6 +6,37 @@ class Strings {
   final bool zh;
   String get(String key) => (zh ? _zh : _en)[key] ?? _en[key]!;
   String error(AppErrorCode code) => get('error_${code.name}');
+
+  String usageLine(
+    String? total,
+    bool partial,
+    int requests,
+    int tools,
+    String Function(int) number,
+  ) {
+    final tokens = total == null
+        ? (zh ? 'Token 未知' : 'Tokens unknown')
+        : zh
+        ? '${partial ? "已知 " : ""}$total Token'
+        : '$total ${partial ? "known " : ""}${total == "1" ? "token" : "tokens"}';
+    return zh
+        ? '$tokens · ${number(requests)} 次请求 · ${number(tools)} 次工具调用'
+        : '$tokens · ${number(requests)} ${requests == 1 ? "request" : "requests"} · ${number(tools)} ${tools == 1 ? "tool call" : "tool calls"}';
+  }
+
+  String usageMetric(String key, String? value, bool partial) {
+    final shown = value == null
+        ? (zh ? '未知' : 'Unknown')
+        : partial
+        ? (zh ? '已知 $value' : '$value known')
+        : value;
+    return '${get(key)} $shown';
+  }
+
+  String usageRequest(String index, String date, String time) =>
+      zh ? '请求 $index · $date $time' : 'Request $index · $date $time';
+  String usageRetry(String retry) => zh ? '第 $retry 次重试' : 'Retry $retry';
+  String usageCost(String cost) => zh ? '预计费用 $cost' : 'Estimated cost $cost';
   String gitLineCount(bool added, int count, String formatted) {
     if (zh) return '${added ? "新增" : "删除"} $formatted 行';
     return '$formatted ${count == 1 ? "line" : "lines"} ${added ? "added" : "deleted"}';
@@ -82,6 +113,28 @@ class Strings {
   String fileDeletePrompt(String path) =>
       get('deleteFilePrompt').replaceAll('{path}', path);
   static const _en = {
+    'usageSummary': 'Token usage',
+    'usageDetails': 'Usage details',
+    'usageSession': 'Conversation total',
+    'usageEmpty': 'No usage recorded.',
+    'usageScope': 'Only requests recorded since tracking began in conversations kept on this device are counted. Deleting a conversation or recalling a message removes its usage. Your provider determines the final charge.',
+    'usageDates': 'All dates',
+    'usageModels': 'All models',
+    'usageSessions': 'All conversations',
+    'usageInput': 'Input',
+    'usageCached': 'Cache hits',
+    'usageOutput': 'Output',
+    'usageReasoning': 'Reasoning',
+    'usageBytes': 'Request bytes',
+    'usageReads': 'Read requests',
+    'usageRepeated': 'Repeated read requests',
+    'usageUnknown': 'Requests with unknown totals',
+    'usagePricing': 'Cost estimate',
+    'usageSelectModel': 'Select one model to estimate the cost.',
+    'usageRates': 'Enter prices per million tokens in one currency. Prices are not saved.',
+    'usageIncomplete': 'Cannot estimate with incomplete usage.',
+    'usageCacheMissing': 'Cache hits are unknown. The estimate requires identical input and cached input prices.',
+    'usageInvalidRate': 'Enter a non-negative price.',
     'wikiStale': 'Merge inputs changed. Prepare a fresh review.',
     'error_wikiLibraryMismatch':
         'These snapshots belong to different Wiki libraries.',
@@ -774,6 +827,28 @@ class Strings {
     'error_invalidInput': 'Enter your name, email and a commit message.',
   };
   static const _zh = {
+    'usageSummary': 'Token 用量',
+    'usageDetails': '用量详情',
+    'usageSession': '会话累计',
+    'usageEmpty': '暂无用量记录。',
+    'usageScope': '仅统计启用后本机保留会话中的请求。删除会话或撤回消息会移除对应记录。实际费用以服务商账单为准。',
+    'usageDates': '全部日期',
+    'usageModels': '全部模型',
+    'usageSessions': '全部会话',
+    'usageInput': '输入',
+    'usageCached': '缓存命中',
+    'usageOutput': '输出',
+    'usageReasoning': '推理',
+    'usageBytes': '请求字节数',
+    'usageReads': '读取请求',
+    'usageRepeated': '重复读取请求',
+    'usageUnknown': '总量未知的请求数',
+    'usagePricing': '费用试算',
+    'usageSelectModel': '选择一个模型即可试算费用。',
+    'usageRates': '请用同一币种填写每百万 Token 的单价。单价不会保存。',
+    'usageIncomplete': '用量不完整，无法试算。',
+    'usageCacheMissing': '缓存命中量未知，仅当输入和缓存命中单价相同时可试算。',
+    'usageInvalidRate': '请输入非负单价。',
     'wikiStale': '合并输入已改变，请重新准备审阅。',
     'error_wikiLibraryMismatch': '两个快照属于不同的 Wiki 知识库。',
     'error_wikiBaseUnavailable': '无法确认唯一的共同版本，已保留双方输入。',

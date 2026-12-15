@@ -1967,7 +1967,12 @@ extension _HomeViews on _HomeState {
         );
   }
 
-  Widget modelsPage() => page(ModelsPage(registry: models));
+  Widget modelsPage() => page(
+    ModelsPage(
+      registry: models,
+      sessions: {...conversations.values, ...inactiveChats}.toList(),
+    ),
+  );
 
   Widget aiPage() => page(
     ChatPage(

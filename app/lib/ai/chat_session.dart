@@ -14,6 +14,7 @@ import 'conversation_note.dart';
 import 'document_audit.dart';
 import 'ai_tools.dart';
 import 'heading_choices.dart';
+import 'token_usage.dart';
 import 'wiki_tools.dart';
 
 part 'chat_history_codec.dart';
@@ -63,9 +64,21 @@ class ChatCancellation {
     this.onCompressed,
     this.onProgress,
     this.onUnreadRanges,
+    this.onUsage,
+    this.onTool,
     this.onFileOperation,
   });
+
+  final void Function(Map? usage) Function(int bytes)? onUsage;
+  final void Function(bool read, bool repeated)? onTool;
   final ValueChanged<ChatFileOperation>? onFileOperation;
+
+  /// The returned sink belongs to this dispatch, even if another one starts.
+  void Function(Map? usage) beginUsage(int bytes) =>
+      onUsage?.call(bytes) ?? (_) {};
+
+  void recordTool({required bool read, required bool repeated}) =>
+      onTool?.call(read, repeated);
 
   /// Remaining half-open UTF-16 ranges by authorized document path.
   final ValueChanged<Map<String, List<(int, int)>>>? onUnreadRanges;
@@ -258,6 +271,11 @@ class ChatTurn {
       _stored?.modelLabel ?? request.modelOrNull?.name;
   String? get displayModelApiId =>
       _stored?.modelApiId ?? request.modelOrNull?.model;
+
+  /// Groups usage without exposing the account, credential or endpoint.
+  String? get usageModelKey =>
+      _stored?.modelDigest ??
+      (request.modelOrNull == null ? null : _modelDigest(request.model));
   List<HistoryProposal> get historyProposals {
     final receipts = _stored?.proposals ?? const <HistoryProposal>[];
     final moved = request._submission.movedPaths;
@@ -302,6 +320,25 @@ class ChatTurn {
   /// One-based attempt within this user submission.
   final int attempt;
   final DateTime? startedAt;
+  List<TokenUsage>? _usage;
+  List<TokenUsage> get usage =>
+      _usage == null ? const [] : List.unmodifiable(_usage!);
+
+  void Function(Map?) _beginUsage(int bytes) {
+    final items = _usage ??= [];
+    final index = items.length;
+    items.add(TokenUsage(at: DateTime.now(), bytes: bytes));
+    return (usage) {
+      if (usage != null) items[index] = items[index].reported(usage);
+    };
+  }
+
+  void _recordTool(bool read, bool repeated) {
+    final items = _usage;
+    if (items == null || items.isEmpty) return;
+    items.last = items.last.withTool(read: read, repeated: repeated);
+  }
+
   ChatRequest _request;
   ChatRequest get request => _request;
   bool compressed = false;
@@ -1118,6 +1155,8 @@ class ChatSession extends ChangeNotifier {
   }) async {
     late final ChatCancellation token;
     token = ChatCancellation(
+      onUsage: turn._beginUsage,
+      onTool: turn._recordTool,
       onFileOperation: (value) {
         // A later cancellation or declined action cannot undo an earlier write.
         if (turn.filesChanged) return;

@@ -26,15 +26,17 @@ void streamRecoveryTransportTests({bool native = false}) {
   late ModelServer server;
   late HttpOverrides? previous;
   late ChatCancellation cancel;
+  final reports = <Map?>[];
   final deltas = <String>[];
   final executed = <ModelToolCall>[];
   setUp(() async {
     previous = HttpOverrides.current;
     HttpOverrides.global = RealModelHttpOverrides();
     server = await ModelServer.create();
+    reports.clear();
     deltas.clear();
     executed.clear();
-    cancel = ChatCancellation();
+    cancel = ChatCancellation(onUsage: (_) => reports.add);
   });
   tearDown(() async {
     await server.close();
@@ -104,7 +106,7 @@ void streamRecoveryTransportTests({bool native = false}) {
     'usage': usage,
   };
   check(
-    'Chat keeps text from length without executing partial calls',
+    'Chat keeps text and usage from length without executing partial calls',
     () async {
       server.handler = (request) async {
         startModelSse(request.response);
@@ -113,6 +115,7 @@ void streamRecoveryTransportTests({bool native = false}) {
       };
       await expectLater(run(), fails(AppErrorCode.modelOutputLimit));
       expect(deltas, ['开头', '末尾📝']);
+      expect(reports, [usage]);
     },
   );
   check(
@@ -126,6 +129,7 @@ void streamRecoveryTransportTests({bool native = false}) {
         run(cancelOnDelta: true),
         fails(AppErrorCode.credentialScopeChanged),
       );
+      expect(reports, [usage]);
     },
   );
   check(
@@ -233,6 +237,9 @@ void streamRecoveryTransportTests({bool native = false}) {
         fails(AppErrorCode.modelOutputLimit),
       );
       expect(deltas, ['开头', '末尾']);
+      expect(reports, [
+        {'total_tokens': 18},
+      ]);
     },
   );
   check(
