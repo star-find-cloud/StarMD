@@ -1099,6 +1099,10 @@ class _ChatPageState extends State<ChatPage> {
       );
   }
 
+  void _editPrompt(ChatTurn turn) {
+    if (widget.session.editPrompt(turn)) inputFocus.requestFocus();
+  }
+
   Widget _messageActions(ChatTurn turn, {required bool user}) {
     final time = turn.startedAt;
     return Row(
@@ -1131,11 +1135,7 @@ class _ChatPageState extends State<ChatPage> {
             color: context.secondaryText,
             icon: const Icon(Icons.edit_outlined),
             onPressed: widget.enabled && widget.session.canEditPrompt
-                ? () {
-                    if (widget.session.editPrompt(turn)) {
-                      inputFocus.requestFocus();
-                    }
-                  }
+                ? () => _editPrompt(turn)
                 : null,
           ),
       ],
@@ -1538,6 +1538,7 @@ class _ChatPageState extends State<ChatPage> {
                     )
                   : s.replyError(turn.error!, turn.streamFormat),
             ),
+          if (turn.interruptedAfterFileChange) Text(s.get('chatFilesChanged')),
           if (s.toolProtocolMissing(turn.unverifiedToolPaths) case final gaps
               when gaps.isNotEmpty)
             Text(gaps),
@@ -1596,7 +1597,18 @@ class _ChatPageState extends State<ChatPage> {
                     .replaceAll('{path}', proposal.path ?? ''),
               ),
             ),
-          if (!turn.restored &&
+          if (turn.request.audit == null &&
+              (turn.interruptedAfterFileChange ||
+                  (turn.state == ChatTurnState.failed &&
+                      (turn.error == AppErrorCode.modelOutputLimit ||
+                          turn.error == AppErrorCode.modelStreamInterrupted))))
+            TextButton(
+              onPressed: widget.enabled && widget.session.canEditPrompt
+                  ? () => _editPrompt(turn)
+                  : null,
+              child: Text(s.get('chatEditRequest')),
+            )
+          else if (!turn.restored &&
               turn.request.audit == null &&
               widget.session.isLatestAttempt(turn) &&
               turn.retryable)

@@ -551,9 +551,26 @@ Only for a concrete content or target ambiguity, ask one separate question start
       }
     }
 
-    Future<bool> runDirectory(DirectoryCommand command) async {
+    Future<bool> runMutation(
+      DirectoryAction mutate,
+      DirectoryCommand command,
+    ) async {
       checkCurrent();
-      final done = await action!(request, command, checkCurrent);
+      // Cancellation may finish the turn while the write is refreshing the index.
+      cancel.onFileOperation?.call(ChatFileOperation.pending);
+      var done = false;
+      try {
+        done = await mutate(request, command, checkCurrent);
+        return done;
+      } finally {
+        cancel.onFileOperation?.call(
+          done ? ChatFileOperation.changed : ChatFileOperation.unchanged,
+        );
+      }
+    }
+
+    Future<bool> runDirectory(DirectoryCommand command) async {
+      final done = await runMutation(action!, command);
       if (done && command.operation != DirectoryOperation.create) {
         tools.retireDirectory(command.path);
       }
@@ -561,9 +578,8 @@ Only for a concrete content or target ambiguity, ask one separate question start
     }
 
     Future<bool> runFile(DirectoryCommand command, String? content) async {
-      checkCurrent();
       final path = command.path;
-      final done = await file!(request, command, checkCurrent);
+      final done = await runMutation(file!, command);
       if (!done) return false;
       if (command.operation != DirectoryOperation.create) {
         if (command.destination != path) {
@@ -698,6 +714,7 @@ Only for a concrete content or target ambiguity, ask one separate question start
             items,
             definitions,
             request.effort,
+            outputReserve: limits.responseTokens,
           ),
         );
         final raw = ContextBudget.estimateJson(encoded);
@@ -1150,6 +1167,7 @@ Only for a concrete content or target ambiguity, ask one separate question start
                     messages,
                     definitions,
                     request.effort,
+                    outputReserve: limits.responseTokens,
                   ),
                 );
             calibration = calibration.clamp(.5, 2.0);

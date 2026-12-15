@@ -46,6 +46,18 @@ void main() {
     '{"path":"a.md","offset":$offset}',
   );
 
+  test('a final less-than sign is retained when output stops early', () async {
+    await expectLater(
+      run((last, guidance, emit) async {
+        emit('x <');
+        throw const AppError(AppErrorCode.modelOutputLimit);
+      }),
+      throwsA(isA<AppError>()),
+    );
+    expect(visible.toString(), 'x <');
+    expect(executed, isEmpty);
+  });
+
   test('split markup is never executed or forwarded, retry preserves earlier results', () async {
     var n = 0;
     final reply = await run((last, guidance, emit) async {

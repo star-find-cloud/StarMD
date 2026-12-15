@@ -66,6 +66,7 @@ const _errors = {
   AppErrorCode.modelAuthenticationFailed: 'authentication_failed',
   AppErrorCode.modelRateLimited: 'rate_limited',
   AppErrorCode.modelTimeout: 'timeout',
+  AppErrorCode.modelStreamInterrupted: 'stream_interrupted',
   AppErrorCode.modelOutputLimit: 'output_limit',
   AppErrorCode.modelContextTooLarge: 'context_limit',
   AppErrorCode.modelResponseInvalid: 'invalid_response',
@@ -144,6 +145,7 @@ Map<String, Object?> _encodeTurn(ChatTurn turn) {
     'prompt': request.prompt,
     'response': turn.response,
     'state': _states[turn.state],
+    if (turn.filesChanged) 'filesChanged': true,
     'at': turn.startedAt?.toUtc().toIso8601String(),
     if (turn.state == ChatTurnState.failed)
       'error': _errors[turn.error] ?? 'request_failed',
@@ -294,6 +296,9 @@ ChatTurn _decodeTurn(String workspace, Map<String, dynamic> data, int version) {
         proposals: List.unmodifiable(receipts),
       ),
     )
+    .._fileOperation = data['filesChanged'] == true
+        ? ChatFileOperation.changed
+        : null
     .._state = state == ChatTurnState.pending
         ? ChatTurnState.interrupted
         : state

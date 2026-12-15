@@ -266,7 +266,7 @@ void modelTransportTests({bool native = false}) {
       terminate = false;
       await expectLater(
         send(),
-        throwsA(failure(AppErrorCode.modelResponseInvalid)),
+        throwsA(failure(AppErrorCode.modelStreamInterrupted)),
       );
     },
   );

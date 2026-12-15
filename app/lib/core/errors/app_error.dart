@@ -90,7 +90,10 @@ enum AppErrorCode {
   /// The complete request exceeds the explicit local transfer limit.
   modelContextTooLarge,
 
-  /// Truncated, malformed or unsupported provider response; never apply it.
+  /// A streaming response ended before its protocol terminator.
+  modelStreamInterrupted,
+
+  /// Malformed or unsupported provider response; never apply it.
   modelResponseInvalid,
   modelOutputLimit,
 

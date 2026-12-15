@@ -188,6 +188,10 @@ class AgentRun {
         turn = await infer(finalOnly, guidance, stream.add);
       } on AppError catch (e) {
         cancel.check();
+        if (e.code == AppErrorCode.modelOutputLimit ||
+            e.code == AppErrorCode.modelStreamInterrupted) {
+          stream.finish();
+        }
         if (!protocolStopped || e.code != AppErrorCode.modelResponseInvalid) {
           rethrow;
         }

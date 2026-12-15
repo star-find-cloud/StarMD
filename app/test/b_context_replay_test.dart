@@ -548,7 +548,7 @@ void main() {
     },
   );
   for (final failure in [
-    AppErrorCode.modelResponseInvalid,
+    AppErrorCode.modelStreamInterrupted,
     AppErrorCode.credentialScopeChanged,
     AppErrorCode.operationCancelled,
   ]) {
@@ -562,7 +562,7 @@ void main() {
           return _read(
             'page-0',
             0,
-            done: failure != AppErrorCode.modelResponseInvalid,
+            done: failure != AppErrorCode.modelStreamInterrupted,
           );
         };
         await expectLater(

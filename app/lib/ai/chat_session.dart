@@ -20,6 +20,8 @@ part 'chat_history_codec.dart';
 
 enum ChatTurnState { pending, complete, failed, cancelled, interrupted }
 
+enum ChatFileOperation { pending, unchanged, changed }
+
 enum AgentProgress {
   reading,
   inspectingGit,
@@ -57,7 +59,13 @@ class ChatMessage {
 
 /// Cooperative cancellation also prevents late UI updates from old attempts.
 class ChatCancellation {
-  ChatCancellation({this.onCompressed, this.onProgress, this.onUnreadRanges});
+  ChatCancellation({
+    this.onCompressed,
+    this.onProgress,
+    this.onUnreadRanges,
+    this.onFileOperation,
+  });
+  final ValueChanged<ChatFileOperation>? onFileOperation;
 
   /// Remaining half-open UTF-16 ranges by authorized document path.
   final ValueChanged<Map<String, List<(int, int)>>>? onUnreadRanges;
@@ -317,8 +325,17 @@ class ChatTurn {
     return request.folderPaths.where((path) => !verified.contains(path));
   }
 
+  ChatFileOperation? _fileOperation;
+  bool get filesChanged => _fileOperation == ChatFileOperation.changed;
+  bool get interruptedAfterFileChange =>
+      filesChanged &&
+      (state == ChatTurnState.failed ||
+          state == ChatTurnState.cancelled ||
+          state == ChatTurnState.interrupted);
   bool get retryable =>
       !restored &&
+      (_fileOperation == null ||
+          _fileOperation == ChatFileOperation.unchanged) &&
       (state == ChatTurnState.cancelled ||
           state == ChatTurnState.failed ||
           (reply?.interruptedPages != null &&
@@ -1101,6 +1118,12 @@ class ChatSession extends ChangeNotifier {
   }) async {
     late final ChatCancellation token;
     token = ChatCancellation(
+      onFileOperation: (value) {
+        // A later cancellation or declined action cannot undo an earlier write.
+        if (turn.filesChanged) return;
+        turn._fileOperation = value;
+        if (token.cancelled && !_disposed && _turns.contains(turn)) _notify();
+      },
       onUnreadRanges: (ranges) {
         if (_disposed || token.cancelled || !identical(_pending, turn)) return;
         turn._unreadRanges = Map.unmodifiable({

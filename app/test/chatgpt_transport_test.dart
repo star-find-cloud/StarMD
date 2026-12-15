@@ -656,7 +656,7 @@ void main() {
         isA<AppError>().having(
           (e) => e.code,
           'code',
-          AppErrorCode.modelResponseInvalid,
+          AppErrorCode.modelStreamInterrupted,
         ),
       ),
     );

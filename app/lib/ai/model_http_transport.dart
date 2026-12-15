@@ -272,6 +272,11 @@ class ModelHttpTransport {
         }
         throw const AppError(AppErrorCode.modelStreamingRequired);
       }
+      // Only connection errors while reading SSE indicate a broken stream.
+      incoming = incoming.handleError(
+        (_) => throw const AppError(AppErrorCode.modelStreamInterrupted),
+        test: (error) => error is HttpException || error is SocketException,
+      );
       var bytes = 0;
       final body = incoming.map((chunk) {
         cancellation.check();
@@ -321,12 +326,13 @@ class ModelHttpTransport {
       throw AppError(
         timedOut ? AppErrorCode.modelTimeout : AppErrorCode.modelRequestFailed,
       );
-    } catch (_) {
-      if (cancellation.cancelled) {
-        throw const AppError(AppErrorCode.operationCancelled);
-      }
+    } catch (_, stack) {
+      cancellation.check();
       if (timedOut) throw const AppError(AppErrorCode.modelTimeout);
-      throw const AppError(AppErrorCode.modelResponseInvalid);
+      Error.throwWithStackTrace(
+        const AppError(AppErrorCode.modelResponseInvalid),
+        stack,
+      );
     } finally {
       finished = true;
       timer.cancel();
@@ -470,10 +476,10 @@ class ModelHttpTransport {
     final calls = <ModelToolCall>[];
     for (final item in items) {
       if (item['type'] == 'function_call') {
-        if (subscriptionTools != null &&
-            (item['namespace'] != ModelTool.subscriptionNamespace ||
-                !subscriptionTools.contains(item['name']) ||
-                (item['status'] != null && item['status'] != 'completed'))) {
+        if (item['status'] != null && item['status'] != 'completed' ||
+            subscriptionTools != null &&
+                (item['namespace'] != ModelTool.subscriptionNamespace ||
+                    !subscriptionTools.contains(item['name']))) {
           throw const AppError(AppErrorCode.modelResponseInvalid);
         }
         calls.add(
@@ -511,6 +517,23 @@ class ModelHttpTransport {
     );
   }
 
+  /// Incomplete Responses snapshots can include text not sent as deltas.
+  /// Never collect reasoning or function calls from a partial snapshot.
+  static String _incompleteText(Object? items) {
+    if (items is! List) return '';
+    final text = StringBuffer();
+    for (final item in items) {
+      if (item case {'type': 'message', 'content': final List parts}) {
+        for (final part in parts) {
+          if (part case {'type': 'output_text', 'text': final String value}) {
+            text.write(value);
+          }
+        }
+      }
+    }
+    return text.toString();
+  }
+
   /// Malformed names, oversized arguments and absurd call counts stay fatal.
   /// Unusable call ids are remapped locally so the paid output is kept and
   /// every result still pairs with its call.
@@ -540,11 +563,11 @@ class ModelHttpTransport {
     final reasoning = StringBuffer();
     final fragments = ChatToolFragments();
     final data = <String>[];
-    var done = false;
+    var started = false, done = false;
     String? finishReason;
     int? inputTokens, totalTokens;
     ModelTurn? complete;
-    void event() {
+    void event({bool eof = false}) {
       if (data.isEmpty) return;
       final raw = data.join('\n');
       data.clear();
@@ -552,7 +575,16 @@ class ModelHttpTransport {
         done = true;
         return;
       }
-      final value = jsonDecode(raw) as Map<String, dynamic>;
+      final Map<String, dynamic> value;
+      try {
+        value = jsonDecode(raw) as Map<String, dynamic>;
+      } on FormatException catch (error) {
+        // A framed syntax error is distinct from a stream cut inside JSON.
+        if (eof && raw.trim().isNotEmpty && error.offset == raw.length) {
+          throw const AppError(AppErrorCode.modelStreamInterrupted);
+        }
+        rethrow;
+      }
       if (value['error'] != null ||
           value['type'] == 'error' ||
           value['type'] == 'response.failed') {
@@ -568,6 +600,10 @@ class ModelHttpTransport {
       }
       String? delta;
       if (protocol == ModelProtocol.responses) {
+        if (value['type'] case final String type
+            when type.startsWith('response.')) {
+          started = true;
+        }
         if (value['response'] case final Map<String, dynamic> response) {
           identity?.read(response);
         }
@@ -583,6 +619,11 @@ class ModelHttpTransport {
         if (value['type'] == 'response.incomplete') {
           if (value['response']?['incomplete_details']?['reason'] ==
               'max_output_tokens') {
+            final text = _incompleteText(value['response']['output']);
+            if (text.length > output.length &&
+                text.startsWith(output.toString())) {
+              onDelta(text.substring(output.length));
+            }
             throw const AppError(AppErrorCode.modelOutputLimit);
           }
           throw const AppError(AppErrorCode.modelResponseInvalid);
@@ -600,17 +641,20 @@ class ModelHttpTransport {
         if (choices.isEmpty) {
           return; // Usage-only events are legal for compatible providers.
         }
+        started = true;
         final choice = choices.first as Map;
         final fields = choice['delta'] as Map?;
         delta = fields?['content'] as String?;
+        final finish = choice['finish_reason'] as String?;
+        if (finish == 'length') {
+          // This last chunk may contain both visible text and truncated calls.
+          if (delta != null && delta.isNotEmpty) onDelta(delta);
+          throw const AppError(AppErrorCode.modelOutputLimit);
+        }
         reasoning.write(fields?['reasoning_content'] as String? ?? '');
         final toolCalls = fields?['tool_calls'] as List?;
         if (toolCalls != null) fragments.add(toolCalls);
-        final finish = choice['finish_reason'] as String?;
         if (finish != null) {
-          if (finish == 'length') {
-            throw const AppError(AppErrorCode.modelOutputLimit);
-          }
           if (finish != 'stop' && finish != 'tool_calls') {
             throw const AppError(AppErrorCode.modelResponseInvalid);
           }
@@ -631,7 +675,10 @@ class ModelHttpTransport {
         data.add(line.substring(5).trimLeft());
       }
     }
-    event();
+    event(eof: true);
+    if (started && !done && complete == null) {
+      throw const AppError(AppErrorCode.modelStreamInterrupted);
+    }
     if (protocol == ModelProtocol.responses) {
       if (complete == null) {
         throw const AppError(AppErrorCode.modelResponseInvalid);
