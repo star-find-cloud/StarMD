@@ -47,7 +47,7 @@ extension _AiActions on _HomeState {
         turn.reviewableProposals.contains(proposal) &&
         owner.allowsReview(turn, aiService);
     if (!authorized()) throw const AppError(AppErrorCode.aiContextChanged);
-    final applied = await showPanelDialog<bool>(
+    await showPanelDialog<bool>(
       context: context,
       barrierDismissible: false,
       builder: (_) => AiPatchReviewDialog(
@@ -81,17 +81,6 @@ extension _AiActions on _HomeState {
         },
       ),
     );
-    if (!mounted) return;
-    if (applied == true) {
-      if (turn?.reviewableProposals.any((p) => p.pending) != true) {
-        rebuild(() {
-          selected = sessionPath(proposal.snapshot.path);
-          tab = 0;
-          detail = null;
-        });
-      }
-      transientNotice(s.get('aiDraftApplied'));
-    }
   }
 
   Future<void> reviewAiBatchPatches(ChatTurn turn, String workspace) async {
@@ -110,8 +99,7 @@ extension _AiActions on _HomeState {
     if (!identical(owner, activeChat) || !owner.allowsReview(turn, aiService)) {
       throw const AppError(AppErrorCode.aiContextChanged);
     }
-    AiEditProposal? lastApplied;
-    final applied = await showPanelDialog<bool>(
+    await showPanelDialog<bool>(
       context: context,
       barrierDismissible: false,
       builder: (_) => AiBatchPatchReviewDialog(
@@ -134,7 +122,6 @@ extension _AiActions on _HomeState {
               workspace,
               authorized: () => authorizedFor(proposal),
             );
-            lastApplied = proposal;
             owner.proposalStateChanged();
             unawaited(savePendingProposals(owner));
             scheduleHistorySave(immediate: true);
@@ -150,17 +137,6 @@ extension _AiActions on _HomeState {
         },
       ),
     );
-    if (!mounted) return;
-    if (applied == true && lastApplied != null) {
-      if (turn.reviewableProposals.any((p) => p.pending) != true) {
-        rebuild(() {
-          selected = sessionPath(lastApplied!.snapshot.path);
-          tab = 0;
-          detail = null;
-        });
-      }
-      transientNotice(s.get('aiDraftApplied'));
-    }
   }
 
   // Undoing then redoing the exact review is not a new authored change.

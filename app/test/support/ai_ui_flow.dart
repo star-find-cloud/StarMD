@@ -274,7 +274,7 @@ void aiUiTests({bool autoSave = true}) {
       expect(headingWidget.hitTestable(), findsOneWidget);
       expect(find.text('## Early answer from SSE'), findsNothing);
       expect(find.text('Receiving response…'), findsOneWidget);
-      expect(find.text('Review proposed Diff'), findsNothing);
+      expect(find.text('View changes'), findsNothing);
       await capture('live-sse-reply');
       await io(() async => finishReply.complete());
       for (var i = 0; i < 15 && chat.sending; i++) {
@@ -351,6 +351,7 @@ void aiUiTests({bool autoSave = true}) {
         findsWidgets,
       );
       expect(find.text('Open Git to review and commit'), findsNothing);
+      expect(find.text('View changes'), findsOneWidget);
       await click(find.byKey(const ValueKey('review-markdown-a.md')));
       await capture('proposal-diff-narrow');
       await tap('Close for now');
@@ -360,6 +361,10 @@ void aiUiTests({bool autoSave = true}) {
       await tester.pump();
       await capture('proposal-diff-wide');
       await tap('Apply to draft');
+      expect(find.text('Applied to draft'), findsOneWidget);
+      expect(find.byKey(const ValueKey('chatInput')), findsOneWidget);
+      await tap('MD');
+      await tap('a.md');
       expect(
         identical(
           tester
@@ -421,10 +426,7 @@ void aiUiTests({bool autoSave = true}) {
       await io(tester.pageBack);
       await tap('AI');
       expect(find.text('Open Git to review and commit'), findsNothing);
-      expect(
-        find.text('Applied to draft. Check the editor for save status.'),
-        findsOneWidget,
-      );
+      expect(find.text('Applied to draft'), findsOneWidget);
       expect(find.textContaining('Ctrl+S'), findsNothing);
       await tap('Git');
       await tap('Init');
@@ -449,17 +451,22 @@ void aiUiTests({bool autoSave = true}) {
         }
       };
       await tap('AI');
-      await tap('Open Git to review and commit');
+      expect(find.text('Open Git to review and commit'), findsNothing);
+      await tap('Git');
       await tap('AI');
+      // Applying the edit overlaps the excerpt. Choosing the existing
+      // reference again must not silently expand it to the whole file.
+      expect(chat.invalidReferences, contains('a.md'));
       await click(find.byTooltip('Attachments and context'));
       await tap('Choose Markdown document');
       await click(find.widgetWithText(ListTile, 'a.md'));
-      expect(chat.selectionFor('a.md'), isNotNull);
+      expect(chat.invalidReferences, contains('a.md'));
       await click(find.byTooltip('Remove reference a.md'));
       await click(find.byTooltip('Attachments and context'));
       await tap('Choose Markdown document');
       await click(find.widgetWithText(ListTile, 'a.md'));
       expect(chat.selectionFor('a.md'), isNull);
+      expect(chat.invalidReferences, isEmpty);
       await click(find.byTooltip('Attachments and context'));
       await click(
         find.widgetWithText(
@@ -652,5 +659,6 @@ void aiUiTests({bool autoSave = true}) {
       await io(() => tester.pumpWidget(const SizedBox()));
       await historyStore.settleWrites(tester);
     },
+    variant: TargetPlatformVariant.only(TargetPlatform.windows),
   );
 }

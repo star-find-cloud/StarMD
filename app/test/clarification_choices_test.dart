@@ -2,6 +2,71 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:starmd/ai/clarification_choices.dart';
 
 void main() {
+  test('an explicit prompt after a summary binds only to its own list', () {
+    const summary = '内容要点：\n1. 外形\n2. 行为\n\n请选择：';
+    final result = clarificationChoices('$summary\n\n1. 精简\n2. 详细');
+    expect(result?.question, summary);
+    expect(result?.options, ['精简', '详细']);
+    expect(
+      clarificationChoices('1. 正式\n2. 口语\n\n以上哪种更合适？\n\n- 两版均保留标题\n- 两版均不改结尾'),
+      isNull,
+    );
+    expect(
+      clarificationChoices('请选择：\n1. 甲\n2. 乙\n\n请选择：\n1. 丙\n2. 丁'),
+      isNull,
+    );
+  });
+
+  test('approval, save and permission actions stay in the original reply', () {
+    for (final response in [
+      '请选择：\n1. 确认保存这份提案，并继续补索引\n2. 继续讨论',
+      '请选择：\n1. 继续讨论\n2. **先扩大授权**，把上级目录一并纳入',
+      '请选择：\n1. 允许读取 doc/\n2. 我来补充正文',
+      '请选择：\n1. 批准提案\n2. 驳回此修改',
+      '请选择是否保存当前文档：\n1. 是\n2. 否',
+      '是否保存当前文档？\n请选择：\n1. 是\n2. 否',
+      '是否要保存当前文档？\n请选择：\n1. 是\n2. 否',
+      '是否需要授权？\n请选择：\n1. 是\n2. 否',
+      '请选择是否需要授权？\n1. 是\n2. 否',
+      '是否保存当前文档？\n### 请选择：\n1. 是\n2. 否',
+      '是否授权读取目录？\n\n**请选择：**\n\n1. 是\n2. 否',
+      'Should I save the current document?\nPlease choose:\n1. Yes\n2. No',
+      '请选择：\n1. 是，确认保存\n2. 否，继续讨论',
+      '请选择：\n1. 同意，扩大授权\n2. 暂不处理',
+      '1. 是\n2. 否\n\n请选择是否授权读取目录？',
+      'Please choose whether to save this file:\n1. Yes\n2. No',
+      'Choose one:\n1. Yes, approve\n2. Keep discussing',
+      '你想应用到草稿，还是继续讨论？',
+      'Should I save the document or keep editing?',
+      'Choose one:\n1. Approve the proposal\n2. Edit it',
+      'Please choose:\n1. Grant access\n2. Keep discussing',
+      'Please choose:\n1. Apply the changes\n2. Reject',
+    ]) {
+      expect(clarificationChoices(response), isNull, reason: response);
+    }
+    expect(clarificationChoices('请选择：\n1. 解释保存位置的差异\n2. 先讨论授权流程')?.options, [
+      '解释保存位置的差异',
+      '先讨论授权流程',
+    ]);
+    expect(clarificationChoices('请选择：\n1. 保存方式说明\n2. 授权范围说明')?.options, [
+      '保存方式说明',
+      '授权范围说明',
+    ]);
+    for (final prompt in [
+      '是否保留标题？\n请选择：\n1. 是\n2. 否',
+      '是否继续讨论地图？\n请选择：\n1. 是\n2. 否',
+      '是否改为第一人称？\n请选择：\n1. 是\n2. 否',
+      '请选择：\n1. 写入范围说明\n2. 保存方式说明',
+      'Please choose:\n1. Save space by shortening the intro\n2. Keep the intro',
+    ]) {
+      expect(
+        clarificationChoices(prompt)?.options,
+        hasLength(2),
+        reason: prompt,
+      );
+    }
+  });
+
   test('extracts a list and preserves the surrounding Markdown', () {
     final result = clarificationChoices('''
 两种方案都会保留现有文件。

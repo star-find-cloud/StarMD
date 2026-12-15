@@ -39,7 +39,6 @@ class ChatPage extends StatefulWidget {
     this.wikiAuthorization,
     this.reviewWiki,
     this.openWiki,
-    this.openGit,
     this.directories = const [],
     this.workspaceName,
     this.contextLabel,
@@ -60,7 +59,7 @@ class ChatPage extends StatefulWidget {
   final Future<void> Function(AiGitProposal)? reviewGit;
   final Future<void> Function(WikiProposal)? reviewWiki;
   final Future<String> Function()? wikiAuthorization;
-  final VoidCallback? openGit, openWiki;
+  final VoidCallback? openWiki;
   final List<String> directories;
   final String? workspaceName;
   final String? contextLabel;
@@ -1147,7 +1146,9 @@ class _ChatPageState extends State<ChatPage> {
     if (turn.state != ChatTurnState.complete ||
         turn.request.audit != null ||
         turn.reply?.reselectHeading == true ||
-        turn.reviewableProposals.any((p) => p.pending) ||
+        // Resolving a proposal must not turn its reply into a new question.
+        turn.reviewableProposals.isNotEmpty ||
+        turn.historyProposals.isNotEmpty ||
         turn.reviewableGitProposals.isNotEmpty ||
         turn.reply?.wikiProposal != null) {
       return null;
@@ -1268,6 +1269,66 @@ class _ChatPageState extends State<ChatPage> {
                     : null,
               ),
               if (turn.response.isNotEmpty) _messageActions(turn, user: false),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _editCard(ChatTurn turn, AiEditProposal proposal) {
+    final path = proposal.snapshot.path;
+    final name = path.split('/').last;
+    final theme = Theme.of(context);
+    final (label, icon) = switch (proposal.state) {
+      AiEditProposalState.pending => ('aiReviewPatch', Icons.chevron_right),
+      AiEditProposalState.applied => (
+        'aiProposalApplied',
+        Icons.check_circle_outline,
+      ),
+      AiEditProposalState.rejected => (
+        'aiPatchRejected',
+        Icons.cancel_outlined,
+      ),
+    };
+    return TextButton(
+      key: ValueKey('review-markdown-$path'),
+      onPressed:
+          widget.enabled &&
+              proposal.pending &&
+              widget.reviewPatch != null &&
+              widget.session.allowsReview(turn, widget.responder)
+          ? () => reviewPatch(proposal)
+          : null,
+      style: TextButton.styleFrom(
+        alignment: Alignment.centerLeft,
+        padding: const EdgeInsets.all(12),
+        backgroundColor: context.panelColor,
+        disabledBackgroundColor: context.panelColor,
+        disabledForegroundColor: context.secondaryText,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(12),
+          side: BorderSide(color: context.ruleColor),
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(name, style: theme.textTheme.titleSmall),
+          if (path != name)
+            Text(
+              path,
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: context.secondaryText,
+              ),
+            ),
+          const SizedBox(height: 6),
+          Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Flexible(child: Text(s.get(label))),
+              const SizedBox(width: 4),
+              Icon(icon, size: 18),
             ],
           ),
         ],
@@ -1452,7 +1513,7 @@ class _ChatPageState extends State<ChatPage> {
                         HistoryProposalKind.markdown,
                         AiEditProposalState.applied,
                       ) =>
-                        'aiDraftHistory',
+                        'aiProposalApplied',
                       (HistoryProposalKind.git, AiEditProposalState.applied) =>
                         'aiGitApplied',
                       (HistoryProposalKind.wiki, AiEditProposalState.applied) =>
@@ -1498,28 +1559,9 @@ class _ChatPageState extends State<ChatPage> {
               label: Text(s.get('aiBatchReview')),
             ),
           for (final proposal in turn.reviewableProposals)
-            TextButton(
-              key: ValueKey('review-markdown-${proposal.snapshot.path}'),
-              onPressed:
-                  !widget.enabled ||
-                      !proposal.pending ||
-                      widget.reviewPatch == null ||
-                      !widget.session.allowsReview(turn, widget.responder)
-                  ? null
-                  : () => reviewPatch(proposal),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(proposal.snapshot.path),
-                  Text(
-                    s.get(switch (proposal.state) {
-                      AiEditProposalState.pending => 'aiReviewPatch',
-                      AiEditProposalState.applied => 'aiDraftHistory',
-                      AiEditProposalState.rejected => 'aiPatchRejected',
-                    }),
-                  ),
-                ],
-              ),
+            Padding(
+              padding: const EdgeInsets.only(top: 8),
+              child: _editCard(turn, proposal),
             ),
           if (turn.reply?.wikiProposal case final wiki?)
             TextButton(
@@ -1554,15 +1596,6 @@ class _ChatPageState extends State<ChatPage> {
                     .replaceAll('{path}', proposal.path ?? ''),
               ),
             ),
-          if (turn.reviewableProposals.isNotEmpty &&
-              widget.openGit != null) ...[
-            const Divider(),
-            TextButton.icon(
-              onPressed: widget.openGit,
-              icon: const Icon(Icons.account_tree_outlined),
-              label: Text(s.get('aiOpenGit')),
-            ),
-          ],
           if (!turn.restored &&
               turn.request.audit == null &&
               widget.session.isLatestAttempt(turn) &&

@@ -82,7 +82,7 @@ class _Proposals extends ModelHttpTransport {
     for (final item in messages.where((m) => m['role'] == 'tool')) {
       statuses.add(jsonDecode(item['content'] as String)['status'] as String);
     }
-    return const ModelTurn('已准备地图与敌怪的两份修改。');
+    return const ModelTurn('已准备地图与敌怪的两份修改。\n请选择：\n1. 确认保存\n2. 暂不保存');
   }
 }
 
@@ -95,6 +95,10 @@ void multiProposalTests() {
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(tester.view.resetDevicePixelRatio);
+      if (!tester.testTextInput.isRegistered) {
+        tester.testTextInput.register();
+        addTearDown(tester.testTextInput.unregister);
+      }
       const folder = 'doc/设计文档';
       final map = applyFirst ? '$folder/地图.md' : '$folder/地图/条目.md';
       final enemy = applyFirst ? '$folder/敌怪.md' : '$folder/敌怪/条目.md';
@@ -221,12 +225,17 @@ void multiProposalTests() {
       }
 
       ChatPage page() => tester.widget<ChatPage>(find.byType(ChatPage));
-      Future<void> inChat() async {
-        if (find.byType(ChatPage).evaluate().isNotEmpty) return;
-        if (find.text('AI').evaluate().isEmpty) {
-          await tap(find.widgetWithIcon(IconButton, Icons.arrow_back));
-        }
-        await tap(find.text('AI'));
+      void expectDiscussion() {
+        expect(
+          find.byKey(const ValueKey('chatInput')).hitTestable(),
+          findsOneWidget,
+        );
+        expect(find.byKey(const ValueKey('chatChoiceSubmit')), findsNothing);
+        expect(find.byKey(const ValueKey('chatChoice-0')), findsNothing);
+        expect(find.text('打开 Git 审阅并提交'), findsNothing);
+        expect(find.textContaining('未检查更新'), findsNothing);
+        expect(find.textContaining('当前目录中没有 Git 仓库'), findsNothing);
+        expect(find.textContaining('Ctrl+S'), findsNothing);
       }
 
       await mount();
@@ -288,7 +297,19 @@ void multiProposalTests() {
       }
 
       Finder card(String path) => find.byKey(ValueKey('review-markdown-$path'));
+      expectDiscussion();
       for (final path in [map, enemy]) {
+        expect(
+          find.descendant(
+            of: card(path),
+            matching: find.text(path.split('/').last),
+          ),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(of: card(path), matching: find.text('查看修改')),
+          findsOneWidget,
+        );
         expect(
           find.descendant(of: card(path), matching: find.text(path)),
           findsOneWidget,
@@ -338,8 +359,14 @@ void multiProposalTests() {
           () => find.byType(AiPatchReviewDialog).evaluate().isEmpty,
           'Reviewed patch',
         );
-        if (apply && applyFirst) expect(find.byType(ChatPage), findsOneWidget);
-        await inChat();
+        expectDiscussion();
+        expect(
+          find.descendant(
+            of: card(path),
+            matching: find.text(apply ? '已应用到草稿' : '已驳回'),
+          ),
+          findsOneWidget,
+        );
         expect(mapDraft.text, originals[map]);
         expect(mapDraft.revision, mapRev);
         final changedEnemy = apply || applyFirst;
@@ -354,8 +381,16 @@ void multiProposalTests() {
         expect(button.onPressed, isNull);
         await filesIntact();
       }
+      await capture('resolved');
+      await tester.enterText(find.byKey(const ValueKey('chatInput')), '继续讨论地图');
+      await until(
+        () => tester.widget<IconButton>(send).onPressed != null,
+        'Follow-up enabled',
+      );
       await tap(find.text('MD').last);
       await tap(find.text('AI').last);
+      expectDiscussion();
+      expect(page().session.draft.text, '继续讨论地图');
       expect(tester.widget<TextButton>(card(map)).onPressed, isNull);
       expect(
         find.descendant(of: card(map), matching: find.textContaining('已驳回')),
@@ -374,16 +409,14 @@ void multiProposalTests() {
       expect(restored.reply, isNull);
       expect(restored.historyProposals.map((p) => p.path), [map, enemy]);
       expect(find.textContaining('已驳回 · $map'), findsOneWidget);
-      expect(
-        find.textContaining('已应用到草稿。保存状态请查看编辑器。 · $enemy'),
-        findsOneWidget,
-      );
+      expect(find.textContaining('已应用到草稿 · $enemy'), findsOneWidget);
+      expectDiscussion();
       expect(find.textContaining('退出时待审阅'), findsNothing);
       expect(find.byType(AiPatchReviewDialog), findsNothing);
       expect(transport.calls, 2);
       await filesIntact();
       await unmount();
-    });
+    }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
   }
 }
 

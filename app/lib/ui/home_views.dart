@@ -1977,13 +1977,7 @@ extension _HomeViews on _HomeState {
       workspaceName: workspaceLabel,
       contextLabel:
           p.equals(activeChat.workspace, activeStore.root.absolute.path)
-          ? [
-              workspaceTitle,
-              if (repository != null)
-                remoteCheckLabel
-              else
-                s.get(canInitializeRepository ? 'noRepo' : 'branchUnavailable'),
-            ].join(' · ')
+          ? workspaceLabel
           : null,
       switchFolder: switchChatFolder,
       focusDraft: focusChatDraft,
@@ -2006,15 +2000,6 @@ extension _HomeViews on _HomeState {
           : null,
       reviewGit: (proposal) =>
           run(() => reviewAiGit(proposal, activeChat.workspace)),
-      openGit:
-          repository == null ||
-              !p.equals(activeChat.workspace, activeStore.root.absolute.path)
-          ? null
-          : () => rebuild(() {
-              selected = null;
-              detail = null;
-              tab = 1;
-            }),
       configure: () => rebuild(() => detail = 'models'),
     ),
     width: 680,
