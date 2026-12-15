@@ -62,29 +62,28 @@ try {
             $assembleTask = if ($BuildMode -eq 'release') { 'assembleRelease' } else { 'assembleDebug' }
             [string[]]$networkArgs = @()
             if (!$AllowDependencyDownload) { $networkArgs += '--offline' }
-            & ./gradlew.bat $assembleTask @networkArgs --rerun-tasks '-Ptarget=lib/main.dart' '-Ptarget-platform=android-arm64,android-x64' '-Psplit-per-abi=true' "-Pdart-defines=$dartDefines" --console=plain *> "$evidenceDir/gradle.log"
+            & ./gradlew.bat $assembleTask @networkArgs --rerun-tasks '-Ptarget=lib/main.dart' '-Ptarget-platform=android-arm64' '-Psplit-per-abi=true' "-Pdart-defines=$dartDefines" --console=plain *> "$evidenceDir/gradle.log"
             if ($LASTEXITCODE) { throw "Build failed; see $evidenceDir/gradle.log" }
         } finally { Pop-Location }
         if ((SourceManifest | ConvertTo-Json -Depth 5 -Compress) -cne $manifest) { throw 'Source changed during build.' }
         Add-Type -AssemblyName System.IO.Compression.FileSystem
-        $artifacts = foreach ($abi in @('x86_64','arm64-v8a')) {
-            $apk = Join-Path $project "build/app/outputs/flutter-apk/app-$abi-$BuildMode.apk"
-            $badging = (& D:/Android_Studio_sdk/build-tools/36.0.0/aapt.exe dump badging $apk) -join "`n"
-            $offset = if ($abi -eq 'x86_64') {4000} else {2000}
-            if (!$badging.Contains("name='dev.starmd.app'") -or !$badging.Contains("versionName='$($stamp.version)'") -or !$badging.Contains("versionCode='$($offset + [int]$stamp.buildNumber)'")) { throw 'Unexpected manifest.' }
-            if ($BuildMode -eq 'release' -and $badging.Contains('application-debuggable')) { throw 'Release APK is debuggable.' }
-            $zip = [IO.Compression.ZipFile]::OpenRead($apk)
-            try {
-                $reader = [IO.StreamReader]::new($zip.GetEntry('assets/starmd-build.json').Open())
-                try { if ($reader.ReadToEnd() -cne $stampJson) { throw 'Build stamp mismatch.' } } finally { $reader.Dispose() }
-                foreach ($lib in @('libgit2.so','libflutter.so','libsqlite3.so')) { if (!$zip.GetEntry("lib/$abi/$lib")) { throw "Missing $lib" } }
-                if ($BuildMode -eq 'release' -and !$zip.GetEntry("lib/$abi/libapp.so")) { throw 'Missing AOT application.' }
-            } finally { $zip.Dispose() }
-            & D:/Android_Studio_sdk/build-tools/36.0.0/zipalign.exe -c -P 16 4 $apk *> "$evidenceDir/zipalign-$abi.log"
-            if ($LASTEXITCODE) { throw 'APK ZIP alignment failed.' }
-            [ordered]@{abi=$abi;path=$apk;sha256=(Get-FileHash $apk).Hash}
-        }
-        [ordered]@{stamp=$stamp; source=($manifest | ConvertFrom-Json); artifacts=@($artifacts)} | ConvertTo-Json -Depth 8 | Set-Content "$evidenceDir/evidence.json"
+        $abi = 'arm64-v8a'
+        $apk = Join-Path $project "build/app/outputs/flutter-apk/app-$abi-$BuildMode.apk"
+        $badging = (& D:/Android_Studio_sdk/build-tools/36.0.0/aapt.exe dump badging $apk) -join "`n"
+        $versionCode = 2000 + [int]$stamp.buildNumber
+        if (!$badging.Contains("name='dev.starmd.app'") -or !$badging.Contains("versionName='$($stamp.version)'") -or !$badging.Contains("versionCode='$versionCode'")) { throw 'Unexpected manifest.' }
+        if ($BuildMode -eq 'release' -and $badging.Contains('application-debuggable')) { throw 'Release APK is debuggable.' }
+        $zip = [IO.Compression.ZipFile]::OpenRead($apk)
+        try {
+            $reader = [IO.StreamReader]::new($zip.GetEntry('assets/starmd-build.json').Open())
+            try { if ($reader.ReadToEnd() -cne $stampJson) { throw 'Build stamp mismatch.' } } finally { $reader.Dispose() }
+            foreach ($lib in @('libgit2.so','libflutter.so','libsqlite3.so')) { if (!$zip.GetEntry("lib/$abi/$lib")) { throw "Missing $lib" } }
+            if ($BuildMode -eq 'release' -and !$zip.GetEntry("lib/$abi/libapp.so")) { throw 'Missing AOT application.' }
+        } finally { $zip.Dispose() }
+        & D:/Android_Studio_sdk/build-tools/36.0.0/zipalign.exe -c -P 16 4 $apk *> "$evidenceDir/zipalign-$abi.log"
+        if ($LASTEXITCODE) { throw 'APK ZIP alignment failed.' }
+        $artifact = [ordered]@{abi=$abi;path=$apk;sha256=(Get-FileHash $apk).Hash}
+        [ordered]@{stamp=$stamp; source=($manifest | ConvertFrom-Json); artifacts=@($artifact)} | ConvertTo-Json -Depth 8 | Set-Content "$evidenceDir/evidence.json"
         Write-Output "$evidenceDir/evidence.json"
     } finally { if (Test-Path -LiteralPath $stampPath) { Remove-Item -LiteralPath $stampPath } }
 } finally { Pop-Location }
