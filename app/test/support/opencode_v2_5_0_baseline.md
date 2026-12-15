@@ -108,8 +108,8 @@ rg --no-config --json --hidden --no-messages '--glob=*.ts' \
 
 ## 子会话与父轮的归属
 
-- **当前 StarMD**：`app/lib/ai/ai_tools.dart` 没有子 Agent 注册或派发。`chat_session.dart:107–118,175` 的提交标识来自内存对象，`chat_history_codec.dart:143–174` 持久化的是可见文本、工具计数、文件是否改变及旧审批记录，不含父轮、工具调用和子会话之间的关系。目录派生聊天是 UI 会话切换（`app/lib/main.dart:398`、`app/test/folder_mention_flow.dart:229`），既不执行子 Agent，也不能作为撤回凭据。
-- **固定上游**：`packages/core/src/tool/plugin/subagent.ts:111–125,142–193` 校验复用会话的 `parentID`，创建子会话并用同一子会话 ID 标记工具进度和结算；`session/session.ts:314–341`、`session/projector.ts:985–999` 持久化父会话 ID。`session/runner/publish-stream-event.ts:385–400,585–615`、`session/message-updater.ts:363–400` 按父会话、assistant 消息、工具调用 ID 归属，并在工具结算元数据中保留子会话 ID；仅有直播进度不能作为重启后的证据。`session/subagent-job.ts:17–43` 用子会话 ID 关联 Job 与恢复，显式取消才中断子运行，关停不释放其 claim。
+- **当前 StarMD**：`app/lib/ai/ai_tools.dart` 没有子 Agent 注册或派发。`chat_session.dart:107–118,175` 的提交标识来自内存对象，`chat_history_codec.dart:143–174` 持久化的是可见文本、工具计数、文件是否改变及旧审批记录，不含父轮、工具调用和子会话之间的关系。目录派生聊天是 UI 会话切换（`app/lib/main.dart:398`、`app/test/support/folder_mention_flow.dart:229`），既不执行子 Agent，也不能作为撤回凭据。
+- **固定上游**：`packages/core/src/tool/plugin/subagent.ts:111–125,142–193` 校验复用会话的 `parentID`，创建子会话并用同一子会话 ID 标记工具进度和结算；`packages/core/src/session.ts:310–341`、`session/projector.ts:985–999` 持久化父会话 ID。`session/runner/publish-stream-event.ts:385–400,585–615`、`session/message-updater.ts:363–400` 按父会话、assistant 消息、工具调用 ID 归属，并在工具结算元数据中保留子会话 ID；仅有直播进度不能作为重启后的证据。`session/subagent-job.ts:17–43` 用子会话 ID 关联 Job 与恢复，显式取消才中断子运行，关停不释放其 claim。
 - **上游测试锚点（读源、未执行）**：`packages/core/test/tool-subagent.test.ts:426–469` 核对同一个子 ID 出现在创建、父关系、进度和结算；`488–539` 两个不同调用 ID 复用同一子会话；`686–727` 拒绝其他会话的 ID；`984–1047` 区分显式取消与关停。`session-runner-tool-events.test.ts:273–287` 核对失败终态仍保留已创建子 ID，`session-execution.test.ts:1841–1918` 核对重启恢复和向父会话去重通知。
 - **仍需移植与验证**：同一子会话可以由不同父轮复用；仅凭 `child.parent_id`、最后一条消息、后台完成提示或目录派生关系，不能确定某次子写入归属。文件恢复需要把每次派发或续用的子写入关联至实际父轮的具体调用，并在重启、停止和子任务恢复后验证；本节点没有实现该链路或父轮文件撤回。
 

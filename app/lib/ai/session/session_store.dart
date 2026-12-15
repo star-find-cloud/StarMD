@@ -1,0 +1,679 @@
+// Adapted from OpenCode v2.5.0 (e6b216fd824d02493c7696e0dd012ddead3e6135).
+// See app/assets/opencode_session/LICENSE.opencode.
+// Source: core/src/bus.ts, session/{session,inbox,projector,sql,revert}.ts.
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:math';
+
+import 'package:flutter/services.dart';
+import 'package:sqlite3/sqlite3.dart';
+
+import '../../core/errors/app_error.dart';
+
+part 'session_execution.dart';
+part 'session_assistant.dart';
+part 'session_run_coordinator.dart';
+
+enum SessionDelivery {
+  steer('steer'),
+  queue('queue');
+
+  const SessionDelivery(this.wire);
+  final String wire;
+}
+
+enum SessionPromptKind {
+  user('user'),
+  synthetic('synthetic');
+
+  const SessionPromptKind(this.wire);
+  final String wire;
+}
+
+enum SessionMessageKind {
+  user('user'),
+  synthetic('synthetic'),
+  assistant('assistant'),
+  idle('idle');
+
+  const SessionMessageKind(this.wire);
+  final String wire;
+}
+
+enum SessionEventKind {
+  created('session.created'),
+  inboxEnqueued('session.inbox.enqueued'),
+  inboxDelivered('session.inbox.delivered'),
+  inboxCancelled('session.inbox.cancelled'),
+  inboxDeliveryChanged('session.inbox.delivery.changed'),
+  executionStarted('session.execution.started'),
+  executionSucceeded('session.execution.succeeded'),
+  executionFailed('session.execution.failed'),
+  executionInterrupted('session.execution.interrupted'),
+  stepStarted('session.step.started', true),
+  stepFirstToken('session.step.first-token', true),
+  stepStreamed('session.step.streamed', true),
+  stepEnded('session.step.ended', true),
+  stepFailed('session.step.failed', true),
+  retryScheduled('session.retry.scheduled', true),
+  textStarted('session.text.started', true),
+  textEnded('session.text.ended', true),
+  reasoningStarted('session.reasoning.started', true),
+  reasoningEnded('session.reasoning.ended', true),
+  toolInputStarted('session.tool.input.started', true),
+  toolInputEnded('session.tool.input.ended', true),
+  toolCalled('session.tool.called', true),
+  toolDurable('session.tool.durable', true),
+  toolSuccess('session.tool.success', true),
+  toolFailed('session.tool.failed', true),
+  revertStaged('session.revert.staged'),
+  revertCleared('session.revert.cleared'),
+  revertCommitted('session.revert.committed');
+
+  const SessionEventKind(this.wire, [this._assistant = false]);
+  final String wire;
+  final bool _assistant;
+}
+
+/// A durable event in its session's zero-based sequence.
+typedef SessionEvent = ({
+  String id,
+  int sequence,
+  int createdMs,
+  SessionEventKind kind,
+  Map<String, Object?> data,
+});
+
+/// Either a pending row, or a previously delivered prompt returned on retry.
+typedef SessionAdmission = ({
+  String sessionId,
+  String id,
+  int createdMs,
+  SessionPromptKind kind,
+  SessionDelivery delivery,
+  Map<String, Object?> payload,
+});
+
+/// A projected transcript entry, including idle lifecycle markers.
+typedef SessionMessage = ({
+  String id,
+  int sequence,
+  int createdMs,
+  SessionMessageKind kind,
+  Map<String, Object?> payload,
+});
+
+/// Owns an application-private SQLite connection. Exposes only committed state.
+/// A caller supplies workspace identity and prepared payloads, not credentials.
+/// This module does not run the model, acquire access grants, or restore files.
+final class OpenCodeSessionStore {
+  OpenCodeSessionStore._(this._db, this._location, this._clock);
+  final Database _db;
+  final String _location;
+  final DateTime Function() _clock;
+
+  static const _version = 1;
+  static const _tables = [
+    'session',
+    'session_event',
+    'session_inbox',
+    'session_message',
+    'session_part',
+  ];
+
+  /// Open the app-private file; the owner must call [close].
+  static Future<OpenCodeSessionStore> open(
+    File file, {
+    DateTime Function() clock = DateTime.now,
+  }) async {
+    Database? db;
+    try {
+      await file.parent.create(recursive: true);
+      final connection = db = sqlite3.open(file.path);
+      connection.execute('PRAGMA foreign_keys = ON');
+      if (connection.select('PRAGMA foreign_keys').single.values.first != 1) {
+        throw const AppError(AppErrorCode.storageFailed);
+      }
+      final store = OpenCodeSessionStore._(
+        connection,
+        file.resolveSymbolicLinksSync(),
+        clock,
+      );
+      if (connection.userVersion != _version) {
+        final schemas = await Future.wait([
+          for (final table in _tables)
+            rootBundle.loadString('assets/opencode_session/$table.sql'),
+        ]);
+        store._transaction(() {
+          // Another connection may have initialized the database while assets
+          // were loading. Unknown schemas are never written or replaced.
+          if (connection.userVersion == _version) return;
+          if (connection.userVersion != 0 ||
+              connection.select('SELECT name FROM sqlite_schema').isNotEmpty) {
+            throw const AppError(AppErrorCode.storageFailed);
+          }
+          for (final sql in schemas) {
+            connection.execute(sql);
+          }
+          connection.userVersion = _version;
+        });
+      }
+      return store;
+    } on SqliteException {
+      db?.close();
+      throw const AppError(AppErrorCode.storageFailed);
+    } on FileSystemException {
+      db?.close();
+      throw const AppError(AppErrorCode.storageFailed);
+    } catch (_) {
+      db?.close();
+      rethrow;
+    }
+  }
+
+  /// Closes the connection and loses its in-memory ownership. Unsettled
+  /// durable claims survive, just as they would on unclean process exit.
+  void close() {
+    _db.close();
+    _forgetConnectionExecutions();
+  }
+
+  /// Creates a session scoped to an opaque workspace identity.
+  void create({required String sessionId, required String workspaceId}) {
+    _transaction(() {
+      if (_session(sessionId) != null) {
+        throw const AppError(AppErrorCode.invalidInput);
+      }
+      _publish(sessionId, SessionEventKind.created, {
+        'workspaceId': workspaceId,
+      });
+    });
+  }
+
+  /// Resolves a retry before calling [prepare], even after promotion. A fresh
+  /// prompt is prepared before any staged revert is committed. Admission and
+  /// the subsequent wake are separate; the owner may wake only after return.
+  Future<SessionAdmission> prompt({
+    required String sessionId,
+    String? messageId,
+    SessionDelivery delivery = SessionDelivery.steer,
+    required FutureOr<Map<String, Object?>> Function(String id) prepare,
+  }) async {
+    _requireSession(sessionId);
+    final id = messageId ?? _newId('msg');
+    final existing = _reconcile(
+      sessionId,
+      id,
+      SessionPromptKind.user,
+      delivery,
+    );
+    if (existing != null) return existing;
+
+    final payload = _jsonMap(jsonEncode(await prepare(id)));
+    if (payload['text'] is! String) {
+      throw const AppError(AppErrorCode.invalidInput);
+    }
+    // Preparation can yield, so recheck identity and the current revert.
+    final admitted = _reconcile(
+      sessionId,
+      id,
+      SessionPromptKind.user,
+      delivery,
+    );
+    if (admitted != null) return admitted;
+    _commitStagedRevert(sessionId);
+    return _admit(sessionId, id, SessionPromptKind.user, delivery, payload);
+  }
+
+  /// Records a synthetic notice without committing a staged revert. When
+  /// staged, the notice stays pending until a clear or is discarded on commit.
+  SessionAdmission synthetic({
+    required String sessionId,
+    String? messageId,
+    SessionDelivery delivery = SessionDelivery.steer,
+    required String text,
+    String? description,
+    Map<String, Object?>? metadata,
+  }) => _admit(
+    sessionId,
+    messageId ?? _newId('msg'),
+    SessionPromptKind.synthetic,
+    delivery,
+    {'text': text, 'description': ?description, 'metadata': ?metadata},
+  );
+
+  SessionAdmission _admit(
+    String sessionId,
+    String id,
+    SessionPromptKind kind,
+    SessionDelivery delivery,
+    Map<String, Object?> payload,
+  ) => _transaction(() {
+    _requireSession(sessionId);
+    final existing = _reconcile(sessionId, id, kind, delivery);
+    if (existing != null) return existing;
+    final event = _publish(sessionId, SessionEventKind.inboxEnqueued, {
+      'inboxID': id,
+      'item': {
+        'type': kind.wire,
+        'delivery': delivery.wire,
+        'payload': payload,
+      },
+    });
+    return (
+      sessionId: sessionId,
+      id: id,
+      createdMs: event.createdMs,
+      kind: kind,
+      delivery: delivery,
+      payload: _jsonMap(jsonEncode(payload)),
+    );
+  });
+
+  SessionAdmission? _reconcile(
+    String sessionId,
+    String id,
+    SessionPromptKind kind,
+    SessionDelivery delivery,
+  ) {
+    final pending = _one('SELECT * FROM session_inbox WHERE id = ?', [id]);
+    final row =
+        pending ?? _one('SELECT * FROM session_message WHERE id = ?', [id]);
+    if (row == null) return null;
+    if (row['session_id'] != sessionId || row['type'] != kind.wire) {
+      throw const AppError(AppErrorCode.invalidInput);
+    }
+    return _admission(row, pending == null ? delivery : _delivery(row));
+  }
+
+  /// Lists only pending input, in admission order.
+  List<SessionAdmission> inbox(String sessionId) => List.unmodifiable(
+    _inboxRows(sessionId).map((row) => _admission(row, _delivery(row))),
+  );
+
+  List<Row> _inboxRows(String sessionId) => _db.select(
+    'SELECT * FROM session_inbox WHERE session_id = ? ORDER BY enqueue_sequence',
+    [sessionId],
+  );
+
+  /// Promote steers together, or one queued prompt at an input boundary with
+  /// no steers. Control inputs are not part of this prompt-only slice.
+  int promote(String sessionId, {required bool includeQueued}) {
+    _requireSession(sessionId);
+    final rows = _inboxRows(sessionId);
+    final steers = rows.where((row) => _delivery(row) == SessionDelivery.steer);
+    if (steers.isNotEmpty) return _deliver(sessionId, steers);
+    if (rows.isEmpty || !includeQueued) return 0;
+    final promoted = _deliver(sessionId, [rows.first]);
+    // OpenCode re-plans after a queued input's publication for newly admitted steers.
+    return promoted +
+        _deliver(
+          sessionId,
+          _inboxRows(sessionId)
+              .where((row) => _delivery(row) == SessionDelivery.steer),
+        );
+  }
+
+  int _deliver(String sessionId, Iterable<Row> rows) {
+    var count = 0;
+    for (final row in rows) {
+      final id = row['id'] as String;
+      _transaction(() {
+        if (_one(
+              'SELECT id FROM session_inbox WHERE id = ? AND session_id = ?',
+              [id, sessionId],
+            ) ==
+            null) {
+          if (_one(
+                'SELECT id FROM session_message WHERE id = ? AND session_id = ?',
+                [id, sessionId],
+              ) !=
+              null) {
+            return;
+          }
+          throw const AppError(AppErrorCode.invalidInput);
+        }
+        _publish(sessionId, SessionEventKind.inboxDelivered, {'inboxID': id});
+      });
+      count++;
+    }
+    return count;
+  }
+
+  /// Cancelling pending input does not interrupt an executing turn.
+  void cancelInbox(String sessionId, String id) => _transaction(() {
+    _publish(sessionId, SessionEventKind.inboxCancelled, {'inboxID': id});
+  });
+
+  /// Changes pending delivery without changing its admission order.
+  void changeDelivery(String sessionId, String id, SessionDelivery delivery) =>
+      _transaction(() {
+        _publish(sessionId, SessionEventKind.inboxDeliveryChanged, {
+          'inboxID': id,
+          'delivery': delivery.wire,
+        });
+      });
+
+  String? stagedBoundary(String sessionId) =>
+      _requireSession(sessionId)['revert_message_id'] as String?;
+
+  /// Validates the boundary before the caller's restore work. Publication does
+  /// not itself restore anything. The execution owner must be idle.
+  Future<void> stageRevert(
+    String sessionId,
+    String messageId, {
+    FutureOr<void> Function()? beforeStage,
+  }) async {
+    _requireIdle(sessionId);
+    _boundary(sessionId, messageId);
+    if (beforeStage != null) await beforeStage();
+    _transaction(() {
+      _requireIdle(sessionId);
+      _boundary(sessionId, messageId);
+      _publish(sessionId, SessionEventKind.revertStaged, {
+        'revert': {'messageID': messageId},
+      });
+    });
+  }
+
+  /// Restores transcript visibility after the caller has cleared affected paths.
+  Future<void> clearRevert(
+    String sessionId, {
+    FutureOr<void> Function()? beforeClear,
+  }) async {
+    _requireIdle(sessionId);
+    if (stagedBoundary(sessionId) == null) return;
+    if (beforeClear != null) await beforeClear();
+    _transaction(() {
+      _requireIdle(sessionId);
+      _publish(sessionId, SessionEventKind.revertCleared, {});
+    });
+  }
+
+  /// Deletes projected messages and pending input at or after the boundary.
+  /// Keeps the existing durable log and never rewrites file or Git state.
+  void commitRevert(String sessionId) {
+    _requireIdle(sessionId);
+    _commitStagedRevert(sessionId);
+  }
+
+  void _commitStagedRevert(String sessionId) => _transaction(() {
+    final to = stagedBoundary(sessionId);
+    if (to != null) {
+      _publish(sessionId, SessionEventKind.revertCommitted, {'to': to});
+    }
+  });
+
+  /// Reads visible transcript, optionally including the staged-away suffix.
+  List<SessionMessage> messages(
+    String sessionId, {
+    bool includeStaged = false,
+  }) {
+    final to = includeStaged ? null : stagedBoundary(sessionId);
+    final cutoff = to == null ? null : _boundary(sessionId, to);
+    final parts = _readAssistantParts(sessionId, cutoff);
+    return List.unmodifiable(
+      _db
+          .select(
+            'SELECT * FROM session_message WHERE session_id = ? '
+            '${cutoff == null ? '' : 'AND sequence < ? '}ORDER BY sequence',
+            [sessionId, ?cutoff],
+          )
+          .map(
+            (row) => (
+              id: row['id'] as String,
+              sequence: row['sequence'] as int,
+              createdMs: row['created_ms'] as int,
+              kind: SessionMessageKind.values.firstWhere(
+                (kind) => kind.wire == row['type'],
+              ),
+              payload: _messagePayload(row, parts[row['id']]),
+            ),
+          ),
+    );
+  }
+
+  /// Reads events after an exclusive session sequence; -1 includes creation.
+  List<SessionEvent> events(
+    String sessionId, {
+    int afterSequence = -1,
+  }) => List.unmodifiable(
+    _db
+        .select(
+          'SELECT * FROM session_event WHERE session_id = ? AND sequence > ? '
+          'ORDER BY sequence',
+          [sessionId, afterSequence],
+        )
+        .map(
+          (row) => (
+            id: row['event_id'] as String,
+            sequence: row['sequence'] as int,
+            createdMs: row['created_ms'] as int,
+            kind: SessionEventKind.values.firstWhere(
+              (kind) => kind.wire == row['type'],
+            ),
+            data: _jsonMap(row['data'] as String),
+          ),
+        ),
+  );
+
+  /// Must run inside the same transaction as projection and any local
+  /// operational commit, such as taking or releasing an execution claim.
+  SessionEvent _publish(
+    String sessionId,
+    SessionEventKind kind,
+    Map<String, Object?> data, {
+    void Function(SessionEvent)? commit,
+  }) {
+    final sequence =
+        _db
+                .select(
+                  'SELECT COALESCE(MAX(sequence), -1) + 1 FROM session_event WHERE session_id = ?',
+                  [sessionId],
+                )
+                .single
+                .values
+                .first
+            as int;
+    final event = (
+      id: _newId('evt'),
+      sequence: sequence,
+      createdMs: _clock().millisecondsSinceEpoch,
+      kind: kind,
+      data: data,
+    );
+    _project(sessionId, event);
+    commit?.call(event);
+    _db.execute(
+      'INSERT INTO session_event (session_id, sequence, event_id, type, created_ms, data) VALUES (?, ?, ?, ?, ?, ?)',
+      [
+        sessionId,
+        sequence,
+        event.id,
+        kind.wire,
+        event.createdMs,
+        jsonEncode(data),
+      ],
+    );
+    return event;
+  }
+
+  void _project(String sessionId, SessionEvent event) {
+    final data = event.data;
+    switch (event.kind) {
+      case SessionEventKind.created:
+        _db.execute('INSERT INTO session (id, workspace_id) VALUES (?, ?)', [
+          sessionId,
+          data['workspaceId'],
+        ]);
+      case SessionEventKind.inboxEnqueued:
+        final item = data['item'] as Map<String, Object?>;
+        _db.execute(
+          'INSERT INTO session_inbox (id, session_id, type, delivery, enqueue_sequence, created_ms, payload) '
+          'VALUES (?, ?, ?, ?, ?, ?, ?)',
+          [
+            data['inboxID'],
+            sessionId,
+            item['type'],
+            item['delivery'],
+            event.sequence,
+            event.createdMs,
+            jsonEncode(item['payload']),
+          ],
+        );
+      case SessionEventKind.inboxDelivered:
+        final id = data['inboxID'];
+        final row = _one(
+          'SELECT * FROM session_inbox WHERE id = ? AND session_id = ?',
+          [id, sessionId],
+        )!;
+        _db.execute('DELETE FROM session_inbox WHERE id = ?', [id]);
+        _db.execute(
+          'INSERT INTO session_message (id, session_id, type, sequence, created_ms, payload) VALUES (?, ?, ?, ?, ?, ?)',
+          [
+            id,
+            sessionId,
+            row['type'],
+            event.sequence,
+            event.createdMs,
+            row['payload'],
+          ],
+        );
+      case SessionEventKind.inboxCancelled:
+        _db.execute(
+          'DELETE FROM session_inbox WHERE id = ? AND session_id = ?',
+          [data['inboxID'], sessionId],
+        );
+        _requireOneInboxChange();
+      case SessionEventKind.inboxDeliveryChanged:
+        _db.execute(
+          'UPDATE session_inbox SET delivery = ? WHERE id = ? AND session_id = ? AND delivery <> ?',
+          [data['delivery'], data['inboxID'], sessionId, data['delivery']],
+        );
+        _requireOneInboxChange();
+      case SessionEventKind.executionStarted:
+        _db.execute('UPDATE session SET time_busy = ? WHERE id = ?', [
+          event.createdMs,
+          sessionId,
+        ]);
+      case SessionEventKind.executionSucceeded:
+        _projectIdle(sessionId, event, SessionExecutionOutcome.succeeded);
+      case SessionEventKind.executionFailed:
+        _projectIdle(sessionId, event, SessionExecutionOutcome.failed);
+      case SessionEventKind.executionInterrupted:
+        if (data['reason'] != SessionInterruptionReason.shutdown.wire) {
+          _projectIdle(sessionId, event, SessionExecutionOutcome.interrupted);
+        } else {
+          _clearAssistantRetry(_latestAssistant(sessionId));
+        }
+      case SessionEventKind.stepStarted:
+      case SessionEventKind.stepFirstToken:
+      case SessionEventKind.stepStreamed:
+      case SessionEventKind.stepEnded:
+      case SessionEventKind.stepFailed:
+      case SessionEventKind.retryScheduled:
+      case SessionEventKind.textStarted:
+      case SessionEventKind.textEnded:
+      case SessionEventKind.reasoningStarted:
+      case SessionEventKind.reasoningEnded:
+      case SessionEventKind.toolInputStarted:
+      case SessionEventKind.toolInputEnded:
+      case SessionEventKind.toolCalled:
+      case SessionEventKind.toolDurable:
+      case SessionEventKind.toolSuccess:
+      case SessionEventKind.toolFailed:
+        _projectAssistant(sessionId, event);
+      case SessionEventKind.revertStaged:
+        final revert = data['revert'] as Map<String, Object?>;
+        _db.execute('UPDATE session SET revert_message_id = ? WHERE id = ?', [
+          revert['messageID'],
+          sessionId,
+        ]);
+      case SessionEventKind.revertCleared:
+        _db.execute(
+          'UPDATE session SET revert_message_id = NULL WHERE id = ?',
+          [sessionId],
+        );
+      case SessionEventKind.revertCommitted:
+        final cutoff = _boundary(sessionId, data['to'] as String);
+        _db.execute(
+          'DELETE FROM session_message WHERE session_id = ? AND sequence >= ?',
+          [sessionId, cutoff],
+        );
+        _db.execute(
+          'DELETE FROM session_inbox WHERE session_id = ? AND enqueue_sequence >= ?',
+          [sessionId, cutoff],
+        );
+        _db.execute(
+          'UPDATE session SET revert_message_id = NULL WHERE id = ?',
+          [sessionId],
+        );
+        _refreshTerminalSummary(sessionId, advance: false);
+    }
+  }
+
+  void _requireOneInboxChange() {
+    if (_db.updatedRows != 1) throw const AppError(AppErrorCode.invalidInput);
+  }
+
+  int _boundary(String sessionId, String messageId) {
+    final row = _one(
+      'SELECT sequence FROM session_message WHERE id = ? AND session_id = ?',
+      [messageId, sessionId],
+    );
+    if (row == null) throw const AppError(AppErrorCode.invalidInput);
+    return row['sequence'] as int;
+  }
+
+  Row? _session(String id) => _one('SELECT * FROM session WHERE id = ?', [id]);
+
+  Row _requireSession(String id) =>
+      _session(id) ?? (throw const AppError(AppErrorCode.invalidInput));
+
+  Row? _one(String sql, List<Object?> params) =>
+      _db.select(sql, params).firstOrNull;
+
+  T _transaction<T>(T Function() work) {
+    try {
+      _db.execute('BEGIN IMMEDIATE');
+      try {
+        final result = work();
+        _db.execute('COMMIT');
+        return result;
+      } catch (_) {
+        _db.execute('ROLLBACK');
+        rethrow;
+      }
+    } on SqliteException {
+      throw const AppError(AppErrorCode.storageFailed);
+    }
+  }
+
+  static Map<String, Object?> _jsonMap(String value) =>
+      Map.unmodifiable(jsonDecode(value) as Map<String, dynamic>);
+
+  static SessionPromptKind _kind(Row row) =>
+      SessionPromptKind.values.firstWhere((kind) => kind.wire == row['type']);
+
+  static SessionDelivery _delivery(Row row) =>
+      SessionDelivery.values.firstWhere((mode) => mode.wire == row['delivery']);
+
+  static SessionAdmission _admission(Row row, SessionDelivery delivery) => (
+    sessionId: row['session_id'] as String,
+    id: row['id'] as String,
+    kind: _kind(row),
+    delivery: delivery,
+    createdMs: row['created_ms'] as int,
+    payload: _jsonMap(row['payload'] as String),
+  );
+
+  static String _newId(String prefix) {
+    final random = Random.secure();
+    final hex = List.generate(
+      16,
+      (_) => random.nextInt(256).toRadixString(16).padLeft(2, '0'),
+    ).join();
+    return '${prefix}_$hex';
+  }
+}

@@ -35,6 +35,7 @@ flutter:
   assets:
     - assets/branding/red-panda-icon.png
     - assets/wiki/
+    - assets/opencode_session/
 hooks:
   user_defines:
     sqlite3:

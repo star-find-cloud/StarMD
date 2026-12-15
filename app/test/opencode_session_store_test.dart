@@ -1,0 +1,357 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:sqlite3/sqlite3.dart';
+import 'package:starmd/ai/session/session_store.dart';
+import 'package:starmd/core/errors/app_error.dart';
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  late File file;
+  late OpenCodeSessionStore store;
+  const session = 'session';
+  const other = 'other';
+  final invalid = isA<AppError>().having(
+    (error) => error.code,
+    'code',
+    AppErrorCode.invalidInput,
+  );
+
+  setUp(() async {
+    final directory = await Directory.systemTemp.createTemp('session-sqlite-');
+    file = File('${directory.path}/session.sqlite3');
+    store = await OpenCodeSessionStore.open(file);
+    store.create(sessionId: session, workspaceId: 'workspace');
+    store.create(sessionId: other, workspaceId: 'workspace');
+    addTearDown(() async {
+      store.close();
+      await directory.delete(recursive: true);
+    });
+  });
+
+  Future<SessionAdmission> prompt(
+    String text, {
+    String? id,
+    SessionDelivery mode = SessionDelivery.steer,
+    String owner = session,
+  }) => store.prompt(
+    sessionId: owner,
+    messageId: id,
+    delivery: mode,
+    prepare: (_) => {'text': text},
+  );
+
+  Future<void> reopen() async {
+    final reopened = await OpenCodeSessionStore.open(file);
+    store.close();
+    store = reopened;
+  }
+
+  void expectAdmission(SessionAdmission actual, SessionAdmission expected) {
+    expect(
+      (
+        actual.sessionId,
+        actual.id,
+        actual.createdMs,
+        actual.kind,
+        actual.delivery,
+      ),
+      (
+        expected.sessionId,
+        expected.id,
+        expected.createdMs,
+        expected.kind,
+        expected.delivery,
+      ),
+    );
+    expect(actual.payload, expected.payload);
+  }
+
+  // session-prompt.test.ts:338,984,999,1056,1080.
+  test(
+    'reopens pending and promoted input, reconciling retries by ID',
+    () async {
+      final queued = await prompt(
+        'first',
+        id: 'same',
+        mode: SessionDelivery.queue,
+      );
+      await reopen();
+      expect(store.messages(session), isEmpty);
+      expectAdmission(store.inbox(session).single, queued);
+      final pending = await store.prompt(
+        sessionId: session,
+        messageId: 'same',
+        prepare: (_) => throw StateError('An exact retry never prepares'),
+      );
+      expectAdmission(pending, queued);
+
+      expect(store.promote(session, includeQueued: false), 0);
+      expect(store.promote(session, includeQueued: true), 1);
+      final delivered = store.events(session).last;
+      expect(delivered.kind, SessionEventKind.inboxDelivered);
+
+      await reopen();
+      expect(store.inbox(session), isEmpty);
+      final message = store.messages(session).single;
+      expect(message.id, queued.id);
+      expect(message.sequence, delivered.sequence);
+      expect(message.createdMs, delivered.createdMs);
+      final retry = await prompt('not the first payload', id: 'same');
+      expect(retry.payload, {'text': 'first'});
+      expect(retry.delivery, SessionDelivery.steer);
+      expect(store.inbox(session), isEmpty);
+      expect(store.events(session).map((event) => event.sequence), [0, 1, 2]);
+
+      final first = await prompt('identical text');
+      final second = await prompt('identical text');
+      expect(first.id, isNot(second.id));
+      expect(store.inbox(session).map((item) => item.id), [
+        first.id,
+        second.id,
+      ]);
+      expect(store.events(other).single.sequence, 0);
+    },
+  );
+
+  // session-prompt.test.ts:1105,1208,1387,1413,1499,1534.
+  test(
+    'keeps the first completed admission and rejects a reused foreign ID',
+    () async {
+      final prepared = Completer<Map<String, Object?>>();
+      final waiting = store.prompt(
+        sessionId: session,
+        messageId: 'same',
+        prepare: (_) => prepared.future,
+      );
+      final winner = await prompt(
+        'winner',
+        id: 'same',
+        mode: SessionDelivery.queue,
+      );
+      prepared.complete({'text': 'late'});
+      expectAdmission(await waiting, winner);
+      expect(store.events(session).map((event) => event.kind), [
+        SessionEventKind.created,
+        SessionEventKind.inboxEnqueued,
+      ]);
+      await expectLater(
+        prompt('wrong owner', id: 'same', owner: other),
+        throwsA(invalid),
+      );
+      expect(
+        () => store.synthetic(
+          sessionId: session,
+          messageId: 'same',
+          text: 'different type',
+        ),
+        throwsA(invalid),
+      );
+
+      final synthetic = store.synthetic(sessionId: session, text: 'notice');
+      final user = await prompt('next steer');
+      expect(store.promote(session, includeQueued: false), 2);
+      expect(store.messages(session).map((item) => item.id), [
+        synthetic.id,
+        user.id,
+      ]);
+      expectAdmission(store.inbox(session).single, winner);
+      store.changeDelivery(session, winner.id, SessionDelivery.steer);
+      expect(store.inbox(session).single.delivery, SessionDelivery.steer);
+      expect(
+        () => store.changeDelivery(session, winner.id, SessionDelivery.steer),
+        throwsA(invalid),
+      );
+      store.cancelInbox(session, winner.id);
+      expect(store.inbox(session), isEmpty);
+      await prompt('readmitted', id: winner.id);
+      expect(store.inbox(session).single.payload['text'], 'readmitted');
+    },
+  );
+
+  // session-projector.test.ts:465. A failure after consuming an inbox row but
+  // before recording the event must leave both persisted views unchanged.
+  test(
+    'rolls back projected delivery when appending its durable event fails',
+    () async {
+      final pending = await prompt('still pending');
+      final injector = sqlite3.open(file.path);
+      addTearDown(injector.close);
+      injector.execute("""
+        CREATE TRIGGER refuse_delivery BEFORE INSERT ON session_event
+        WHEN NEW.type = 'session.inbox.delivered'
+        BEGIN SELECT RAISE(ABORT, 'fixture failure'); END
+        """);
+      expect(
+        () => store.promote(session, includeQueued: true),
+        throwsA(
+          isA<AppError>().having(
+            (error) => error.code,
+            'code',
+            AppErrorCode.storageFailed,
+          ),
+        ),
+      );
+      await reopen();
+      expectAdmission(store.inbox(session).single, pending);
+      expect(store.messages(session), isEmpty);
+      expect(store.events(session).map((event) => event.sequence), [0, 1]);
+
+      injector.execute('DROP TRIGGER refuse_delivery');
+      expect(store.promote(session, includeQueued: true), 1);
+      expect(store.messages(session).single.sequence, 2);
+    },
+  );
+
+  // session-prompt.test.ts:361,394. The cutoff is based on delivery sequence,
+  // not admission sequence, and leaves durable events intact.
+  test(
+    'reopens staged rewind, commits it only after the new prompt prepares',
+    () async {
+      final keep = await prompt('keep');
+      store.promote(session, includeQueued: false);
+      final boundary = await prompt('revert this');
+      final olderQueue = await prompt(
+        'earlier pending',
+        mode: SessionDelivery.queue,
+      );
+      store.promote(session, includeQueued: false);
+      final laterQueue = await prompt(
+        'later pending',
+        mode: SessionDelivery.queue,
+      );
+      final foreign = await prompt('foreign', owner: other);
+      store.promote(other, includeQueued: false);
+
+      var called = false;
+      await expectLater(
+        store.stageRevert(
+          session,
+          foreign.id,
+          beforeStage: () => called = true,
+        ),
+        throwsA(invalid),
+      );
+      expect(called, false);
+      await store.stageRevert(
+        session,
+        boundary.id,
+        beforeStage: () {
+          expect(store.stagedBoundary(session), isNull);
+        },
+      );
+      await reopen();
+      expect(store.stagedBoundary(session), boundary.id);
+      expect(store.messages(session).map((message) => message.id), [keep.id]);
+      expect(
+        store
+            .messages(session, includeStaged: true)
+            .map((message) => message.id),
+        [keep.id, boundary.id],
+      );
+      final notice = store.synthetic(sessionId: session, text: 'stale notice');
+
+      // A retry of the staged-away message does not commit the revert.
+      await prompt('retry', id: boundary.id);
+      await expectLater(
+        store.prompt(
+          sessionId: session,
+          prepare: (_) => throw StateError('preparation failed'),
+        ),
+        throwsStateError,
+      );
+      expect(store.stagedBoundary(session), boundary.id);
+      final after = await prompt('after rewind');
+      await reopen();
+
+      final events = store.events(session);
+      expect(
+        events.map((event) => event.sequence),
+        List.generate(events.length, (i) => i),
+      );
+      expect(events[events.length - 2].kind, SessionEventKind.revertCommitted);
+      expect(events.last.kind, SessionEventKind.inboxEnqueued);
+      expect(
+        events.where((event) => event.data['inboxID'] == notice.id),
+        isNotEmpty,
+      );
+      expect(store.stagedBoundary(session), isNull);
+      expect(
+        store
+            .messages(session, includeStaged: true)
+            .map((message) => message.id),
+        [keep.id],
+      );
+      expect(store.inbox(session).map((item) => item.id), [
+        olderQueue.id,
+        after.id,
+      ]);
+      expect(
+        store.inbox(session).map((item) => item.id),
+        isNot(contains(laterQueue.id)),
+      );
+      expect(store.messages(other).single.id, foreign.id);
+      store.promote(session, includeQueued: false);
+      expect(store.messages(session).map((message) => message.id), [
+        keep.id,
+        after.id,
+      ]);
+    },
+  );
+
+  test('does not replace or write a database from a newer schema', () async {
+    final pending = await prompt('preserve me');
+    final newer = sqlite3.open(file.path);
+    addTearDown(newer.close);
+    newer.userVersion = 2;
+    await expectLater(
+      OpenCodeSessionStore.open(file),
+      throwsA(
+        isA<AppError>().having(
+          (error) => error.code,
+          'code',
+          AppErrorCode.storageFailed,
+        ),
+      ),
+    );
+    expect(newer.userVersion, 2);
+    expect(
+      newer.select('SELECT id FROM session_inbox').single['id'],
+      pending.id,
+    );
+  });
+
+  // revert.ts:61-75. Applies only to event state here, not worktree restoration.
+  test('clears a staged boundary without deleting any messages', () async {
+    final input = await prompt('becomes visible again');
+    store.promote(session, includeQueued: false);
+    await store.stageRevert(session, input.id);
+    await expectLater(
+      store.clearRevert(
+        session,
+        beforeClear: () => throw StateError('restore failed'),
+      ),
+      throwsStateError,
+    );
+    expect(store.stagedBoundary(session), input.id);
+    expect(store.messages(session), isEmpty);
+    await store.clearRevert(
+      session,
+      beforeClear: () {
+        expect(store.stagedBoundary(session), input.id);
+      },
+    );
+    await store.clearRevert(session);
+    await reopen();
+    expect(
+      store
+          .events(session)
+          .where((event) => event.kind == SessionEventKind.revertCleared),
+      hasLength(1),
+    );
+    expect(store.stagedBoundary(session), isNull);
+    expect(store.messages(session).single.id, input.id);
+  });
+}
