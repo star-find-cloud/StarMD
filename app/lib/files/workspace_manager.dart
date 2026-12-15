@@ -39,6 +39,15 @@ class WorkspaceManager {
     WorkspaceEntry('local', _localLabel),
     ..._entries,
   ];
+
+  /// Absolute roots of all registered worktrees, including hidden entries.
+  Iterable<String> get workspaceRoots => _registered.map(_path);
+
+  /// Check a local path before granting access to a selected file.
+  /// File resolution separately rejects symbolic links.
+  bool isPrivateBackup(String absolutePath) =>
+      _contains(p.join(managed.absolute.path, 'backups'), absolutePath);
+
   WorkspaceEntry? entryForRoot(String root) =>
       _registered.where((entry) => p.equals(_path(entry), root)).firstOrNull;
 
@@ -141,7 +150,10 @@ class WorkspaceManager {
               ? row['externalPath'] as String?
               : null;
           if (loaded.any((e) => e.id == id) ||
-              (externalPath != null && !p.isAbsolute(externalPath))) {
+              (externalPath != null &&
+                  (!p.isAbsolute(externalPath) ||
+                      _contains(externalPath, managed.absolute.path) ||
+                      isPrivateBackup(externalPath)))) {
             throw const AppError(AppErrorCode.invalidPath);
           }
           loaded.add(

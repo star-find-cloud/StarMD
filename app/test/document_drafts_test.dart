@@ -4,7 +4,9 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:starmd/core/errors/app_error.dart';
-import 'package:starmd/files/document_drafts.dart';
+
+import 'support/legacy_journal.dart';
+
 import 'package:starmd/files/document_store.dart';
 import 'package:starmd/files/workspace_manager.dart';
 

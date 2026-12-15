@@ -81,11 +81,8 @@ extension _RemoteViews on _HomeState {
   }
 
   Future<void> requireSavedDocuments() async {
-    await draftBackup.flush();
+    await editingBackup.flush();
     if (sessions.values.any((session) => session.dirty)) {
-      throw const AppError(AppErrorCode.unsavedDocuments);
-    }
-    if ((await draftStore.list(activeStore)).isNotEmpty) {
       throw const AppError(AppErrorCode.unsavedDocuments);
     }
   }
@@ -95,7 +92,7 @@ extension _RemoteViews on _HomeState {
     if (session == null) return;
     detachSaving(session);
     externalStates.remove(session);
-    draftBackup.unbind(session);
+    editingBackup.unbind(session);
     final live = liveControllers.remove(path);
     final source = controllers.remove(path);
     // Let the old editor detach its listeners before disposing their owners.
@@ -110,8 +107,8 @@ extension _RemoteViews on _HomeState {
   void releaseSessions() {
     browser?.dispose();
     browser = null;
-    draftRead = null;
-    draftLoadFailure = null;
+    metadataRead = null;
+    backupFailure = null;
     metadataRevision++;
     for (final path in sessions.keys.toList()) {
       releaseDocument(path);
@@ -138,7 +135,6 @@ extension _RemoteViews on _HomeState {
     repositoryReadError = null;
     canInitializeRepository = false;
     enclosingRepository = null;
-    recoverable = [];
     navigationRevision++;
   }
 
@@ -149,15 +145,22 @@ extension _RemoteViews on _HomeState {
   }) async {
     final previous = workspaces.activeId;
     await flushAutoSaves();
-    await draftBackup.flush();
+    await editingBackup.flush();
     if (!mounted) return false;
     final next = await select();
     if (!mounted) return false;
     // The manifest write (or clone) can overlap another edit. Never detach
-    // the old editor until even that revision has reached the journal.
+    // the old editor until even that revision has reached private storage.
     try {
       await flushAutoSaves();
-      await draftBackup.flush();
+      await editingBackup.flush();
+      for (final session in sessions.values.where((s) => s.dirty).toList()) {
+        await backups.retainEditing(
+          activeStore.root.absolute.path,
+          session.path,
+        );
+      }
+      await editingBackup.flush();
     } catch (_) {
       if (previous != workspaces.activeId) await workspaces.select(previous);
       rethrow;
@@ -270,7 +273,7 @@ extension _RemoteViews on _HomeState {
       rethrow;
     }
     if (!mounted || workspace != activeStore) return;
-    await draftBackup.flush();
+    await editingBackup.flush();
     if (!mounted || workspace != activeStore) return;
     rebuild(releaseSessions);
     await refresh();
@@ -330,7 +333,7 @@ extension _RemoteViews on _HomeState {
       );
     } on BranchStashRecovery catch (error) {
       if (!mounted) return;
-      await draftBackup.flush();
+      await editingBackup.flush();
       if (!mounted || store != activeStore) return;
       rebuild(releaseSessions);
       await refresh();
@@ -346,7 +349,7 @@ extension _RemoteViews on _HomeState {
       return;
     }
     if (!mounted) return;
-    await draftBackup.flush();
+    await editingBackup.flush();
     if (!mounted || store != activeStore) return;
     rebuild(releaseSessions);
     await refresh();
@@ -386,7 +389,7 @@ extension _RemoteViews on _HomeState {
       await merge.start(plan);
     }
     if (!mounted) return;
-    await draftBackup.flush();
+    await editingBackup.flush();
     if (!mounted) return;
     rebuild(releaseSessions);
     await Navigator.of(context).push<bool>(
@@ -464,6 +467,11 @@ extension _RemoteViews on _HomeState {
   }) async {
     if (directoryLocked(path)) {
       throw const AppError(AppErrorCode.repositoryBusy);
+    }
+    if (workspaces.isPrivateBackup(path) ||
+        p.equals(path, workspaces.managed.absolute.path) ||
+        p.isWithin(path, workspaces.managed.absolute.path)) {
+      throw const AppError(AppErrorCode.invalidPath);
     }
     // Read the selected checkout before changing the active workspace manifest.
     final snapshot = inspectRepository

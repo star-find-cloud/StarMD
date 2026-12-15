@@ -2,15 +2,18 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:starmd/files/document_drafts.dart';
+
+import 'support/legacy_journal.dart';
+
 import 'package:starmd/files/workspace_manager.dart';
 import 'package:starmd/main.dart';
 
 import 'support/isolated_workspace.dart';
+import 'support/private_backups.dart';
 
 void main() {
   testWidgets(
-    'pending drafts protect both ends of a rename and only their own deletion',
+    'archived backups do not block renaming, reusing a path or deleting a file',
     (tester) async {
       final fixture = (await tester.runAsync(IsolatedWorkspace.create))!;
       addTearDown(fixture.dispose);
@@ -77,28 +80,29 @@ void main() {
       }
 
       await settle();
-      for (final (path, rename) in [
-        ('a.md', 'renamed.md'),
-        ('b.md', 'missing.md'),
-        ('a.md', null),
-      ]) {
-        await action(path, rename);
-        expect(
-          find.textContaining('resolve the outstanding drafts'),
-          findsOneWidget,
-        );
-        ScaffoldMessenger.of(
-          tester.element(find.byKey(ValueKey('file-menu:$path'))),
-        ).hideCurrentSnackBar();
-        await tester.pumpAndSettle();
-        expect(await tester.runAsync(store.list), ['a.md', 'b.md']);
-      }
-      await action('b.md', null);
-      expect(await tester.runAsync(store.list), ['a.md']);
+      await action('a.md', 'renamed.md');
       expect(
-        (await tester.runAsync(() => journal.list(store)))!.map((d) => d.text),
-        ['draft a.md', 'draft missing.md'],
+        await tester.runAsync(store.list),
+        unorderedEquals(['renamed.md', 'b.md']),
       );
+      await action('b.md', 'missing.md');
+      expect(
+        await tester.runAsync(store.list),
+        unorderedEquals(['renamed.md', 'missing.md']),
+      );
+      await action('missing.md', null);
+      expect(await tester.runAsync(store.list), ['renamed.md']);
+      final entries = (await tester.runAsync(
+        () => privateBackups(journal.file.parent),
+      ))!;
+      expect(
+        entries,
+        unorderedEquals([
+          (path: 'a.md', text: 'draft a.md', kind: 'recovery'),
+          (path: 'missing.md', text: 'draft missing.md', kind: 'recovery'),
+        ]),
+      );
+      expect(await tester.runAsync(journal.file.exists), isFalse);
       await tester.pumpWidget(const SizedBox());
     },
   );

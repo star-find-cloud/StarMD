@@ -4,12 +4,17 @@ import 'dart:ui' show AppExitResponse;
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:starmd/core/errors/app_error.dart';
 import 'package:starmd/editor/live_document_editor.dart';
-import 'package:starmd/files/document_drafts.dart';
+
+import 'support/legacy_journal.dart';
+
 import 'package:starmd/files/workspace_manager.dart';
+import 'package:starmd/l10n/strings.dart';
 import 'package:starmd/main.dart';
 
 import 'support/isolated_workspace.dart';
+import 'support/private_backups.dart';
 
 void main() {
   WidgetController.hitTestWarningShouldBeFatal = true;
@@ -31,6 +36,7 @@ void main() {
 
       Future<void> click(Finder finder) => io(() => tester.tap(finder));
       await io(() async {
+        await WorkspaceManager(fixture.store).load();
         await fixture.store.import('a.md', utf8.encode('original\r\n'));
         await tester.pumpWidget(StarMdApp(store: fixture.store));
       });
@@ -60,11 +66,11 @@ void main() {
       await io(() async {
         source.text = 'newer draft\n';
       });
-      await click(find.text('Discard draft and use disk'));
+      await click(find.text(Strings(false).get('useDisk')));
       expect(source.session.text, 'newer draft\r\n');
       expect(source.session.dirty, isTrue);
       await click(find.text('Compare with disk'));
-      await click(find.text('Discard draft and use disk'));
+      await click(find.text(Strings(false).get('useDisk')));
       await click(find.text('Confirm'));
       final replacement = tester
           .widget<LiveDocumentEditor>(find.byType(LiveDocumentEditor))
@@ -72,81 +78,147 @@ void main() {
           .source;
       expect(replacement.session.text, 'external\r\n');
       expect(replacement.session.dirty, isFalse);
-      final journal = (await tester.runAsync(
-        () async => DraftStore(
-          File(
-            '${WorkspaceManager(fixture.store).managed.path}/document-drafts.json',
-          ),
-        ),
-      ))!;
-      expect(await tester.runAsync(() => journal.list(fixture.store)), isEmpty);
+      final managed = WorkspaceManager(fixture.store).managed;
+      expect(await tester.runAsync(() => privateBackups(managed)), isEmpty);
       expect(tester.takeException(), isNull);
       await tester.pumpWidget(const SizedBox());
     },
   );
 
-  testWidgets(
-    'missing-file recovery stays visible and can be saved as a new copy',
-    (tester) async {
-      final fixture = (await tester.runAsync(IsolatedWorkspace.create))!;
-      addTearDown(fixture.dispose);
-      tester.platformDispatcher.localesTestValue = const [Locale('en')];
-      addTearDown(tester.platformDispatcher.clearLocalesTestValue);
-      Future<void> io(Future<void> Function() action) async {
+  for (final race in [false, true]) {
+    testWidgets(
+      race
+          ? 'a file created during confirmation wins over missing-file recovery'
+          : 'confirmed recovery recreates the original in its authorized folder',
+      (tester) async {
+        final fixture = (await tester.runAsync(IsolatedWorkspace.create))!;
+        addTearDown(fixture.dispose);
+        tester.platformDispatcher.localesTestValue = const [Locale('en')];
+        addTearDown(tester.platformDispatcher.clearLocalesTestValue);
+        final manager = WorkspaceManager(fixture.store);
+        const path = 'stories/missing.md';
+        const text = 'preserved 中文  \r\n';
+        final restored = [239, 187, 191, ...utf8.encode(text)];
+        late final File target;
         await tester.runAsync(() async {
-          await action();
-          await Future<void>.delayed(const Duration(milliseconds: 450));
+          final folder = await Directory('${fixture.container.path}/external')
+              .create();
+          final store = await manager.openDirectory(folder.path);
+          await store.createDirectory('stories');
+          await store.import(path, [
+            239,
+            187,
+            191,
+            ...utf8.encode('original\r\n'),
+          ]);
+          final session = await store.open(path);
+          session.edit(text);
+          await DraftStore(File('${manager.managed.path}/document-drafts.json'))
+              .put(DocumentDraft.capture(store, session));
+          session.dispose();
+          target = File('${store.root.path}/$path');
+          await target.delete();
+          await tester.pumpWidget(StarMdApp(store: fixture.store));
         });
-        await tester.pump();
-        await tester.pump(const Duration(milliseconds: 350));
-      }
 
-      Future<void> click(Finder finder) => io(() => tester.tap(finder));
-      final journal = (await tester.runAsync(
-        () async => DraftStore(
-          File(
-            '${WorkspaceManager(fixture.store).managed.path}/document-drafts.json',
+        Future<void> waitFor(Finder finder) async {
+          for (var i = 0; i < 100; i++) {
+            await tester.runAsync(
+              () => Future<void>.delayed(const Duration(milliseconds: 35)),
+            );
+            await tester.pump(const Duration(milliseconds: 50));
+            if (finder.evaluate().isNotEmpty) {
+              await tester.pump(const Duration(milliseconds: 350));
+              return;
+            }
+          }
+          fail('Missing expected recovery step: $finder');
+        }
+
+        Future<void> click(String key) async {
+          final button = find.byKey(ValueKey(key));
+          await waitFor(button.hitTestable());
+          await tester.runAsync(() => tester.tap(button));
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 350));
+        }
+
+        await waitFor(
+          find.byWidgetPredicate(
+            (widget) =>
+                widget is ListTile &&
+                widget.key == const ValueKey('backup-hub') &&
+                widget.onTap != null,
           ),
-        ),
-      ))!;
-      await io(() async {
-        await fixture.store.import('missing.md', utf8.encode('original'));
-        final session = await fixture.store.open('missing.md');
-        session.edit('preserved 中文');
-        await journal.put(DocumentDraft.capture(fixture.store, session));
-        session.dispose();
-        await File('${fixture.store.root.path}/missing.md').delete();
-        await tester.pumpWidget(StarMdApp(store: fixture.store));
-      });
-      await click(find.byKey(const ValueKey('draft-hub')));
-      await click(find.text('missing.md'));
-      expect(find.text('The file no longer exists on disk.'), findsOneWidget);
-      await click(find.text('Restore draft'));
-      await click(find.text('Save a new copy'));
-      await tester.enterText(find.byType(TextField), 'recovered.md');
-      await click(find.text('Confirm'));
-      expect(
-        await tester.runAsync(
-          () => File('${fixture.store.root.path}/recovered.md').readAsString(),
-        ),
-        'preserved 中文',
-      );
-      expect(
-        (await tester.runAsync(() => journal.list(fixture.store)))!.single.path,
-        'missing.md',
-      );
-      expect(
-        await tester.runAsync(
-          () => File('${fixture.store.root.path}/missing.md').exists(),
-        ),
-        isFalse,
-      );
-      expect(tester.takeException(), isNull);
-      await tester.pumpWidget(const SizedBox());
-    },
-  );
+        );
+        await click('backup-hub');
+        await click('backup-$path-recovery');
+        final restore = find.byKey(const ValueKey('backup-restore'));
+        await waitFor(restore);
+        expect(
+          find.textContaining('preserved 中文', findRichText: true),
+          findsWidgets,
+        );
+        expect(tester.widget<ButtonStyleButton>(restore).onPressed, isNotNull);
+        await click('backup-restore');
+        await waitFor(find.byKey(const ValueKey('backup-confirm')));
+        expect(
+          find.descendant(
+            of: find.byType(AlertDialog),
+            matching: find.text(path),
+          ),
+          findsOneWidget,
+        );
+        expect(await tester.runAsync(target.exists), isFalse);
+        final external = utf8.encode('another editor\n');
+        if (race) {
+          await tester.runAsync(
+            () => target.writeAsBytes(external, flush: true),
+          );
+        }
+        await click('backup-confirm');
+        final editor = find.byType(LiveDocumentEditor);
+        if (race) {
+          await waitFor(
+            find.text(Strings(false).error(AppErrorCode.fileChangedExternally)),
+          );
+          expect(await tester.runAsync(target.readAsBytes), external);
+          expect(editor, findsNothing);
+          expect(await tester.runAsync(() => privateBackups(manager.managed)), [
+            (path: path, kind: 'recovery', text: text),
+          ]);
+        } else {
+          await waitFor(editor);
+          final session = tester
+              .widget<LiveDocumentEditor>(editor)
+              .controller
+              .source
+              .session;
+          expect(session.path, path);
+          expect(session.text, text);
+          expect(session.dirty, isFalse);
+          expect(session.hasBom, isTrue);
+          expect(await tester.runAsync(target.readAsBytes), restored);
+        }
+        final files = await tester.runAsync(
+          () => target.parent
+              .list()
+              .map((file) => file.uri.pathSegments.last)
+              .toList(),
+        );
+        expect(files, ['missing.md']);
+        await waitFor(find.byWidgetPredicate((widget) => widget is Scaffold));
+        expect(
+          await tester.runAsync(tester.binding.handleRequestAppExit),
+          AppExitResponse.exit,
+        );
+        expect(tester.takeException(), isNull);
+        await tester.pumpWidget(const SizedBox());
+      },
+    );
+  }
   testWidgets(
-    'exit waits for backup and is cancelled when the journal is read-only',
+    'exit waits for backup and is cancelled when the private index is read-only',
     (tester) async {
       final fixture = (await tester.runAsync(IsolatedWorkspace.create))!;
       addTearDown(fixture.dispose);
@@ -175,7 +247,7 @@ void main() {
         source.text = 'first';
       });
       final path =
-          '${WorkspaceManager(fixture.store).managed.path}/document-drafts.json';
+          '${WorkspaceManager(fixture.store).managed.path}/backups/index.json';
       await io(() async {
         expect((await Process.run('attrib', ['+R', path])).exitCode, 0);
       });
@@ -203,6 +275,10 @@ void main() {
         await tester.runAsync(tester.binding.handleRequestAppExit),
         AppExitResponse.exit,
       );
+      final entries = await tester.runAsync(
+        () => privateBackups(WorkspaceManager(fixture.store).managed),
+      );
+      expect(entries!.single.text, 'latest');
       await tester.pumpWidget(const SizedBox());
     },
     skip: !Platform.isWindows,

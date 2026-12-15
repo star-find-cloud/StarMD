@@ -228,19 +228,20 @@ extension _DirectoryActions on _HomeState {
     }
     rebuild(() => directoryTasks.addAll([from, to]));
     try {
-      await draftBackup.flush();
-      final previous = <DocumentDraft>[];
-      for (final draft in await draftStore.list(store)) {
-        final file = draft.localPath;
-        if (file == null || !(p.isWithin(from, file) || p.isWithin(to, file))) {
-          continue;
-        }
-        final session = affected[draft.path];
-        if (session == null || !session.dirty || session.text != draft.text) {
-          throw const AppError(AppErrorCode.unsavedDocuments);
-        }
-        previous.add(draft);
+      await editingBackup.flush();
+      if (sessions.values.any((session) {
+        final link = linkedDocuments[session.path];
+        return session.dirty &&
+            link != null &&
+            !link.isContentUri &&
+            (p.isWithin(from, link.source) || p.isWithin(to, link.source));
+      })) {
+        throw const AppError(AppErrorCode.unsavedDocuments);
       }
+      final previous = affected.entries
+          .where((e) => e.value.dirty)
+          .map((e) => e.key)
+          .toList();
       await store.moveDirectory(
         relative,
         next,
@@ -273,10 +274,10 @@ extension _DirectoryActions on _HomeState {
       // their new paths. Keep old backups until the new copies are durable.
       if (previous.isNotEmpty) {
         await backgroundDirectoryAction(() async {
-          await draftBackup.flush();
-          for (final draft in previous) {
-            if (!draft.identifies(store, affected[draft.path]!.path)) {
-              await draftStore.discard(draft);
+          await editingBackup.flush();
+          for (final path in previous) {
+            if (!p.equals(path, affected[path]!.path)) {
+              await backups.clearEditing(store.root.absolute.path, path);
             }
           }
         });
@@ -459,16 +460,7 @@ extension _DirectoryActions on _HomeState {
       if (!p.equals(canonical.absolute.path, path)) {
         throw const AppError(AppErrorCode.invalidPath);
       }
-      await draftBackup.flush();
-      // A linked document in another project can refer into this subtree.
-      final drafts = await draftStore.listAll();
-      if (drafts.any(
-        (draft) =>
-            includes(draft.root) ||
-            (draft.localPath != null && includes(draft.localPath!)),
-      )) {
-        throw const AppError(AppErrorCode.unsavedDocuments);
-      }
+      await editingBackup.flush();
       if (!mounted) return false;
       if (sessions.entries.any(
         (entry) =>

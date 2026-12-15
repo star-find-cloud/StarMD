@@ -41,24 +41,21 @@ extension _FileActions on _HomeState {
     );
   }
 
-  Future<void> protectFileDrafts(String path, [String? destination]) async {
-    await draftBackup.flush();
-    final drafts = await draftStore.list(activeStore);
+  Future<void> protectFileEdits(String path, [String? destination]) async {
+    await editingBackup.flush();
     final root = activeStore.root.absolute.path;
     final from = p.join(root, path);
     final to = destination == null ? null : p.join(root, destination);
     bool affected(String? file) =>
         file != null &&
         (p.equals(file, from) || (to != null && p.equals(file, to)));
-    if (drafts.any((draft) => affected(draft.localPath)) ||
-        sessions.values.any(
-          (session) =>
-              session.dirty &&
-              affected(
-                linkedDocuments[session.path]?.source ??
-                    p.join(root, session.path),
-              ),
-        )) {
+    if (sessions.values.any(
+      (session) =>
+          session.dirty &&
+          affected(
+            linkedDocuments[session.path]?.source ?? p.join(root, session.path),
+          ),
+    )) {
       throw const AppError(AppErrorCode.unsavedDocuments);
     }
   }
@@ -107,7 +104,7 @@ extension _FileActions on _HomeState {
     rebuild(() => directoryTasks.addAll(locked));
     DocumentSession? temporary;
     try {
-      await protectFileDrafts(path, next);
+      await protectFileEdits(path, next);
       beforeWrite();
       if (command.operation == DirectoryOperation.create) {
         if (cached != null) {
@@ -192,7 +189,11 @@ extension _FileActions on _HomeState {
     try {
       if (session.dirty) {
         if (!await confirm(s.get('saveBeforeFileAction'))) return;
-        await activeStore.save(session);
+        final result = await backups.save(activeStore, session);
+        if (mounted && result.cleanupFailed) {
+          showMessage(s.get('saveCleanupWarning'));
+        }
+        if (session.dirty) throw const AppError(AppErrorCode.editorChanged);
       }
       if (!mounted) return;
       if (action == 'rename' || action == 'moveFile') {
@@ -203,7 +204,7 @@ extension _FileActions on _HomeState {
           throw const AppError(AppErrorCode.repositoryBusy);
         }
         changedPaths.add(next);
-        await protectFileDrafts(path, next);
+        await protectFileEdits(path, next);
         if (!mounted) return;
         if (next != path && sessions.containsKey(next)) {
           throw const AppError(AppErrorCode.pathAlreadyExists);
@@ -220,7 +221,7 @@ extension _FileActions on _HomeState {
         revealParents(next);
       } else if (action == 'deleteFile') {
         if (!await confirm(s.fileDeletePrompt(path)) || !mounted) return;
-        await protectFileDrafts(path);
+        await protectFileEdits(path);
         if (!mounted) return;
         await activeStore.delete(session);
         if (!mounted) return;

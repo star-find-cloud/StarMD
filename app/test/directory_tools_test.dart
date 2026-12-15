@@ -8,7 +8,9 @@ import 'package:starmd/ai/ai_tools.dart';
 import 'package:starmd/ai/directory_tools.dart';
 import 'package:starmd/ai/model_tool_protocol.dart';
 import 'package:starmd/core/errors/app_error.dart';
-import 'package:starmd/files/document_drafts.dart';
+
+import 'support/legacy_journal.dart';
+
 import 'package:starmd/files/document_store.dart';
 import 'package:starmd/files/workspace_manager.dart';
 import 'package:starmd/models/model_config.dart';

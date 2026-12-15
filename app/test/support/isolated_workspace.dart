@@ -27,14 +27,15 @@ class IsolatedWorkspace {
         !p.basename(target).startsWith('starmd-test-')) {
       throw StateError('Refusing to remove a non-test workspace');
     }
-    // Windows can release a cancelled directory watcher asynchronously.
+    // Windows watcher shutdown can leave a locked file (32) or the
+    // temporary test directory briefly nonempty (145).
     for (var attempt = 0; await container.exists(); attempt++) {
       try {
         await container.delete(recursive: true);
         return;
       } on FileSystemException catch (error) {
         if (!Platform.isWindows ||
-            error.osError?.errorCode != 32 ||
+            !const {32, 145}.contains(error.osError?.errorCode) ||
             attempt >= 10) {
           rethrow;
         }

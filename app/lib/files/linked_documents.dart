@@ -121,11 +121,14 @@ class LinkedDocument {
   }
 
   /// Only overwrite the exact [reviewedDisk] version the user confirmed.
+  /// [beforeReplace] runs inside [queue] with the verified disk bytes, as
+  /// in [DocumentStore.save]. It must not re-enter the queue.
   Future<SaveOutcome> save(
     DocumentSession session,
     WorkspaceQueue queue, {
     DocumentSession? reviewedDisk,
     bool Function()? stillCurrent,
+    Future<void> Function(Uint8List bytes)? beforeReplace,
   }) async {
     if (session.path != key) throw const AppError(AppErrorCode.invalidPath);
     if (!isContentUri) {
@@ -135,6 +138,7 @@ class LinkedDocument {
         limitBytes: 16 * 1024 * 1024,
         reviewedDisk: reviewedDisk,
         stillCurrent: stillCurrent,
+        beforeReplace: beforeReplace,
       );
     }
     final snapshot = _SaveSnapshot(session, reviewedDisk);
@@ -143,12 +147,25 @@ class LinkedDocument {
       if (bytes.length > 16 * 1024 * 1024) {
         throw const AppError(AppErrorCode.linkedDocumentTooLarge);
       }
-      final current = await _provider<Uint8List>('readLinkedDocument');
-      final expected = snapshot.verify(session, current);
-      if (snapshot.needsWrite(session)) {
+      void checkRequest() {
         if (stillCurrent != null && !stillCurrent()) {
           throw const AppError(AppErrorCode.operationCancelled);
         }
+      }
+
+      checkRequest();
+      final current = await _provider<Uint8List>('readLinkedDocument');
+      final expected = snapshot.verify(session, current);
+      if (snapshot.needsWrite(session)) {
+        if (beforeReplace != null) {
+          checkRequest();
+          await beforeReplace(current!);
+          snapshot.verify(
+            session,
+            await _provider<Uint8List>('readLinkedDocument'),
+          );
+        }
+        checkRequest();
         // The provider checks the expected bytes again before writing.
         await _provider<void>('writeLinkedDocument', {
           'baseline': expected,
@@ -167,6 +184,17 @@ class LinkedDocumentIndex {
   final Directory directory;
   final WorkspaceQueue queue;
 
+  LinkedDocument _checked(LinkedDocument document) {
+    if (!document.isContentUri &&
+        p.isWithin(
+          p.join(directory.absolute.path, 'backups'),
+          document.source,
+        )) {
+      throw const AppError(AppErrorCode.invalidPath);
+    }
+    return document;
+  }
+
   File _file(String workspace) =>
       File(p.join(directory.path, 'linked-documents', '$workspace.json'));
   Future<List<LinkedDocument>> list(String workspace) async {
@@ -178,12 +206,13 @@ class LinkedDocumentIndex {
     }
     return [
       for (final row in data['documents'])
-        LinkedDocument.fromMap(row as Map<String, dynamic>),
+        _checked(LinkedDocument.fromMap(row as Map<String, dynamic>)),
     ];
   }
 
   Future<LinkedDocument> remember(String workspace, LinkedDocument document) =>
       _withIndexLock(() async {
+        _checked(document);
         final entries = await list(workspace);
         for (final entry in entries) {
           if (entry.sameSource(document)) return entry;

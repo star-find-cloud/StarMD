@@ -49,13 +49,12 @@ extension _DocumentSaving on _HomeState {
           if (link == null && path.startsWith(LinkedDocument.keyPrefix)) {
             throw const AppError(AppErrorCode.linkAccessLost);
           }
-          final outcome =
-              await (link?.save(
-                    session,
-                    workspace.queue,
-                    stillCurrent: valid,
-                  ) ??
-                  workspace.save(session, stillCurrent: valid));
+          final outcome = await backups.save(
+            workspace,
+            session,
+            link: link,
+            stillCurrent: valid,
+          );
           if (!attached()) return;
           saveFailures.remove(session);
           if (outcome.cleanupFailed) showMessage(s.get('saveCleanupWarning'));

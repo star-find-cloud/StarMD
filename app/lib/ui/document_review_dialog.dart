@@ -2,29 +2,21 @@ import 'package:flutter/material.dart';
 
 import '../l10n/strings.dart';
 
-enum DocumentReviewChoice {
-  keepDraft,
-  useDisk,
-  discardMissing,
-  overwrite,
-  saveCopy,
-}
+enum DocumentReviewChoice { keepEditing, useDisk, overwrite, saveCopy }
 
 /// Comparison is read-only. The caller rechecks identity before applying a choice.
 class DocumentReviewDialog extends StatelessWidget {
   const DocumentReviewDialog({
     super.key,
     required this.path,
-    required this.draft,
+    required this.editing,
     required this.disk,
     required this.stale,
-    required this.recovering,
   });
   final String path;
-  final String draft;
+  final String editing;
   final String? disk;
   final bool stale;
-  final bool recovering;
   @override
   Widget build(BuildContext context) {
     final s = Strings(Localizations.localeOf(context).languageCode == 'zh');
@@ -47,20 +39,14 @@ class DocumentReviewDialog extends StatelessWidget {
               Padding(
                 padding: const EdgeInsets.only(bottom: 12),
                 child: Text(
-                  s.get(
-                    recovering
-                        ? 'draftStale'
-                        : disk == null
-                        ? 'externalMissing'
-                        : 'externalConflict',
-                  ),
+                  s.get(disk == null ? 'externalMissing' : 'externalConflict'),
                 ),
               ),
             Expanded(
               child: LayoutBuilder(
                 builder: (_, constraints) {
                   final versions = [
-                    Expanded(child: version(s.get('draftVersion'), draft)),
+                    Expanded(child: version(s.get('editingVersion'), editing)),
                     const SizedBox(width: 20, height: 20),
                     Expanded(
                       child: version(
@@ -83,26 +69,19 @@ class DocumentReviewDialog extends StatelessWidget {
           onPressed: () => Navigator.pop(context),
           child: Text(s.get('cancel')),
         ),
-        if (disk == null && recovering)
-          TextButton(
-            onPressed: () =>
-                Navigator.pop(context, DocumentReviewChoice.discardMissing),
-            child: Text(s.get('discardMissing')),
-          )
-        else
-          TextButton(
-            onPressed: disk == null
-                ? null
-                : () => Navigator.pop(context, DocumentReviewChoice.useDisk),
-            child: Text(s.get('useDisk')),
-          ),
-        if (!recovering && stale)
+        TextButton(
+          onPressed: disk == null
+              ? null
+              : () => Navigator.pop(context, DocumentReviewChoice.useDisk),
+          child: Text(s.get('useDisk')),
+        ),
+        if (stale)
           TextButton(
             onPressed: () =>
                 Navigator.pop(context, DocumentReviewChoice.saveCopy),
-            child: Text(s.get('saveDraftCopy')),
+            child: Text(s.get('saveDocumentCopy')),
           ),
-        if (!recovering && stale && disk != null)
+        if (stale && disk != null)
           FilledButton(
             onPressed: () =>
                 Navigator.pop(context, DocumentReviewChoice.overwrite),
@@ -111,8 +90,8 @@ class DocumentReviewDialog extends StatelessWidget {
         else
           FilledButton(
             onPressed: () =>
-                Navigator.pop(context, DocumentReviewChoice.keepDraft),
-            child: Text(s.get(recovering ? 'restoreDraft' : 'keepDraft')),
+                Navigator.pop(context, DocumentReviewChoice.keepEditing),
+            child: Text(s.get('keepEditing')),
           ),
       ],
     );

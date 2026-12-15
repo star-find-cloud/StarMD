@@ -9,7 +9,7 @@ extension _AiActions on _HomeState {
     bool open = false,
   }) async {
     final owner = activeStore;
-    await waitForDrafts(owner);
+    await waitForMetadata(owner);
     if (!mounted ||
         activeStore != owner ||
         documentLocked(path) ||
@@ -19,12 +19,6 @@ extension _AiActions on _HomeState {
     path = sessionPath(path);
     if (!sessions.containsKey(path)) {
       final workspace = activeStore, navigation = navigationRevision;
-      final pending = recoverable
-          .where((d) => d.identifies(workspace, path))
-          .firstOrNull;
-      if (pending != null) {
-        throw const AppError(AppErrorCode.aiDraftRecoveryRequired);
-      }
       if (!open) return null;
       final session = await workspace.open(path);
       await installSession(

@@ -4,11 +4,12 @@ import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:starmd/editor/live_document_controller.dart';
 import 'package:starmd/editor/live_document_editor.dart';
-import 'package:starmd/files/document_drafts.dart';
 import 'package:starmd/files/workspace_manager.dart';
+import 'package:starmd/l10n/strings.dart';
 import 'package:starmd/main.dart';
 
 import 'support/isolated_workspace.dart';
+import 'support/private_backups.dart';
 
 void main() {
   WidgetController.hitTestWarningShouldBeFatal = true;
@@ -43,7 +44,7 @@ void main() {
         );
         expect(flow.controller.source.session.path, isNot('similar.md'));
         expect(flow.text, 'after resume');
-        expect(await flow.drafts(), isEmpty);
+        expect(await flow.backups(), isEmpty);
         await flow.close();
       },
     );
@@ -71,7 +72,7 @@ void main() {
       await tester.runAsync(() => git(['restore', '--worktree', 'note.md']));
       await flow.until(() => flow.text == 'staged content');
       await tester.runAsync(() => git(['diff', '--exit-code']));
-      expect(await tester.runAsync(flow.journal.file.exists), isFalse);
+      expect(await flow.backups(), isEmpty);
       await flow.close();
     });
 
@@ -94,7 +95,11 @@ void main() {
       );
       expect(flow.text, 'draft');
       expect(indicator, findsOneWidget);
-      expect((await flow.drafts()).single.text, 'draft');
+      expect((await flow.backups()).single, (
+        path: 'note.md',
+        kind: 'editing',
+        text: 'draft',
+      ));
       await flow.close();
     });
 
@@ -118,7 +123,7 @@ void main() {
       expect(synced, findsOneWidget);
       expect(indicator, findsNothing);
       expect(flow.controller.source.session.dirty, isFalse);
-      expect(await tester.runAsync(flow.journal.file.exists), isFalse);
+      expect(await flow.backups(), isEmpty);
       await flow.close();
     });
 
@@ -139,7 +144,7 @@ void main() {
         await flow.write('edited while away');
         await flow.showDocument();
         await flow.until(() => flow.text == 'edited while away');
-        expect(await tester.runAsync(flow.journal.file.exists), isFalse);
+        expect(await flow.backups(), isEmpty);
         await flow.close();
       },
     );
@@ -164,32 +169,37 @@ void main() {
       await flow.until(() => flow.text == 'repaired');
       expect(banner, findsNothing);
       expect(indicator, findsNothing);
-      expect(await tester.runAsync(flow.journal.file.exists), isFalse);
+      expect(await flow.backups(), isEmpty);
       await flow.close();
     });
 
-    testWidgets('disk catching up to a draft clears conflict and backup', (
-      tester,
-    ) async {
-      final flow = await _Visible.open(tester);
-      await tester.runAsync(() async {
-        flow.controller.source.text = 'local draft';
-      });
-      await flow.write('different disk');
-      await flow.until(() => banner.evaluate().isNotEmpty);
-      expect(flow.text, 'local draft');
-      expect(flow.controller.source.session.dirty, isTrue);
-      expect((await flow.drafts()).single.text, 'local draft');
-      await flow.write('local draft');
-      await flow.until(() => !flow.controller.source.session.dirty);
-      expect(banner, findsNothing);
-      expect(indicator, findsNothing);
-      expect(flow.text, 'local draft');
-      await tester.runAsync(tester.binding.handleRequestAppExit);
-      expect(await flow.drafts(), isEmpty);
-      expect(await tester.runAsync(flow.file.readAsString), 'local draft');
-      await flow.close();
-    });
+    testWidgets(
+      'disk matching unsaved input clears conflict and temporary backup',
+      (tester) async {
+        final flow = await _Visible.open(tester);
+        await tester.runAsync(() async {
+          flow.controller.source.text = 'local draft';
+        });
+        await flow.write('different disk');
+        await flow.until(() => banner.evaluate().isNotEmpty);
+        expect(flow.text, 'local draft');
+        expect(flow.controller.source.session.dirty, isTrue);
+        expect((await flow.backups()).single, (
+          path: 'note.md',
+          kind: 'editing',
+          text: 'local draft',
+        ));
+        await flow.write('local draft');
+        await flow.until(() => !flow.controller.source.session.dirty);
+        expect(banner, findsNothing);
+        expect(indicator, findsNothing);
+        expect(flow.text, 'local draft');
+        await tester.runAsync(tester.binding.handleRequestAppExit);
+        expect(await flow.backups(), isEmpty);
+        expect(await tester.runAsync(flow.file.readAsString), 'local draft');
+        await flow.close();
+      },
+    );
 
     testWidgets(
       'defer keeps conflict, save rechecks before overwriting a newer version',
@@ -233,7 +243,11 @@ void main() {
         expect(indicator, findsNothing);
         await flow.wait(500);
         expect(synced, findsNothing);
-        expect(await flow.drafts(), isEmpty);
+        expect((await flow.backups()).single, (
+          path: 'note.md',
+          kind: 'previous',
+          text: 'their second edit',
+        ));
         await flow.close();
       },
     );
@@ -248,7 +262,7 @@ void main() {
         await flow.write('disk one');
         await flow.until(() => banner.evaluate().isNotEmpty);
         await flow.click('View differences');
-        await flow.click('Discard draft and use disk');
+        await flow.click(Strings(false).get('useDisk'));
         await flow.write('disk two');
         await flow.click('Confirm');
         await flow.until(() => find.text('disk two').evaluate().isNotEmpty);
@@ -303,11 +317,10 @@ void main() {
 }
 
 class _Visible {
-  _Visible(this.tester, this.fixture, this.file, this.journal);
+  _Visible(this.tester, this.file, this.managed);
   final WidgetTester tester;
-  final IsolatedWorkspace fixture;
   final File file;
-  final DraftStore journal;
+  final Directory managed;
 
   LiveDocumentController get controller => tester
       .widget<LiveDocumentEditor>(find.byType(LiveDocumentEditor))
@@ -324,9 +337,8 @@ class _Visible {
     final managed = WorkspaceManager(fixture.store).managed;
     final flow = _Visible(
       tester,
-      fixture,
       File('${fixture.store.root.path}/note.md'),
-      DraftStore(File('${managed.path}/document-drafts.json')),
+      managed,
     );
     await flow.write('base');
     await tester.runAsync(
@@ -355,8 +367,8 @@ class _Visible {
     await tester.runAsync(() => file.writeAsString(text, flush: true));
   }
 
-  Future<List<DocumentDraft>> drafts() async =>
-      (await tester.runAsync(() => journal.list(fixture.store)))!;
+  Future<List<({String path, String text, String kind})>> backups() async =>
+      (await tester.runAsync(() => privateBackups(managed)))!;
 
   Future<void> wait(int milliseconds) async {
     final duration = Duration(milliseconds: milliseconds);

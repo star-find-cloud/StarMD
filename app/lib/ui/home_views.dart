@@ -837,6 +837,9 @@ extension _HomeViews on _HomeState {
 
   Future<void> openDocumentReference(LinkedDocument picked) async {
     final workspace = activeStore;
+    if (!picked.isContentUri && workspaces.isPrivateBackup(picked.source)) {
+      throw const AppError(AppErrorCode.invalidPath);
+    }
     if (Platform.isWindows && !picked.isContentUri) {
       final parent = File(picked.source).parent;
       final store = DocumentStore(parent, workspace.queue);
@@ -1015,7 +1018,7 @@ extension _HomeViews on _HomeState {
   Widget documentList(double width, WorkspaceBrowser? collection) {
     final rows = _DocumentRows()
       ..add(documentWorkspaceBar())
-      ..add(recoveryNotice())
+      ..add(backupEntry())
       ..add(const SizedBox(height: 18));
     final groups = workspaceGroups
         .where((group) => group.$2.isNotEmpty)
@@ -2011,6 +2014,16 @@ extension _HomeViews on _HomeState {
     bottom: 12,
   );
 
+  bool showSaveFailure(DocumentSession session) =>
+      session.dirty &&
+      !externalStates.containsKey(session) &&
+      saveFailures.containsKey(session);
+
+  Widget saveCopyButton(DocumentSession session) => TextButton(
+    onPressed: busy ? null : () => run(() => saveDocumentCopy(session)),
+    child: Text(s.get('saveDocumentCopy')),
+  );
+
   Widget editor(DocumentSession session) => page(
     Row(
       children: [
@@ -2029,9 +2042,7 @@ extension _HomeViews on _HomeState {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               if (externalStates.containsKey(session)) externalBanner(session),
-              if (session.dirty &&
-                  !externalStates.containsKey(session) &&
-                  saveFailures.containsKey(session))
+              if (showSaveFailure(session))
                 Text(
                   "${s.get('saveFailed')} · ${s.error(saveFailures[session]!)}",
                   style: TextStyle(color: Theme.of(context).colorScheme.error),
@@ -2082,18 +2093,11 @@ extension _HomeViews on _HomeState {
                         color: context.secondaryText,
                       ),
                     ),
-                  if (session.dirty)
+                  if (editingBackup.failureFor(session) case final error?)
                     Text(
-                      draftBackup.failureFor(session) == null
-                          ? s.get(
-                              draftBackup.isPending(session)
-                                  ? 'draftBackingUp'
-                                  : 'draftBackedUp',
-                            )
-                          : s.error(draftBackup.failureFor(session)!),
+                      s.error(error),
                       style: TextStyle(
-                        fontSize: 13,
-                        color: context.secondaryText,
+                        color: Theme.of(context).colorScheme.error,
                       ),
                     ),
                   TextButton(
@@ -2114,25 +2118,13 @@ extension _HomeViews on _HomeState {
                           : () => referenceSelection(session),
                       child: Text(s.get('aiReferenceSelection')),
                     ),
-                  if (session.dirty)
-                    TextButton(
-                      onPressed: busy
-                          ? null
-                          : () => run(() => saveDraftCopy(session)),
-                      child: Text(s.get('saveDraftCopy')),
-                    ),
+                  if (showSaveFailure(session)) saveCopyButton(session),
                   FilledButton(
                     onPressed: busy
                         ? null
                         : () => run(() => saveDocument(session)),
                     child: Text(
-                      s.get(
-                        session.dirty &&
-                                saveFailures.containsKey(session) &&
-                                !externalStates.containsKey(session)
-                            ? 'retrySave'
-                            : 'save',
-                      ),
+                      s.get(showSaveFailure(session) ? 'retrySave' : 'save'),
                     ),
                   ),
                 ],

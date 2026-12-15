@@ -24,6 +24,12 @@ class WorkspaceQueue {
 class DocumentSession extends ChangeNotifier {
   DocumentSession(this._path, this._text, this._bytes, this._hasBom)
     : _baselineText = _text;
+
+  /// A clean UTF-8 snapshot. The caller retains ownership of [bytes].
+  /// Restoring this snapshot requires a separate, reviewed disk baseline.
+  factory DocumentSession.fromBytes(String path, Uint8List bytes) =>
+      DocumentSession._decode(path, Uint8List.fromList(bytes));
+
   factory DocumentSession._decode(String path, Uint8List bytes) {
     final bom =
         bytes.length >= 3 &&
@@ -31,12 +37,8 @@ class DocumentSession extends ChangeNotifier {
         bytes[1] == 187 &&
         bytes[2] == 191;
     try {
-      return DocumentSession(
-        path,
-        utf8.decode(bom ? bytes.sublist(3) : bytes),
-        bytes,
-        bom,
-      );
+      // The UTF-8 decoder already skips one BOM. A second U+FEFF is content.
+      return DocumentSession(path, utf8.decode(bytes), bytes, bom);
     } on FormatException {
       throw const AppError(AppErrorCode.unsupportedEncoding);
     }
@@ -106,7 +108,7 @@ class _SaveSnapshot {
       revision = session.revision,
       generation = session._externalGeneration,
       reviewed = reviewedDisk?._bytes,
-      bytes = session._encode() {
+      bytes = session.dirty ? session._encode() : session._bytes {
     if (reviewedDisk != null &&
         (reviewedDisk.path != path || reviewedDisk.dirty)) {
       throw const AppError(AppErrorCode.editorChanged);
@@ -440,15 +442,19 @@ class DocumentStore {
 
   /// Save the revision requested now. After explicit overwrite confirmation,
   /// [reviewedDisk] replaces the expected bytes for this operation only.
+  /// [beforeReplace] receives the verified disk bytes inside [queue]. It must
+  /// not re-enter the queue. An error aborts replacement.
   Future<SaveOutcome> save(
     DocumentSession session, {
     DocumentSession? reviewedDisk,
     bool Function()? stillCurrent,
+    Future<void> Function(Uint8List bytes)? beforeReplace,
   }) => _save(
     session,
     session.path,
     reviewedDisk: reviewedDisk,
     stillCurrent: stillCurrent,
+    beforeReplace: beforeReplace,
   );
 
   Future<SaveOutcome> _save(
@@ -457,6 +463,7 @@ class DocumentStore {
     int? limitBytes,
     DocumentSession? reviewedDisk,
     bool Function()? stillCurrent,
+    Future<void> Function(Uint8List bytes)? beforeReplace,
   }) async {
     final snapshot = _SaveSnapshot(session, reviewedDisk);
     void checkRequest() {
@@ -475,12 +482,17 @@ class DocumentStore {
       var cleanupFailed = false;
       try {
         final file = await resolve(relative);
-        snapshot.verify(session, await file.readAsBytes());
+        final current = await file.readAsBytes();
+        snapshot.verify(session, current);
         if (!snapshot.needsWrite(session)) return const SaveOutcome();
         // Exclusive temporary directory prevents clobbering a pre-existing file.
         final tempDir = await file.parent.createTemp('.starmd-save-');
         temporary = File(p.join(tempDir.path, 'content'));
         await temporary.writeAsBytes(bytes, flush: true);
+        if (beforeReplace != null) {
+          checkRequest();
+          await beforeReplace(current);
+        }
         await resolve(relative);
         snapshot.verify(session, await file.readAsBytes());
         checkRequest();
@@ -507,6 +519,43 @@ class DocumentStore {
   }
 
   Future<List<String>> list() async => (await scan()).files;
+
+  /// Restore only a missing local file in its existing parent directory.
+  /// Freeze [bytes] before queuing and never truncate a concurrently created file.
+  Future<void> restoreMissing(
+    String path,
+    Uint8List bytes, {
+    required bool Function() stillCurrent,
+  }) {
+    final snapshot = Uint8List.fromList(bytes);
+    return queue.run(() async {
+      try {
+        final target = await resolve(path);
+        if (!stillCurrent()) {
+          throw const AppError(AppErrorCode.operationCancelled);
+        }
+        await target.create(exclusive: true);
+        if (snapshot.isEmpty) return;
+        // Open without truncation in case an external writer has already
+        // populated our newly created file.
+        final output = await (await resolve(path))
+            .open(mode: FileMode.writeOnlyAppend);
+        try {
+          if (await output.length() != 0) {
+            throw const AppError(AppErrorCode.fileChangedExternally);
+          }
+          await output.writeFrom(snapshot);
+          await output.flush();
+        } finally {
+          await output.close();
+        }
+      } on PathExistsException {
+        throw const AppError(AppErrorCode.fileChangedExternally);
+      } on FileSystemException {
+        throw const AppError(AppErrorCode.storageFailed);
+      }
+    });
+  }
 
   @protected
   Stream<FileSystemEntity> listEntries(Directory directory) =>

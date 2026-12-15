@@ -16,85 +16,10 @@ extension _RecoveryViews on _HomeState {
     }
     if (path.startsWith(LinkedDocument.keyPrefix)) return null;
     final workspace = activeStore;
-    // A whole parent directory can disappear together with a draft's file.
+    // A whole parent directory can disappear together with the document.
     await workspace.validateRepositoryPath(path);
     if (!await File(p.join(workspace.root.path, path)).exists()) return null;
     return workspace.open(path);
-  }
-
-  Future<DocumentSession?> reviewRecovery(DocumentDraft draft) async {
-    final workspace = activeStore;
-    final navigation = navigationRevision;
-    bool current() =>
-        mounted && workspace == activeStore && navigation == navigationRevision;
-    final disk = await diskVersion(draft.path);
-    if (!mounted || !current()) {
-      disk?.dispose();
-      return null;
-    }
-    if (disk != null && draft.text == disk.text) {
-      try {
-        await draftStore.discard(draft);
-        if (current()) recoverable.remove(draft);
-        return disk;
-      } catch (_) {
-        disk.dispose();
-        rethrow;
-      }
-    }
-    if (draft.matches(disk)) {
-      disk!.dispose();
-      return draft.restore();
-    }
-    final choice = await showPanelDialog<DocumentReviewChoice>(
-      context: context,
-      builder: (_) => DocumentReviewDialog(
-        path: displayPath(draft.path),
-        draft: draft.text,
-        disk: disk?.text,
-        stale: true,
-        recovering: true,
-      ),
-    );
-    if (!current()) {
-      disk?.dispose();
-      return null;
-    }
-    if (choice == DocumentReviewChoice.keepDraft) {
-      disk?.dispose();
-      return draft.restore();
-    }
-    if (choice == DocumentReviewChoice.discardMissing &&
-        disk == null &&
-        await confirm(s.get('discardMissingPrompt')) &&
-        current()) {
-      await draftStore.discard(draft);
-      if (current()) rebuild(() => recoverable.remove(draft));
-      return null;
-    }
-    if (choice == DocumentReviewChoice.useDisk && disk != null) {
-      try {
-        if (!await confirm(s.get('reloadPrompt')) || !current()) {
-          disk.dispose();
-          return null;
-        }
-        final latest = await diskVersion(draft.path);
-        final unchanged = latest != null && disk.sameBaseline(latest);
-        latest?.dispose();
-        if (current() && unchanged) {
-          await draftStore.discard(draft);
-          if (current()) recoverable.remove(draft);
-          return disk;
-        }
-      } catch (_) {
-        disk.dispose();
-        rethrow;
-      }
-      disk.dispose();
-      return current() ? reviewRecovery(draft) : null;
-    }
-    disk?.dispose();
-    return null;
   }
 
   Future<void> installSession(
@@ -102,8 +27,8 @@ extension _RecoveryViews on _HomeState {
     DocumentStore workspace,
     int navigation, {
     DocumentSession? expected,
+    String? linkName,
     int? expectedRevision,
-    bool alreadyBackedUp = false,
     bool Function()? stillCurrent,
     bool verifyDisk = false,
   }) async {
@@ -155,7 +80,7 @@ extension _RecoveryViews on _HomeState {
       if (previousSource != null) {
         transferExternalPosition(previousSource, previousLive, source, live);
       }
-      draftBackup.unbind(previous);
+      editingBackup.unbind(previous);
       detachSaving(previous);
       externalStates.remove(previous);
     }
@@ -174,7 +99,11 @@ extension _RecoveryViews on _HomeState {
         liveControllers[path] = live;
       }
     });
-    draftBackup.bind(workspace, session, alreadyBackedUp: alreadyBackedUp);
+    editingBackup.bind(
+      workspace,
+      session,
+      name: linkName ?? linkedDocuments[path]?.name,
+    );
     attachSaving(workspace, session);
     // The old editor first removes its subscriptions during this frame.
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -216,15 +145,14 @@ extension _RecoveryViews on _HomeState {
           context: context,
           builder: (_) => DocumentReviewDialog(
             path: displayPath(session.path),
-            draft: session.text,
+            editing: session.text,
             disk: disk?.text,
             stale: stale,
-            recovering: false,
           ),
         );
         if (!current()) return;
         if (choice == DocumentReviewChoice.saveCopy) {
-          await saveDraftCopy(session);
+          await saveDocumentCopy(session);
           return;
         }
         final overwrite = choice == DocumentReviewChoice.overwrite;
@@ -242,9 +170,8 @@ extension _RecoveryViews on _HomeState {
         if (overwrite) {
           await writeDocument(session, reviewedDisk: disk);
         } else {
-          await draftBackup.flush();
+          await editingBackup.flush();
           if (!current()) return;
-          final snapshot = DocumentDraft.capture(workspace, session);
           transferred = true;
           await installSession(
             disk,
@@ -255,7 +182,10 @@ extension _RecoveryViews on _HomeState {
             stillCurrent: current,
             verifyDisk: true,
           );
-          await draftStore.discard(snapshot);
+          await backups.clearEditing(
+            workspace.root.absolute.path,
+            session.path,
+          );
           await refreshChanged([session.path]);
         }
         return;
@@ -305,13 +235,12 @@ extension _RecoveryViews on _HomeState {
     if (session.path.startsWith(LinkedDocument.keyPrefix) && link == null) {
       throw const AppError(AppErrorCode.linkAccessLost);
     }
-    final outcome =
-        await (link?.save(
-              session,
-              workspace.queue,
-              reviewedDisk: reviewedDisk,
-            ) ??
-            workspace.save(session, reviewedDisk: reviewedDisk));
+    final outcome = await backups.save(
+      workspace,
+      session,
+      link: link,
+      reviewedDisk: reviewedDisk,
+    );
     if (!mounted ||
         workspace != activeStore ||
         sessions[session.path] != session) {
@@ -319,7 +248,7 @@ extension _RecoveryViews on _HomeState {
     }
     markExternal(session, null);
     saveFailures.remove(session);
-    await draftBackup.flush();
+    await editingBackup.flush();
     await refreshChanged([session.path]);
     if (outcome.cleanupFailed && mounted) {
       showMessage(s.get('saveCleanupWarning'));
@@ -354,25 +283,17 @@ extension _RecoveryViews on _HomeState {
     }
   }
 
-  Future<void> saveDraftCopy(
-    DocumentSession session, {
-    String? detachedName,
-  }) async {
+  Future<void> saveDocumentCopy(DocumentSession session) async {
     final workspace = activeStore;
-    final name = detachedName ?? p.basename(displayPath(session.path));
+    final name = p.basename(displayPath(session.path));
     final values = await form(
       ['filename'],
-      prompt: detachedName == null
-          ? null
-          : s
-                .get('draftCopyLocation')
-                .replaceAll('{workspace}', workspaceLabel),
       initial: ['${p.basenameWithoutExtension(name)} (1)${p.extension(name)}'],
     );
     if (values == null ||
         !mounted ||
         activeStore != workspace ||
-        (detachedName == null && sessions[session.path] != session)) {
+        sessions[session.path] != session) {
       return;
     }
     if (documentLocked(values.single)) {
@@ -384,7 +305,7 @@ extension _RecoveryViews on _HomeState {
     ]);
     await refreshChanged([path]);
     if (mounted) {
-      showMessage(s.get('draftCopySaved').replaceAll('{path}', path));
+      showMessage(s.get('documentCopySaved').replaceAll('{path}', path));
     }
   }
 }

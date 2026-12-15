@@ -2,7 +2,7 @@ part of '../main.dart';
 
 extension _WorkspaceLoading on _HomeState {
   /// Release the global action as soon as the root is browsable. Consumers of
-  /// drafts and Git wait for their own data, independently of path discovery.
+  /// backups and Git wait for their own data, independently of path discovery.
   Future<void> refresh({RepositorySnapshot? inspected}) async {
     final workspace = activeStore;
     final listing = WorkspaceBrowser(
@@ -80,13 +80,12 @@ extension _WorkspaceLoading on _HomeState {
     }
   }
 
-  Future<void> waitForDrafts(DocumentStore owner) async {
+  Future<void> waitForMetadata(DocumentStore owner) async {
     while (mounted && identical(owner, activeStore)) {
-      final read = draftRead;
+      final read = metadataRead;
       await read;
-      if (identical(draftRead, read)) break;
+      if (identical(metadataRead, read)) break;
     }
-    if (draftLoadFailure case final error?) throw AppError(error);
   }
 
   void startWorkspaceMetadata({RepositorySnapshot? inspected}) {
@@ -97,19 +96,18 @@ extension _WorkspaceLoading on _HomeState {
         mounted &&
         revision == metadataRevision &&
         identical(store, activeStore);
-    Future<void> drafts() async {
+    Future<void> loadBackups() async {
       try {
-        final pending = await draftStore.list(store);
+        await backups.list();
         if (!current()) return;
         rebuild(() {
-          recoverable = pending;
-          draftLoadFailure = null;
+          backupFailure = null;
         });
       } catch (error, stack) {
         if (!current()) return;
         widget.diagnostics?.record(DiagnosticStage.background, error, stack);
         rebuild(() {
-          draftLoadFailure = error is AppError
+          backupFailure = error is AppError
               ? error.code
               : AppErrorCode.draftStorageFailed;
         });
@@ -191,7 +189,8 @@ extension _WorkspaceLoading on _HomeState {
     repository = null;
     canInitializeRepository = false;
     enclosingRepository = null;
-    draftRead = Future.wait([drafts(), linksForWorkspace()]).then((_) {});
+    metadataRead = Future.wait([loadBackups(), linksForWorkspace()])
+        .then((_) {});
     unawaited(catalog());
     gitRead = inspectGit();
   }

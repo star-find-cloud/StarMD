@@ -12,7 +12,6 @@ import 'package:starmd/ai/model_http_transport.dart';
 import 'package:starmd/ai/model_tool_protocol.dart';
 import 'package:starmd/credentials/credential_vault.dart';
 import 'package:starmd/editor/live_document_editor.dart';
-import 'package:starmd/files/document_drafts.dart';
 import 'package:starmd/files/workspace_manager.dart';
 import 'package:starmd/l10n/strings.dart';
 import 'package:starmd/main.dart';
@@ -24,6 +23,7 @@ import 'package:starmd/ui/chat_folder_dialog.dart';
 import 'package:starmd/ui/chat_page.dart';
 
 import 'support/isolated_workspace.dart';
+import 'support/private_backups.dart';
 import 'support/widget_chat_history_store.dart';
 
 typedef _ScriptedStep = List<(String, Map<String, Object?>)> Function(
@@ -297,6 +297,7 @@ void independentAiDirectoryUiTests() {
       await tester.pumpWidget(const SizedBox());
       await history.settleWrites(tester);
     },
+    variant: TargetPlatformVariant.only(TargetPlatform.windows),
   );
 
   testWidgets(
@@ -449,21 +450,21 @@ void independentAiDirectoryUiTests() {
         isFalse,
       );
 
-      // Check session, attachment, draft backup, and undo history
+      // Check session, attachment, editing backup, and undo history
       expect(session.path, 'archive/beta/sub/note.md');
       expect(session.dirty, isTrue);
       expect(session.text, dirtyText);
       expect(chatWidget().session.references, ['archive/beta/sub/note.md']);
 
       final manager = WorkspaceManager(fixture.store);
-      final draftStore = DraftStore(
-        File(p.join(manager.managed.path, 'document-drafts.json')),
-      );
-      final drafts = (await tester.runAsync(
-        () => draftStore.list(fixture.store),
+      final copies = (await tester.runAsync(
+        () => privateBackups(manager.managed),
       ))!;
-      expect(drafts.map((d) => d.path), ['archive/beta/sub/note.md']);
-      expect(drafts.single.text, dirtyText);
+      expect(copies.single, (
+        path: 'archive/beta/sub/note.md',
+        kind: 'editing',
+        text: dirtyText,
+      ));
 
       // Turn 2: verify new path is readable and old path is rejected
       await waitUntil(
@@ -498,6 +499,7 @@ void independentAiDirectoryUiTests() {
       await tester.pumpWidget(const SizedBox());
       await history.settleWrites(tester);
     },
+    variant: TargetPlatformVariant.only(TargetPlatform.windows),
   );
 
   testWidgets(
@@ -680,6 +682,7 @@ void independentAiDirectoryUiTests() {
       await tester.pumpWidget(const SizedBox());
       await history.settleWrites(tester);
     },
+    variant: TargetPlatformVariant.only(TargetPlatform.windows),
   );
 
   testWidgets(
@@ -789,10 +792,11 @@ void independentAiDirectoryUiTests() {
       await tester.pumpWidget(const SizedBox());
       await history.settleWrites(tester);
     },
+    variant: TargetPlatformVariant.only(TargetPlatform.windows),
   );
 
   testWidgets(
-    '3.2 Windows case-only directory rename updates persisted DraftStore path for dirty open documents',
+    '3.2 Windows case-only directory rename updates the editing backup path for dirty open documents',
     (tester) async {
       tester.view.physicalSize = const Size(1024, 768);
       tester.view.devicePixelRatio = 1;
@@ -897,21 +901,19 @@ void independentAiDirectoryUiTests() {
       expect(liveCtrl.source.session.path, 'Design/Draft/notes.md');
 
       final manager = WorkspaceManager(fixture.store);
-      final draftStore = DraftStore(
-        File(p.join(manager.managed.path, 'document-drafts.json')),
-      );
-      final savedDrafts = (await tester.runAsync(
-        () => draftStore.list(fixture.store),
+      final copies = (await tester.runAsync(
+        () => privateBackups(manager.managed),
       ))!;
-      expect(
-        savedDrafts.single.path,
-        'Design/Draft/notes.md',
-        reason: 'DraftStore kept stale lowercase path after Windows case-only directory rename',
-      );
+      expect(copies.single, (
+        path: 'Design/Draft/notes.md',
+        kind: 'editing',
+        text: liveCtrl.source.session.text,
+      ));
 
       await tester.pumpWidget(const SizedBox());
       await history.settleWrites(tester);
     },
+    variant: TargetPlatformVariant.only(TargetPlatform.windows),
   );
 
   testWidgets(
@@ -1030,9 +1032,8 @@ void independentAiDirectoryUiTests() {
         'Design/index.md proposal applied to draft',
       );
 
-      // Return to AI tab for Turn 2 follow-up
-      await tapHit(tester, find.byIcon(Icons.arrow_back));
-      await tapHit(tester, find.text('AI'));
+      // Applying a proposal leaves the conversation open for the follow-up.
+      expect(chatFinder, findsOneWidget);
       await waitUntil(
         tester,
         () => chatWidget().session.index.contains('Design/new_sub/item.md'),
@@ -1063,6 +1064,7 @@ void independentAiDirectoryUiTests() {
       await tester.pumpWidget(const SizedBox());
       await history.settleWrites(tester);
     },
+    variant: TargetPlatformVariant.only(TargetPlatform.windows),
   );
 
   testWidgets(
@@ -1176,6 +1178,7 @@ void independentAiDirectoryUiTests() {
       await tester.pumpWidget(const SizedBox());
       await history.settleWrites(tester);
     },
+    variant: TargetPlatformVariant.only(TargetPlatform.windows),
   );
 }
 

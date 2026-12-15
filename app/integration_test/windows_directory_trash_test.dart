@@ -9,13 +9,16 @@ import 'package:integration_test/integration_test.dart';
 import 'package:path/path.dart' as p;
 import 'package:starmd/core/errors/app_error.dart';
 import 'package:starmd/editor/live_document_editor.dart';
-import 'package:starmd/files/document_drafts.dart';
+
+import '../test/support/legacy_journal.dart';
+
 import 'package:starmd/files/document_store.dart';
 import 'package:starmd/files/workspace_manager.dart';
 import 'package:starmd/l10n/strings.dart';
 import 'package:starmd/main.dart';
 
 import '../test/support/isolated_workspace.dart';
+import '../test/support/private_backups.dart';
 
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
@@ -129,6 +132,15 @@ void main() {
       final drafts = DraftStore(
         File(p.join(manager.managed.path, 'document-drafts.json')),
       );
+      await drafts.put(
+        DocumentDraft(
+          store.root.absolute.path,
+          'Victim/note.md',
+          [65],
+          'unfinished',
+          1,
+        ),
+      );
       await tester.pumpWidget(StarMdApp(store: store));
       final strings = Strings(
         Localizations.localeOf(tester.element(find.byType(Home)))
@@ -162,26 +174,6 @@ void main() {
 
       final victim = find.text('Victim');
       await until(() => victim.evaluate().isNotEmpty);
-      final draft = DocumentDraft(
-        store.root.absolute.path,
-        'Victim/note.md',
-        [65],
-        'draft',
-        1,
-      );
-      await drafts.put(draft);
-      await recycle(victim);
-      await until(
-        () => find
-            .text(strings.error(AppErrorCode.unsavedDocuments))
-            .evaluate()
-            .isNotEmpty,
-      );
-      expect(
-        await Directory(p.join(store.root.path, 'Victim')).exists(),
-        isTrue,
-      );
-      await drafts.discard(draft);
       // Fail the real manifest/rename transaction, then retry from the same row.
       store.failRename = true;
       await recycle(victim);
@@ -213,6 +205,12 @@ void main() {
         () => !Directory(p.join(store.root.path, 'Victim')).existsSync(),
       );
       await tester.pumpAndSettle();
+      // A migrated backup neither blocks recycling nor follows the tree into the bin.
+      expect((await privateBackups(manager.managed)).single, (
+        path: 'Victim/note.md',
+        kind: 'recovery',
+        text: 'unfinished',
+      ));
       expect(
         tester.widget<LiveDocumentEditor>(editor).controller.source.session,
         same(session),

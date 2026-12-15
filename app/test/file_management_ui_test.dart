@@ -7,12 +7,15 @@ import 'package:flutter/gestures.dart' show kSecondaryMouseButton;
 import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:starmd/editor/live_document_editor.dart';
-import 'package:starmd/files/document_drafts.dart';
+
+import 'support/legacy_journal.dart';
+
 import 'package:starmd/files/workspace_manager.dart';
 import 'package:starmd/main.dart';
 import 'package:starmd/ui/chat_page.dart';
 
 import 'support/isolated_workspace.dart';
+import 'support/private_backups.dart';
 
 Future<void> _waitForFileManagementWidget(
   WidgetTester tester,
@@ -28,11 +31,21 @@ Future<void> _waitForFileManagementWidget(
   expect(finder, findsWidgets);
 }
 
+Future<void> _showTreeRows(WidgetTester tester) async {
+  // Keep both group headings and the nested rows below the backup entry
+  // visible when comparing their vertical positions on the host.
+  if (tester.binding is AutomatedTestWidgetsFlutterBinding) {
+    await tester.binding.setSurfaceSize(const Size(800, 1000));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+  }
+}
+
 void main() {
   WidgetController.hitTestWarningShouldBeFatal = true;
   testWidgets(
     'incomplete Git metadata leaves documents and project switching available',
     (tester) async {
+      await _showTreeRows(tester);
       final fixture = (await tester.runAsync(IsolatedWorkspace.create))!;
       addTearDown(fixture.dispose);
       tester.platformDispatcher.localesTestValue = const [Locale('en')];
@@ -211,6 +224,7 @@ void main() {
       expect(tester.takeException(), isNull);
       await tester.pumpWidget(const SizedBox());
     },
+    variant: TargetPlatformVariant.only(TargetPlatform.windows),
   );
 
   directoryTreeTests();
@@ -434,6 +448,7 @@ void directoryTreeTests() {
   testWidgets('browsing a mixed Git repository only shows Markdown branches', (
     tester,
   ) async {
+    await _showTreeRows(tester);
     final fixture = (await tester.runAsync(IsolatedWorkspace.create))!;
     addTearDown(fixture.dispose);
     tester.platformDispatcher.localesTestValue = const [Locale('en')];
@@ -517,25 +532,24 @@ void directoryTreeTests() {
     expect(find.text('Local branches in Example'), findsOneWidget);
     expect(find.text('Remote branches in Example'), findsOneWidget);
     await choose(find.text('docs-review'));
-    expect(find.textContaining('Save or resolve'), findsOneWidget);
+    // A migrated v1 recovery copy must survive checkout without blocking it.
     expect(
       await tester.runAsync(() => git(['branch', '--show-current'])),
-      'main\n',
+      'docs-review\n',
     );
-    ScaffoldMessenger.of(tester.element(branchMenu)).hideCurrentSnackBar();
-    await tester.pumpAndSettle();
-    await choose(find.byKey(const ValueKey('draft-hub')));
-    await choose(find.text('README.MD'));
-    expect(find.text('Unsaved changes restored'), findsOneWidget);
-    await tester.pumpAndSettle();
-    await choose(find.text('Compare with disk'));
-    expect(find.text('# Unsaved draft'), findsOneWidget);
-    expect(find.text('# Guide'), findsWidgets);
-    await choose(find.text('Discard draft and use disk'));
-    await tester.binding.handlePopRoute();
-    await tester.pumpAndSettle();
-    await choose(branchMenu);
-    await choose(find.text('docs-review'));
+    expect(
+      await tester.runAsync(() => git(['status', '--porcelain'])),
+      isEmpty,
+    );
+    expect(find.byKey(const ValueKey('backup-hub')), findsOneWidget);
+    final copies = (await tester.runAsync(
+      () => privateBackups(manager.managed),
+    ))!;
+    expect(copies.single, (
+      path: 'docs/guide/README.MD',
+      kind: 'recovery',
+      text: '# Unsaved draft',
+    ));
     expect(
       find.descendant(
         of: branchMenu,
@@ -636,6 +650,7 @@ void directoryTreeTests() {
   testWidgets(
     'browse, create and move documents in the workspace directory tree',
     (tester) async {
+      await _showTreeRows(tester);
       final fixture = (await tester.runAsync(IsolatedWorkspace.create))!;
       addTearDown(fixture.dispose);
       if (!tester.testTextInput.isRegistered) {

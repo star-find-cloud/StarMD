@@ -5,7 +5,8 @@ import 'dart:ui' show AppExitResponse, PlatformDispatcher;
 
 import 'package:flutter/material.dart';
 import 'package:flark_flutter/flark_flutter_legacy.dart' as live;
-import 'package:flutter/foundation.dart' show defaultTargetPlatform, kDebugMode;
+import 'package:flutter/foundation.dart'
+    show defaultTargetPlatform, kDebugMode, listEquals;
 import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:path/path.dart' as p;
@@ -20,7 +21,8 @@ import 'core/diagnostics/diagnostic_scope.dart';
 import 'files/document_store.dart';
 import 'files/workspace_browser.dart';
 import 'files/document_links.dart';
-import 'files/document_drafts.dart';
+import 'files/document_backups.dart';
+import 'files/editing_backup.dart';
 import 'files/external_monitor.dart';
 import 'editor/external_position.dart';
 import 'editor/auto_save.dart';
@@ -42,7 +44,7 @@ import 'ui/git_changes_page.dart';
 import 'ui/remote_access_dialog.dart';
 import 'ui/fields_dialog.dart';
 import 'ui/document_review_dialog.dart';
-import 'ui/draft_list.dart';
+import 'ui/backup_list.dart';
 import 'ui/merge_page.dart';
 import 'merge/merge_repository.dart';
 import 'l10n/strings.dart';
@@ -70,7 +72,7 @@ part 'ui/home_views.dart';
 part 'ui/workspace_loading.dart';
 part 'ui/external_changes.dart';
 part 'ui/document_saving.dart';
-part 'ui/draft_hub.dart';
+part 'ui/backup_hub.dart';
 part 'ui/document_outline.dart';
 part 'ui/document_header.dart';
 part 'ui/remote_views.dart';
@@ -575,7 +577,7 @@ class _HomeState extends State<Home> {
   int publishedIndexRevision = -1;
   Future<void>? gitRead;
   int metadataRevision = 0;
-  Future<void>? draftRead;
+  Future<void>? metadataRead;
   final directoryTasks = <String>{};
   final trashTasks = <String>{};
   int navigationRevision = 0;
@@ -623,14 +625,14 @@ class _HomeState extends State<Home> {
     vault: widget.credentialVault ?? const CredentialVault(),
     transport: widget.modelTransport,
   );
-  late final draftStore = DraftStore(
-    File('${workspaces.managed.path}/document-drafts.json'),
+  late final backups = DocumentBackups(
+    workspaces.managed,
+    workspaceRoots: () => workspaces.workspaceRoots,
   );
-  late final draftBackup = DraftBackup(draftStore);
+  late final editingBackup = EditingBackup(backups);
   late final AppLifecycleListener lifecycle;
-  List<DocumentDraft> recoverable = [];
   Timer? trashTimer;
-  AppErrorCode? draftLoadFailure;
+  AppErrorCode? backupFailure;
   RepositoryService get git => RepositoryService(activeStore);
   Strings get s =>
       Strings(Localizations.localeOf(context).languageCode == 'zh');
@@ -693,7 +695,7 @@ class _HomeState extends State<Home> {
         });
       }
     });
-    draftBackup.addListener(() {
+    editingBackup.addListener(() {
       if (mounted) setState(() {});
     });
     models.addListener(applyPreferences);
@@ -715,7 +717,7 @@ class _HomeState extends State<Home> {
         }
         try {
           await flushAutoSaves();
-          await draftBackup.flush();
+          await editingBackup.flush();
           return AppExitResponse.exit;
         } catch (error, stack) {
           widget.diagnostics?.record(DiagnosticStage.save, error, stack);
@@ -745,7 +747,7 @@ class _HomeState extends State<Home> {
       save.dispose();
     }
     monitor?.dispose();
-    draftBackup.dispose();
+    editingBackup.dispose();
     for (final controller in liveControllers.values) {
       controller.dispose();
     }
@@ -822,7 +824,8 @@ class _HomeState extends State<Home> {
       try {
         final links = await linkedIndex.list(entry.id);
         if (links.isEmpty) continue;
-        final drafts = await draftStore.list(workspaces.store(entry.id));
+        final copies = await backups.list();
+        final root = workspaces.store(entry.id).root.absolute.path;
         for (final link in links) {
           if (link.isContentUri || workspaces.isHidden(link.source)) continue;
           final file = File(link.source);
@@ -832,7 +835,9 @@ class _HomeState extends State<Home> {
               await workspaces.openDirectory(file.parent.path, activate: false);
             }
             // Recovery still needs the original locator for a legacy draft.
-            if (!drafts.any((draft) => draft.path == link.key)) {
+            if (!copies.any(
+              (copy) => p.equals(copy.root, root) && copy.path == link.key,
+            )) {
               await linkedIndex.forget(entry.id, link);
             }
           } on AppError catch (e) {
@@ -869,7 +874,7 @@ class _HomeState extends State<Home> {
             !register.isContentUri &&
             directoryLocked(register.source));
     if (locked()) throw const AppError(AppErrorCode.repositoryBusy);
-    await waitForDrafts(workspace);
+    await waitForMetadata(workspace);
     if (!mounted ||
         workspace != activeStore ||
         navigation != navigationRevision) {
@@ -890,19 +895,8 @@ class _HomeState extends State<Home> {
     final workspaceId = workspaces.activeId;
     if (previous == null ||
         (!Platform.isWindows && !previous.dirty && (link != null || reread))) {
-      final pending = recoverable
-          .where((d) => d.identifies(workspace, path))
-          .firstOrNull;
-      DocumentSession? session;
-      var restored = false;
-      if (previous == null && pending != null) {
-        path = pending.path;
-        session = await reviewRecovery(pending);
-        if (session == null) return;
-        restored = session.dirty;
-      } else {
-        session = await (link?.open(workspace.queue) ?? workspace.open(path));
-      }
+      final session =
+          await (link?.open(workspace.queue) ?? workspace.open(path));
       if (register != null) {
         try {
           await linkedIndex.remember(workspaceId, register);
@@ -923,12 +917,11 @@ class _HomeState extends State<Home> {
         workspace,
         navigation,
         expected: previous,
+        linkName: link?.name,
         expectedRevision: revision,
-        alreadyBackedUp: restored,
         stillCurrent: () => !locked(),
       );
       if (register != null) linkedDocuments[path] = register;
-      if (restored && mounted) transientNotice(s.get('draftRestored'));
     }
     if (mounted && navigation == navigationRevision) {
       setState(() {

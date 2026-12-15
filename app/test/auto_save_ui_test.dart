@@ -7,13 +7,13 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:starmd/editor/live_document_controller.dart';
 import 'package:starmd/editor/live_document_editor.dart';
-import 'package:starmd/files/document_drafts.dart';
 import 'package:starmd/files/document_store.dart';
 import 'package:starmd/files/workspace_manager.dart';
 import 'package:starmd/main.dart';
 import 'package:starmd/models/preferences_store.dart';
 
 import 'support/isolated_workspace.dart';
+import 'support/private_backups.dart';
 
 void main() {
   WidgetController.hitTestWarningShouldBeFatal = true;
@@ -69,7 +69,7 @@ void main() {
     await app.edit('one');
     await app.wait(600);
     expect(await app.disk(), 'base');
-    expect((await app.drafts()).single.text, 'one');
+    expect(await app.copies('editing'), ['one']);
     await app.edit('two');
     await app.wait(600);
     expect(await app.disk(), 'base');
@@ -77,7 +77,8 @@ void main() {
     expect(app.editor.source.session.dirty, isFalse);
     expect(await app.disk(), 'two');
     await app.exit();
-    expect(await app.drafts(), isEmpty);
+    expect(await app.copies('editing'), isEmpty);
+    expect(await app.copies('previous'), ['base']);
     await app.close();
   });
 
@@ -94,7 +95,7 @@ void main() {
     await app.edit('manual');
     await app.wait(1250);
     expect(await app.disk(), 'base');
-    expect((await app.drafts()).single.text, 'manual');
+    expect(await app.copies('editing'), ['manual']);
     await tester.runAsync(() async {
       await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
       try {
@@ -106,54 +107,61 @@ void main() {
     await app.until(() => !app.editor.source.session.dirty);
     expect(await app.disk(), 'manual');
     await app.exit();
-    expect(await app.drafts(), isEmpty);
+    expect(await app.copies('editing'), isEmpty);
+    expect(await app.copies('previous'), ['base']);
     await app.close();
   });
 
-  testWidgets('off persists and restored drafts require a new edit when on', (
-    tester,
-  ) async {
-    final app = await _App.create(tester);
-    await app.launch();
-    await app.settings();
-    await app.tap(toggle);
-    expect(tester.widget<SwitchListTile>(toggle).value, isFalse);
-    await app.documents();
-    await app.open();
-    await app.edit('history');
-    await app.wait(1200);
-    await app.exit();
-    expect(await app.disk(), 'base');
-    expect((await app.drafts()).single.text, 'history');
-    await app.close();
+  testWidgets(
+    'off persists and restarting never applies a backup automatically',
+    (tester) async {
+      final app = await _App.create(tester);
+      await app.launch();
+      await app.settings();
+      await app.tap(toggle);
+      expect(tester.widget<SwitchListTile>(toggle).value, isFalse);
+      await app.documents();
+      await app.open();
+      await app.edit('history');
+      await app.wait(1200);
+      await app.exit();
+      expect(await app.disk(), 'base');
+      expect(await app.copies('editing'), ['history']);
+      await app.close();
 
-    await app.launch();
-    await app.open();
-    expect(app.editor.source.text, 'history');
-    await app.tap(find.byTooltip('Back'));
-    await app.settings();
-    expect(tester.widget<SwitchListTile>(toggle).value, isFalse);
-    await app.tap(toggle);
-    expect(tester.widget<SwitchListTile>(toggle).value, isTrue);
-    await app.documents();
-    await app.open();
-    expect(app.editor.source.text, 'history');
-    await app.wait(1250);
-    await app.blur();
-    await app.tap(find.byTooltip('Back'));
-    await app.exit();
-    expect(await app.disk(), 'base');
-    expect((await app.drafts()).single.text, 'history');
-    await app.close();
+      await app.launch();
+      await app.open();
+      expect(app.editor.source.text, 'base');
+      expect(app.editor.source.session.dirty, isFalse);
+      expect(await app.copies('recovery'), ['history']);
+      await app.tap(find.byTooltip('Back'));
+      await app.settings();
+      expect(tester.widget<SwitchListTile>(toggle).value, isFalse);
+      await app.tap(toggle);
+      expect(tester.widget<SwitchListTile>(toggle).value, isTrue);
+      await app.documents();
+      await app.open();
+      expect(app.editor.source.text, 'base');
+      await app.wait(1250);
+      await app.blur();
+      await app.tap(find.byTooltip('Back'));
+      await app.exit();
+      expect(await app.disk(), 'base');
+      expect(await app.copies('recovery'), ['history']);
+      await app.close();
 
-    await app.launch();
-    await app.open();
-    expect(app.editor.source.text, 'history');
-    await app.edit('continued');
-    await app.until(() => !app.editor.source.session.dirty);
-    expect(await app.disk(), 'continued');
-    await app.close();
-  });
+      await app.launch();
+      await app.open();
+      expect(app.editor.source.text, 'base');
+      await app.edit('continued');
+      await app.until(() => !app.editor.source.session.dirty);
+      expect(await app.disk(), 'continued');
+      await app.exit();
+      expect(await app.copies('recovery'), ['history']);
+      expect(await app.copies('previous'), ['base']);
+      await app.close();
+    },
+  );
 
   testWidgets('blur and normal exit save without waiting for idle', (
     tester,
@@ -167,7 +175,8 @@ void main() {
     await app.edit('exiting');
     await app.exit();
     expect(await app.disk(), 'exiting');
-    expect(await app.drafts(), isEmpty);
+    expect(await app.copies('editing'), isEmpty);
+    expect((await app.copies('previous')).last, 'blurred');
     await app.close();
   });
 
@@ -199,7 +208,8 @@ void main() {
     await app.until(() => find.text('elsewhere.md').evaluate().isNotEmpty);
     await app.until(() => find.text('external').evaluate().isNotEmpty);
     expect(await tester.runAsync(app.b.readAsString), 'leaving workspace');
-    expect(await app.drafts(), isEmpty);
+    expect(await app.copies('editing'), isEmpty);
+    expect(await app.copies('previous'), unorderedEquals(['base', 'other']));
     await app.close();
   });
 
@@ -261,11 +271,12 @@ void main() {
     await app.blur();
     await app.exit();
     expect(await app.disk(), 'theirs');
-    expect((await app.drafts()).single.text, 'mine');
+    expect(await app.copies('editing'), ['mine']);
+    expect(await app.copies('previous'), isEmpty);
     await app.close();
   });
 
-  testWidgets('failed auto save keeps its draft and manual retry succeeds', (
+  testWidgets('failed auto save keeps its backup and manual retry succeeds', (
     tester,
   ) async {
     final app = await _App.create(tester);
@@ -287,7 +298,7 @@ void main() {
     await app.wait(200);
     expect(app.editor.source.session.dirty, isTrue);
     expect(await app.disk(), 'base');
-    expect((await app.drafts()).single.text, 'preserved');
+    expect(await app.copies('editing'), ['preserved']);
     expect(find.byKey(const ValueKey('document-dirty')), findsOneWidget);
     expect(find.textContaining('Save failed'), findsOneWidget);
     await app.tap(find.text('Retry save'));
@@ -299,7 +310,8 @@ void main() {
     await app.until(() => !app.editor.source.session.dirty);
     expect(await app.disk(), 'preserved');
     await app.exit();
-    expect(await app.drafts(), isEmpty);
+    expect(await app.copies('editing'), isEmpty);
+    expect(await app.copies('previous'), ['base']);
     await app.close();
   });
 
@@ -339,7 +351,8 @@ void main() {
       expect(find.text('Saved'), findsNothing);
       expect(await app.disk(), 'next edit');
       await app.exit();
-      expect(await app.drafts(), isEmpty);
+      expect(await app.copies('editing'), isEmpty);
+      expect((await app.copies('previous')).last, 'saving');
       await app.close();
     },
   );
@@ -353,9 +366,6 @@ class _App {
   late final manager = WorkspaceManager(store);
   late final file = File('${store.root.path}/note.md');
   late final b = File('${store.root.path}/b.md');
-  late final journal = DraftStore(
-    File('${manager.managed.path}/document-drafts.json'),
-  );
 
   LiveDocumentController get editor => tester
       .widget<LiveDocumentEditor>(find.byType(LiveDocumentEditor))
@@ -435,8 +445,15 @@ class _App {
   }
 
   Future<String> disk() async => (await tester.runAsync(file.readAsString))!;
-  Future<List<DocumentDraft>> drafts() async =>
-      (await tester.runAsync(() => journal.list(store)))!;
+  Future<List<String>> copies(String kind) async {
+    final copies = (await tester.runAsync(
+      () => privateBackups(manager.managed),
+    ))!;
+    return [
+      for (final copy in copies)
+        if (copy.kind == kind) copy.text,
+    ];
+  }
 
   Future<void> wait(int milliseconds) async {
     final duration = Duration(milliseconds: milliseconds);

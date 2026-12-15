@@ -136,10 +136,6 @@ extension _ExternalChanges on _HomeState {
       return;
     }
     try {
-      if ((await draftStore.list(store))
-          .any((d) => d.identifies(store, target))) {
-        return;
-      }
       final disk = await store.open(target);
       if (!current() || !session.sameBaseline(disk)) {
         disk.dispose();
@@ -239,13 +235,7 @@ extension _ExternalChanges on _HomeState {
                       : () => addDocumentEntry('localImport'),
                   child: Text(s.get('externalLocate')),
                 ),
-              if (!session.dirty)
-                TextButton(
-                  onPressed: busy
-                      ? null
-                      : () => run(() => saveDraftCopy(session)),
-                  child: Text(s.get('saveDraftCopy')),
-                ),
+              saveCopyButton(session),
               TextButton(
                 onPressed: busy ? null : back,
                 child: Text(s.get('externalClose')),
