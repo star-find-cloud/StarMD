@@ -38,7 +38,15 @@ class ChatMessage {
     this.text, {
     this.review = 'none',
     this.versions = const {},
-  });
+  }) : _reviewSource = null;
+
+  ChatMessage._answer(this.text, this.versions, ChatTurn source)
+    : role = ChatRole.assistant,
+      review = source._reviewSummary,
+      _reviewSource = source;
+
+  // Local only. A retry can refresh this review without collecting later turns.
+  final ChatTurn? _reviewSource;
   final String review;
 
   /// Local source fingerprints only. Never included in wire payloads.
@@ -144,24 +152,46 @@ class ChatRequest {
   Object get submissionId => _submission;
 
   ChatRequest withEffort(String? value, {bool retainHistory = true}) =>
-      ChatRequest(
-        workspace: workspace,
-        model: modelOrNull,
-        prompt: prompt,
-        paths: paths,
-        folder: folder,
-        folderPaths: folderPaths,
-        history: retainHistory ? history : const [],
-        selections: selections,
-        includeGit: includeGit,
-        wikiScope: wikiScope,
-        audit: audit,
-        authorizationEpoch: authorizationEpoch,
-        historyIdentity: historyIdentity,
-        headingChoices: headingChoices,
-        choiceExpired: choiceExpired,
-        effort: value,
-      ).._submission = _submission;
+      _copy(value, retainHistory ? history : const []);
+
+  // Keep the original scope, turn order and source fingerprints. Only a
+  // review already included in this request can change between attempts.
+  ChatRequest _forRetry(String? value) {
+    List<ChatMessage>? updated;
+    for (final (index, message) in history.indexed) {
+      final source = message._reviewSource;
+      if (source == null || message.review.isEmpty) continue;
+      final latest = ChatMessage._answer(
+        message.text,
+        message.versions,
+        source,
+      );
+      if (latest.review != message.review) {
+        (updated ??= history.toList())[index] = latest;
+      }
+    }
+    if (updated == null && value == effort) return this;
+    return _copy(value, updated ?? history);
+  }
+
+  ChatRequest _copy(String? value, List<ChatMessage> messages) => ChatRequest(
+    workspace: workspace,
+    model: modelOrNull,
+    prompt: prompt,
+    paths: paths,
+    folder: folder,
+    folderPaths: folderPaths,
+    history: messages,
+    selections: selections,
+    includeGit: includeGit,
+    wikiScope: wikiScope,
+    audit: audit,
+    authorizationEpoch: authorizationEpoch,
+    historyIdentity: historyIdentity,
+    headingChoices: headingChoices,
+    choiceExpired: choiceExpired,
+    effort: value,
+  ).._submission = _submission;
 }
 
 class ChatReply {
@@ -223,15 +253,38 @@ class ChatTurn {
   List<HistoryProposal> get historyProposals {
     final receipts = _stored?.proposals ?? const <HistoryProposal>[];
     final moved = request._submission.movedPaths;
-    if (moved.isEmpty) return receipts;
-    return List.unmodifiable(
-      receipts.where(
-        (item) =>
-            item.state != AiEditProposalState.pending ||
-            !moved.containsKey(item.path),
-      ),
-    );
+    if (moved.isEmpty && _restoredProposals.isEmpty) return receipts;
+    final states = {
+      for (final edit in _restoredProposals) edit.snapshot.path: edit.state,
+    };
+    final current = <HistoryProposal>[];
+    for (final item in receipts) {
+      final state = item.kind == HistoryProposalKind.markdown
+          ? states[item.path] ?? item.state
+          : item.state;
+      if (state == AiEditProposalState.pending &&
+          moved.containsKey(item.path)) {
+        continue;
+      }
+      current.add(
+        state == item.state
+            ? item
+            : HistoryProposal(item.kind, item.path, state),
+      );
+    }
+    return List.unmodifiable(current);
   }
+
+  String get _reviewSummary => [
+    if (!restored)
+      for (final edit in reviewableProposals)
+        '${edit.snapshot.path}: ${_reviewStatus(edit.state)}',
+    for (final receipt in historyProposals)
+      if (receipt.kind == HistoryProposalKind.markdown)
+        '${receipt.path}: ${_reviewStatus(receipt.state)}',
+    for (final git in reviewableGitProposals)
+      git.applied ? 'git executed' : 'git proposed',
+  ].join(', ');
 
   String? get _folderDigest =>
       request._submission.movedFolderDigest ??
@@ -479,7 +532,18 @@ class ChatSession extends ChangeNotifier {
         proposals.isEmpty) {
       return false;
     }
-    turn._restoredProposals = List.unmodifiable(proposals);
+    // History can be newer than the best-effort pending patch file.
+    final pending = {
+      for (final receipt in turn.historyProposals)
+        if (receipt.kind == HistoryProposalKind.markdown &&
+            receipt.state == AiEditProposalState.pending)
+          receipt.path,
+    };
+    final current = proposals
+        .where((edit) => pending.contains(edit.snapshot.path))
+        .toList();
+    if (current.isEmpty) return false;
+    turn._restoredProposals = List.unmodifiable(current);
     _notify();
     return true;
   }
@@ -852,28 +916,14 @@ class ChatSession extends ChangeNotifier {
                     _allowsContext(t.request),
               )) ...[
                 ChatMessage(ChatRole.user, turn.request.prompt),
-                ChatMessage(
-                  ChatRole.assistant,
-                  turn.response,
-                  versions: {
-                    for (final entry
-                        in (turn._stored?.versions ??
-                                turn.reply?.versions ??
-                                const <String, String>{})
-                            .entries)
-                      turn.request._submission.current(entry.key): entry.value,
-                  },
-                  review: [
-                    if (!turn.restored)
-                      for (final edit in turn.reviewableProposals)
-                        '${edit.snapshot.path}: ${_reviewStatus(edit.state)}',
-                    for (final receipt in turn.historyProposals)
-                      if (receipt.kind == HistoryProposalKind.markdown)
-                        '${receipt.path}: ${_reviewStatus(receipt.state)}',
-                    for (final git in turn.reviewableGitProposals)
-                      git.applied ? 'git executed' : 'git proposed',
-                  ].join(', '),
-                ),
+                ChatMessage._answer(turn.response, {
+                  for (final entry
+                      in (turn._stored?.versions ??
+                              turn.reply?.versions ??
+                              const <String, String>{})
+                          .entries)
+                    turn.request._submission.current(entry.key): entry.value,
+                }, turn),
               ],
             ],
     );
@@ -1041,10 +1091,7 @@ class ChatSession extends ChangeNotifier {
     }
     final request = turn.request;
     final effort = effortFor(request.model, request.effort);
-    await _run(
-      ChatTurn(effort == request.effort ? request : request.withEffort(effort)),
-      responder,
-    );
+    await _run(ChatTurn(request._forRetry(effort)), responder);
   }
 
   Future<void> _run(

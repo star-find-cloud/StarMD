@@ -8,6 +8,7 @@ import 'package:starmd/ai/chat_session.dart';
 import 'package:starmd/ai/context_budget.dart';
 import 'package:starmd/ai/model_http_transport.dart';
 import 'package:starmd/ai/model_tool_protocol.dart';
+import 'package:starmd/core/errors/app_error.dart';
 import 'package:starmd/editor/live_document_controller.dart';
 import 'package:starmd/editor/source_text_controller.dart';
 import 'package:starmd/l10n/strings.dart';
@@ -48,6 +49,7 @@ class _Registry extends Fake with ChangeNotifier implements ModelRegistry {
 class _Transport extends ModelHttpTransport {
   final requests = <Map<String, Object?>>[];
   bool propose = false;
+  bool timeOut = false;
   String answer = 'OK';
 
   // Ignore system instructions when checking whether a review was transmitted.
@@ -70,6 +72,7 @@ class _Transport extends ModelHttpTransport {
     requests.add(
       ModelHttpTransport.wirePayload(model, messages, tools, effort),
     );
+    if (timeOut) throw const AppError(AppErrorCode.modelTimeout);
     if (!propose) return ModelTurn(answer);
     propose = false;
     final call = ModelToolCall(
@@ -168,6 +171,71 @@ class _Fixture {
 }
 
 void main() {
+  test(
+    'ordinary chat prioritizes current content and keeps review local',
+    () async {
+      final f = await _Fixture.create();
+      await f.send('请调整这段正文');
+      final messages = f.transport.requests.first['messages'] as List;
+      final system = messages.first['content'] as String;
+      expect(system, contains('current authorized text'));
+      expect(
+        system,
+        contains('Git, Wiki or index maintenance only on request'),
+      );
+      expect(system, contains('never ask for approval or saving in chat'));
+      expect(system, contains('concrete content or target'));
+    },
+  );
+
+  for (final apply in [true, false]) {
+    test(
+      'retry updates only the original review after timeout (apply $apply)',
+      () async {
+        final f = await _Fixture.create();
+        f.transport.propose = true;
+        await f.send('调整描述', answer: _oldReply);
+        final proposal = f.chat.turns.single.reply!.proposals.single;
+        f.transport.timeOut = true;
+        f.chat.draft.text = '现在正文怎么写的？';
+        await f.chat.send(f.model, f.service);
+        final failed = f.chat.turns.last;
+        expect(failed.error, AppErrorCode.modelTimeout);
+        expect(f.transport.sent, contains('edit proposed'));
+        expect(proposal.pending, isTrue);
+        if (apply) {
+          await f.service.apply(proposal, f.chat.workspace);
+        } else {
+          expect(proposal.reject(), isTrue);
+        }
+        f.transport.timeOut = false;
+        await f.send('LATER_QUESTION', answer: 'LATER_ANSWER');
+        f.chat.draft.text = '未发送的内容';
+        await f.chat.retry(failed, f.service);
+        expect(f.chat.turns.last.state, ChatTurnState.complete);
+        expect(
+          f.chat.turns.last.request.submissionId,
+          same(failed.request.submissionId),
+        );
+        final sent = f.transport.sent;
+        expect(
+          sent,
+          contains(apply ? 'edit applied to draft' : 'edit rejected'),
+        );
+        expect(sent, isNot(contains('edit proposed')));
+        expect(sent, isNot(contains('LATER_')));
+        expect(sent, contains(apply ? 'REVISED OLD_SOURCE' : _raw));
+        if (apply) expect(sent, isNot(contains(_oldReply)));
+        expect(f.chat.draft.text, '未发送的内容');
+        expect(f.document.source.session.revision, apply ? 1 : 0);
+        expect(
+          await (await f.workspace.store.resolve(_path)).readAsString(),
+          _raw,
+        );
+      },
+    );
+  }
+
   testWidgets(
     'B3-03 cancel stays pending, apply records draft only, new session carries no review',
     (tester) async {

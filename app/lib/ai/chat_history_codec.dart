@@ -105,22 +105,8 @@ Map<String, Object?> _encodeTurn(ChatTurn turn) {
   final stored = turn._stored;
   final versions =
       stored?.versions ?? reply?.versions ?? const <String, String>{};
-  final restoredStates = {
-    for (final edit in turn._restoredProposals) edit.snapshot.path: edit.state,
-  };
   final proposals = stored != null
-      ? [
-          for (final item in turn.historyProposals)
-            item.kind == HistoryProposalKind.markdown &&
-                    item.path != null &&
-                    restoredStates.containsKey(item.path)
-                ? HistoryProposal(
-                    item.kind,
-                    item.path,
-                    restoredStates[item.path]!,
-                  )
-                : item,
-        ]
+      ? turn.historyProposals
       : [
           for (final edit in turn.reviewableProposals)
             HistoryProposal(
