@@ -111,6 +111,7 @@ class AgentRun {
     required Future<void> Function() validateScope,
     required Future<String> Function(ModelToolCall) execute,
     required void Function(String) onDelta,
+    bool Function()? awaitingConsent,
     String? Function()? readingGuidance,
     bool forceFullRead = false,
     // Replaces [validateScope] before a tool batch only. It receives the
@@ -289,6 +290,13 @@ class AgentRun {
             repeated: read && !readSignatures.add(signature),
           );
           output = await execute(call);
+          // Consent ends this submission. Never run later calls in the
+          // batch or wait for another inference to display the request.
+          if (awaitingConsent?.call() == true) {
+            await validateScope();
+            cancel.check();
+            return replies.join('\n\n');
+          }
           if (!locator) executed++;
           latest.putIfAbsent(signature, () => []).add(output);
         }

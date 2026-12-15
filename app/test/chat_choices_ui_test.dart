@@ -1,7 +1,13 @@
+import 'dart:io';
+import 'dart:ui' as ui;
+
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:starmd/ai/chat_session.dart';
 import 'package:starmd/core/errors/app_error.dart';
+import 'package:starmd/l10n/strings.dart';
 import 'package:starmd/models/model_catalog.dart';
 import 'package:starmd/models/model_config.dart';
 import 'package:starmd/models/model_registry.dart';
@@ -39,7 +45,233 @@ class _AuthorizedModels extends Fake
       CatalogModel(config.model, config.name);
 }
 
+void parentAccessUiTests() {
+  for (final zh in [false, true]) {
+    testWidgets(
+      'only a live parent access request can expand the chat folder (${zh ? 'zh' : 'en'})',
+      (tester) async {
+        tester.view.physicalSize = const Size(360, 840);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        final strings = Strings(zh);
+        final models = _AuthorizedModels();
+        final responder = ControlledChatResponder();
+        const folder = 'notes/maps';
+        const source = '$folder/intro.md';
+        final chat = ChatSession('workspace')
+          ..chooseFolder(folder)
+          ..updateIndex([source, 'notes/rules.md', 'elsewhere.md'])
+          ..attach(source);
+        addTearDown(chat.dispose);
+        addTearDown(models.dispose);
+
+        final captureKey = GlobalKey();
+        Future<void> render({required bool enabled}) => tester.pumpWidget(
+          MaterialApp(
+            debugShowCheckedModeBanner: false,
+            locale: Locale(zh ? 'zh' : 'en'),
+            supportedLocales: const [Locale('en'), Locale('zh')],
+            localizationsDelegates: GlobalMaterialLocalizations.delegates,
+            theme: ThemeData(
+              brightness: zh ? Brightness.dark : Brightness.light,
+            ),
+            home: Center(
+              child: SizedBox(
+                width: 360,
+                height: 840,
+                child: RepaintBoundary(
+                  key: captureKey,
+                  child: Scaffold(
+                    body: ChatPage(
+                      enabled: enabled,
+                      session: chat,
+                      models: models,
+                      responder: responder,
+                      configure: () {},
+                      switchFolder: (_, {composer}) =>
+                          fail('The chat must stay open'),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await render(enabled: true);
+        await tester.pumpAndSettle();
+
+        final expand = find.byKey(const ValueKey('chatExpandAccess'));
+        final confirm = find.byKey(const ValueKey('chatConfirmExpandAccess'));
+        final deny = find.byKey(const ValueKey('chatDenyExpandAccess'));
+        final draft = TextEditingValue(
+          text: zh ? '请按章节比较' : 'Compare each chapter',
+          selection: const TextSelection.collapsed(offset: 5),
+        );
+        Future<void> capture(String stage) async {
+          final evidence = Platform.environment['STARMDS_EVIDENCE'];
+          if (evidence == null) return;
+          await tester.runAsync(() async {
+            final boundary = tester.renderObject<RenderRepaintBoundary>(
+              find.byKey(captureKey),
+            );
+            final image = await boundary.toImage(pixelRatio: 2);
+            try {
+              final png = await image.toByteData(
+                format: ui.ImageByteFormat.png,
+              );
+              final theme = zh ? 'dark' : 'light';
+              await File('$evidence/parent-access-$theme-$stage.png')
+                  .writeAsBytes(png!.buffer.asUint8List());
+            } finally {
+              image.dispose();
+            }
+          });
+        }
+
+        void expectNoButtons() {
+          expect(expand, findsNothing);
+          expect(confirm, findsNothing);
+          expect(deny, findsNothing);
+          expect(find.byKey(const ValueKey('chatChoiceSubmit')), findsNothing);
+          expect(find.byKey(const ValueKey('chatChoice-0')), findsNothing);
+        }
+
+        Future<ChatTurn> exchange(String prompt, ChatReply reply) async {
+          chat.draft.text = prompt;
+          await tester.pump();
+          await tester.tap(find.byKey(const ValueKey('chatSend')));
+          await tester.pump();
+          expectNoButtons();
+          expect(responder.requests.last.prompt, prompt);
+          responder.responses.last.complete(reply);
+          chat.draft.value = draft;
+          await tester.pumpAndSettle();
+          return chat.turns.last;
+        }
+
+        Future<void> decide(ChatTurn turn, {required bool grant}) async {
+          final count = responder.requests.length;
+          final allowAgain = tester.widget<FilledButton>(confirm).onPressed!;
+          final action = grant ? confirm : deny;
+          await tester.ensureVisible(action);
+          await tester.pumpAndSettle();
+          expect(action.hitTestable(), findsOneWidget);
+          await tester.tap(action);
+          // A queued second tap must not reverse a denial or grant another level.
+          allowAgain();
+          await tester.pumpAndSettle();
+          expect(
+            turn.parentAccessDecision,
+            grant ? ParentAccessDecision.granted : ParentAccessDecision.denied,
+          );
+          final status = grant
+              ? 'chatExpandAccessGranted'
+              : 'chatExpandAccessDenied';
+          expect(find.text(strings.get(status)), findsWidgets);
+          expectNoButtons();
+          expect(chat.draft.value, draft);
+          expect(chat.references, [source]);
+          expect(chat.turns, hasLength(count));
+          expect(responder.requests, hasLength(count));
+        }
+
+        expectNoButtons();
+        final prompt = zh ? '对照总规则检查地图设定' : 'Compare the map with the rules';
+        final reason = zh
+            ? '需要读取上一级目录中的总规则。'
+            : 'I need to read the rules in the parent folder.';
+        final request = ChatReply(reason, parentAccessReason: reason);
+        final first = await exchange(prompt, request);
+        expect(chat.folder, folder);
+        expect(expand, findsNothing);
+        expect(find.byType(AlertDialog), findsNothing);
+        expect(find.text(reason), findsOneWidget);
+        expect(find.text(strings.get('chatExpandAccessTitle')), findsOneWidget);
+        expect(
+          find.text(strings.chatExpandAccessPaths(folder, 'notes')),
+          findsOneWidget,
+        );
+        expect(
+          find.text(strings.get('chatExpandAccessPermissions')),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(of: find.byType(ChatScrollView), matching: confirm),
+          findsOneWidget,
+        );
+        await tester.ensureVisible(confirm);
+        await tester.pumpAndSettle();
+        await capture('request');
+        final oldAllow = tester.widget<FilledButton>(confirm).onPressed!;
+        await render(enabled: false);
+        await tester.pumpAndSettle();
+        expectNoButtons();
+        oldAllow();
+        expect(first.parentAccessDecision, isNull);
+        expect(chat.folder, folder);
+        await render(enabled: true);
+        await tester.pumpAndSettle();
+        expect(confirm, findsOneWidget);
+        expect(deny, findsOneWidget);
+        await decide(first, grant: false);
+        expect(chat.folder, folder);
+        await capture('denied');
+
+        final stale = await exchange(prompt, request);
+        final obsoleteAllow = tester.widget<FilledButton>(confirm).onPressed!;
+        await exchange('What is in this folder?', const ChatReply('A map.'));
+        expectNoButtons();
+        expect(
+          find.text(strings.get('chatExpandAccessExpired')),
+          findsOneWidget,
+        );
+        obsoleteAllow();
+        expect(stale.parentAccessDecision, isNull);
+        expect(chat.folder, folder);
+        const fake =
+            'Which option do you prefer?\n'
+            '1. Authorize the parent folder\n'
+            '2. Keep the current permissions';
+        final textOnly = await exchange(prompt, const ChatReply(fake));
+        expectNoButtons();
+        expect(textOnly.response, fake);
+        expect(chat.folder, folder);
+
+        final approved = await exchange(prompt, request);
+        await decide(approved, grant: true);
+        expect(approved.request.folderPaths, [source]);
+        expect(chat.folder, 'notes');
+        await capture('granted');
+
+        final root = await exchange('Compare with elsewhere.md', request);
+        expect(root.request.folder, 'notes');
+        expect(root.request.folderPaths, contains('notes/rules.md'));
+        expect(root.request.folderPaths, isNot(contains('elsewhere.md')));
+        expect(
+          find.text(
+            strings.chatExpandAccessPaths(
+              'notes',
+              strings.get('chatEntireWorkspace'),
+            ),
+          ),
+          findsOneWidget,
+        );
+        await decide(root, grant: true);
+        expect(chat.folder, '');
+        final atRoot = await exchange('Continue', request);
+        expect(atRoot.request.folder, '');
+        expect(atRoot.request.folderPaths, contains('elsewhere.md'));
+        expectNoButtons();
+        expect(tester.takeException(), isNull);
+      },
+    );
+  }
+}
+
 void main() {
+  parentAccessUiTests();
   testWidgets('directory question offers a folder picker after the reply', (
     tester,
   ) async {

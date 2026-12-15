@@ -21,6 +21,8 @@ part 'chat_history_codec.dart';
 
 enum ChatTurnState { pending, complete, failed, cancelled, interrupted }
 
+enum ParentAccessDecision { granted, denied }
+
 enum ChatFileOperation { pending, unchanged, changed }
 
 enum AgentProgress {
@@ -216,7 +218,10 @@ class ChatRequest {
 }
 
 class ChatReply {
-  const ChatReply(this.text);
+  const ChatReply(this.text, {this.parentAccessReason});
+
+  /// Only a native request carries this reason. History restores text alone.
+  final String? parentAccessReason;
   HeadingChoices? get headingChoices => null;
   bool get reselectHeading => false;
   String? get headingOnlyPath => null;
@@ -385,6 +390,8 @@ class ChatTurn {
   String get response => _response;
   AppErrorCode? get error => _error;
   ChatReply? get reply => _reply;
+  ParentAccessDecision? _parentAccessDecision;
+  ParentAccessDecision? get parentAccessDecision => _parentAccessDecision;
   bool get hasRestoredProposals => _restoredProposals.isNotEmpty;
   // AiTools removes pending edits during execution. After the reply arrives,
   // invalidate only edits that existed when the file changed, since a later
@@ -505,8 +512,57 @@ class ChatSession extends ChangeNotifier {
   static bool inside(String path, String? folder) =>
       folder == null || folder.isEmpty || path.startsWith('$folder/');
 
+  /// The empty string denotes the workspace root. It has no parent grant.
+  String? get parentFolder {
+    final current = folder;
+    if (current == null || current.isEmpty) return null;
+    final slash = current.lastIndexOf('/');
+    return slash < 0 ? '' : current.substring(0, slash);
+  }
+
+  /// Consent applies only to the live turn in its original conversation.
+  bool canAnswerParentAccess(
+    ChatTurn turn,
+    ModelConfig model,
+    ChatResponder responder,
+  ) =>
+      turn.reply?.parentAccessReason != null &&
+      turn.parentAccessDecision == null &&
+      parentFolder != null &&
+      canAnswerChoice(turn, model, responder);
+
+  /// Resolves one request without sending a message or changing the draft.
+  void answerParentAccess(
+    ChatTurn turn,
+    ModelConfig model,
+    ChatResponder responder, {
+    required bool grant,
+  }) {
+    if (!canAnswerParentAccess(turn, model, responder)) return;
+    if (grant) {
+      turn._parentAccessDecision = ParentAccessDecision.granted;
+      expandToParent();
+    } else {
+      turn._parentAccessDecision = ParentAccessDecision.denied;
+      _notify();
+    }
+  }
+
+  /// Only the app's explicit confirmation may widen this conversation.
+  /// Past requests retain their original folder and frozen list of paths.
+  void expandToParent() {
+    final parent = parentFolder;
+    if (_disposed || !available || sending || parent == null) return;
+    _folder = parent;
+    _scopeChanged();
+  }
+
   void chooseFolder(String? value) {
     if (sending || value == _folder) return;
+    for (final turn in _turns) {
+      turn.request._submission.revoked = true;
+      turn.request.audit?.invalid = true;
+    }
     _folder = value;
     _references.removeWhere((p) => !inside(p, value));
     _selections.removeWhere((p, _) => !inside(p, value));
@@ -928,6 +984,7 @@ class ChatSession extends ChangeNotifier {
     final stillAllowed =
         following &&
         prior != null &&
+        prior.request.folder == folder &&
         !prior.request._submission.revoked &&
         prior.request.modelOrNull?.fingerprint == model?.fingerprint &&
         prior.request.authorizationEpoch == epoch &&
@@ -1004,18 +1061,24 @@ class ChatSession extends ChangeNotifier {
     return turn.request.folder == null ||
         (_selections.isEmpty &&
             _expiredSelections.isEmpty &&
-            turn._folderDigest == _currentFolderDigest);
+            turn._folderDigest == _manifestDigest(turn.request.folder!));
   }
 
   List<String>? _digestIndex;
-  String? _digestFolder, _digestValue;
-  String get _currentFolderDigest {
-    if (!identical(_digestIndex, _index) || _digestFolder != folder) {
+  final _manifestDigests = <String, String>{};
+  String get _currentFolderDigest => _manifestDigest(folder!);
+
+  String _manifestDigest(String scope) {
+    if (!identical(_digestIndex, _index)) {
       _digestIndex = _index;
-      _digestFolder = folder;
-      _digestValue = _historyDigest(jsonEncode(index));
+      _manifestDigests.clear();
     }
-    return _digestValue!;
+    return _manifestDigests.putIfAbsent(
+      scope,
+      () => _historyDigest(
+        jsonEncode(_index.where((path) => inside(path, scope)).toList()),
+      ),
+    );
   }
 
   bool _allowsContext(
@@ -1036,14 +1099,20 @@ class ChatSession extends ChangeNotifier {
       });
 
   bool allowsFolderRequest(ChatRequest request) =>
-      _allowsFolderRequest(request, false);
+      request.folder == folder && _allowsFolderRequest(request, false);
 
   bool _allowsFolderRequest(
     ChatRequest request,
     bool preserveUnverified, [
     Set<String> retired = const {},
   ]) {
-    if (request.folder != folder) return false;
+    final originalFolder = request.folder;
+    if (originalFolder != folder &&
+        (folder == null ||
+            originalFolder == null ||
+            !inside(originalFolder, folder))) {
+      return false;
+    }
     if (request.folderPaths.isEmpty) return true;
     return request.folderPaths.every((original) {
       final path = request._submission.current(original);
@@ -1136,11 +1205,14 @@ class ChatSession extends ChangeNotifier {
       isLatestAttempt(turn);
 
   bool canRetry(ChatTurn turn, ChatResponder responder) =>
-      _retryCandidate(turn) && _authorized(turn.request, responder);
+      _retryCandidate(turn) &&
+      turn.request.folder == folder &&
+      _authorized(turn.request, responder);
 
   Future<void> retry(ChatTurn turn, ChatResponder responder) async {
     if (!_retryCandidate(turn)) return;
-    if (!_authorized(turn.request, responder)) {
+    if (turn.request.folder != folder ||
+        !_authorized(turn.request, responder)) {
       throw const AppError(AppErrorCode.chatReferenceInvalid);
     }
     final request = turn.request;

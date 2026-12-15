@@ -160,7 +160,7 @@ void main() {
       HttpOverrides.global = priorHttp;
     });
 
-    test('Chat Completions exposes 4 directory tools in completely empty root/subfolder and creates Chinese/special-char directories', () async {
+    test('Chat Completions offers directory tools and parent access in an empty subfolder', () async {
       final fixture = await IsolatedWorkspace.create();
       addTearDown(fixture.dispose);
       final store = fixture.store;
@@ -221,10 +221,10 @@ void main() {
       final firstBody = server.bodies.first;
       final wireTools = (firstBody['tools'] as List)
           .cast<Map<String, dynamic>>();
-      expect(
-        wireTools.map((t) => (t['function'] as Map)['name']).toSet(),
-        expectedTools,
-      );
+      expect(wireTools.map((t) => (t['function'] as Map)['name']).toSet(), {
+        ...expectedTools,
+        'request_parent_access',
+      });
       final systemPrompt =
           ((firstBody['messages'] as List).first as Map)['content'] as String;
       expect(

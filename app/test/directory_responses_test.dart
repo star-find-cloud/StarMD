@@ -107,7 +107,10 @@ void main() {
       );
       expect(
         names,
-        unorderedEquals(DirectoryTools.definitions.map((tool) => tool.name)),
+        unorderedEquals([
+          ...DirectoryTools.definitions.map((tool) => tool.name),
+          'request_parent_access',
+        ]),
       );
       final results = (server.bodies.last['input'] as List).where(
         (item) => item['type'] == 'function_call_output',

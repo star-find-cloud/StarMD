@@ -413,7 +413,8 @@ void aiRequestTests({bool native = false}) {
       expect(sent, isNot(contains('蓝色')));
       expect(sent, isNot(contains('old quote')));
       expect(sent, isNot(contains('Source changed')));
-      expect(sent, contains('No version comparison'));
+      expect(sent, isNot(contains('Earlier answer withheld')));
+      expect(sent, contains('引用安装原句'));
       expect(sent, contains('do not redo completed past tasks'));
       expect(transport.availableTools, isNotEmpty);
       expect(controllers, isEmpty);
@@ -461,6 +462,7 @@ void aiRequestTests({bool native = false}) {
     service = AiRequestService(
       models: models,
       currentStore: () => fixture.store,
+      existingDocument: (path) async => controllers[path],
       document: (path) async {
         if (!controllers.containsKey(path)) {
           controllers[path] = await LiveDocumentController.create(

@@ -1199,7 +1199,14 @@ class _ChatPageState extends State<ChatPage> {
 
   Widget _turn(ChatTurn turn, double width, ModelConfig? activeModel) {
     final request = turn.request;
-    final choices = activeModel == null ? null : _choices(turn);
+    final reason = turn.reply?.parentAccessReason;
+    // The tool reason can also be the reply text. Show it once, as plain text.
+    final response = reason != null && turn.response.trim() == reason.trim()
+        ? ''
+        : turn.response;
+    final choices = activeModel == null || reason != null
+        ? null
+        : _choices(turn);
     final showChoices =
         activeModel != null &&
         choices != null &&
@@ -1252,7 +1259,10 @@ class _ChatPageState extends State<ChatPage> {
               _agentBubble(
                 turn,
                 bounds,
-                response: showChoices ? choices.question : turn.response,
+                response: showChoices ? choices.question : response,
+                parentAccess: reason == null
+                    ? null
+                    : _parentAccess(turn, reason, activeModel),
                 showFolderAccess:
                     activeModel != null &&
                     turn.state == ChatTurnState.complete &&
@@ -1288,6 +1298,102 @@ class _ChatPageState extends State<ChatPage> {
               ),
             ],
           ),
+        ],
+      ),
+    );
+  }
+
+  Widget _parentAccess(ChatTurn turn, String reason, ModelConfig? model) {
+    final session = widget.session;
+    final parent = session.parentFolder;
+    final pending =
+        model != null &&
+        parent != null &&
+        session.canAnswerParentAccess(turn, model, widget.responder);
+    final (label, icon) = switch (turn.parentAccessDecision) {
+      ParentAccessDecision.granted => (
+        'chatExpandAccessGranted',
+        Icons.check_circle_outline,
+      ),
+      ParentAccessDecision.denied => (
+        'chatExpandAccessDenied',
+        Icons.block_outlined,
+      ),
+      null when pending => (
+        'chatExpandAccessTitle',
+        Icons.folder_shared_outlined,
+      ),
+      null => ('chatExpandAccessExpired', Icons.history),
+    };
+    final style = Theme.of(context).textTheme;
+    void answer(ModelConfig model, {required bool grant}) {
+      if (!mounted ||
+          !identical(widget.session, session) ||
+          !widget.enabled ||
+          selectedModel?.fingerprint != model.fingerprint ||
+          !widget.models.isAuthorized(model)) {
+        return;
+      }
+      session.answerParentAccess(turn, model, widget.responder, grant: grant);
+    }
+
+    return Padding(
+      padding: const EdgeInsets.only(top: 8),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        spacing: 8,
+        children: [
+          Text(reason),
+          Row(
+            spacing: 8,
+            children: [
+              Icon(icon, size: 18, color: context.foreground),
+              Flexible(
+                child: Semantics(
+                  liveRegion: true,
+                  child: Text(s.get(label), style: style.titleSmall),
+                ),
+              ),
+            ],
+          ),
+          if (pending) ...[
+            PrototypePanel(
+              color: context.panelColor,
+              radius: 10,
+              child: Text(
+                s.chatExpandAccessPaths(
+                  turn.request.folder!,
+                  parent.isEmpty ? s.get('chatEntireWorkspace') : parent,
+                ),
+                style: style.bodyMedium,
+              ),
+            ),
+            Text(s.get('chatExpandAccessPermissions'), style: style.bodySmall),
+          ],
+          if (pending ||
+              model != null &&
+                  turn.parentAccessDecision == ParentAccessDecision.granted)
+            Text(
+              s.get('chatExpandAccessNext'),
+              style: style.bodySmall?.copyWith(color: context.secondaryText),
+            ),
+          if (pending)
+            Wrap(
+              alignment: WrapAlignment.end,
+              spacing: 8,
+              children: [
+                TextButton(
+                  key: const ValueKey('chatDenyExpandAccess'),
+                  onPressed: () => answer(model, grant: false),
+                  child: Text(s.get('chatDenyExpandAccess')),
+                ),
+                FilledButton(
+                  key: const ValueKey('chatConfirmExpandAccess'),
+                  onPressed: () => answer(model, grant: true),
+                  child: Text(s.get('chatConfirmExpandAccess')),
+                ),
+              ],
+            ),
         ],
       ),
     );
@@ -1357,6 +1463,7 @@ class _ChatPageState extends State<ChatPage> {
     ChatTurn turn,
     BoxConstraints bounds, {
     required String response,
+    required Widget? parentAccess,
     required bool showFolderAccess,
     required Widget? menu,
   }) => ConstrainedBox(
@@ -1476,6 +1583,7 @@ class _ChatPageState extends State<ChatPage> {
               ),
             ),
           ?menu,
+          ?parentAccess,
           if (showFolderAccess) ...[
             const Divider(),
             Text(

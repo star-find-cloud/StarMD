@@ -644,6 +644,7 @@ class _HomeState extends State<Home> {
       currentStore: () => activeStore,
       wikiWorkspace: (store) => WikiWorkspace(store, workspaces.managed),
       document: aiDocument,
+      existingDocument: _resolveAiDocument,
       directoryAction: runDirectoryTool,
       fileAction: runFileTool,
       directoryIndex: () => browser?.directories ?? directories,

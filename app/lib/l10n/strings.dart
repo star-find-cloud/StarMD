@@ -37,6 +37,9 @@ class Strings {
       zh ? '请求 $index · $date $time' : 'Request $index · $date $time';
   String usageRetry(String retry) => zh ? '第 $retry 次重试' : 'Retry $retry';
   String usageCost(String cost) => zh ? '预计费用 $cost' : 'Estimated cost $cost';
+  String chatExpandAccessPaths(String current, String parent) => zh
+      ? '当前目录：$current\n上一级：$parent'
+      : 'Current folder: $current\nParent: $parent';
   String gitLineCount(bool added, int count, String formatted) {
     if (zh) return '${added ? "新增" : "删除"} $formatted 行';
     return '$formatted ${count == 1 ? "line" : "lines"} ${added ? "added" : "deleted"}';
@@ -330,6 +333,15 @@ class Strings {
     'chatFolder': 'Choose workspace folder',
     'chatFolderAccessHint': 'StarMD · No folder selected. Choose a parent folder to create empty subfolders, move or rename them. Moving a folder to the recycle bin requires your confirmation.',
     'chatExpandFolder': 'Expand {folder}',
+    'chatExpandAccessTitle': 'Allow access to the parent folder?',
+    'chatEntireWorkspace': 'Entire workspace (root folder)',
+    'chatExpandAccessPermissions': 'In this folder and its subfolders, the AI can read Markdown and directly create, move or rename Markdown files and folders. Text edits and deletions still require your approval.',
+    'chatExpandAccessNext': 'The new scope starts with your next message in this chat. No message is sent automatically.',
+    'chatConfirmExpandAccess': 'Allow',
+    'chatDenyExpandAccess': 'Decline',
+    'chatExpandAccessGranted': 'Parent folder access granted',
+    'chatExpandAccessDenied': 'Parent folder access declined',
+    'chatExpandAccessExpired': 'Access request unavailable',
     'chatCollapseFolder': 'Collapse {folder}',
     'chatFolderNote': 'The model can see Markdown paths and read files as needed. It can create, move and rename subfolders directly. Moving a folder to the recycle bin requires your confirmation.',
     'chatRemoveFolder': 'Remove workspace folder',
@@ -1036,6 +1048,15 @@ class Strings {
     'chatFolderAccessHint':
         'StarMD · 当前对话未选择文件夹。选择父目录后，AI 可直接新建空目录、移动或重命名子目录。移入回收站前会请你确认。',
     'chatExpandFolder': '展开 {folder}',
+    'chatExpandAccessTitle': '允许访问上一级目录？',
+    'chatEntireWorkspace': '整个工作区（根目录）',
+    'chatExpandAccessPermissions': 'AI 可在上一级目录及其所有子目录中读取 Markdown，直接新建、移动或重命名 Markdown 文件和目录。修改正文和删除仍需你确认。',
+    'chatExpandAccessNext': '从本会话的下一条消息起使用新范围，不会自动发送消息。',
+    'chatConfirmExpandAccess': '同意',
+    'chatDenyExpandAccess': '拒绝',
+    'chatExpandAccessGranted': '已同意访问上一级目录',
+    'chatExpandAccessDenied': '已拒绝访问上一级目录',
+    'chatExpandAccessExpired': '此授权申请当前不可用',
     'chatCollapseFolder': '收起 {folder}',
     'chatFolderNote':
         '模型可查看此目录下的 Markdown 路径并按需读取文件，可直接创建、移动和重命名子目录。移入回收站前会请你确认。',

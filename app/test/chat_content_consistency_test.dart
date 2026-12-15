@@ -113,6 +113,7 @@ void main() {
       models: models,
       currentStore: () => fixture.store,
       document: (_) async => controller,
+      existingDocument: (_) async => controller,
       transport: transport,
     );
     chat = ChatSession(fixture.store.root.absolute.path)..updateIndex([_path]);
@@ -258,6 +259,7 @@ void main() {
             await send(_suggestion, propose: true);
             if (restore) await restorePending();
             await checkRead(_original, '入口仍在北岸。', review: 'edit proposed');
+            expect(jsonEncode(transport.packets.last), contains(_suggestion));
             final turn = chat.turns.first;
             expect(chat.allowsReview(turn, service), isTrue);
             final proposal = turn.reviewableProposals.single;

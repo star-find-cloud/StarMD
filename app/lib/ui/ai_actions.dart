@@ -1,7 +1,13 @@
 part of '../main.dart';
 
 extension _AiActions on _HomeState {
-  Future<LiveDocumentController> aiDocument(String path) async {
+  Future<LiveDocumentController> aiDocument(String path) async =>
+      (await _resolveAiDocument(path, open: true))!;
+
+  Future<LiveDocumentController?> _resolveAiDocument(
+    String path, {
+    bool open = false,
+  }) async {
     final owner = activeStore;
     await waitForDrafts(owner);
     if (!mounted ||
@@ -19,6 +25,7 @@ extension _AiActions on _HomeState {
       if (pending != null) {
         throw const AppError(AppErrorCode.aiDraftRecoveryRequired);
       }
+      if (!open) return null;
       final session = await workspace.open(path);
       await installSession(
         session,

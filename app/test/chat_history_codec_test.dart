@@ -287,8 +287,9 @@ void main() {
       final service = AiRequestService(
         models: registry,
         currentStore: () => fixture.store,
+        existingDocument: (_) async => null,
         document: (_) => throw StateError(
-          'A historical path must not cause an implicit file read',
+          'Historical verification must not create an editor',
         ),
         transport: transport,
       );
@@ -297,7 +298,9 @@ void main() {
       await service.respond(req, ChatCancellation(), (_) {});
       final packet = jsonEncode(transport.sent);
       expect(packet, isNot(contains('OLD_FILE_BODY')));
-      expect(packet, contains('No version comparison'));
+      expect(packet, contains('分析文件'));
+      expect(packet, isNot(contains('Earlier answer withheld')));
+      expect(packet, isNot(contains('new source')));
     },
   );
 

@@ -39,6 +39,7 @@ class AiTools {
     this.git,
     this.gitPaths, {
     this.folderPaths = const {},
+    this.canRequestParentAccess = false,
     this.directories,
     this.wiki,
     this.sources,
@@ -249,6 +250,17 @@ class AiTools {
   }
 
   static const _string = {'type': 'string'};
+  final bool canRequestParentAccess;
+  String? _parentAccessReason;
+  String? get parentAccessReason => _parentAccessReason;
+
+  static const _parentAccess = ModelTool(
+    'request_parent_access',
+    'Ask the user to grant this chat access to the immediate parent folder and its subfolders. '
+        'Give a brief plain-text reason in the user’s language naming the needed resource. '
+        'This ends the turn immediately. Only the user can grant access for future messages.',
+    {'reason': _string},
+  );
   static const _read = ModelTool(
     'read_markdown',
     'Read one page of an attached or folder-authorized file. offset and end_offset are UTF-16 indices; end_offset is exclusive and optional.',
@@ -321,6 +333,7 @@ class AiTools {
   );
 
   List<ModelTool> get definitions => [
+    if (canRequestParentAccess) _parentAccess,
     ...?directories?.available,
     if (documents.isNotEmpty || folderPaths.isNotEmpty) ...[
       _read,
@@ -391,6 +404,13 @@ class AiTools {
         return await wiki!.execute(call.name, args);
       }
       switch (call.name) {
+        case 'request_parent_access':
+          final reason = args['reason'];
+          if (reason is! String || reason.trim().isEmpty) {
+            return result('invalid_arguments');
+          }
+          _parentAccessReason = reason.trim();
+          return result('awaiting_user_consent');
         case 'read_markdown':
         case 'locate_heading':
         case 'propose_markdown_edit':

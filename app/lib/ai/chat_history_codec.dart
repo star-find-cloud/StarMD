@@ -136,7 +136,7 @@ Map<String, Object?> _encodeTurn(ChatTurn turn) {
           reply?.reselectHeading != true &&
           reply?.headingChoices == null &&
           request.historyIdentity != null &&
-          (request.paths.isEmpty && request.folder == null ||
+          (request.paths.isEmpty ||
               versions.isNotEmpty ||
               ConversationNote.from(request) != null) &&
           versions.values.every(_validVersion.hasMatch));
