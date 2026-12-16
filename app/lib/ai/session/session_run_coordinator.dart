@@ -286,6 +286,10 @@ final class SessionRunCoordinator {
           await Future<void>(() {});
         }
       } catch (error, stack) {
+        if (error is SessionRunInterrupted &&
+            error.reason == SessionInterruptionReason.user) {
+          _requestStop(period, SessionInterruptionReason.user);
+        }
         failure = (error: error, stack: stack);
       }
       period.settling = true;

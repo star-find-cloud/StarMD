@@ -322,7 +322,7 @@ void main() {
     final pending = await prompt('preserve me');
     final newer = sqlite3.open(file.path);
     addTearDown(newer.close);
-    newer.userVersion = 2;
+    newer.userVersion = 3;
     await expectLater(
       OpenCodeSessionStore.open(file),
       throwsA(
@@ -333,12 +333,80 @@ void main() {
         ),
       ),
     );
-    expect(newer.userVersion, 2);
+    expect(newer.userVersion, 3);
     expect(
       newer.select('SELECT id FROM session_inbox').single['id'],
       pending.id,
     );
   });
+
+  test(
+    'upgrades schema 1 without changing admitted inputs or messages',
+    () async {
+      final delivered = await prompt('keep delivered input');
+      store.promote(session, includeQueued: true);
+      final pending = await prompt('keep pending input');
+      final versionOne = sqlite3.open(file.path);
+      try {
+        versionOne.execute('DROP TABLE session_permission');
+        versionOne.userVersion = 1;
+      } finally {
+        versionOne.close();
+      }
+      await reopen();
+      expect(store.messages(session).single.id, delivered.id);
+      expect(store.inbox(session).single.id, pending.id);
+      expect(store.savedToolPermissions('workspace'), isEmpty);
+    },
+  );
+
+  test(
+    'saved permissions are workspace-specific, atomic and revocable',
+    () async {
+      store.setSavedToolPermissions('workspace', 'read', [
+        'a.md',
+        'b.md',
+      ], allow: true);
+      store.setSavedToolPermissions('another workspace', 'read', [
+        'a.md',
+      ], allow: true);
+      await reopen();
+      expect(
+        store.savedToolPermissions('workspace'),
+        unorderedEquals([('read', 'a.md'), ('read', 'b.md')]),
+      );
+      store.setSavedToolPermissions('workspace', 'read', [
+        'a.md',
+      ], allow: false);
+      final fault = sqlite3.open(file.path);
+      try {
+        fault.execute(
+          '''CREATE TRIGGER reject_second_permission BEFORE INSERT ON session_permission
+        WHEN NEW.resource = 'blocked.md' BEGIN SELECT RAISE(ABORT, 'fixture failure'); END''',
+        );
+        expect(
+          () => store.setSavedToolPermissions('workspace', 'read', [
+            'not-written.md',
+            'blocked.md',
+          ], allow: true),
+          throwsA(
+            isA<AppError>().having(
+              (error) => error.code,
+              'code',
+              AppErrorCode.storageFailed,
+            ),
+          ),
+        );
+      } finally {
+        fault.close();
+      }
+      await reopen();
+      expect(store.savedToolPermissions('workspace'), [('read', 'b.md')]);
+      expect(store.savedToolPermissions('another workspace'), [
+        ('read', 'a.md'),
+      ]);
+    },
+  );
 
   // runner/llm.ts:428–457 appends the length continuation directly.
   test('a direct synthetic notice does not touch the pending inbox', () async {

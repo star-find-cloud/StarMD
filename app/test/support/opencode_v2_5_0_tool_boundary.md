@@ -1,0 +1,31 @@
+# OpenCode v2.5.0：工具注册与权限（第四节点）
+
+固定上游为 `anomalyco/opencode` 的 `e6b216fd824d02493c7696e0dd012ddead3e6135`；许可见 `app/assets/opencode_session/LICENSE.opencode`。基于第三节点已验收的 `1c266bbf58fbd16be5369fd3bdb2bf31ba376bbf`。本节点把真实注册、授权和取消接入阶段运行器，不将旧聊天入口与新核心双跑。
+
+| 边界 | 固定源码与行为 |
+| --- | --- |
+| 注册和模型策略 | `core/src/tool.ts:619–642,690–749`、`tool/model-policy.ts:7–38`。每次从同一个快照提供模型定义和实际执行，按模型选择 `patch` 或 `edit`、`write`；按规则隐藏全面禁止的工具，不因一个路径拒绝隐藏其他允许路径。StarMD 不装 Shell、Code Mode、其别名或插件宿主，不沿用依赖 Shell 的 `glob`、`grep` 隐藏规则。 |
+| 解码、修复和结果 | `core/src/tool/runtime.ts:49–97,131–205,362–380`、`plugin/internal.ts` 和 `plugin/tool-input-repair.ts:132–325`。仅在定义支持时修复有效 JSON 字符串、嵌套对象、数值、布尔、数组与可选占位；修复后先解码，再用不可变调用参数作权限判定，随后执行同一份已验证输入。不把格式损坏或未完成的流式输入送给执行器。`runner/publish-stream-event.ts:33,519–526,598–616` 把已确认的非对象值投影为 `{value: …}`，解码仍收到原值。验证已声明的结构化输出并保留显示内容和元数据；输出未提供显示内容时转为文本，不在会话中写第二份结果。未知工具、输入错误及纠正意见按正常工具结果回送。 |
+| 权限、撤权和私有存储 | `core/src/permission.ts:248–284,325–378,392–450`、`permission/policy.ts:69–195`、`permission/saved.ts`。最后匹配的配置决定 allow/ask/deny；保存的 allow 只解决 ask，不覆盖 deny。一次授权、待确认项和选区授权不落库；仅显式工作区长期授权按 opaque 工作区键保存，事务完成才放行，撤权失败时不谎报成功。版本 1 到 2 只新增权限表，不改原消息、待发输入和运行权。 |
+| 仅选区与实际范围 | `core/src/file-access.ts:379–435` 的目标身份原则，叠加 StarMD 的已确认选区约束。可信应用适配器提供规范目标和当前选区版本，用半开 UTF-16 范围核对权限；不接受模型指定的授权，不把选区扩大为整文件、相邻文件或目录。范围失效时拒绝待决旧请求。文件阶段仍须在真实 I/O 前复核对象与范围，本节点不会打开、写入或恢复真实文档。 |
+| 拒绝、反馈与停止 | `core/src/session/model-request.ts:620–635`、`to-session-error.ts`、`runner/step.ts:203–245,352–418,449–505`、`core/test/session-permission-decline.test.ts:190–209`。策略拒绝和带反馈拒绝可回给模型；无反馈的人为拒绝作为 user interruption 收尾，取消同批调用，不再发请求。权限等待不为之后的底层调用增加协作停止时间。等模拟工具的真实本机 socket 确认关闭后才释放运行权；不可强制终止任意 Dart Future 的已知限制仍在。 |
+
+## 复跑范围
+
+从 `app/` 使用现有锁定 Flutter/Dart：
+
+```sh
+flutter pub get --offline --enforce-lockfile
+flutter analyze --no-pub --fatal-infos lib/ai/session test/opencode_session*test.dart \
+  test/support/opencode_session_responses_fixture.dart
+flutter test --no-pub --reporter expanded test/opencode_session*test.dart \
+  test/legacy_chat_archive_test.dart test/chat_history_store_test.dart \
+  test/chat_history_codec_test.dart test/model_http_transport_test.dart \
+  test/stream_recovery_transport_test.dart test/ag09_selection_and_proposal_recovery_test.dart
+```
+
+HTTPS 联验使用本机 TLS、已绑定的工具快照、阶段 runner、可重开的 SQLite 和下一次协议请求。覆盖字符串化根参数修复、越界与撤销、模型工具可见性、反馈、无反馈拒绝及同批真实资源关闭、等待期间停止和持久授权撤回。
+
+Dot Linux：上述 192 项全通过，其中新增 7 项注册与解码/结果用例、13 项权限用例、6 项 HTTPS/SQLite 联验和 2 项私有库升级/原子性用例；6 项现有 AG09 选区回归同时通过。离线依赖锁、变更文件格式、定向静态分析与 Git 空白检查通过。
+
+本次不接正式 `ai_scope.dart` / `ai_tools.dart` 或应用聊天入口；阶段路径不调用旧权限逻辑，生产清理在正式接管时联验。不移植外部扩展平台、远端机器策略或全通用 JSON Schema 引擎。未验真实文档读写/搜索/恢复、原生 Git、真实模型账号、移动端、Windows Debug 或完整上游 Bun 套件。

@@ -47,14 +47,16 @@ final class _LocalRun {
 }
 
 final class _StepAttempt {
-  _StepAttempt(this.runner, this.request)
+  _StepAttempt(this.runner, this.executeTool, this.request)
     : writer = _StepWriter(runner, request, runner._clock());
 
   final OpenCodeSessionRunner runner;
+  final SessionToolExecutor? executeTool;
   final SessionRunnerRequest request;
   final _StepWriter writer;
   final _locals = <_LocalRun>[];
   bool _toolAborted = false;
+  bool _toolDeclined = false;
   bool _localPublicationFailed = false;
 
   Future<_StepResult> run(_SessionRetry policy) async {
@@ -182,6 +184,9 @@ final class _StepAttempt {
       }
       writer.settle();
 
+      if (_toolDeclined) {
+        throw const SessionRunInterrupted(SessionInterruptionReason.user);
+      }
       if (retry != null && error != null && !_toolAborted) {
         return _StepRetry(retry, error, freshAssistant: true);
       }
@@ -203,8 +208,17 @@ final class _StepAttempt {
     }
   }
 
-  void _interruptTool(_LocalRun local) {
-    writer.failTool(local.call.id, _toolInterrupted);
+  void _interruptTool(_LocalRun local, {bool declined = false}) {
+    writer.failTool(
+      local.call.id,
+      declined
+          ? const {
+              'type': 'aborted',
+              'message': 'The user declined this tool call',
+            }
+          : _toolInterrupted,
+    );
+    if (declined) _toolDeclined = true;
     if (!_toolAborted && request.cancellation.reason == null) {
       _toolAborted = true;
       _stopTools(except: local);
@@ -221,11 +235,21 @@ final class _StepAttempt {
         });
         return;
       }
+      final execute = executeTool;
+      if (execute == null) {
+        writer.failTool(call.id, {
+          'type': 'tool.execution',
+          'message':
+              'No tool named "${call.name}" is currently available. '
+              'Please use a tool from the available tool list.',
+        });
+        return;
+      }
       final cancellation = local.cancellation;
       final SessionLocalToolResult? result;
       try {
         final running = Future<SessionLocalToolResult>.sync(
-          () => runner._executeTool((
+          () => execute((
             sessionId: request.sessionId,
             assistantMessageId: request.assistantMessageId,
             call: call,
@@ -241,6 +265,9 @@ final class _StepAttempt {
           running,
           cancellation._quiescent.future.then((_) => null),
         ]);
+      } on SessionToolDeclined {
+        _interruptTool(local, declined: true);
+        return;
       } on _LocalToolCancelled {
         _interruptTool(local);
         return;

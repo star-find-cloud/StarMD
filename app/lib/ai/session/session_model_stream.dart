@@ -231,15 +231,10 @@ abstract class _ModelParser {
       ),
     );
     hasCall = true; // Invalid final input is reported as a failed tool attempt.
-    Object? decoded;
     try {
       // Upstream parseToolInput treats a confirmed call without input
       // deltas as a no-argument call. Non-empty malformed JSON is never repaired.
-      decoded = jsonDecode(raw.isEmpty ? '{}' : raw);
-    } on FormatException {
-      // Invalid completed local arguments are a tool-input error, not a call.
-    }
-    if (decoded is Map<String, Object?>) {
+      final decoded = jsonDecode(raw.isEmpty ? '{}' : raw);
       out.add(
         SessionToolCall(
           id: id,
@@ -249,7 +244,8 @@ abstract class _ModelParser {
           native: metadata,
         ),
       );
-    } else {
+    } on FormatException {
+      // Invalid completed local arguments are a tool-input error, not a call.
       out.add(
         SessionToolInputError(
           id: id,

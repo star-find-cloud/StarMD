@@ -427,7 +427,7 @@ void main() {
           content: [
             {
               'type': 'text',
-              'text': 'accepted ${invocation.call.input['name']}',
+              'text': 'accepted ${invocation.call.recordInput['name']}',
             },
           ],
         );
@@ -613,7 +613,7 @@ _responsesFixture() async {
       ],
     ),
     executeTool: (invocation) {
-      calls.add(invocation.call.input['name'] as String);
+      calls.add(invocation.call.recordInput['name'] as String);
       return const SessionLocalToolResult(
         content: [
           {'type': 'text', 'text': 'accepted'},

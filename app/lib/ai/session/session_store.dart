@@ -114,13 +114,15 @@ final class OpenCodeSessionStore {
   final String _location;
   final DateTime Function() _clock;
 
-  static const _version = 1;
+  static const _version = 2;
+  static const _permissionTable = 'session_permission';
   static const _tables = [
     'session',
     'session_event',
     'session_inbox',
     'session_message',
     'session_part',
+    _permissionTable,
   ];
 
   /// Open the app-private file; the owner must call [close].
@@ -142,20 +144,28 @@ final class OpenCodeSessionStore {
         clock,
       );
       if (connection.userVersion != _version) {
-        final schemas = await Future.wait([
+        final schemas = {
           for (final table in _tables)
-            rootBundle.loadString('assets/opencode_session/$table.sql'),
-        ]);
+            table: await rootBundle.loadString(
+              'assets/opencode_session/$table.sql',
+            ),
+        };
         store._transaction(() {
           // Another connection may have initialized the database while assets
           // were loading. Unknown schemas are never written or replaced.
           if (connection.userVersion == _version) return;
-          if (connection.userVersion != 0 ||
-              connection.select('SELECT name FROM sqlite_schema').isNotEmpty) {
-            throw const AppError(AppErrorCode.storageFailed);
-          }
-          for (final sql in schemas) {
-            connection.execute(sql);
+          switch (connection.userVersion) {
+            case 0
+                when connection
+                    .select('SELECT name FROM sqlite_schema')
+                    .isEmpty:
+              for (final sql in schemas.values) {
+                connection.execute(sql);
+              }
+            case 1:
+              connection.execute(schemas[_permissionTable]!);
+            default:
+              throw const AppError(AppErrorCode.storageFailed);
           }
           connection.userVersion = _version;
         });
@@ -179,6 +189,41 @@ final class OpenCodeSessionStore {
     _db.close();
     _forgetConnectionExecutions();
   }
+
+  /// Loads explicit saved allows for one opaque workspace, not an OS grant.
+  List<(String action, String resource)> savedToolPermissions(
+    String workspaceId,
+  ) {
+    try {
+      return List.unmodifiable([
+        for (final row in _db.select(
+          'SELECT action, resource FROM session_permission WHERE workspace_id = ?',
+          [workspaceId],
+        ))
+          (row['action'] as String, row['resource'] as String),
+      ]);
+    } on SqliteException {
+      throw const AppError(AppErrorCode.storageFailed);
+    }
+  }
+
+  /// Saves or revokes a single decision's resource patterns atomically.
+  void setSavedToolPermissions(
+    String workspaceId,
+    String action,
+    List<String> resources, {
+    required bool allow,
+  }) => _transaction(() {
+    for (final resource in resources) {
+      _db.execute(
+        allow
+            ? 'INSERT INTO session_permission (workspace_id, action, resource) '
+                  'VALUES (?, ?, ?) ON CONFLICT (workspace_id, action, resource) DO NOTHING'
+            : 'DELETE FROM session_permission WHERE workspace_id = ? AND action = ? AND resource = ?',
+        [workspaceId, action, resource],
+      );
+    }
+  });
 
   /// Creates a session, or returns the original identity for an ID retry.
   ({String id, String workspaceId}) create({

@@ -162,7 +162,7 @@ final class _StepWriter {
       case SessionToolCall(
         :final id,
         :final name,
-        :final input,
+        :final recordInput,
         :final providerExecuted,
         :final native,
       ):
@@ -178,7 +178,7 @@ final class _StepWriter {
           ..hosted = providerExecuted;
         record(SessionEventKind.toolCalled, {
           'id': id,
-          'input': input,
+          'input': recordInput,
           'executed': providerExecuted,
           'native': ?_native(native),
         });

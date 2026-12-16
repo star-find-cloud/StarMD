@@ -21,6 +21,7 @@ final class SessionRunnerSelection {
     required this.agent,
     required this.model,
     this.tools = const [],
+    this.executeTool,
     this.system,
     this.steps,
     this.effort,
@@ -30,6 +31,9 @@ final class SessionRunnerSelection {
   final String agent;
   final SessionModelRef model;
   final List<SessionModelTool> tools;
+
+  /// The execution snapshot matching the advertised definitions for this step.
+  final SessionToolExecutor? executeTool;
   final List<SessionModelMessage>? system;
   final int? steps, outputTokens;
   final String? effort;
@@ -46,6 +50,10 @@ final class SessionToolCancellation {
   bool _forceRequested = false;
 
   bool get cancelled => _cancelled.isCompleted;
+
+  /// Observe a stop while waiting for app permission. No tool I/O has started,
+  /// so this wait must not request a grace period for the later operation.
+  Future<void> get stopSignal => _cancelled.future;
 
   /// Obtain this signal to participate in graceful user stop. This does not
   /// extend the grace window for teardown or an interrupted sibling.
@@ -105,6 +113,11 @@ final class _LocalToolCancelled implements Exception {
   const _LocalToolCancelled();
 }
 
+/// A user's explicit decline with no correction to give back to the model.
+final class SessionToolDeclined implements Exception {
+  const SessionToolDeclined();
+}
+
 /// Scoped to one local tool invocation, not the whole provider response.
 /// Returning certifies all owned I/O has ended. See
 /// [SessionToolCancellation.registerHardCancel] for an independent close path.
@@ -119,10 +132,15 @@ typedef SessionToolInvocation = ({
 final class SessionLocalToolResult {
   const SessionLocalToolResult({
     this.content = const [],
+    this.output,
     this.error,
     this.metadata,
   });
   final List<Map<String, Object?>> content;
+
+  /// Structured tool output before normalization; a present record may hold
+  /// an explicit JSON null without implying omitted output.
+  final ({Object? value})? output;
   final Map<String, Object?>? error, metadata;
 }
 
@@ -147,7 +165,7 @@ final class OpenCodeSessionRunner {
     this._store, {
     required this._stream,
     required this._select,
-    required this._executeTool,
+    this._executeTool,
     this._retryWait,
     this._clock = DateTime.now,
     double Function()? retryRandom,
@@ -157,7 +175,7 @@ final class OpenCodeSessionRunner {
   final OpenCodeSessionStore _store;
   final SessionModelStream _stream;
   final FutureOr<SessionRunnerSelection> Function(String) _select;
-  final SessionToolExecutor _executeTool;
+  final SessionToolExecutor? _executeTool;
   final Future<void> Function(Duration)? _retryWait;
   final DateTime Function() _clock;
   final double Function() _retryRandom;
@@ -243,6 +261,7 @@ final class OpenCodeSessionRunner {
       ];
       final attempt = _StepAttempt(
         this,
+        selected.executeTool ?? _executeTool,
         SessionRunnerRequest(
           sessionId: sessionId,
           assistantMessageId: assistantId,

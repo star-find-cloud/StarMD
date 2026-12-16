@@ -432,7 +432,7 @@ void main() {
     expect(got.error, isNull);
     final calls = got.events.whereType<SessionToolCall>().toList();
     expect(calls.map((call) => call.id), ['call-done-only', 'call-tracked']);
-    expect(calls.map((call) => call.input['path']), [
+    expect(calls.map((call) => call.recordInput['path']), [
       'early.md',
       'authoritative.md',
     ]);
@@ -488,7 +488,9 @@ void main() {
     // This fixture reads provider events only. The runner sees the repeated
     // input start and fails the step before the second call can dispatch.
     expect(
-      got.events.whereType<SessionToolCall>().map((call) => call.input['path']),
+      got.events.whereType<SessionToolCall>().map(
+        (call) => call.recordInput['path'],
+      ),
       ['a.md', 'b.md'],
     );
   });

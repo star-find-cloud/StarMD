@@ -165,7 +165,17 @@ final class SessionToolCall extends SessionStreamEvent {
     this.native,
   });
   final String id, name;
-  final Map<String, Object?> input;
+
+  /// The provider's confirmed, decoded JSON, before tool schema repair.
+  final Object? input;
+
+  /// The record-shaped transcript projection used by OpenCode's publisher.
+  Map<String, Object?> get recordInput => switch (input) {
+    final Map<String, Object?> value => value,
+    final Map value when value.keys.every((key) => key is String) =>
+      Map<String, Object?>.from(value),
+    final value => {'value': value},
+  };
   final bool providerExecuted;
   final String? namespace;
   final Map<String, Object?>? native;
