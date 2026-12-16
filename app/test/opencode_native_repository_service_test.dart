@@ -77,6 +77,35 @@ void main() {
     expect(await file(sibling).readAsString(), 'edit\n');
   });
 
+  test('Unstage is an exact Index entry operation', () async {
+    final folder = await Directory(file('notes').path).create();
+    await put('notes/kept.md', 'baseline\n');
+    await stage('notes/kept.md');
+    await initialCommit();
+    await folder.delete(recursive: true);
+    await stage('notes/kept.md');
+    final before = await base();
+    expect(before.staged, ['notes/kept.md']);
+    await expectLater(
+      native.execute(
+        RepositoryCommand.unstage,
+        agent: true,
+        includeDiffs: false,
+        path: 'notes',
+      ),
+      throwsA(failure(AppErrorCode.invalidPath)),
+    );
+    expect((await base()).stagedIdentity, before.stagedIdentity);
+    final restored = await native.execute(
+      RepositoryCommand.unstage,
+      agent: true,
+      includeDiffs: false,
+      path: 'notes/kept.md',
+    );
+    expect(restored.staged, isEmpty);
+    expect(restored.unstaged, ['notes/kept.md']);
+  });
+
   test(
     'agent commit uses the authorized Index and configured signature',
     () async {

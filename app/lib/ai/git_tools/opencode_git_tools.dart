@@ -175,15 +175,16 @@ final class OpenCodeGitTools {
 
   Future<void Function()> _authorize(
     SessionToolInvocation call,
-    Iterable<String> canonical,
-  ) async {
+    Iterable<String> canonical, {
+    String? action,
+  }) async {
     final paths = canonical.toSet().toList();
-    final action = call.call.name;
-    final grant = await workspace.authorize(call, action, paths);
+    final permission = action ?? call.call.name;
+    final grant = await workspace.authorize(call, permission, paths);
     return () {
       call.cancellation.check();
       grant.checkBeforeDispatch();
-      workspace.assertCurrentScope(call, action, paths);
+      workspace.assertCurrentScope(call, permission, paths);
     };
   }
 
@@ -196,6 +197,7 @@ final class OpenCodeGitTools {
   }
 
   void _requireAccess(SessionToolInvocation call, String action, String path) {
+    call.cancellation.check();
     if (!workspace.visibleFor(call, action, path)) {
       throw const SessionToolPermissionFailure(
         SessionPermissionFailureKind.blocked,
@@ -215,7 +217,6 @@ final class OpenCodeGitTools {
   // ordinary permission broker once for that action and its concrete batch.
   // This is app metadata preflight, never a diff or model-visible result.
   void _preflight(SessionToolInvocation call) {
-    call.cancellation.check();
     _requireAccess(call, call.call.name, _root);
   }
 
@@ -248,26 +249,32 @@ final class OpenCodeGitTools {
     }
     final raw = input['path'] as String?;
     final requested = raw == null ? null : workspace.canonical(raw);
-    final check = await _authorize(call, [requested ?? _root]);
-    final paths = <String>{};
-    if (requested != null) {
-      _requireAccess(call, 'read', requested);
-      paths.add(workspace.relative(requested));
-    } else {
-      final status = await _snapshot(check);
-      paths.addAll({
-        for (final path in [...status.staged, ...status.unstaged])
-          if (_visible(call, 'git_diff', path) && _visible(call, 'read', path))
-            path,
-      });
-    }
+    final before = await _snapshot(
+      () => _requireAccess(call, 'git_diff', requested ?? _root),
+    );
+    final changed = {...before.staged, ...before.unstaged};
+    final selected = requested == null
+        ? null
+        : _nativePath(before, workspace.relative(requested));
+    final paths = selected == null
+        ? {
+            for (final path in changed)
+              if (_visible(call, 'git_diff', path) &&
+                  _visible(call, 'read', path))
+                path,
+          }
+        : {selected};
+    final absolute = paths.map(workspace.canonical).toList();
+    final checkDiff = await _authorize(call, [
+      if (requested == null) _root else requested,
+      ...absolute,
+    ]);
+    final checkRead = absolute.isEmpty
+        ? null
+        : await _authorize(call, [?requested, ...absolute], action: 'read');
     void beforeDiff() {
-      check();
-      for (final path in paths) {
-        final absolute = workspace.canonical(path);
-        _requireAccess(call, 'git_diff', absolute);
-        _requireAccess(call, 'read', absolute);
-      }
+      checkDiff();
+      checkRead?.call();
     }
 
     final status = await _repo.execute(
@@ -300,14 +307,19 @@ final class OpenCodeGitTools {
     RepositoryCommand command,
   ) async {
     final path = workspace.canonical(call.call.recordInput['path'] as String);
-    final check = await _authorize(call, [path]);
-    final relative = workspace.relative(path);
+    final before = await _snapshot(
+      () => _requireAccess(call, call.call.name, path),
+    );
+    final relative = _nativePath(before, workspace.relative(path));
+    final actual = workspace.canonical(relative);
+    final check = await _authorize(call, [path, actual]);
     final stage = command == RepositoryCommand.stage;
     void beforeIndex() {
       check();
       if (stage) {
-        _requireAccess(call, 'read', path);
-        if (workspace.editorFor?.call(path)?.dirty == true) {
+        _requireAccess(call, 'read', actual);
+        if (workspace.editorFor?.call(actual)?.dirty == true ||
+            workspace.editorFor?.call(path)?.dirty == true) {
           throw const AppError(AppErrorCode.unsavedDocuments);
         }
       }
@@ -322,10 +334,28 @@ final class OpenCodeGitTools {
     );
     return _success({
       'path': relative,
-      'staged': status.staged.contains(relative),
-      'unstaged': status.unstaged.contains(relative),
+      'staged': _containsPath(status.staged, relative, status.ignoreCase),
+      'unstaged': _containsPath(status.unstaged, relative, status.ignoreCase),
     });
   }
+
+  // Prefer Git's spelling. Do not treat distinct case-colliding paths as
+  // aliases, and never fold the set used by the native diff authorization.
+  String _nativePath(RepositorySnapshot status, String requested) {
+    if (!status.ignoreCase) return requested;
+    final changed = {...status.staged, ...status.unstaged};
+    if (changed.contains(requested)) return requested;
+    final aliases = changed.where(
+      (path) => path.toLowerCase() == requested.toLowerCase(),
+    );
+    if (aliases.length > 1) throw const AppError(AppErrorCode.invalidPath);
+    return aliases.firstOrNull ?? requested;
+  }
+
+  bool _containsPath(List<String> paths, String path, bool ignoreCase) =>
+      paths.contains(path) ||
+      ignoreCase &&
+          paths.any((other) => other.toLowerCase() == path.toLowerCase());
 
   Future<SessionLocalToolResult> _commit(SessionToolInvocation call) async {
     final input = call.call.recordInput;

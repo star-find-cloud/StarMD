@@ -82,6 +82,20 @@ void main() {
       journal.close();
       await home.delete(recursive: true);
     });
+
+    // The fixture asserts exact LF bytes after native checkout/stash restore,
+    // regardless of the host's Git line-ending configuration.
+    final repo = Repository.open(root.path);
+    try {
+      final config = repo.config;
+      try {
+        config['core.autocrlf'] = 'false';
+      } finally {
+        config.free();
+      }
+    } finally {
+      repo.free();
+    }
   });
 
   void bind(Stream<SessionStreamEvent> Function(int) response) {
@@ -437,6 +451,77 @@ void main() {
     expect(await file('collision.txt').readAsString(), 'tracked on other\n');
     expect(checkoutSteps, ['before', 'after']);
   });
+
+  test(
+    'Diff uses the ordinary file-read decision before returning text',
+    () async {
+      await seed({'note.md': 'baseline\n'});
+      await file('note.md').writeAsString('fixture change\n');
+      permissions.setSessionRules(_session, [
+        SessionPermissionRule(
+          'read',
+          file('note.md').path,
+          SessionPermissionEffect.ask,
+        ),
+      ]);
+      bind((step) async* {
+        if (step == 1) yield _call('review', 'git_diff');
+        yield _finish;
+      });
+      final running = run();
+      final waiting = Stopwatch()..start();
+      while (permissions.pending(_session).isEmpty &&
+          waiting.elapsed < const Duration(seconds: 5)) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+      final request = permissions.pending(_session).single;
+      expect(request.request.action, 'read');
+      expect(request.request.targets.map((target) => target.path), [
+        file('note.md').path,
+      ]);
+      expect(
+        permissions.reply(
+          request.id,
+          SessionPermissionReply.reject,
+          feedback: 'Keep this patch private.',
+        ),
+        isTrue,
+      );
+      await running;
+      expect(
+        failures().single.data.toString(),
+        isNot(contains('fixture change')),
+      );
+      expect(permissions.pending(_session), isEmpty);
+    },
+  );
+
+  test(
+    'Case-insensitive Index reports and diffs the saved Git spelling',
+    () async {
+      final repo = Repository.open(root.path);
+      final config = repo.config;
+      try {
+        config['core.ignorecase'] = 'true';
+      } finally {
+        config.free();
+        repo.free();
+      }
+      await seed({'Note.md': 'original\n'});
+      await file('Note.md').writeAsString('updated\n');
+      bind((step) async* {
+        if (step == 1) yield _call('stage', 'git_stage', {'path': 'note.md'});
+        if (step == 2) yield _call('diff', 'git_diff', {'path': 'NOTE.md'});
+        yield _finish;
+      });
+      await run();
+      expect(failures(), isEmpty);
+      expect(result('stage')['staged'], isTrue);
+      expect(result('stage')['unstaged'], isFalse);
+      expect((result('diff')['index'] as Map)['text'], contains('+updated'));
+      expect(contentsAt('Note.md', index: true), 'updated\n');
+    },
+  );
 
   test(
     'A configured ask uses only one ordinary permission for the concrete Index',

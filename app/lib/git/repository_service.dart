@@ -54,6 +54,7 @@ class RepositorySnapshot implements RepositoryHead {
     this.headOid,
     this.pathDiff,
     this.stagedIdentity,
+    this.ignoreCase = false,
   });
   @override
   final String branch;
@@ -68,6 +69,7 @@ class RepositorySnapshot implements RepositoryHead {
   final String? headOid;
   final String? pathDiff;
   final String? stagedIdentity;
+  final bool ignoreCase;
 }
 
 class RepositoryService {
@@ -245,22 +247,7 @@ RepositorySnapshot _execute(
         index.read();
       }
       if (command == RepositoryCommand.unstage) {
-        if (repo.isBranchUnborn) {
-          index.remove(path!);
-          index.write();
-        } else {
-          final head = repo.headCommit;
-          final oid = head.oid;
-          try {
-            // libgit2 interprets brackets as a character class in a pathspec.
-            // DocumentStore already excludes the other glob metacharacters.
-            final literal = path!.replaceAll('[', r'\[').replaceAll(']', r'\]');
-            repo.resetDefault(oid: oid, pathspec: [literal]);
-          } finally {
-            oid.free();
-            head.free();
-          }
-        }
+        _unstageFile(repo, index, path!);
         index.read();
       }
       if (command == RepositoryCommand.commit) {
@@ -365,6 +352,9 @@ RepositorySnapshot _execute(
             worktreeChanges: unstaged,
             headOid: head?.oid.sha,
             stagedIdentity: _stagedIdentity(cached),
+            ignoreCase: index.capabilities.contains(
+              GitIndexCapability.ignoreCase,
+            ),
             pathDiff:
                 full && command == RepositoryCommand.status && path != null
                 ? _selectedDiff(working, {path})
@@ -540,6 +530,51 @@ List<String> _history(Repository repo, Commit? head) {
   }
   if (current != null && current != head) current.free();
   return List.unmodifiable(result);
+}
+
+// A pathspec can also match descendants. Change one literal Index entry
+// instead; refuse a file/directory swap that would displace other entries.
+void _unstageFile(Repository repo, Index index, String path) {
+  final head = repo.isBranchUnborn ? null : repo.headCommit;
+  final tree = head?.tree;
+  final original = Index.newInMemory();
+  try {
+    original.capabilities = index.capabilities;
+    if (tree != null) original.readTree(tree);
+    final ignoreCase = index.capabilities.contains(
+      GitIndexCapability.ignoreCase,
+    );
+    String key(String value) => ignoreCase ? value.toLowerCase() : value;
+    final target = key(path);
+    if (original.find(path)) {
+      if (index.any((entry) {
+        try {
+          final current = key(entry.path);
+          return current.startsWith('$target/') ||
+              target.startsWith('$current/');
+        } finally {
+          entry.free();
+        }
+      })) {
+        throw const AppError(AppErrorCode.invalidPath);
+      }
+      final entry = original[path];
+      try {
+        index.add(entry);
+      } finally {
+        entry.free();
+      }
+    } else if (index.find(path)) {
+      index.remove(path);
+    } else {
+      throw const AppError(AppErrorCode.invalidPath);
+    }
+    index.write();
+  } finally {
+    original.free();
+    tree?.free();
+    head?.free();
+  }
 }
 
 bool _selectedDelta(DiffDelta delta, Set<String> paths) =>
