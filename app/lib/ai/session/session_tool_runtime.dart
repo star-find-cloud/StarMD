@@ -101,6 +101,9 @@ final class SessionToolRuntime {
     SessionPermissionFailureKind.closed => throw SessionToolPermissionClosed(
       failure.message,
     ),
+    SessionPermissionFailureKind.reloaded => throw SessionToolWorkspaceReloaded(
+      failure.message,
+    ),
     SessionPermissionFailureKind.blocked ||
     SessionPermissionFailureKind.corrected => SessionLocalToolResult(
       error: {'type': 'permission.rejected', 'message': failure.message},

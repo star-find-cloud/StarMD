@@ -130,6 +130,13 @@ final class SessionToolPermissionClosed implements Exception {
   final String message;
 }
 
+/// The workspace replaced its tool services and the next selection is ready.
+final class SessionToolWorkspaceReloaded implements Exception {
+  const SessionToolWorkspaceReloaded(this.message);
+
+  final String message;
+}
+
 /// An adapter violated its own registration (not invalid model arguments).
 final class SessionToolAdapterDefect implements Exception {
   const SessionToolAdapterDefect();

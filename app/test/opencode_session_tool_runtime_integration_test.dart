@@ -531,6 +531,240 @@ void main() {
     );
   }
 
+  // session-step.test.ts:708–721 and runner/llm.ts:105–112,239–253:
+  // an old location's declined interaction can settle and continue, rather
+  // than recording the user's stop or discarding already settled effects.
+  test('replacing the workspace during a permission wait resumes the same execution', () async {
+    var priorEffects = 0;
+    final successorReads = <Map<String, Object?>>[];
+    final fixture = await _fixture(
+      peer: (_) {
+        priorEffects++;
+        return const SessionLocalToolResult(
+          content: [
+            {'type': 'text', 'text': 'Prior tool completed once'},
+          ],
+        );
+      },
+    );
+    final oldPermissions = fixture.permissions;
+    final successorPermissions = _permissions(fixture.store);
+    addTearDown(successorPermissions.close);
+    const successorSelection = SessionToolSelection(
+      'replacement.md',
+      start: 2,
+      end: 5,
+      revision: 2,
+    );
+    final successor = SessionToolRuntime(
+      registry: SessionToolRegistry([
+        SessionToolDefinition(
+          name: 'read',
+          description: 'Successor workspace reader',
+          permission: 'read',
+          parameters: const {
+            'type': 'object',
+            'required': ['path', 'start', 'end'],
+            'properties': {
+              'path': {'type': 'string'},
+              'start': {'type': 'integer'},
+              'end': {'type': 'integer'},
+            },
+          },
+          execute: (invocation) {
+            successorReads.add(invocation.call.recordInput);
+            return const SessionLocalToolResult(
+              content: [
+                {'type': 'text', 'text': 'Successor tool completed'},
+              ],
+            );
+          },
+        ),
+      ]),
+      permissions: successorPermissions,
+      accessFor: (action, invocation) {
+        expect(action, 'read');
+        final input = invocation.call.recordInput;
+        final path = input['path'] as String;
+        return (
+          scope: SessionToolScope.selection(
+            canAccess: (candidate) => candidate == successorSelection.path,
+            current: () => successorSelection,
+          ),
+          resources: [path],
+          targets: [
+            SessionToolFileTarget(
+              path,
+              start: input['start'] as int,
+              end: input['end'] as int,
+              revision: successorSelection.revision,
+            ),
+          ],
+          save: [],
+        );
+      },
+    );
+    fixture.server.handler = (request) async {
+      final response = request.response;
+      startModelSse(response);
+      startOpenCodeResponse(
+        response,
+        'replacement-${fixture.server.bodies.length}',
+      );
+      switch (fixture.server.bodies.length) {
+        case 1:
+          writeOpenCodeResponseCall(
+            response,
+            index: 0,
+            callId: 'prior_effect',
+            name: 'grep',
+            arguments: '{}',
+            completed: true,
+          );
+          writeOpenCodeResponseCall(
+            response,
+            index: 1,
+            callId: 'stale_read',
+            name: 'read',
+            arguments: _valid,
+            completed: true,
+          );
+        case 2:
+          writeOpenCodeResponseCall(
+            response,
+            index: 0,
+            callId: 'successor_read',
+            name: 'read',
+            arguments: '{"path":"replacement.md","start":2,"end":5}',
+            completed: true,
+          );
+        default:
+          finishOpenCodeResponse(response, 'Replacement completed');
+          return;
+      }
+      writeOpenCodeResponseFrame(response, {'type': 'response.completed'});
+    };
+
+    final run = fixture.send();
+    final stale = await fixture.pending();
+    expect(stale.request.callId, 'stale_read');
+    await _until(
+      () => fixture.store
+          .events(_session)
+          .any(
+            (event) =>
+                event.kind == SessionEventKind.toolSuccess &&
+                event.data['id'] == 'prior_effect',
+          ),
+    );
+    expect(priorEffects, 1);
+    expect(fixture.reads, isEmpty);
+    final claim = fixture.store.executionSummary(_session).claimedMs;
+    expect(claim, isNotNull);
+
+    // Publish the successor service before releasing the stale permission waiter.
+    fixture.runtime = successor;
+    oldPermissions.close(reloading: true);
+    expect(
+      oldPermissions.reply(stale.id, SessionPermissionReply.once),
+      isFalse,
+    );
+    expect(oldPermissions.pending(_session), isEmpty);
+    await _until(
+      () =>
+          successorPermissions.pending(_session).isNotEmpty ||
+          !fixture.coordinator.isActive(_session),
+    );
+    expect(
+      successorPermissions.pending(_session),
+      hasLength(1),
+      reason: 'The next model step must reach the replacement broker without a new prompt.',
+    );
+    final pending = successorPermissions.pending(_session).single;
+    expect(pending.request.callId, 'successor_read');
+    final target = pending.request.targets.single;
+    expect(
+      (target.path, target.start, target.end, target.revision),
+      ('replacement.md', 2, 5, 2),
+    );
+    expect(fixture.server.bodies, hasLength(2));
+    expect(fixture.store.executionSummary(_session).claimedMs, claim);
+    expect(successorReads, isEmpty);
+    expect(fixture.reads, isEmpty);
+
+    final handoff = fixture.server.bodies[1];
+    final tools = (handoff['tools'] as List).whereType<Map>();
+    expect(tools.single['description'], 'Successor workspace reader');
+    final replayed = _toolOutputs(handoff);
+    expect(replayed.keys, unorderedEquals(['prior_effect', 'stale_read']));
+    expect(replayed['prior_effect'], 'Prior tool completed once');
+    expect(
+      jsonDecode(replayed['stale_read']! as String),
+      containsPair('type', 'aborted'),
+    );
+    expect(
+      fixture.store
+          .events(_session)
+          .where(
+            (event) =>
+                event.kind == SessionEventKind.executionFailed ||
+                event.kind == SessionEventKind.executionInterrupted,
+          ),
+      isEmpty,
+    );
+
+    expect(
+      successorPermissions.reply(pending.id, SessionPermissionReply.once),
+      isTrue,
+    );
+    await run;
+    expect(fixture.server.bodies, hasLength(3));
+    expect(
+      _toolOutputs(fixture.server.bodies.last)['successor_read'],
+      'Successor tool completed',
+    );
+    expect(priorEffects, 1);
+    expect(fixture.reads, isEmpty);
+    expect(successorReads, [
+      {'path': 'replacement.md', 'start': 2, 'end': 5},
+    ]);
+
+    final reopened = await fixture.reopen();
+    final events = reopened.events(_session);
+    expect(
+      events.where((event) => event.kind == SessionEventKind.inboxEnqueued),
+      hasLength(1),
+    );
+    const lifecycle = {
+      SessionEventKind.executionStarted,
+      SessionEventKind.executionSucceeded,
+      SessionEventKind.executionFailed,
+      SessionEventKind.executionInterrupted,
+    };
+    expect(
+      events
+          .where((event) => lifecycle.contains(event.kind))
+          .map((event) => event.kind),
+      [SessionEventKind.executionStarted, SessionEventKind.executionSucceeded],
+    );
+    expect(
+      events
+          .where((event) => event.kind == SessionEventKind.toolSuccess)
+          .map((event) => event.data['id']),
+      ['prior_effect', 'successor_read'],
+    );
+    final aborted = events.singleWhere(
+      (event) => event.kind == SessionEventKind.toolFailed,
+    );
+    expect(aborted.data, containsPair('id', 'stale_read'));
+    expect(aborted.data['error'], containsPair('type', 'aborted'));
+    expect(
+      reopened.executionSummary(_session).outcome,
+      SessionExecutionOutcome.succeeded,
+    );
+    expect(reopened.executionSummary(_session).claimedMs, isNull);
+  });
+
   // step.ts:172–174,186–230,361–370. Tool.Error settles in its own
   // fiber. A defect waits for the provider boundary and all sibling exits.
   for (final (defect, afterEof) in [
@@ -970,7 +1204,7 @@ Future<_Fixture> _fixture({
   final runner = OpenCodeSessionRunner(
     store,
     stream: transport.stream,
-    select: (id) => runtime.select(
+    select: (id) => fixture.runtime.select(
       const SessionRunnerSelection(
         agent: 'build',
         model: SessionModelRef(providerId: 'openai', id: 'gpt-5-fixture'),
@@ -983,7 +1217,15 @@ Future<_Fixture> _fixture({
     drain: runner.drain,
     reportLifecycleFailure: (error, _) => fail('$error'),
   );
-  fixture = _Fixture(server, store, file, coordinator, permissions, reads);
+  fixture = _Fixture(
+    server,
+    store,
+    file,
+    coordinator,
+    permissions,
+    reads,
+    runtime,
+  );
   // Close the permission waits before joining an incomplete run on test failure.
   addTearDown(() async {
     permissions.close();
@@ -1000,6 +1242,7 @@ final class _Fixture {
     this.coordinator,
     this.permissions,
     this.reads,
+    this.runtime,
   );
   final ModelServer server;
   final OpenCodeSessionStore store;
@@ -1007,6 +1250,7 @@ final class _Fixture {
   final SessionRunCoordinator coordinator;
   final SessionToolPermission permissions;
   final List<Map<String, Object?>> reads;
+  SessionToolRuntime runtime;
   SessionToolSelection? selected = _selection;
 
   void respond(List<(String, String)> calls, {Future<void>? beforeFinish}) {
@@ -1069,6 +1313,11 @@ final class _Fixture {
       .whereType<Map>()
       .map((tool) => tool['name']);
 }
+
+Map<Object?, Object?> _toolOutputs(Map<String, dynamic> body) => {
+  for (final item in (body['input'] as List).whereType<Map>())
+    if (item['type'] == 'function_call_output') item['call_id']: item['output'],
+};
 
 List<SessionEvent> _firstStepSettlements(OpenCodeSessionStore store) {
   final events = store.events(_session);

@@ -214,6 +214,71 @@ void main() {
       },
     );
   }
+  test('replacing the workspace service invalidates its waits, receipts and stale approvals', () async {
+    var writes = 0;
+    SessionToolPermission workspaceConnection() => SessionToolPermission(
+      loadSaved: () => const [],
+      saveRules: (_, _, _) => writes++,
+    );
+    final previous = workspaceConnection();
+    final stop = _ToolStop();
+    final receiving = stop(previous, _read('notes/issued.md', call: 'issued'));
+    previous.reply(
+      previous.pending('session').single.id,
+      SessionPermissionReply.once,
+    );
+    final issued = await receiving;
+    expect(issued.checkBeforeDispatch, returnsNormally);
+    final pending = _read(
+      'notes/waiting.md',
+      call: 'waiting',
+      save: ['notes/waiting.md'],
+    );
+    final waiting = stop(previous, pending);
+    final failed = _failure(
+      SessionPermissionFailureKind.reloaded,
+      'Workspace permission service reloaded',
+    );
+    final observed = expectLater(waiting, throwsA(failed));
+    final expired = previous.pending('session').single;
+
+    // Owner installs the successor in the runner before replacing the service.
+    final successor = workspaceConnection();
+    previous.close(reloading: true);
+    previous.close();
+
+    await observed;
+    expect(issued.checkBeforeDispatch, throwsA(failed));
+    await expectLater(stop(previous, pending), throwsA(failed));
+    expect(previous.pending('session'), isEmpty);
+    expect(previous.evaluate(pending), SessionPermissionEffect.deny);
+    expect(previous.reply(expired.id, SessionPermissionReply.always), isFalse);
+    expect(successor.evaluate(pending), SessionPermissionEffect.ask);
+    final fresh = stop(successor, pending);
+    expect(successor.reply(expired.id, SessionPermissionReply.always), isFalse);
+    expect(writes, isZero);
+    final current = successor.pending('session').single;
+    successor.reply(current.id, SessionPermissionReply.once);
+    expect((await fresh).checkBeforeDispatch, returnsNormally);
+    expect(writes, isZero);
+  });
+
+  test('plain close stays closed when called again as a reload', () async {
+    final service = SessionToolPermission();
+    final request = _read('notes/waiting.md');
+    final stop = _ToolStop();
+    final waiting = stop(service, request);
+    final closed = _failure(
+      SessionPermissionFailureKind.closed,
+      'Permission service closed',
+    );
+    final observed = expectLater(waiting, throwsA(closed));
+    service.close();
+    service.close(reloading: true);
+    await observed;
+    await expectLater(stop(service, request), throwsA(closed));
+  });
+
   test('Windows action and non-file resource matching follows the host not the file override', () {
     final request = SessionToolPermissionRequest(
       sessionId: 'session',

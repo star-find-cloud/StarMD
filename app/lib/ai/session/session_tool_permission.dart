@@ -14,6 +14,7 @@ enum SessionPermissionFailureKind {
   corrected,
   cancelled,
   closed,
+  reloaded,
 }
 
 final class SessionToolPermissionFailure implements Exception {
@@ -180,7 +181,7 @@ final class SessionToolPermission {
   final _sessionGenerations = <String, int>{};
   final _saved = <(String, String)>{};
   final _pending = <String, _Pending>{};
-  var _closed = false;
+  SessionToolPermissionFailure? _closure;
 
   static const _pathActions = {'read', 'edit', 'external_directory'};
   static final _windowsResource = RegExp(r'^(?:[A-Za-z]:[\\/]|//|\\\\)');
@@ -234,10 +235,14 @@ final class SessionToolPermission {
     }
   }
 
-  void close() {
-    _closed = true;
+  /// Use [reloading] only once the active runner can select a successor for
+  /// this workspace. Later teardown retains the first closure reason.
+  void close({bool reloading = false}) {
+    if (_closure != null) return;
+    final failure = reloading ? _serviceReloaded : _serviceClosed;
+    _closure = failure;
     for (final item in _pending.values.toList()) {
-      _settle(item, failure: _serviceClosed);
+      _settle(item, failure: failure);
     }
   }
 
@@ -245,7 +250,7 @@ final class SessionToolPermission {
   /// deny cannot hide a reachable tool, and a later narrow allow or ask keeps
   /// it visible. Saved fallback grants never override a configured deny.
   bool actionDisabled(String sessionId, String action) {
-    if (_closed) return true;
+    if (_closure != null) return true;
     var allDenied = false;
     for (final rule in _configured(sessionId)) {
       if (!_matchesAction(action, rule.action, rule.effect)) continue;
@@ -264,7 +269,7 @@ final class SessionToolPermission {
   }
 
   SessionPermissionEffect evaluate(SessionToolPermissionRequest request) =>
-      _closed || !_inScope(request)
+      _closure != null || !_inScope(request)
       ? SessionPermissionEffect.deny
       : _evaluateRules(request);
 
@@ -274,7 +279,7 @@ final class SessionToolPermission {
     required void Function() check,
   }) async {
     check();
-    if (_closed) throw _serviceClosed;
+    if (_closure case final failure?) throw failure;
     final generation = _generation(request.sessionId);
     switch (evaluate(request)) {
       case SessionPermissionEffect.deny:
@@ -403,7 +408,7 @@ final class SessionToolPermission {
     bool once = false,
   }) => SessionToolPermissionGrant._(() {
     check();
-    if (_closed) throw _serviceClosed;
+    if (_closure case final failure?) throw failure;
     if (_generation(request.sessionId) != generation) throw _sessionClosed;
     assertScope(request);
     final current = _evaluateRules(request, useSaved: !once);
@@ -531,6 +536,11 @@ final class SessionToolPermission {
   static const _serviceClosed = SessionToolPermissionFailure(
     SessionPermissionFailureKind.closed,
     'Permission service closed',
+  );
+
+  static const _serviceReloaded = SessionToolPermissionFailure(
+    SessionPermissionFailureKind.reloaded,
+    'Workspace permission service reloaded',
   );
 
   static SessionToolPermissionFailure _blocked(

@@ -58,6 +58,7 @@ final class _StepAttempt {
   final _locals = <_LocalRun>[];
   bool _toolAborted = false;
   bool _toolDeclined = false;
+  bool _workspaceReloaded = false;
   bool _adapterDefect = false;
   bool _joiningTools = false;
   bool _localPublicationFailed = false;
@@ -117,7 +118,7 @@ final class _StepAttempt {
       // Upstream drains the provider before joining this tool batch. Either
       // exit may have happened during streaming, or arise while joining.
       _joiningTools = true;
-      if (_adapterDefect || _toolDeclined) _stopTools();
+      if (_adapterDefect || _toolDeclined || _workspaceReloaded) _stopTools();
       // A dropped provider does not undo a local call. The sole exception
       // to waiting for its result is a hard-close acknowledgement that proves
       // the adapter can no longer perform any effects.
@@ -169,6 +170,7 @@ final class _StepAttempt {
       if (retry != null &&
           !_toolAborted &&
           !_toolDeclined &&
+          !_workspaceReloaded &&
           !writer.outputStarted &&
           error != null) {
         writer.start();
@@ -176,7 +178,7 @@ final class _StepAttempt {
       }
       if (error != null) writer.failAssistant(error);
       _publishLocalTerminals();
-      if (_toolAborted || _toolDeclined) {
+      if (_toolAborted || _toolDeclined || _workspaceReloaded) {
         writer.failUnsettled(_toolInterrupted);
         writer.failAssistant(_stepInterrupted);
       } else if (_adapterDefect) {
@@ -199,7 +201,18 @@ final class _StepAttempt {
       if (_toolDeclined) {
         throw const SessionRunInterrupted(SessionInterruptionReason.user);
       }
-      if (retry != null && error != null && !_toolAborted) {
+      if (_workspaceReloaded &&
+          streamError == null &&
+          providerError == null &&
+          !writer.providerFailed) {
+        // step.ts:412–416 and llm.ts:105–112. With the old step settled,
+        // the normal next-step loop selects the successor on this same lease.
+        return const _StepComplete(true);
+      }
+      if (retry != null &&
+          error != null &&
+          !_toolAborted &&
+          !_workspaceReloaded) {
         return _StepRetry(retry, error, freshAssistant: true);
       }
       if (writer.failure case final failure?) throw SessionRunFailure(failure);
@@ -295,6 +308,11 @@ final class _StepAttempt {
           local,
           error: {'type': 'aborted', 'message': closed.message},
         );
+        return;
+      } on SessionToolWorkspaceReloaded catch (reload) {
+        _workspaceReloaded = true;
+        local.terminalError = {'type': 'aborted', 'message': reload.message};
+        if (_joiningTools) _stopTools(except: local);
         return;
       } on SessionToolAdapterDefect {
         _adapterDefect = true;
