@@ -278,22 +278,322 @@ void main() {
       expect(subsequent.evaluate(prompt.request), SessionPermissionEffect.ask);
     },
   );
+
+  for (final change in [
+    'selection',
+    'workspace',
+    'saved',
+    'policy',
+    'service',
+  ]) {
+    test('rechecks $change synchronously before dispatch', () async {
+      late final _Fixture fixture;
+      var scheduled = false;
+      var access = true;
+      OpenCodeSessionStore? other;
+      fixture = await _fixture(
+        selectionOnly: change == 'selection',
+        rules: [
+          if (change != 'saved')
+            const SessionPermissionRule(
+              'read',
+              '*',
+              SessionPermissionEffect.allow,
+            ),
+        ],
+        canAccess: (_) {
+          if (!scheduled) {
+            scheduled = true;
+            // The first evaluation returns permission while the grant becomes
+            // stale in the microtask gap before registry dispatch.
+            scheduleMicrotask(() {
+              switch (change) {
+                case 'selection':
+                  fixture.selected = null;
+                case 'workspace':
+                  access = false;
+                case 'saved':
+                  other!.setSavedToolPermissions('fixture', 'read', [
+                    'note.md',
+                  ], allow: false);
+                case 'policy':
+                  fixture.permissions.setSessionRules(_session, const [
+                    SessionPermissionRule(
+                      'read',
+                      '*',
+                      SessionPermissionEffect.deny,
+                    ),
+                  ]);
+                case 'service':
+                  fixture.permissions.close();
+              }
+            });
+          }
+          return access;
+        },
+      );
+      if (change == 'saved') {
+        fixture.store.setSavedToolPermissions('fixture', 'read', [
+          'note.md',
+        ], allow: true);
+        other = await fixture.reopen();
+      }
+      fixture.respond([('read', _valid)]);
+      await fixture.send();
+      expect(scheduled, isTrue);
+      expect(fixture.reads, isEmpty);
+      expect(fixture.permissions.pending(_session), isEmpty);
+      expect(
+        fixture.toolErrors['call_0']?['type'],
+        change == 'service' ? 'aborted' : 'permission.rejected',
+      );
+      expect(fixture.server.bodies, hasLength(change == 'service' ? 1 : 2));
+      expect(fixture.store.executionSummary(_session).claimedMs, isNull);
+    });
+  }
+
+  test('fully denied implicit action is hidden and cannot run', () async {
+    var called = false;
+    final fixture = await _fixture(
+      rules: const [
+        SessionPermissionRule('grep', '*', SessionPermissionEffect.deny),
+      ],
+      peer: (_) {
+        called = true;
+        return const SessionLocalToolResult(
+          content: [
+            {'type': 'text', 'text': 'unexpected'},
+          ],
+        );
+      },
+    );
+    fixture.respond([('grep', '{}')]);
+    await fixture.send();
+    expect(fixture.tools, isNot(contains('grep')));
+    expect(fixture.tools, contains('glob'));
+    expect(called, isFalse);
+    expect(fixture.toolErrors['call_0']?['type'], 'tool.execution');
+  });
+
+  test(
+    'Windows path deny applies to mixed-case extensions through HTTPS',
+    () async {
+      final fixture = await _fixture(
+        selectionOnly: false,
+        windows: true,
+        canAccess: (_) => true,
+        rules: const [
+          SessionPermissionRule('READ', '*.env', SessionPermissionEffect.deny),
+          SessionPermissionRule(
+            'read',
+            'note.md',
+            SessionPermissionEffect.allow,
+          ),
+        ],
+      );
+      fixture.respond([
+        ('read', '{"path":"Secrets.ENV","start":7,"end":11}'),
+        ('read', _valid),
+      ]);
+      await fixture.send();
+      expect(fixture.permissions.pending(_session), isEmpty);
+      expect(fixture.toolErrors['call_0']?['type'], 'permission.rejected');
+      expect(fixture.reads.single['path'], 'note.md');
+      expect(fixture.tools, contains('read'));
+    },
+  );
+
+  test(
+    'numeric JSON integer spellings remain ints through approval and execution',
+    () async {
+      final fixture = await _fixture();
+      fixture.respond([('read', '{"path":"note.md","start":7.0,"end":1.1e1}')]);
+      final run = fixture.send();
+      final prompt = await fixture.pending();
+      expect(
+        (
+          prompt.request.targets.single.start,
+          prompt.request.targets.single.end,
+        ),
+        (7, 11),
+      );
+      expect(
+        fixture.permissions.reply(prompt.id, SessionPermissionReply.once),
+        isTrue,
+      );
+      await run;
+      expect(fixture.reads.single['start'], isA<int>());
+      expect(fixture.reads.single['end'], isA<int>());
+      expect(fixture.outputs, ['note']);
+    },
+  );
+
+  test(
+    'the selected second decline is not attributed to its sibling',
+    () async {
+      final fixture = await _fixture();
+      fixture.respond([('read', _valid), ('read', _valid)]);
+      final run = fixture.send();
+      final prompts = await fixture.prompts(2);
+      final second = prompts.singleWhere(
+        (prompt) => prompt.request.callId == 'call_1',
+      );
+      expect(
+        fixture.permissions.reply(second.id, SessionPermissionReply.reject),
+        isTrue,
+      );
+      await run;
+      expect(fixture.reads, isEmpty);
+      expect(
+        fixture.toolErrors['call_0']?['message'],
+        'Tool execution interrupted',
+      );
+      expect(
+        fixture.toolErrors['call_1']?['message'],
+        'The user declined this tool call',
+      );
+      expect(fixture.server.bodies, hasLength(1));
+      expect(
+        fixture.store.executionSummary(_session).outcome,
+        SessionExecutionOutcome.interrupted,
+      );
+    },
+  );
+
+  for (final closeService in [false, true]) {
+    test(
+      'closing ${closeService ? 'service' : 'session'} is not a user decline',
+      () async {
+        final fixture = await _fixture();
+        fixture.respond([('read', _valid)]);
+        final run = fixture.send();
+        final prompt = await fixture.pending();
+        if (closeService) {
+          fixture.permissions.close();
+        } else {
+          fixture.permissions.clearSession(_session);
+        }
+        await run;
+        expect(
+          fixture.permissions.reply(prompt.id, SessionPermissionReply.once),
+          isFalse,
+        );
+        expect(
+          fixture.toolErrors['call_0']?['message'],
+          closeService
+              ? 'Permission service closed'
+              : 'Session permission scope closed',
+        );
+        expect(
+          fixture.store
+              .events(_session)
+              .where(
+                (event) =>
+                    event.kind == SessionEventKind.executionInterrupted &&
+                    event.data['reason'] == 'user',
+              ),
+          isEmpty,
+        );
+        expect(fixture.reads, isEmpty);
+        expect(fixture.server.bodies, hasLength(1));
+      },
+    );
+  }
+
+  for (final defect in [false, true]) {
+    test(
+      'only an adapter defect stops an active sibling (defect: $defect)',
+      () async {
+        final active = Completer<void>(), stop = Completer<void>();
+        final deliver = Completer<void>();
+        var effects = 0;
+        final fixture = await _fixture(
+          peer: (invocation) async {
+            final listener = await ServerSocket.bind(
+              InternetAddress.loopbackIPv4,
+              0,
+            );
+            invocation.cancellation.registerHardCancel(() async {
+              await listener.close();
+              if (!stop.isCompleted) stop.complete();
+            });
+            active.complete();
+            await deliver.future;
+            invocation.cancellation.check();
+            await listener.close();
+            invocation.cancellation.check();
+            effects++;
+            return const SessionLocalToolResult(
+              content: [
+                {'type': 'text', 'text': 'finished'},
+              ],
+            );
+          },
+          extra: [
+            SessionToolDefinition(
+              name: 'bad_result',
+              description: 'Test adapter boundary',
+              parameters: const {'type': 'object'},
+              execute: (_) async {
+                await active.future;
+                return defect
+                    ? const SessionLocalToolResult(output: (value: 1))
+                    : const SessionLocalToolResult(
+                        error: {
+                          'type': 'tool.execution',
+                          'message': 'ordinary error',
+                        },
+                      );
+              },
+            ),
+          ],
+        );
+        addTearDown(() {
+          if (!deliver.isCompleted) deliver.complete();
+        });
+        fixture.respond([('grep', '{}'), ('bad_result', '{}')]);
+        final run = fixture.send();
+        await active.future.timeout(const Duration(seconds: 4));
+        if (defect) {
+          await stop.future.timeout(const Duration(seconds: 4));
+          await run;
+          expect(fixture.server.bodies, hasLength(1));
+          expect(fixture.toolErrors['call_0']?['type'], 'aborted');
+          expect(fixture.toolErrors['call_1']?['type'], 'unknown');
+          expect(effects, 0);
+        } else {
+          await _until(() => fixture.toolErrors.containsKey('call_1'));
+          deliver.complete();
+          await run;
+          expect(fixture.server.bodies, hasLength(2));
+          expect(fixture.toolErrors['call_0'], isNull);
+          expect(effects, 1);
+          expect(stop.isCompleted, isFalse);
+        }
+      },
+    );
+  }
 }
 
-SessionToolPermission _permissions(OpenCodeSessionStore store) =>
-    SessionToolPermission(
-      loadSaved: () => store.savedToolPermissions('fixture'),
-      saveRules: (action, resources, allow) => store.setSavedToolPermissions(
-        'fixture',
-        action,
-        resources,
-        allow: allow,
-      ),
-    );
+SessionToolPermission _permissions(
+  OpenCodeSessionStore store, {
+  List<SessionPermissionRule> rules = const [],
+  bool? windows,
+}) => SessionToolPermission(
+  rules: rules,
+  windows: windows,
+  loadSaved: () => store.savedToolPermissions('fixture'),
+  saveRules: (action, resources, allow) =>
+      store.setSavedToolPermissions('fixture', action, resources, allow: allow),
+);
 
 Future<_Fixture> _fixture({
   SessionToolExecutor? peer,
   bool selectionOnly = true,
+  List<SessionPermissionRule> rules = const [],
+  bool? windows,
+  bool Function(String)? canAccess,
+  List<SessionToolDefinition> extra = const [],
 }) async {
   final previous = HttpOverrides.current;
   HttpOverrides.global = _LoopbackHttp();
@@ -318,11 +618,12 @@ Future<_Fixture> _fixture({
     clientFactory: server.client,
     authorize: (_) => (config: config, key: 'test-key'),
   );
-  final permissions = _permissions(store);
+  final permissions = _permissions(store, rules: rules, windows: windows);
   addTearDown(permissions.close);
   final reads = <Map<String, Object?>>[];
   late final _Fixture fixture;
   final registry = SessionToolRegistry([
+    ...extra,
     SessionToolDefinition(
       name: 'read',
       description: 'Read a synthetic note range',
@@ -371,11 +672,11 @@ Future<_Fixture> _fixture({
       return (
         scope: selectionOnly
             ? SessionToolScope.selection(
-                canAccess: (_) => true,
+                canAccess: canAccess ?? (_) => true,
                 current: () => fixture.selected,
               )
             : SessionToolScope.workspace(
-                canAccess: (path) => path == 'note.md',
+                canAccess: canAccess ?? (path) => path == 'note.md',
               ),
         resources: [path],
         save: [if (!selectionOnly) path],
@@ -462,15 +763,12 @@ final class _Fixture {
     await coordinator.awaitIdle(_session).timeout(const Duration(seconds: 8));
   }
 
-  Future<SessionToolPermissionPrompt> pending() async {
-    final watch = Stopwatch()..start();
-    while (permissions.pending(_session).isEmpty) {
-      if (watch.elapsed > const Duration(seconds: 5)) {
-        fail('Permission was not asked.');
-      }
-      await Future<void>.delayed(const Duration(milliseconds: 5));
-    }
-    return permissions.pending(_session).single;
+  Future<SessionToolPermissionPrompt> pending() async =>
+      (await prompts(1)).single;
+
+  Future<List<SessionToolPermissionPrompt>> prompts(int count) async {
+    await _until(() => permissions.pending(_session).length >= count);
+    return permissions.pending(_session);
   }
 
   Future<OpenCodeSessionStore> reopen() async {
@@ -484,7 +782,23 @@ final class _Fixture {
       if (item['type'] == 'function_call_output') item['output'],
   ];
 
+  Map<String, Map> get toolErrors => {
+    for (final event in store.events(_session))
+      if (event.kind == SessionEventKind.toolFailed)
+        event.data['id'] as String: event.data['error'] as Map,
+  };
+
   Iterable<Object?> get tools => (server.bodies.first['tools'] as List)
       .whereType<Map>()
       .map((tool) => tool['name']);
+}
+
+Future<void> _until(bool Function() predicate) async {
+  final watch = Stopwatch()..start();
+  while (!predicate()) {
+    if (watch.elapsed > const Duration(seconds: 5)) {
+      fail('Expected staged tool state was not reached.');
+    }
+    await Future<void>.delayed(const Duration(milliseconds: 5));
+  }
 }

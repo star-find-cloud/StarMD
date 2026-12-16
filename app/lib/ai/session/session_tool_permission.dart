@@ -1,13 +1,20 @@
 // Derived from OpenCode v2.5.0; see app/assets/opencode_session/LICENSE.opencode.
 // core/src/permission.ts, permission/policy.ts, file-access.ts, util/wildcard.ts.
 import 'dart:async';
+import 'dart:io';
 import 'dart:math';
 
 enum SessionPermissionEffect { allow, ask, deny }
 
 enum SessionPermissionReply { once, always, reject }
 
-enum SessionPermissionFailureKind { blocked, declined, corrected }
+enum SessionPermissionFailureKind {
+  blocked,
+  declined,
+  corrected,
+  cancelled,
+  closed,
+}
 
 final class SessionToolPermissionFailure implements Exception {
   const SessionToolPermissionFailure(this.kind, this.message);
@@ -120,10 +127,25 @@ final class SessionToolPermissionPrompt {
   final bool canSave;
 }
 
+/// The authority for one decoded invocation. The adapter checks again in
+/// the same synchronous turn that starts its handler.
+final class SessionToolPermissionGrant {
+  const SessionToolPermissionGrant._(this._check);
+
+  final void Function() _check;
+
+  void checkBeforeDispatch() => _check();
+}
+
+typedef _PermissionSettlement = ({
+  bool once,
+  SessionToolPermissionFailure? failure,
+});
+
 typedef _Pending = ({
   SessionToolPermissionPrompt prompt,
   void Function() checkCancellation,
-  Completer<SessionToolPermissionFailure?> reply,
+  Completer<_PermissionSettlement> reply,
 });
 
 /// One service per app workspace. Explicit always decisions are workspace-local
@@ -132,10 +154,12 @@ typedef _Pending = ({
 final class SessionToolPermission {
   SessionToolPermission({
     List<SessionPermissionRule> rules = const [],
-    this.caseInsensitive = false,
+    this.caseInsensitive,
+    bool? windows,
     Iterable<(String action, String resource)> Function()? loadSaved,
     void Function(String action, List<String> resources, bool allow)? saveRules,
   }) : _rules = List.unmodifiable(rules),
+       _windows = windows ?? Platform.isWindows,
        _loadSaved = loadSaved,
        _saveRules = saveRules {
     if ((loadSaved == null) != (saveRules == null)) {
@@ -148,14 +172,20 @@ final class SessionToolPermission {
   final void Function(String action, List<String> resources, bool allow)?
   _saveRules;
 
-  /// Whether the app's canonical file resources compare case-insensitively.
-  final bool caseInsensitive;
+  /// Case preference for the app's canonical file resources. Windows drive
+  /// and UNC resources still ignore case even with an explicit false.
+  final bool? caseInsensitive;
+  final bool _windows;
   final _sessionRules = <String, List<SessionPermissionRule>>{};
+  final _sessionGenerations = <String, int>{};
   final _saved = <(String, String)>{};
   final _pending = <String, _Pending>{};
   var _closed = false;
 
   static const _pathActions = {'read', 'edit', 'external_directory'};
+  static final _windowsResource = RegExp(r'^(?:[A-Za-z]:[\\/]|//|\\\\)');
+  static final _machineName = RegExp(r'^[a-z][a-z0-9-]{1,62}$');
+  static final _workspaceId = RegExp(r'^wrk_[A-Za-z0-9_-]+$');
 
   /// Ordered configuration: a session rule can replace an earlier agent rule.
   void setSessionRules(String sessionId, List<SessionPermissionRule> rules) {
@@ -177,7 +207,7 @@ final class SessionToolPermission {
       if (!_isLive(item)) continue;
       if (!_inScope(request) ||
           _evaluateRules(request) == SessionPermissionEffect.deny) {
-        _settle(item, _blocked(request));
+        _settle(item, failure: _blocked(request));
       }
     }
   }
@@ -196,9 +226,10 @@ final class SessionToolPermission {
 
   void clearSession(String sessionId) {
     _sessionRules.remove(sessionId);
+    _sessionGenerations[sessionId] = _generation(sessionId) + 1;
     for (final item in _pending.values.toList()) {
       if (item.prompt.request.sessionId == sessionId) {
-        _settle(item, _declined);
+        _settle(item, failure: _sessionClosed);
       }
     }
   }
@@ -206,7 +237,7 @@ final class SessionToolPermission {
   void close() {
     _closed = true;
     for (final item in _pending.values.toList()) {
-      _settle(item, _declined);
+      _settle(item, failure: _serviceClosed);
     }
   }
 
@@ -217,7 +248,7 @@ final class SessionToolPermission {
     if (_closed) return true;
     var allDenied = false;
     for (final rule in _configured(sessionId)) {
-      if (!_matches(action, rule.action, false)) continue;
+      if (!_matchesAction(action, rule.action, rule.effect)) continue;
       if (RegExp(r'^\*+(?: \*)?$').hasMatch(rule.resource)) {
         allDenied = rule.effect == SessionPermissionEffect.deny;
       } else if (rule.effect != SessionPermissionEffect.deny) {
@@ -237,18 +268,19 @@ final class SessionToolPermission {
       ? SessionPermissionEffect.deny
       : _evaluateRules(request);
 
-  Future<void> authorize(
+  Future<SessionToolPermissionGrant> authorize(
     SessionToolPermissionRequest request, {
     required Future<void> Function() whenCancelled,
     required void Function() check,
   }) async {
     check();
-    if (_closed) throw _declined;
+    if (_closed) throw _serviceClosed;
+    final generation = _generation(request.sessionId);
     switch (evaluate(request)) {
       case SessionPermissionEffect.deny:
         throw _blocked(request);
       case SessionPermissionEffect.allow:
-        return;
+        return _grant(request, generation, check);
       case SessionPermissionEffect.ask:
         break;
     }
@@ -261,22 +293,20 @@ final class SessionToolPermission {
     final item = (
       prompt: prompt,
       checkCancellation: check,
-      reply: Completer<SessionToolPermissionFailure?>(),
+      reply: Completer<_PermissionSettlement>(),
     );
     _pending[prompt.id] = item;
     try {
-      final failure = await Future.any([
+      final settlement = await Future.any<_PermissionSettlement?>([
         item.reply.future,
-        whenCancelled().then<SessionToolPermissionFailure?>((_) => null),
+        whenCancelled().then<_PermissionSettlement?>((_) => null),
       ]);
       check();
-      if (failure != null) throw failure;
-      if (_closed) throw _declined;
-      // Recheck against the actual app boundary and configured denies even if
-      // the user's decision already settled while the handler was suspended.
-      if (evaluate(request) == SessionPermissionEffect.deny) {
-        throw _blocked(request);
-      }
+      if (settlement == null) throw _cancelled;
+      if (settlement.failure case final failure?) throw failure;
+      final grant = _grant(request, generation, check, once: settlement.once);
+      grant.checkBeforeDispatch();
+      return grant;
     } finally {
       _pending.remove(prompt.id);
     }
@@ -287,8 +317,8 @@ final class SessionToolPermission {
     if (selected == null || !_isLive(selected)) return false;
     final request = selected.prompt.request;
     if (decision == SessionPermissionReply.reject) {
-      final failure = feedback == null || feedback.isEmpty
-          ? _declined
+      final correction = feedback == null || feedback.isEmpty
+          ? null
           : SessionToolPermissionFailure(
               SessionPermissionFailureKind.corrected,
               feedback,
@@ -297,13 +327,17 @@ final class SessionToolPermission {
         final other = item.prompt.request;
         if (other.sessionId == request.sessionId &&
             other.messageId == request.messageId) {
-          _settle(item, failure);
+          _settle(
+            item,
+            failure:
+                correction ?? (item.prompt.id == id ? _declined : _cancelled),
+          );
         }
       }
       return true;
     }
     if (evaluate(request) == SessionPermissionEffect.deny) {
-      _settle(selected, _blocked(request));
+      _settle(selected, failure: _blocked(request));
       return false;
     }
     final save =
@@ -319,7 +353,7 @@ final class SessionToolPermission {
         }
       }
     }
-    _settle(selected);
+    _settle(selected, once: !save);
     if (save) {
       for (final item in _pending.values.toList()) {
         if (_isLive(item) &&
@@ -342,10 +376,33 @@ final class SessionToolPermission {
     }
   }
 
-  void _settle(_Pending item, [SessionToolPermissionFailure? failure]) {
+  void _settle(
+    _Pending item, {
+    bool once = false,
+    SessionToolPermissionFailure? failure,
+  }) {
     _pending.remove(item.prompt.id);
-    item.reply.complete(failure);
+    item.reply.complete((once: once, failure: failure));
   }
+
+  int _generation(String sessionId) => _sessionGenerations[sessionId] ?? 0;
+
+  SessionToolPermissionGrant _grant(
+    SessionToolPermissionRequest request,
+    int generation,
+    void Function() check, {
+    bool once = false,
+  }) => SessionToolPermissionGrant._(() {
+    check();
+    if (_closed) throw _serviceClosed;
+    if (_generation(request.sessionId) != generation) throw _sessionClosed;
+    assertScope(request);
+    final current = _evaluateRules(request, useSaved: !once);
+    if (current == SessionPermissionEffect.deny ||
+        (!once && current == SessionPermissionEffect.ask)) {
+      throw _blocked(request);
+    }
+  });
 
   bool _inScope(SessionToolPermissionRequest request) =>
       (!_pathActions.contains(request.action) || request.targets.isNotEmpty) &&
@@ -361,32 +418,67 @@ final class SessionToolPermission {
   // revocation is not masked by a stale snapshot held by a running session.
   Iterable<(String, String)> _savedRules() => _loadSaved?.call() ?? _saved;
 
-  SessionPermissionEffect _evaluateRules(SessionToolPermissionRequest request) {
+  SessionPermissionEffect _evaluateRules(
+    SessionToolPermissionRequest request, {
+    bool useSaved = true,
+  }) {
     final action = request.action;
-    final ignoreCase = _pathActions.contains(action) && caseInsensitive;
     final rules = _configured(request.sessionId);
-    Iterable<(String, String)>? savedRules;
-    var result = SessionPermissionEffect.allow;
+    final asks = <String>[];
     for (final resource in request.resources) {
       var effect = SessionPermissionEffect.ask;
       for (final rule in rules.reversed) {
-        if (_matches(action, rule.action, false) &&
-            _matches(resource, rule.resource, ignoreCase)) {
+        if (_matchesAction(action, rule.action, rule.effect) &&
+            _matches(resource, rule.resource, _ignoresCase(action, resource))) {
           effect = rule.effect;
           break;
         }
       }
       if (effect == SessionPermissionEffect.deny) return effect;
-      if (effect == SessionPermissionEffect.ask &&
-          !(savedRules ??= _savedRules()).any(
-            (saved) =>
-                _matches(action, saved.$1, false) &&
-                _matches(resource, saved.$2, ignoreCase),
-          )) {
-        result = effect;
+      if (effect == SessionPermissionEffect.ask) asks.add(resource);
+    }
+    if (asks.isEmpty) return SessionPermissionEffect.allow;
+    if (useSaved) {
+      final saved = _savedRules();
+      if (asks.every(
+        (resource) => saved.any(
+          (rule) =>
+              _matchesAction(action, rule.$1, SessionPermissionEffect.allow) &&
+              _matches(resource, rule.$2, _ignoresCase(action, resource)),
+        ),
+      )) {
+        return SessionPermissionEffect.allow;
       }
     }
-    return result;
+    return SessionPermissionEffect.ask;
+  }
+
+  bool _matchesAction(
+    String action,
+    String pattern,
+    SessionPermissionEffect effect,
+  ) =>
+      !(action == 'artifact_publish' &&
+          effect == SessionPermissionEffect.allow &&
+          pattern != action) &&
+      _matches(action, pattern, _windows);
+
+  bool _ignoresCase(String action, String resource) {
+    if (!_pathActions.contains(action)) return _windows;
+    if (_windowsResource.hasMatch(resource)) return true;
+    final colon = resource.indexOf(':');
+    if (colon > 1) {
+      final prefix = resource.substring(0, colon);
+      final workspace = _workspaceId.hasMatch(prefix);
+      if ((workspace || prefix == 'local' || _machineName.hasMatch(prefix)) &&
+          _windowsResource.hasMatch(resource.substring(colon + 1))) {
+        return true;
+      }
+      if (workspace) return false;
+    }
+    // StarMD has no paired-environment case provider. Prefixed non-Windows
+    // resources that are not workspace IDs use the same local fallback.
+    return caseInsensitive ?? (_windows || Platform.isMacOS);
   }
 
   static bool _matches(String input, String pattern, bool ignoreCase) {
@@ -415,6 +507,21 @@ final class SessionToolPermission {
   static const _declined = SessionToolPermissionFailure(
     SessionPermissionFailureKind.declined,
     'Permission request declined',
+  );
+
+  static const _cancelled = SessionToolPermissionFailure(
+    SessionPermissionFailureKind.cancelled,
+    'Permission request cancelled',
+  );
+
+  static const _sessionClosed = SessionToolPermissionFailure(
+    SessionPermissionFailureKind.closed,
+    'Session permission scope closed',
+  );
+
+  static const _serviceClosed = SessionToolPermissionFailure(
+    SessionPermissionFailureKind.closed,
+    'Permission service closed',
   );
 
   static SessionToolPermissionFailure _blocked(

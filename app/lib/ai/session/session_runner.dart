@@ -118,6 +118,23 @@ final class SessionToolDeclined implements Exception {
   const SessionToolDeclined();
 }
 
+/// Another call's explicit decline cancelled this question in the same batch.
+final class SessionToolBatchCancelled implements Exception {
+  const SessionToolBatchCancelled();
+}
+
+/// The authorization scope closed, not a user's reply to this question.
+final class SessionToolPermissionClosed implements Exception {
+  const SessionToolPermissionClosed(this.message);
+
+  final String message;
+}
+
+/// An adapter violated its own registration (not invalid model arguments).
+final class SessionToolAdapterDefect implements Exception {
+  const SessionToolAdapterDefect();
+}
+
 /// Scoped to one local tool invocation, not the whole provider response.
 /// Returning certifies all owned I/O has ended. See
 /// [SessionToolCancellation.registerHardCancel] for an independent close path.

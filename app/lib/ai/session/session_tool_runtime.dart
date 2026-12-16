@@ -6,6 +6,7 @@ import 'session_tool_registry.dart';
 
 /// The trusted app adapter resolves actual resources, not model-supplied
 /// grants. File adapters supply every canonical target and its real range.
+/// The scope's predicates read live workspace and editor authority.
 typedef SessionToolAccess = ({
   SessionToolScope scope,
   List<String> resources,
@@ -53,7 +54,7 @@ final class SessionToolRuntime {
     );
   }
 
-  Future<SessionLocalToolResult?> _authorize(
+  Future<SessionToolAuthorization> _authorize(
     String action,
     SessionToolInvocation call,
   ) async {
@@ -70,19 +71,39 @@ final class SessionToolRuntime {
     );
     final cancellation = call.cancellation;
     try {
-      await permissions.authorize(
+      final grant = await permissions.authorize(
         request,
         whenCancelled: () => cancellation.stopSignal,
         check: cancellation.check,
       );
-      return null;
-    } on SessionToolPermissionFailure catch (failure) {
-      if (failure.kind == SessionPermissionFailureKind.declined) {
-        throw const SessionToolDeclined();
-      }
-      return SessionLocalToolResult(
-        error: {'type': 'permission.rejected', 'message': failure.message},
+      return (
+        rejection: null,
+        beforeDispatch: () {
+          try {
+            grant.checkBeforeDispatch();
+            return null;
+          } on SessionToolPermissionFailure catch (failure) {
+            return _permissionFailure(failure);
+          }
+        },
       );
+    } on SessionToolPermissionFailure catch (failure) {
+      return (rejection: _permissionFailure(failure), beforeDispatch: null);
     }
   }
+
+  static SessionLocalToolResult _permissionFailure(
+    SessionToolPermissionFailure failure,
+  ) => switch (failure.kind) {
+    SessionPermissionFailureKind.declined => throw const SessionToolDeclined(),
+    SessionPermissionFailureKind.cancelled =>
+      throw const SessionToolBatchCancelled(),
+    SessionPermissionFailureKind.closed => throw SessionToolPermissionClosed(
+      failure.message,
+    ),
+    SessionPermissionFailureKind.blocked ||
+    SessionPermissionFailureKind.corrected => SessionLocalToolResult(
+      error: {'type': 'permission.rejected', 'message': failure.message},
+    ),
+  };
 }

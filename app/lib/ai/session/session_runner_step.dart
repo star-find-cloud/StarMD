@@ -57,6 +57,7 @@ final class _StepAttempt {
   final _locals = <_LocalRun>[];
   bool _toolAborted = false;
   bool _toolDeclined = false;
+  bool _adapterDefect = false;
   bool _localPublicationFailed = false;
 
   Future<_StepResult> run(_SessionRetry policy) async {
@@ -111,6 +112,9 @@ final class _StepAttempt {
           _stopTools();
         }
       }
+      // Stop any siblings that started after an adapter defect while the
+      // provider was still emitting calls. Settled siblings are unaffected.
+      if (_adapterDefect) _stopTools();
       // A dropped provider does not undo a local call. The sole exception
       // to waiting for its result is a hard-close acknowledgement that proves
       // the adapter can no longer perform any effects.
@@ -208,17 +212,8 @@ final class _StepAttempt {
     }
   }
 
-  void _interruptTool(_LocalRun local, {bool declined = false}) {
-    writer.failTool(
-      local.call.id,
-      declined
-          ? const {
-              'type': 'aborted',
-              'message': 'The user declined this tool call',
-            }
-          : _toolInterrupted,
-    );
-    if (declined) _toolDeclined = true;
+  void _interruptTool(_LocalRun local, {Map<String, Object?>? error}) {
+    writer.failTool(local.call.id, error ?? _toolInterrupted);
     if (!_toolAborted && request.cancellation.reason == null) {
       _toolAborted = true;
       _stopTools(except: local);
@@ -266,7 +261,28 @@ final class _StepAttempt {
           cancellation._quiescent.future.then((_) => null),
         ]);
       } on SessionToolDeclined {
-        _interruptTool(local, declined: true);
+        _toolDeclined = true;
+        _interruptTool(
+          local,
+          error: const {
+            'type': 'aborted',
+            'message': 'The user declined this tool call',
+          },
+        );
+        return;
+      } on SessionToolBatchCancelled {
+        writer.failTool(call.id, _toolInterrupted);
+        return;
+      } on SessionToolPermissionClosed catch (closed) {
+        _interruptTool(
+          local,
+          error: {'type': 'aborted', 'message': closed.message},
+        );
+        return;
+      } on SessionToolAdapterDefect {
+        writer.failTool(call.id, _unexpectedTool);
+        _adapterDefect = true;
+        _stopTools(except: local);
         return;
       } on _LocalToolCancelled {
         _interruptTool(local);

@@ -8,6 +8,18 @@ import 'session_runner.dart';
 typedef _Json = Map<String, Object?>;
 typedef _Issue = ({String path, String message});
 
+/// Async permission work may be followed by one synchronous confirmation at
+/// dispatch. A rejection is an ordinary model-facing tool result.
+typedef SessionToolAuthorization = ({
+  SessionLocalToolResult? rejection,
+  SessionLocalToolResult? Function()? beforeDispatch,
+});
+
+typedef SessionToolAuthorize = FutureOr<SessionToolAuthorization> Function(
+  String permission,
+  SessionToolInvocation invocation,
+);
+
 /// A direct tool registration. The model schema is also the input decoder's
 /// source; execution receives repaired, validated input. The optional output
 /// schema governs structured adapter results locally, before model content.
@@ -32,8 +44,9 @@ final class SessionToolDefinition {
        );
 
   /// An explicit action understood by the application's permission service;
-  /// null means this registration does not require an action check.
+  /// null opts out of approval, not policy denial by the effective tool name.
   final String? permission;
+  String get _action => permission ?? _registration.model.name;
   final ({
     SessionModelTool model,
     SessionToolExecutor execute,
@@ -46,7 +59,9 @@ final class SessionToolDefinition {
 final class SessionToolRegistry {
   SessionToolRegistry(Iterable<SessionToolDefinition> tools)
     : _tools = Map.unmodifiable({
-        for (final tool in tools) tool._registration.model.name: tool,
+        for (final tool in tools)
+          if (tool._registration.model.name.isNotEmpty)
+            tool._registration.model.name: tool,
       });
 
   final Map<String, SessionToolDefinition> _tools;
@@ -57,11 +72,7 @@ final class SessionToolRegistry {
     String? apiModelId,
     bool webSearch = false,
     bool Function(String permission)? isActionDenied,
-    FutureOr<SessionLocalToolResult?> Function(
-      String permission,
-      SessionToolInvocation invocation,
-    )?
-    authorize,
+    SessionToolAuthorize? authorize,
   }) {
     final ids = [
       if (model != null) model.id,
@@ -78,14 +89,16 @@ final class SessionToolRegistry {
         if (patch) ...['edit', 'write'] else 'patch',
     };
     final names = _tools.keys.toList()..sort();
-    return SessionToolSnapshot._({
-      for (final name in names)
-        if (!hidden.contains(name) &&
-            !(isActionDenied != null &&
-                _tools[name]!.permission != null &&
-                isActionDenied(_tools[name]!.permission!)))
-          name: _tools[name]!,
-    }, authorize);
+    return SessionToolSnapshot._(
+      {
+        for (final name in names)
+          if (!hidden.contains(name) &&
+              !(isActionDenied?.call(_tools[name]!._action) ?? false))
+            name: _tools[name]!,
+      },
+      authorize,
+      isActionDenied,
+    );
   }
 }
 
@@ -93,17 +106,15 @@ final class SessionToolSnapshot {
   SessionToolSnapshot._(
     Map<String, SessionToolDefinition> tools,
     this._authorize,
+    this._isActionDenied,
   ) : _tools = Map.unmodifiable(tools),
       definitions = List.unmodifiable(
         tools.values.map((tool) => tool._registration.model),
       );
 
   final Map<String, SessionToolDefinition> _tools;
-  final FutureOr<SessionLocalToolResult?> Function(
-    String permission,
-    SessionToolInvocation invocation,
-  )?
-  _authorize;
+  final SessionToolAuthorize? _authorize;
+  final bool Function(String permission)? _isActionDenied;
 
   final List<SessionModelTool> definitions;
 
@@ -115,24 +126,28 @@ final class SessionToolSnapshot {
     final cancellation = invocation.cancellation;
     cancellation.check();
     final tool = _tools[name];
-    if (tool == null) {
-      return _failure(
-        'No tool named "$name" is currently available. '
-        'Please use a tool from the available tool list.',
-      );
-    }
+    if (tool == null) return _unavailable(name);
 
     final schema = tool._registration.model.parameters;
     final raw = call.input is Map ? call.recordInput : call.input;
-    final input = schema['type'] == 'object'
+    final repaired = schema['type'] == 'object'
         ? _repair(raw, schema, schema, 0)
         : raw;
     final issues = <_Issue>[];
-    _validate(input, schema, schema, '', issues, {});
+    final input = _validate(
+      repaired,
+      schema,
+      schema,
+      '',
+      issues,
+      {},
+      decodeIntegers: true,
+    );
+
     if (input is! _Json && issues.isEmpty) {
       issues.add((path: '', message: 'Expected object'));
     }
-    if (issues.isNotEmpty) return _failure(_inputError(name, input, issues));
+    if (issues.isNotEmpty) return _failure(_inputError(name, repaired, issues));
     final permission = tool.permission;
     final checkedInput = permission == null ? input : _freeze(input);
     final decoded = (
@@ -151,6 +166,7 @@ final class SessionToolSnapshot {
       cancellation: cancellation,
       progress: invocation.progress,
     );
+    SessionLocalToolResult? Function()? beforeDispatch;
     if (permission != null) {
       final authorize = _authorize;
       if (authorize == null) {
@@ -158,11 +174,21 @@ final class SessionToolSnapshot {
           'Permission "$permission" is not configured for tool "$name".',
         );
       }
-      final rejected = await authorize(permission, decoded);
+      final decision = await authorize(permission, decoded);
       cancellation.check();
-      if (rejected != null) return rejected;
+      if (decision.rejection case final rejected?) return rejected;
+      beforeDispatch = decision.beforeDispatch;
     }
+
+    // The catalog is immutable, but permissions are live. Do not insert an
+    // async boundary between these final checks and the handler's invocation.
     cancellation.check();
+    if (beforeDispatch case final confirm?) {
+      if (confirm() case final rejected?) return rejected;
+    }
+    if (_isActionDenied?.call(tool._action) ?? false) {
+      return _unavailable(name);
+    }
     return _settle(
       await tool._registration.execute(decoded),
       tool._registration.outputSchema,
@@ -178,7 +204,7 @@ SessionLocalToolResult _settle(SessionLocalToolResult result, _Json? schema) {
   var text = 'undefined';
   if (schema == null) {
     if (declared != null) {
-      throw StateError('Tool result declared output without an output schema');
+      throw const SessionToolAdapterDefect();
     }
   } else {
     if (declared == null) {
@@ -213,6 +239,11 @@ SessionLocalToolResult _settle(SessionLocalToolResult result, _Json? schema) {
     metadata: result.metadata,
   );
 }
+
+SessionLocalToolResult _unavailable(String name) => _failure(
+  'No tool named "$name" is currently available. '
+  'Please use a tool from the available tool list.',
+);
 
 SessionLocalToolResult _failure(String message) => SessionLocalToolResult(
   error: {'type': 'tool.execution', 'message': message},
@@ -273,7 +304,11 @@ bool _matchesType(Object? value, Object? type) => switch (type) {
   'string' => value is String,
   'boolean' => value is bool,
   'number' => value is num && value.isFinite,
-  'integer' => value is num && value.isFinite && value.remainder(1) == 0,
+  'integer' =>
+    value is num &&
+        value.isFinite &&
+        value.abs() <= _maxSafeInteger &&
+        value.remainder(1) == 0,
   'object' => value is Map && value.keys.every((key) => key is String),
   'array' => value is List<Object?>,
   _ => false,
@@ -426,11 +461,7 @@ Object? _repairArray(Object? value, _Json schema, _Json root, int depth) {
   }
   if (tuple != null || rest is! _Json) return value;
   final repaired = _repair(value, rest, root, depth + 1);
-  final type = rest['type'];
-  final compatible =
-      _matchesType(repaired, type) &&
-      (type != 'integer' || (repaired as num).abs() <= _maxSafeInteger);
-  return compatible ? [repaired] : value;
+  return _matchesType(repaired, rest['type']) ? [repaired] : value;
 }
 
 String _memberPath(String path, String key) =>
@@ -448,27 +479,44 @@ bool _jsonEqual(Object? a, Object? b) {
   return a == b;
 }
 
-void _validate(
+// Effect Schema.Int sees a single JS Number type. Decode a valid decimal or
+// exponent spelling of an integer to Dart int, only for an integer schema.
+Object? _validate(
   Object? value,
   Object? declaration,
   _Json root,
   String path,
   List<_Issue> issues,
-  Set<(String, String)> resolving,
-) {
+  Set<(String, String)> resolving, {
+  bool decodeIntegers = false,
+}) {
   void issue(String message) => issues.add((path: path, message: message));
+  Object? validate(
+    Object? value,
+    Object? part, {
+    String? at,
+    List<_Issue>? into,
+  }) => _validate(
+    value,
+    part,
+    root,
+    at ?? path,
+    into ?? issues,
+    resolving,
+    decodeIntegers: decodeIntegers,
+  );
   if (declaration == false) {
     issue('Value is not allowed');
-    return;
+    return value;
   }
-  if (declaration is! _Json) return;
+  if (declaration is! _Json) return value;
   final schema = declaration;
   if (schema[r'$ref'] case final String ref) {
     final target = _resolveRef(root, ref);
     if (target == null || !resolving.add((ref, path))) {
       issue('Cannot resolve schema reference "$ref"');
     } else {
-      _validate(value, target, root, path, issues, resolving);
+      value = validate(value, target);
       resolving.remove((ref, path));
     }
   }
@@ -479,8 +527,17 @@ void _validate(
           : _matchesType(value, type))) {
     if (!(value == null && schema['nullable'] == true)) {
       issue('Expected ${type is List ? type.join(' or ') : type}');
-      return;
+      return value;
     }
+  }
+  if (decodeIntegers &&
+      value is double &&
+      (type == 'integer' ||
+          (type is List &&
+              type.contains('integer') &&
+              !type.contains('number')))) {
+    // The type check above rejected fractions, nonfinite and unsafe numbers.
+    value = value.toInt();
   }
   if (schema['enum'] case final List permitted) {
     if (!permitted.any((item) => _jsonEqual(value, item))) {
@@ -495,14 +552,19 @@ void _validate(
     if (branches is! List) continue;
     if (keyword == 'allOf') {
       for (final branch in branches) {
-        _validate(value, branch, root, path, issues, resolving);
+        value = validate(value, branch);
       }
     } else {
       var matches = 0;
+      Object? accepted;
       for (final branch in branches) {
         final errors = <_Issue>[];
-        _validate(value, branch, root, path, errors, resolving);
-        if (errors.isEmpty) matches++;
+        final candidate = validate(value, branch, into: errors);
+        if (errors.isEmpty) {
+          if (matches == 0) accepted = candidate;
+          matches++;
+          if (keyword == 'anyOf') break;
+        }
       }
       if (keyword == 'oneOf' ? matches != 1 : matches == 0) {
         issue(
@@ -510,12 +572,14 @@ void _validate(
               ? 'Expected exactly one schema alternative'
               : 'Expected a schema alternative',
         );
+      } else {
+        value = accepted;
       }
     }
   }
   if (schema['not'] case final _Json denied) {
     final errors = <_Issue>[];
-    _validate(value, denied, root, path, errors, resolving);
+    validate(value, denied, into: errors);
     if (errors.isEmpty) issue('Value matches a prohibited schema');
   }
 
@@ -529,44 +593,40 @@ void _validate(
         issues.add((path: _memberPath(path, key), message: 'Missing key'));
       }
     }
+    _Json? decoded;
     for (final entry in object.entries) {
       final child = _memberPath(path, entry.key);
       var specified = fields.containsKey(entry.key);
-      if (specified) {
-        _validate(
-          entry.value,
-          fields[entry.key],
-          root,
-          child,
-          issues,
-          resolving,
-        );
-      }
+      var item = entry.value;
+      if (specified) item = validate(item, fields[entry.key], at: child);
       for (final pattern in patterns.entries) {
         if (!RegExp(pattern.key).hasMatch(entry.key)) continue;
         specified = true;
-        _validate(entry.value, pattern.value, root, child, issues, resolving);
+        item = validate(item, pattern.value, at: child);
       }
-      if (specified) continue;
-      _validate(
-        entry.value,
-        schema['additionalProperties'],
-        root,
-        child,
-        issues,
-        resolving,
-      );
+      if (!specified) {
+        item = validate(item, schema['additionalProperties'], at: child);
+      }
+      if (!identical(item, entry.value)) {
+        (decoded ??= Map.of(object))[entry.key] = item;
+      }
     }
-  } else if (value is List<Object?>) {
+    return decoded ?? value;
+  }
+  if (value is List<Object?>) {
     final (:tuple, :rest) = _arrayMembers(schema);
+    List<Object?>? decoded;
     for (var i = 0; i < value.length; i++) {
       final member = tuple != null && i < tuple.length
           ? tuple[i] ?? rest
           : rest;
-      _validate(value[i], member, root, '$path[$i]', issues, resolving);
+      final item = validate(value[i], member, at: '$path[$i]');
+      if (!identical(item, value[i])) (decoded ??= List.of(value))[i] = item;
     }
     _size(value.length, schema, 'Items', issue);
-  } else if (value is String) {
+    return decoded ?? value;
+  }
+  if (value is String) {
     _size(value.runes.length, schema, 'Length', issue);
     if (schema['pattern'] case final String pattern) {
       if (!RegExp(pattern).hasMatch(value)) {
@@ -587,6 +647,7 @@ void _validate(
       issue('Expected a value less than $max');
     }
   }
+  return value;
 }
 
 void _size(int length, _Json schema, String key, void Function(String) issue) {

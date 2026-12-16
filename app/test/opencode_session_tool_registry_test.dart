@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -99,6 +100,139 @@ void main() {
     );
   });
 
+  // tool.ts:634–641,875–894,918–926. Denial uses the effective tool
+  // name when no explicit permission action was declared.
+  test(
+    'drops empty names and honors implicit action policy on offer and dispatch',
+    () async {
+      final executed = <String>[];
+      final disabled = {'hidden_action'};
+      final registry = SessionToolRegistry([
+        for (final name in ['', 'hidden.action', 'stale.action', 'unrelated'])
+          SessionToolDefinition(
+            name: name,
+            description: 'Fixture',
+            parameters: _object,
+            execute: (invocation) {
+              executed.add(invocation.call.name);
+              return const SessionLocalToolResult();
+            },
+          ),
+      ]);
+      final snapshot = registry.snapshot(isActionDenied: disabled.contains);
+      expect(snapshot.definitions.map((tool) => tool.name), [
+        'stale_action',
+        'unrelated',
+      ]);
+      disabled.add('stale_action');
+      final result = await _run(snapshot, const [
+        SessionToolCall(id: 'empty', name: '', input: <String, Object?>{}),
+        SessionToolCall(
+          id: 'hidden',
+          name: 'hidden_action',
+          input: <String, Object?>{},
+        ),
+        SessionToolCall(
+          id: 'stale',
+          name: 'stale_action',
+          input: <String, Object?>{},
+        ),
+        SessionToolCall(
+          id: 'ordinary',
+          name: 'unrelated',
+          input: <String, Object?>{},
+        ),
+      ]);
+      expect(executed, ['unrelated']);
+      expect(
+        result.events
+            .where((event) => event.kind == SessionEventKind.toolFailed)
+            .map((event) => event.data['id']),
+        unorderedEquals(['empty', 'hidden', 'stale']),
+      );
+    },
+  );
+
+  test(
+    'decodes safely integral decimal and exponent encodings as Dart ints',
+    () async {
+      final applied = <Map<String, Object?>>[];
+      final registry = SessionToolRegistry([
+        SessionToolDefinition(
+          name: 'positions',
+          description: 'Fixture',
+          parameters: const {
+            ..._object,
+            'properties': {
+              'offset': _integer,
+              'nullable': {
+                'type': ['integer', 'null'],
+              },
+              'number': {'type': 'number'},
+              'options': {
+                'anyOf': [
+                  {'type': 'null'},
+                  {
+                    ..._object,
+                    'properties': {
+                      'from': {
+                        'oneOf': [_integer, _string],
+                      },
+                      'positions': {'type': 'array', 'items': _integer},
+                    },
+                  },
+                ],
+              },
+              'reference': {r'$ref': r'#/$defs/count'},
+            },
+            r'$defs': {'count': _integer},
+          },
+          execute: (invocation) {
+            applied.add(invocation.call.recordInput);
+            return const SessionLocalToolResult();
+          },
+        ),
+      ]);
+      final result = await _run(registry.snapshot(), const [
+        SessionToolCall(
+          id: 'whole',
+          name: 'positions',
+          input: '{"offset":7.0,"nullable":1.1e1,"number":6.0,"options":{"from":2.0,"positions":[3.0,4e0]},"reference":5.0}',
+        ),
+        SessionToolCall(
+          id: 'fraction',
+          name: 'positions',
+          input: {'offset': 7.5},
+        ),
+        SessionToolCall(
+          id: 'unsafe',
+          name: 'positions',
+          input: {'offset': 9007199254740992.0},
+        ),
+      ]);
+      final input = applied.single;
+      final nested = input['options']! as Map;
+      expect(input['offset'], isA<int>().having((value) => value, 'value', 7));
+      expect(
+        input['nullable'],
+        isA<int>().having((value) => value, 'value', 11),
+      );
+      expect(
+        input['number'],
+        isA<double>().having((value) => value, 'value', 6.0),
+      );
+      expect(nested['from'], isA<int>());
+      expect(nested['positions'], everyElement(isA<int>()));
+      expect(input['reference'], isA<int>());
+      expect(
+        result.events
+            .where((event) => event.kind == SessionEventKind.toolFailed)
+            .map((event) => event.data['id']),
+        unorderedEquals(['fraction', 'unsafe']),
+      );
+    },
+  );
+
   // plugin/tool-input-repair-integration.test.ts:19–51 and tool-input-repair.test.ts:319–430.
   test('repairs before decoding or asking, preserves identity, and forwards ordinary results', () async {
     const arguments =
@@ -107,6 +241,7 @@ void main() {
       'local': {'itemId': 'fc_fixture'},
     };
     final order = <String>[];
+    var afterCheck = false;
     final registry = SessionToolRegistry([
       SessionToolDefinition(
         name: 'repair_fixture',
@@ -141,6 +276,7 @@ void main() {
         },
         execute: (invocation) {
           order.add('execute');
+          expect(afterCheck, isFalse);
           expect(invocation.call.id, 'call-repair');
           expect(invocation.call.native, native);
           expect(invocation.call.namespace, 'fixture');
@@ -171,7 +307,14 @@ void main() {
           () => invocation.call.recordInput['count'] = 99,
           throwsUnsupportedError,
         );
-        return null;
+        return (
+          rejection: null,
+          beforeDispatch: () {
+            order.add('beforeDispatch');
+            scheduleMicrotask(() => afterCheck = true);
+            return null;
+          },
+        );
       },
     );
     final result = await _run(offered, const [
@@ -183,7 +326,7 @@ void main() {
         native: native,
       ),
     ]);
-    expect(order, ['authorize', 'execute']);
+    expect(order, ['authorize', 'beforeDispatch', 'execute']);
     expect(result.local.single.content.single['text'], 'fixture result');
     final event = result.events.singleWhere(
       (event) => event.kind == SessionEventKind.toolCalled,
@@ -230,7 +373,7 @@ void main() {
         isActionDenied: (permission) => permission == 'hidden_fixture',
         authorize: (_, _) {
           checks++;
-          return null;
+          return (rejection: null, beforeDispatch: null);
         },
       ),
       const [
@@ -368,7 +511,9 @@ void main() {
       ),
     ];
     final denied = await _run(
-      registry.snapshot(authorize: (_, _) => unavailable),
+      registry.snapshot(
+        authorize: (_, _) => (rejection: unavailable, beforeDispatch: null),
+      ),
       calls,
     );
     expect(denied.local.single, same(unavailable));
@@ -376,6 +521,67 @@ void main() {
     expect(missing.local.single.error?['message'], contains('not configured'));
     expect(attempts, 0);
   });
+
+  test('rechecks a scoped action after authorization and respects a synchronous rejection', () async {
+    var attempts = 0;
+    final registry = SessionToolRegistry([
+      SessionToolDefinition(
+        name: 'scoped',
+        description: 'Fixture',
+        parameters: _object,
+        permission: 'scoped_action',
+        execute: (_) {
+          attempts++;
+          return const SessionLocalToolResult();
+        },
+      ),
+    ]);
+    const calls = [
+      SessionToolCall(id: 'scope', name: 'scoped', input: <String, Object?>{}),
+    ];
+
+    for (final guardRejects in <bool?>[null, false, true]) {
+      final asking = Completer<void>();
+      final finish = Completer<void>();
+      var disabled = false;
+      var finalChecks = 0;
+      const denied = SessionLocalToolResult(
+        error: {'type': 'permission.rejected', 'message': 'Access revoked.'},
+      );
+      final run = _run(
+        registry.snapshot(
+          isActionDenied: (_) => disabled,
+          authorize: (_, _) async {
+            asking.complete();
+            await finish.future;
+            return (
+              rejection: null,
+              beforeDispatch: guardRejects == null
+                  ? null
+                  : () {
+                      finalChecks++;
+                      return guardRejects ? denied : null;
+                    },
+            );
+          },
+        ),
+        calls,
+      );
+      await asking.future;
+      disabled = true;
+      finish.complete();
+      final result = await run;
+      expect(finalChecks, guardRejects == null ? 0 : 1);
+      expect(
+        result.local.single.error?['message'],
+        guardRejects == true
+            ? 'Access revoked.'
+            : contains('No tool named "scoped"'),
+      );
+    }
+    expect(attempts, 0);
+  });
+
   // tool-execute.test.ts:163–204; explicit null is not omitted output.
   test('settles declared output, preserving content and metadata without projecting a second result', () async {
     // ReadToolFileSystem.Output is a text/directory/media union. Exercise

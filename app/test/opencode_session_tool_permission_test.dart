@@ -45,7 +45,7 @@ class _ToolStop {
     return _stopped.future;
   }
 
-  Future<void> call(
+  Future<SessionToolPermissionGrant> call(
     SessionToolPermission permission,
     SessionToolPermissionRequest request,
   ) => permission.authorize(request, whenCancelled: signal, check: check);
@@ -57,6 +57,393 @@ Matcher _failure(SessionPermissionFailureKind kind, [String? feedback]) =>
         .having((error) => error.message, 'message', feedback ?? isNotEmpty);
 
 void main() {
+  test('Windows drive and UNC resources ignore case even against an explicit sensitive host', () {
+    final service = SessionToolPermission(
+      caseInsensitive: false,
+      rules: const [
+        SessionPermissionRule(
+          'read',
+          'C:/Notes/*',
+          SessionPermissionEffect.deny,
+        ),
+        SessionPermissionRule(
+          'read',
+          '//ROOT/Share/*',
+          SessionPermissionEffect.deny,
+        ),
+        SessionPermissionRule(
+          'read',
+          'local:C:/Notes/*',
+          SessionPermissionEffect.deny,
+        ),
+        SessionPermissionRule(
+          'read',
+          'win:C:/Notes/*',
+          SessionPermissionEffect.deny,
+        ),
+        SessionPermissionRule(
+          'read',
+          'wrk_abc:C:/Notes/*',
+          SessionPermissionEffect.deny,
+        ),
+      ],
+    );
+    for (final resource in [
+      'c:/notes/file.md',
+      r'\\ROOT\share\file.md',
+      'local:c:/notes/file.md',
+      'win:c:/notes/file.md',
+      'wrk_abc:c:/notes/file.md',
+    ]) {
+      // Real StarMD paths are resolved separately; these strings exercise
+      // upstream's policy resource language without exposing a host path.
+      expect(
+        service.evaluate(
+          SessionToolPermissionRequest(
+            sessionId: 'session',
+            messageId: 'message',
+            callId: 'call',
+            action: 'read',
+            resources: [resource],
+            scope: _workspace,
+            targets: const [SessionToolFileTarget('notes/policy-fixture.md')],
+          ),
+        ),
+        SessionPermissionEffect.deny,
+        reason: resource,
+      );
+    }
+  });
+
+  test('artifact_publish requires an exact named allow', () {
+    final request = SessionToolPermissionRequest(
+      sessionId: 'session',
+      messageId: 'message',
+      callId: 'call',
+      action: 'artifact_publish',
+      resources: ['console:owner'],
+      scope: _workspace,
+    );
+    final service = SessionToolPermission(
+      rules: const [
+        SessionPermissionRule('*', '*', SessionPermissionEffect.allow),
+        SessionPermissionRule(
+          'artifact_*',
+          'console:*',
+          SessionPermissionEffect.allow,
+        ),
+      ],
+    );
+    expect(service.evaluate(request), SessionPermissionEffect.ask);
+    service.setSessionRules('session', const [
+      SessionPermissionRule(
+        'artifact_publish',
+        'console:*',
+        SessionPermissionEffect.allow,
+      ),
+    ]);
+    expect(service.evaluate(request), SessionPermissionEffect.allow);
+    service.setSessionRules('session', const [
+      SessionPermissionRule(
+        'artifact_*',
+        'console:*',
+        SessionPermissionEffect.deny,
+      ),
+    ]);
+    expect(service.evaluate(request), SessionPermissionEffect.deny);
+  });
+
+  test(
+    'bare rejection names one call and cancels rather than declines its peer',
+    () async {
+      final service = SessionToolPermission();
+      final operation = _ToolStop();
+      final first = operation(service, _read('notes/a.md', call: 'origin'));
+      final second = operation(service, _read('notes/b.md', call: 'peer'));
+      final observed = Future.wait([
+        expectLater(
+          first,
+          throwsA(_failure(SessionPermissionFailureKind.declined)),
+        ),
+        expectLater(
+          second,
+          throwsA(_failure(SessionPermissionFailureKind.cancelled)),
+        ),
+      ]);
+      expect(
+        service.reply(
+          service.pending('session').first.id,
+          SessionPermissionReply.reject,
+        ),
+        isTrue,
+      );
+      await observed;
+    },
+  );
+
+  for (final reopenSession in [false, true]) {
+    test(
+      'lifecycle shutdown never acts as user decline (session clear: $reopenSession)',
+      () async {
+        final service = SessionToolPermission();
+        final waiting = _ToolStop()(service, _read('notes/a.md'));
+        final observed = expectLater(
+          waiting,
+          throwsA(
+            _failure(
+              SessionPermissionFailureKind.closed,
+              reopenSession
+                  ? 'Session permission scope closed'
+                  : 'Permission service closed',
+            ),
+          ),
+        );
+        if (reopenSession) {
+          service.clearSession('session');
+        } else {
+          service.close();
+        }
+        await observed;
+        expect(service.pending('session'), isEmpty);
+      },
+    );
+  }
+  test('Windows action and non-file resource matching follows the host not the file override', () {
+    final request = SessionToolPermissionRequest(
+      sessionId: 'session',
+      messageId: 'message',
+      callId: 'call',
+      action: 'lookup',
+      resources: ['PUBLIC/NOTE'],
+      scope: _workspace,
+    );
+    const rule = SessionPermissionRule(
+      'LOOKUP',
+      'public/*',
+      SessionPermissionEffect.deny,
+    );
+    final windows = SessionToolPermission(
+      windows: true,
+      caseInsensitive: false,
+      rules: [rule],
+    );
+    final linux = SessionToolPermission(
+      windows: false,
+      caseInsensitive: true,
+      rules: [rule],
+    );
+    expect(windows.evaluate(request), SessionPermissionEffect.deny);
+    expect(linux.evaluate(request), SessionPermissionEffect.ask);
+
+    const broad = SessionPermissionRule(
+      'LOOKUP',
+      '*',
+      SessionPermissionEffect.deny,
+    );
+    windows.setSessionRules('session', const [broad]);
+    linux.setSessionRules('session', const [broad]);
+    expect(windows.actionDisabled('session', 'lookup'), isTrue);
+    expect(linux.actionDisabled('session', 'lookup'), isFalse);
+
+    final saved = SessionToolPermission(
+      windows: true,
+      caseInsensitive: false,
+      loadSaved: () => [('LOOKUP', 'public/*')],
+      saveRules: (_, _, _) {},
+    );
+    expect(saved.evaluate(request), SessionPermissionEffect.allow);
+  });
+
+  test('explicit local file override and POSIX workspace paths stay distinct on Windows', () {
+    SessionToolPermissionRequest request(String resource) =>
+        SessionToolPermissionRequest(
+          sessionId: 'session',
+          messageId: 'message',
+          callId: 'call',
+          action: 'read',
+          resources: [resource],
+          scope: _workspace,
+          targets: const [SessionToolFileTarget('notes/policy-fixture.md')],
+        );
+    const rules = [
+      SessionPermissionRule(
+        'READ',
+        'docs/private/*',
+        SessionPermissionEffect.deny,
+      ),
+      SessionPermissionRule(
+        'read',
+        'wrk_abc:/docs/private/*',
+        SessionPermissionEffect.deny,
+      ),
+    ];
+    final defaults = SessionToolPermission(windows: true, rules: rules);
+    final sensitive = SessionToolPermission(
+      windows: true,
+      caseInsensitive: false,
+      rules: rules,
+    );
+    expect(
+      defaults.evaluate(request('docs/PRIVATE/a.md')),
+      SessionPermissionEffect.deny,
+    );
+    expect(
+      sensitive.evaluate(request('docs/PRIVATE/a.md')),
+      SessionPermissionEffect.ask,
+    );
+    expect(
+      defaults.evaluate(request('wrk_abc:/docs/private/a.md')),
+      SessionPermissionEffect.deny,
+    );
+    expect(
+      defaults.evaluate(request('wrk_abc:/docs/PRIVATE/a.md')),
+      SessionPermissionEffect.ask,
+    );
+  });
+
+  test(
+    'a dispatch grant rechecks the editor, including the gap after allow once',
+    () async {
+      final service = SessionToolPermission();
+      const path = 'notes/edited.md';
+      SessionToolSelection? selected = const SessionToolSelection(
+        path,
+        start: 4,
+        end: 9,
+        revision: 7,
+      );
+      final scope = SessionToolScope.selection(
+        canAccess: _withinWorkspace,
+        current: () => selected,
+      );
+      final operation = _ToolStop();
+      final waiting = operation(
+        service,
+        _read(
+          path,
+          scope: scope,
+          target: const SessionToolFileTarget(
+            path,
+            start: 4,
+            end: 8,
+            revision: 7,
+          ),
+        ),
+      );
+      final id = service.pending('session').single.id;
+      service.reply(id, SessionPermissionReply.once);
+      final grant = await waiting;
+      expect(grant.checkBeforeDispatch, returnsNormally);
+      expect(service.pending('session'), isEmpty);
+      selected = const SessionToolSelection(
+        path,
+        start: 4,
+        end: 9,
+        revision: 8,
+      );
+      expect(
+        grant.checkBeforeDispatch,
+        throwsA(_failure(SessionPermissionFailureKind.blocked)),
+      );
+      selected = null;
+      expect(
+        grant.checkBeforeDispatch,
+        throwsA(_failure(SessionPermissionFailureKind.blocked)),
+      );
+    },
+  );
+
+  test('once survives ask without prompting, but fresh deny, stop and session clear invalidate grants', () async {
+    const path = 'notes/a.md';
+    final service = SessionToolPermission();
+    final operation = _ToolStop();
+    final request = _read(path);
+    final waiting = operation(service, request);
+    service.reply(
+      service.pending('session').single.id,
+      SessionPermissionReply.once,
+    );
+    final grant = await waiting;
+    expect(service.evaluate(request), SessionPermissionEffect.ask);
+    expect(grant.checkBeforeDispatch, returnsNormally);
+    expect(service.pending('session'), isEmpty);
+    service.setSessionRules('session', const [
+      SessionPermissionRule('read', '*', SessionPermissionEffect.deny),
+    ]);
+    expect(
+      grant.checkBeforeDispatch,
+      throwsA(_failure(SessionPermissionFailureKind.blocked)),
+    );
+    service.setSessionRules('session', const [
+      SessionPermissionRule('read', '*', SessionPermissionEffect.allow),
+    ]);
+    final stillLive = await operation(service, request);
+    final secondStop = _ToolStop();
+    final other = await secondStop(service, request);
+    secondStop.stop();
+    expect(other.checkBeforeDispatch, throwsA(isA<SessionRunInterrupted>()));
+    service.clearSession('session');
+    expect(
+      grant.checkBeforeDispatch,
+      throwsA(_failure(SessionPermissionFailureKind.closed)),
+    );
+    expect(
+      stillLive.checkBeforeDispatch,
+      throwsA(_failure(SessionPermissionFailureKind.closed)),
+    );
+    service.setSessionRules('session', const [
+      SessionPermissionRule('read', '*', SessionPermissionEffect.allow),
+    ]);
+    final fresh = await operation(service, request);
+    expect(fresh.checkBeforeDispatch, returnsNormally);
+    service.close();
+    expect(
+      fresh.checkBeforeDispatch,
+      throwsA(_failure(SessionPermissionFailureKind.closed)),
+    );
+  });
+
+  test('both selected and secondary saved grants fail after another workspace connection revokes', () async {
+    const path = 'notes/a.md';
+    final rules = <(String, String)>{};
+    SessionToolPermission connection() => SessionToolPermission(
+      loadSaved: () => rules,
+      saveRules: (action, resources, allow) {
+        for (final resource in resources) {
+          if (allow) {
+            rules.add((action, resource));
+          } else {
+            rules.remove((action, resource));
+          }
+        }
+      },
+    );
+    final first = connection();
+    final other = connection();
+    final operation = _ToolStop();
+    final selected = operation(
+      first,
+      _read(path, call: 'selected', save: [path]),
+    );
+    final secondary = operation(first, _read(path, call: 'secondary'));
+    first.reply(
+      first.pending('session').first.id,
+      SessionPermissionReply.always,
+    );
+    final grants = await Future.wait([selected, secondary]);
+    for (final grant in grants) {
+      expect(grant.checkBeforeDispatch, returnsNormally);
+    }
+    expect(other.revoke('read', path), isTrue);
+    for (final grant in grants) {
+      expect(
+        grant.checkBeforeDispatch,
+        throwsA(_failure(SessionPermissionFailureKind.blocked)),
+      );
+    }
+    expect(first.pending('session'), isEmpty);
+  });
+
   test('ordered configuration, wildcard and resource deny beat ask', () async {
     const allow = SessionPermissionEffect.allow;
     const ask = SessionPermissionEffect.ask;
@@ -358,7 +745,17 @@ void main() {
             : SessionPermissionFailureKind.corrected;
         final rejections = [
           expectLater(calls[0], throwsA(_failure(reason, feedback))),
-          expectLater(calls[1], throwsA(_failure(reason, feedback))),
+          expectLater(
+            calls[1],
+            throwsA(
+              _failure(
+                feedback == null
+                    ? SessionPermissionFailureKind.cancelled
+                    : reason,
+                feedback,
+              ),
+            ),
+          ),
         ];
         final first = service.pending('session').first;
         expect(
