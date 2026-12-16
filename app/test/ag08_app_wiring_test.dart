@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
@@ -74,6 +75,8 @@ void main() {
         260,
         (i) => 'Section $i: ${'alpha beta gamma delta ' * 4}',
       ).join('\n');
+      debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
       final fixture = (await tester.runAsync(IsolatedWorkspace.create))!;
       addTearDown(fixture.dispose);
       late ModelConfig config;

@@ -154,7 +154,6 @@ void streamRecoveryUiTests() {
         expect(failed.state, ChatTurnState.failed);
         expect(failed.error, code);
         expect(failed.response, hasText ? partial : '');
-        expect(failed.reviewableProposals, isEmpty);
         if (hasText) {
           expect(
             tester.widget<ChatReplyView>(find.byType(ChatReplyView)).text,

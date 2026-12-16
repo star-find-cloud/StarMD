@@ -376,7 +376,7 @@ void chatUiTests() {
         CheckboxListTile,
         'Include Git status and diffs for attached whole files only',
       ),
-      findsOneWidget,
+      findsNothing,
     );
     await tap('Choose Markdown document');
     await tap('nested/a.md');
@@ -432,13 +432,10 @@ void chatUiTests() {
     expect(service.requests.single.effort, 'future-level');
     expect(service.requests.single.paths, isNot(contains('private.md')));
     service.deltas.first('Synthetic partial response');
-    service.cancellations.first.onUnreadRanges!({
-      'nested/a.md': [(9300, 34718)],
-    });
     await tester.pump();
     await click(find.byTooltip('Cancel request'));
     expect(session.turns.single.state, ChatTurnState.cancelled);
-    expect(find.text('nested/a.md · Unread [9,300, 34,718)'), findsOneWidget);
+    expect(session.turns.single.response, 'Synthetic partial response');
     await type(input, 'new draft stays');
     await tap('Retry this request');
     expect(service.requests.length, 2);
@@ -470,14 +467,12 @@ void chatUiTests() {
     );
     final history = find.byTooltip('Conversation history');
     expect(find.byIcon(Icons.add_comment_outlined), findsNothing);
-    session.setIncludeGit(true);
     await click(history);
     await tap('New conversation');
     final second = chat();
     expect(second, isNot(same(session)));
     expect(second.isEmpty, isTrue);
     expect(second.references, isEmpty);
-    expect(second.includeGit, isFalse);
     expect(second.index, contains('nested/a.md'));
     await click(history);
     await tap('New conversation');

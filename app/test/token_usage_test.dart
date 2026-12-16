@@ -3,7 +3,9 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:starmd/ai/ai_request_service.dart';
+
+import 'support/chat_runtime_fixture.dart';
+
 import 'package:starmd/ai/chat_session.dart';
 import 'package:starmd/ai/model_http_transport.dart';
 import 'package:starmd/ai/token_usage.dart';
@@ -165,103 +167,108 @@ void main() {
     expect(legacy.turns.last.response, 'OK');
   });
 
-  test('real loopback tool traffic counts HTTP, executed reads and blocked repeats independently', () async {
-    final prior = HttpOverrides.current;
-    HttpOverrides.global = _LocalHttp();
-    addTearDown(() => HttpOverrides.global = prior);
-    final server = await ModelServer.create();
-    addTearDown(server.close);
-    final fixture = await IsolatedWorkspace.create();
-    addTearDown(fixture.dispose);
-    final store = fixture.store;
-    const path = 'map.md';
-    await store.import(path, utf8.encode('# MAP_SENTINEL\n入口在北岸。'));
-    final source = SourceTextController(await store.open(path));
-    final document = await LiveDocumentController.create(source);
-    addTearDown(() {
-      document.dispose();
-      source.dispose();
-      source.session.dispose();
-    });
-    final models = ModelRegistry(
-      PreferencesStore(File('${fixture.container.path}/prefs.json')),
-    );
-    addTearDown(models.dispose);
-    await models.load();
-    final model = ModelConfig(
-      id: ModelConfig.newId(),
-      provider: ModelProvider.custom,
-      name: 'Local',
-      model: 'test',
-      endpoint: server.endpoint,
-      protocol: ModelProtocol.chatCompletions,
-    );
-    await models.put(model);
-    await models.authorize(model, 'synthetic-secret', remember: false);
-    server.handler = (request) async {
-      final n = server.bodies.length;
-      final read = n <= 3;
-      startModelSse(request.response);
-      if (read) {
-        writeChatTool(
-          request.response,
-          0,
-          'read_markdown',
-          n == 2 ? {'offset': 0, 'path': path} : {'path': path, 'offset': 0},
+  test(
+    'real loopback tool traffic counts HTTP and all authorized reads',
+    () async {
+      final prior = HttpOverrides.current;
+      HttpOverrides.global = _LocalHttp();
+      addTearDown(() => HttpOverrides.global = prior);
+      final server = await ModelServer.create();
+      addTearDown(server.close);
+      final fixture = await IsolatedWorkspace.create();
+      addTearDown(fixture.dispose);
+      final store = fixture.store;
+      const path = 'map.md';
+      await store.import(path, utf8.encode('# MAP_SENTINEL\n入口在北岸。'));
+      final source = SourceTextController(await store.open(path));
+      final document = await LiveDocumentController.create(source);
+      addTearDown(() {
+        document.dispose();
+        source.dispose();
+        source.session.dispose();
+      });
+      final models = ModelRegistry(
+        PreferencesStore(File('${fixture.container.path}/prefs.json')),
+      );
+      addTearDown(models.dispose);
+      await models.load();
+      final model = ModelConfig(
+        id: ModelConfig.newId(),
+        provider: ModelProvider.custom,
+        name: 'Local',
+        model: 'test',
+        endpoint: server.endpoint,
+        protocol: ModelProtocol.chatCompletions,
+      );
+      await models.put(model);
+      await models.authorize(model, 'synthetic-secret', remember: false);
+      server.handler = (request) async {
+        final n = server.bodies.length;
+        final read = n <= 3;
+        startModelSse(request.response);
+        if (read) {
+          writeChatTool(
+            request.response,
+            0,
+            'read',
+            n == 2 ? {'offset': 1, 'path': path} : {'path': path, 'offset': 1},
+          );
+        } else {
+          writeChatDelta(request.response, 'OK');
+        }
+        final event = {
+          'choices': [
+            {'delta': {}, 'finish_reason': read ? 'tool_calls' : 'stop'},
+          ],
+          'usage': {
+            'prompt_tokens': n * 100,
+            'completion_tokens': 20,
+            'total_tokens': n * 100 + 20,
+          },
+        };
+        request.response.write(
+          'data: ${jsonEncode(event)}\n\ndata: [DONE]\n\n',
         );
-      } else {
-        writeChatDelta(request.response, 'OK');
-      }
-      final event = {
-        'choices': [
-          {'delta': {}, 'finish_reason': read ? 'tool_calls' : 'stop'},
-        ],
-        'usage': {
-          'prompt_tokens': n * 100,
-          'completion_tokens': 20,
-          'total_tokens': n * 100 + 20,
-        },
       };
-      request.response.write('data: ${jsonEncode(event)}\n\ndata: [DONE]\n\n');
-    };
-    final service = AiRequestService(
-      models: models,
-      currentStore: () => store,
-      document: (_) async => document,
-      transport: ModelHttpTransport(clientFactory: server.client),
-    );
-    final chat = ChatSession(store.root.absolute.path)
-      ..chooseFolder('')
-      ..updateIndex([path]);
-    addTearDown(chat.dispose);
-    chat.draft.text = 'Check the map.';
-    await chat.send(model, service);
-    final turn = chat.turns.single;
-    expect(turn.response, 'OK', reason: '${turn.error}');
-    expect(server.bodies, hasLength(4));
-    expect(
-      turn.usage.map((u) => u.bytes),
-      server.bodies.map((b) => utf8.encode(jsonEncode(b)).length),
-    );
-    expect(turn.usage.last.bytes, greaterThan(turn.usage.first.bytes));
-    expect(turn.usage.map((u) => u.total), [120, 220, 320, 420]);
-    final totals = UsageTotals(turn.usage);
-    expect(
-      (totals.requests, totals.tools, totals.reads, totals.repeatedReads),
-      (4, 2, 2, 1),
-    );
-    expect(totals.total, 1080);
-    final saved = jsonEncode(
-      (chat.toHistoryJson()['turns'] as List).single['usage'],
-    );
-    for (final value in [
-      path,
-      'synthetic-secret',
-      'MAP_SENTINEL',
-      'Check the map.',
-      server.endpoint,
-    ]) {
-      expect(saved, isNot(contains(value)));
-    }
-  });
+      final service = fixtureChatService(
+        models: models,
+        currentStore: () => store,
+        document: (_) async => document,
+        transport: ModelHttpTransport(clientFactory: server.client),
+      );
+      final chat = ChatSession(store.root.absolute.path)
+        ..chooseFolder('')
+        ..updateIndex([path]);
+      addTearDown(chat.dispose);
+      chat.draft.text = 'Check the map.';
+      await chat.send(model, service);
+      final turn = chat.turns.single;
+      expect(turn.response, 'OK', reason: '${turn.error}');
+      expect(server.bodies, hasLength(4));
+      expect(
+        turn.usage.map((u) => u.bytes),
+        server.bodies.map((b) => utf8.encode(jsonEncode(b)).length),
+      );
+      expect(turn.usage.last.bytes, greaterThan(turn.usage.first.bytes));
+      expect(turn.usage.map((u) => u.total), [120, 220, 320, 420]);
+      final totals = UsageTotals(turn.usage);
+      expect(
+        (totals.requests, totals.tools, totals.reads, totals.repeatedReads),
+        (4, 3, 3, 0),
+      );
+      expect(totals.total, 1080);
+      final saved = jsonEncode(
+        (chat.toHistoryJson()['turns'] as List).single['usage'],
+      );
+      for (final value in [
+        path,
+        'synthetic-secret',
+        'MAP_SENTINEL',
+        'Check the map.',
+        server.endpoint,
+      ]) {
+        expect(saved, isNot(contains(value)));
+      }
+    },
+  );
 }

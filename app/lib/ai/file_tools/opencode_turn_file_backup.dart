@@ -29,6 +29,10 @@ final class OpencodeTurnFileResult {
 
   const OpencodeTurnFileResult.missing() : _digest = null, basename = null;
 
+  const OpencodeTurnFileResult.directory()
+    : _digest = _directory,
+      basename = null;
+
   final String? _digest;
 
   /// Exact leaf spelling expected after a checked physical case-only rename.
@@ -73,6 +77,38 @@ final class OpencodeTurnFileMutation {
     }
   }
 
+  /// Synchronous final check after async validation of a multi-path move.
+  void checkAuthority(String path) => _owner._checkAuthority(_path(path));
+
+  /// A native rename preserves the entry identity, content and permissions,
+  /// but the filesystem may update change times. Verify the destination
+  /// against the source captured for this attempt, even after earlier edits
+  /// to that path in this turn. Record the missing source separately.
+  Future<void> recordMoved(String from, String to) async {
+    final source = _owner._row(_session, _turn, _path(from));
+    if (source?['attempt_id'] != _id) throw _conflict;
+    final before = source!['attempt_version'] as String;
+    final after = await _owner._capture(_path(to), checkAuthority: false);
+    if (before == _missing ||
+        after.version == _missing ||
+        _entry(before) != _entry(after.version) ||
+        (after.name != null && p.posix.basename(to) != after.name)) {
+      throw _conflict;
+    }
+    _record(to, after);
+  }
+
+  static String _entry(String version) {
+    final parts = version.split('|');
+    if (parts.length != 4) throw _storage;
+    final identity = parts.first.split(':');
+    if (!version.startsWith(_directoryPrefix)) {
+      // File versions end with the two native time fields (change, write).
+      identity.removeRange(identity.length - 2, identity.length);
+    }
+    return '${identity.join(':')}|${parts[1]}|${parts[2]}';
+  }
+
   /// Publish each completed physical effect before cancelling or releasing
   /// the lock. A move can publish its target even if removing its source fails.
   Future<void> recordApplied(
@@ -86,13 +122,18 @@ final class OpencodeTurnFileMutation {
             expected.basename != (actual.name ?? p.posix.basename(path)))) {
       throw _conflict;
     }
+    _record(path, actual);
+  }
+
+  void _record(String path, _FileImage actual) {
     _owner._write(
       'UPDATE turn_file_backup SET after_version = ?, attempt_version = NULL, '
       'attempt_id = NULL WHERE session_id = ? AND turn_id = ? AND path_key = ? '
       'AND attempt_id = ?',
-      [actual.version, _session, _turn, _key(canonical), _id],
+      [actual.version, _session, _turn, _key(path), _id],
     );
     if (_owner._db.updatedRows != 1) throw _conflict;
+    _owner._onApplied?.call(_session, _turn, path);
   }
 
   /// Retire only untouched attempts. An uncertain effect remains visible to
@@ -139,12 +180,15 @@ final class OpencodeTurnFileBackup {
     this._hasUnsavedChanges,
     this._canAccess,
     this._withPaths,
+    this._onApplied,
   );
 
   final DocumentStore _workspace;
   final Database _db;
   final bool Function(String)? _hasUnsavedChanges, _canAccess;
   final OpencodeTurnFileLock? _withPaths;
+  final void Function(String sessionId, String turnId, String relativePath)?
+  _onApplied;
 
   /// Use the app's backups owner, or pass a directory that the owner of the
   /// test/host has already prepared as private storage. It cannot overlap the
@@ -156,6 +200,10 @@ final class OpencodeTurnFileBackup {
     bool Function(String)? hasUnsavedChanges,
     bool Function(String)? canAccess,
     OpencodeTurnFileLock? withPaths,
+    // Notify the workspace of each verified tool effect, including partial
+    // writes and subagents. Stage and clear return their own path reports.
+    void Function(String sessionId, String turnId, String relativePath)?
+    onApplied,
   }) async {
     if ((backups == null) == (privateDirectory == null)) throw _invalid;
     await workspace.inspectWorkspacePath('');
@@ -196,6 +244,7 @@ final class OpencodeTurnFileBackup {
         hasUnsavedChanges,
         canAccess,
         withPaths,
+        onApplied,
       );
       if (connection.userVersion != 1) {
         journal._transaction(() {
@@ -356,13 +405,46 @@ final class OpencodeTurnFileBackup {
       },
       (path) =>
           _stagePath(sessionId, path, rows[_key(path)] ?? const [], intentId),
+      directions: {
+        for (final entry in staged.entries)
+          entry.key: _direction(
+            entry.value['after_version'],
+            entry.value['before_version'],
+          ),
+        for (final entry in rows.entries)
+          entry.key: _direction(
+            entry.value.last['after_version'],
+            entry.value.first['before_version'],
+          ),
+      },
     );
   }
 
-  Future<OpencodeTurnFileReport> clear(String sessionId) => _recover({
-    for (final entry in _staged(sessionId).entries)
-      entry.key: entry.value['path'] as String,
-  }, (path) => _clearPath(sessionId, path));
+  Future<OpencodeTurnFileReport> clear(String sessionId) {
+    final staged = _staged(sessionId);
+    return _recover(
+      {
+        for (final entry in staged.entries)
+          entry.key: entry.value['path'] as String,
+      },
+      (path) => _clearPath(sessionId, path),
+      directions: {
+        for (final entry in staged.entries)
+          entry.key: _direction(
+            entry.value['after_version'],
+            entry.value['before_version'],
+          ),
+      },
+    );
+  }
+
+  // Ancestors exist before restored files, and empty destinations are removed
+  // only after their descendants. Unrelated file paths still run in parallel.
+  static int _direction(Object? current, Object? desired) {
+    if (desired is String && desired.startsWith(_directoryPrefix)) return -1;
+    if (current is String && current.startsWith(_directoryPrefix)) return 1;
+    return 0;
+  }
 
   /// Accept only completed files, never ambiguous write attempts. When
   /// replaying a durable chat commit, supply the corresponding stage token.
@@ -525,6 +607,47 @@ final class OpencodeTurnFileBackup {
         actualPath != desiredPath;
     final contentsChanged =
         current.digest != desired.digest || current.mode != desired.mode;
+    if (current.directory || desired.directory) {
+      if (current.directory && desired.version == _missing) {
+        await _workspace.removeWorkspaceDirectory(
+          actualPath,
+          check: verify,
+          dispatch: checkAliases,
+          applied: record,
+        );
+        return true;
+      }
+      if (desired.directory && current.version == _missing) {
+        await _workspace.createDirectory(
+          desiredPath,
+          check: verify,
+          beforeWrite: checkAliases,
+          applied: record,
+          mode: desired.mode,
+        );
+        return true;
+      }
+      if (current.directory &&
+          desired.directory &&
+          recase &&
+          current.mode == desired.mode) {
+        await _workspace.moveDirectory(
+          actualPath,
+          desiredPath,
+          const [],
+          check: verify,
+          beforeWrite: checkAliases,
+          applied: record,
+        );
+        return true;
+      }
+      if (!contentsChanged && !recase) {
+        await verify();
+        await record();
+        return false;
+      }
+      throw _conflict;
+    }
     if (contentsChanged) {
       if (desired.bytes case final bytes?) {
         await _workspace.replaceWorkspaceBytes(
@@ -586,29 +709,50 @@ final class OpencodeTurnFileBackup {
 
   Future<OpencodeTurnFileReport> _recover(
     Map<String, String> paths,
-    Future<bool> Function(String) handle,
-  ) async {
-    final outcomes = await Future.wait([
-      for (final path in paths.values)
-        () async {
-          bool changed;
-          try {
-            final lock = _withPaths;
-            changed = await (lock == null
-                ? handle(path)
-                : lock([path], () => handle(path)));
-          } on AppError catch (error) {
-            return (path: path, changed: false, failure: error.code);
-          } on FileSystemException {
-            return (
-              path: path,
-              changed: false,
-              failure: AppErrorCode.storageFailed,
-            );
-          }
-          return (path: path, changed: changed, failure: null);
-        }(),
-    ]);
+    Future<bool> Function(String) handle, {
+    Map<String, int> directions = const {},
+  }) async {
+    Future<({String path, bool changed, AppErrorCode? failure})> apply(
+      String path,
+    ) async {
+      try {
+        final lock = _withPaths;
+        final changed = await (lock == null
+            ? handle(path)
+            : lock([path], () => handle(path)));
+        return (path: path, changed: changed, failure: null);
+      } on AppError catch (error) {
+        return (path: path, changed: false, failure: error.code);
+      } on FileSystemException {
+        return (
+          path: path,
+          changed: false,
+          failure: AppErrorCode.storageFailed,
+        );
+      }
+    }
+
+    final phases = <(int, int), List<String>>{};
+    for (final entry in paths.entries) {
+      final direction = directions[entry.key] ?? 0;
+      final depth = p.posix.split(entry.value).length;
+      // Creation goes top-down and removal bottom-up, with file work between.
+      final level = direction < 0
+          ? depth
+          : direction > 0
+          ? -depth
+          : 0;
+      phases.putIfAbsent((direction, level), () => []).add(entry.value);
+    }
+    final ordered = phases.keys.toList()
+      ..sort((a, b) {
+        final direction = a.$1.compareTo(b.$1);
+        return direction != 0 ? direction : a.$2.compareTo(b.$2);
+      });
+    final outcomes = [
+      for (final phase in ordered)
+        ...await Future.wait(phases[phase]!.map(apply)),
+    ];
     return OpencodeTurnFileReport._(
       [
         for (final item in outcomes)
@@ -637,17 +781,22 @@ final class OpencodeTurnFileBackup {
       if (checkAuthority) _checkAuthority(path);
       return const _FileImage.missing();
     }
-    if (type != FileSystemEntityType.file) throw _invalid;
-    final file = await _workspace.resolve(path, markdownOnly: false);
-    final identity = opencodeTurnFileIdentity(file.path);
+    final directory = type == FileSystemEntityType.directory;
+    if (!directory && type != FileSystemEntityType.file) throw _invalid;
+    Future<FileSystemEntity> resolve() => directory
+        ? _workspace.resolveDirectory(path)
+        : _workspace.resolve(path, markdownOnly: false);
+    final file = await resolve();
+    final identity = opencodeTurnFileIdentity(file.path, directory: directory);
     if (identity == null) throw _conflict;
     final name = Platform.isWindows ? await _windowsBasename(file) : null;
-    final bytes = await file.readAsBytes();
+    final bytes = directory ? Uint8List(0) : await (file as File).readAsBytes();
     // Read permissions inside the same native identity/version bracket as
     // the original bytes; a later chmod must not be folded into this image.
     final mode = Platform.isWindows ? null : (await file.stat()).mode & 0x1ff;
-    final checked = await _workspace.resolve(path, markdownOnly: false);
-    if (identity != opencodeTurnFileIdentity(checked.path) ||
+    final checked = await resolve();
+    if (identity !=
+            opencodeTurnFileIdentity(checked.path, directory: directory) ||
         (name != null && await _windowsBasename(checked) != name)) {
       throw _conflict;
     }
@@ -655,21 +804,21 @@ final class OpencodeTurnFileBackup {
       _checkAuthority(path);
       if (name != null) _checkAuthority(_withName(path, name));
     }
-    return _FileImage.existing(identity, bytes, mode, name);
+    return _FileImage.existing(identity, bytes, mode, name, directory);
   }
 
   /// Windows lookups by alias keep the spelling provided by the caller.
   /// Read the actual leaf spelling from its parent and verify it is the same
   /// regular file. Ambiguous names on a case-sensitive Windows directory are
   /// not coalesced in the journal.
-  static Future<String> _windowsBasename(File file) async {
+  static Future<String> _windowsBasename(FileSystemEntity file) async {
     final requested = p.basename(file.path);
     String? found;
     await for (final entry in file.parent.list(followLinks: false)) {
       final candidate = p.basename(entry.path);
       if (!p.equals(candidate, requested)) continue;
       if (found != null ||
-          entry is! File ||
+          (file is Directory ? entry is! Directory : entry is! File) ||
           !DocumentStore.validRelativePath(candidate) ||
           !await FileSystemEntity.identical(file.path, entry.path)) {
         throw _conflict;
@@ -698,8 +847,14 @@ final class OpencodeTurnFileBackup {
     final bytes = row['before_bytes'] as Uint8List?;
     final mode = row['before_mode'] as int?;
     final name = row['before_name'] as String?;
-    final digest = bytes == null ? null : sha256.convert(bytes).toString();
-    if ((name != null &&
+    final directory = version.startsWith(_directoryPrefix);
+    final digest = bytes == null
+        ? null
+        : directory
+        ? _directory
+        : sha256.convert(bytes).toString();
+    if (directory && bytes?.isEmpty != true ||
+        (name != null &&
             (name.contains('/') || !DocumentStore.validRelativePath(name))) ||
         (bytes == null
             ? version != _missing
@@ -739,10 +894,13 @@ final class _FileImage {
     Uint8List bytes,
     int? mode,
     String? name,
+    bool directory,
   ) {
-    final digest = sha256.convert(bytes).toString();
+    final digest = directory ? _directory : sha256.convert(bytes).toString();
     return _FileImage(
-      identity + _versionContent(mode, digest, name),
+      (directory ? _directoryPrefix : '') +
+          identity +
+          _versionContent(mode, digest, name),
       bytes,
       digest,
       mode,
@@ -754,6 +912,7 @@ final class _FileImage {
   final Uint8List? bytes;
   final String? digest, name;
   final int? mode;
+  bool get directory => digest == _directory;
 }
 
 String _versionContent(int? mode, String? digest, String? name) {
@@ -772,6 +931,10 @@ String _operationId() {
 }
 
 const _missing = 'missing';
+// v1 stores an empty blob for an existing directory. The explicit kind in
+// its version distinguishes it from the SHA-256 digest of an empty file.
+const _directory = 'directory';
+const _directoryPrefix = 'directory:';
 const _conflict = AppError(AppErrorCode.fileChangedExternally);
 const _invalid = AppError(AppErrorCode.invalidPath);
 const _storage = AppError(AppErrorCode.draftStorageFailed);

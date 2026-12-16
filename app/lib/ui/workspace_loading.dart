@@ -58,7 +58,20 @@ extension _WorkspaceLoading on _HomeState {
           unreadableDirectories: listing.unreadableDirectories,
         );
       }
-      unawaited(restorePendingProposalsFor(activeChat));
+      if (historyLoaded) {
+        unawaited(
+          aiService.recover(rootChats).catchError((
+            Object error,
+            StackTrace stack,
+          ) {
+            widget.diagnostics?.record(
+              DiagnosticStage.background,
+              error,
+              stack,
+            );
+          }),
+        );
+      }
     }
     rebuild(() {});
   }

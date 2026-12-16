@@ -18,7 +18,11 @@ class ModelHttpTransport {
     HttpClient Function()? clientFactory,
     this.deadline = const Duration(minutes: 2),
     this.idleTimeout = const Duration(seconds: 30),
-  }) : _clientFactory = clientFactory ?? HttpClient.new;
+  }) : injectedClient = clientFactory,
+       _clientFactory = clientFactory ?? HttpClient.new;
+
+  /// Host-owned HTTPS client override shared with the streaming session.
+  final HttpClient Function()? injectedClient;
   final HttpClient Function() _clientFactory;
   final Duration deadline, idleTimeout;
   static const maxRequestBytes = 2 * 1024 * 1024;

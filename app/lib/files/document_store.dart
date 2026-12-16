@@ -311,17 +311,25 @@ class DocumentStore {
 
   /// Create a worktree directory under an existing parent. [beforeWrite] can
   /// stop the queued operation by throwing immediately before creation.
+  /// Tool and recovery callers check their version and record the effect in
+  /// the same queue as the write. [mode] restores the original POSIX bits.
   Future<void> createDirectory(
     String relative, {
+    Future<void> Function()? check,
     void Function()? beforeWrite,
+    Future<void> Function()? applied,
+    int? mode,
   }) => queue.run(() async {
     try {
       final target = await resolveDirectory(relative);
       if (await target.exists()) {
         throw const AppError(AppErrorCode.pathAlreadyExists);
       }
+      if (check != null) await check();
       beforeWrite?.call();
       await target.create();
+      setWorkspaceFileMode(target.path, mode);
+      if (applied != null) await applied();
     } on FileSystemException {
       throw const AppError(AppErrorCode.storageFailed);
     }
@@ -359,7 +367,9 @@ class DocumentStore {
     String relative,
     String destination,
     Iterable<DocumentSession> sessions, {
+    Future<void> Function()? check,
     void Function()? beforeWrite,
+    Future<void> Function()? applied,
   }) => queue.run(() async {
     if (!validRelativePath(relative) || !validRelativePath(destination)) {
       throw const AppError(AppErrorCode.invalidPath);
@@ -388,8 +398,10 @@ class DocumentStore {
               await FileSystemEntity.identical(original.path, target))) {
         throw const AppError(AppErrorCode.pathAlreadyExists);
       }
+      if (check != null) await check();
       beforeWrite?.call();
       await original.rename(target);
+      if (applied != null) await applied();
       final affected = sessions.where((session) {
         return validRelativePath(session.path) &&
             p.isWithin(original.path, p.join(root.absolute.path, session.path));
@@ -409,7 +421,9 @@ class DocumentStore {
     DocumentSession session,
     String target, {
     bool allowCaseOnly = false,
+    Future<void> Function()? check,
     void Function()? beforeWrite,
+    Future<void> Function()? applied,
   }) => queue.run(() async {
     try {
       final original = await _unchanged(session);
@@ -425,9 +439,11 @@ class DocumentStore {
               ))) {
         throw const AppError(AppErrorCode.pathAlreadyExists);
       }
+      if (check != null) await check();
       beforeWrite?.call();
       await original.rename(destination.path);
       session._renamed(target);
+      if (applied != null) await applied();
     } on FileSystemException {
       throw const AppError(AppErrorCode.storageFailed);
     }
@@ -561,7 +577,10 @@ class DocumentStore {
     final permissions = Platform.isWindows
         ? null
         : mode ?? (existed ? (await target.stat()).mode & 511 : null);
-    if (createParents) await target.parent.create(recursive: true);
+    if (createParents) {
+      dispatch();
+      await target.parent.create(recursive: true);
+    }
     final staging = await target.parent.createTemp('.starmd-save-');
     final temporary = File(p.join(staging.path, 'content'));
     try {
@@ -613,6 +632,21 @@ class DocumentStore {
     await File(p.joinAll([root.absolute.path, ...relative.split('/')]))
         .delete();
     if (applied != null) await applied();
+  });
+
+  /// Remove exactly one checked, empty directory. A later or unlisted child
+  /// makes this operation fail instead of being removed recursively.
+  Future<void> removeWorkspaceDirectory(
+    String relative, {
+    required Future<void> Function() check,
+    required void Function() dispatch,
+    required Future<void> Function() applied,
+  }) => queue.run(() async {
+    final directory = await resolveDirectory(relative);
+    await check();
+    dispatch();
+    await directory.delete();
+    await applied();
   });
 
   /// Distinguish two spellings of one directory entry from two distinct

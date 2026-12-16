@@ -1,8 +1,6 @@
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:starmd/ai/ai_tools.dart';
-import 'package:starmd/ai/model_tool_protocol.dart';
 import 'package:starmd/ai/wiki_tools.dart';
 
 import 'support/isolated_workspace.dart';
@@ -14,38 +12,25 @@ void main() {
     final f = await IsolatedWorkspace.create();
     addTearDown(f.dispose);
     final ws = (await divergentWiki(f.store, f.container)).ours;
-    final grant = WikiTools(ws, await ws.authorization(), []);
+    final grant = WikiTools(ws, await ws.authorization());
     addTearDown(grant.close);
-    final tools = AiTools([], null, [], wiki: grant);
-    Future<Map> call(String name, Map args) async => jsonDecode(
-      await tools.execute(ModelToolCall(name, name, jsonEncode(args))),
-    ) as Map;
-    final prep = await call('wiki_merge_prepare', {});
-    final session = prep['session'];
-    expect((await call('wiki_merge_prepare', {}))['session'], session);
+    final prep = await grant.prepare();
+    final session = prep['session'] as String;
+    expect((await grant.prepare())['session'], session);
+    Future<Never> noEvidence(String path) async {
+      throw StateError('Invalid session/offset must not read files');
+    }
+
     expect(
-      (await call('wiki_merge_conflicts', {'session': 'other'}))['status'],
+      (await grant.conflicts('other', 0, noEvidence))['status'],
       'stale_session',
     );
-    for (final offset in [-1, 2, '0']) {
-      expect(
-        (await call('wiki_merge_conflicts', {
-          'session': session,
-          'offset': offset,
-        }))['status'],
-        'invalid_arguments',
-      );
-    }
-    // next_offset is the field the result returns; the parameter stays offset.
     expect(
-      (await call('wiki_merge_conflicts', {
-        'session': session,
-        'next_offset': 0,
-      }))['status'],
+      (await grant.conflicts(session, 2, noEvidence))['status'],
       'invalid_arguments',
     );
-    final page = await call('wiki_merge_conflicts', {'session': session});
-    expect(page['ours']['evidence'], 'unavailable');
+    final page = await grant.conflicts(session, 0, (_) async => null);
+    expect((page['ours'] as Map)['evidence'], 'unavailable');
     expect(jsonEncode(page), isNot(contains('SECRET_UNSELECTED_BLOCK')));
     final args = {
       'session': session,
@@ -54,7 +39,7 @@ void main() {
       'reason': 'Preserve local claim',
     };
     for (var i = 0; i < 2; i++) {
-      expect((await call('wiki_merge_propose', args))['suggested'], 1);
+      expect((await grant.suggest(args))['suggested'], 1);
     }
     expect((await ws.relations()).single.claim, 'ours');
     expect(await ws.pending, isFalse);

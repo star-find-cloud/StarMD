@@ -3,7 +3,9 @@ import 'dart:convert';
 
 import 'package:flutter/foundation.dart' show ChangeNotifier;
 import 'package:flutter_test/flutter_test.dart';
-import 'package:starmd/ai/ai_request_service.dart';
+
+import 'support/chat_runtime_fixture.dart';
+
 import 'package:starmd/ai/ai_scope.dart';
 import 'package:starmd/ai/chat_session.dart';
 import 'package:starmd/ai/context_budget.dart';
@@ -147,7 +149,7 @@ class _Fixture {
   late final chat = ChatSession(workspace.store.root.absolute.path)
     ..updateIndex([_path])
     ..attach(_path);
-  late final service = AiRequestService(
+  late final service = fixtureChatService(
     currentStore: () => active.store,
     models: registry,
     transport: transport,
@@ -202,7 +204,7 @@ class _Fixture {
     expect(document.source.session.dirty, isFalse);
     expect(document.source.session.revision, 0);
     expect(await (await workspace.store.resolve(_path)).readAsString(), raw);
-    expect(chat.turns.single.reply?.proposals ?? [], isEmpty);
+    expect(chat.turns.single.appliedPaths, isEmpty);
   }
 }
 

@@ -2,137 +2,110 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:starmd/ai/ai_scope.dart';
-import 'package:starmd/ai/ai_tools.dart';
-import 'package:starmd/ai/directory_tools.dart';
-import 'package:starmd/ai/model_tool_protocol.dart';
-import 'package:starmd/core/errors/app_error.dart';
+import 'package:starmd/ai/chat_session.dart';
+import 'package:starmd/ai/model_http_transport.dart';
+import 'package:starmd/models/model_config.dart';
+import 'package:starmd/models/model_registry.dart';
+import 'package:starmd/models/preferences_store.dart';
 
+import 'support/chat_runtime_fixture.dart';
 import 'support/isolated_workspace.dart';
+import 'support/model_server.dart';
+
+class _LocalHttp extends HttpOverrides {}
 
 void main() {
-  test('file tools require whole Markdown files and validate both paths before dispatch', () async {
-    final calls = <DirectoryCommand>[];
-    final paths = {'docs/a.md', 'docs/selection.md'};
-    final tools = AiTools(
-      [],
-      null,
-      [],
-      folderPaths: paths,
-      directories: DirectoryTools(
-        'docs',
-        null,
-        filePaths: paths,
-        selections: const {'docs/selection.md': AiSelection(0, 1, 0, 'ab')},
-        index: () => ['docs', 'docs/nested'],
-        runFile: (command, _) async {
-          calls.add(command);
-          return true;
-        },
-      ),
-    );
-    Future<String> status(String name, Map<String, Object?> args) async {
-      final result = await tools.execute(
-        ModelToolCall(name, name, jsonEncode(args)),
-      );
-      return jsonDecode(result)['status'] as String;
-    }
+  TestWidgetsFlutterBinding.ensureInitialized();
 
-    const path = 'docs/a.md';
-    for (final invalid in [
-      'docs/../b.md',
-      'docs/.Git/x.md',
-      'docs/.sTaRmD/x.md',
-      'docs/a.txt',
-      'C:/a.md',
-      r'docs\x.md',
-    ]) {
-      expect(await status('create_file', {'path': invalid}), 'invalid_path');
-      expect(
-        await status('move_file', {'path': path, 'destination': invalid}),
-        'invalid_path',
-      );
-    }
-    for (final source in [
-      'docs/selection.md',
-      'docs/unlisted.md',
-      'docs2/a.md',
-    ]) {
-      expect(
-        await status('delete_file', {'path': source}),
-        'path_not_authorized',
-      );
-    }
-    expect(
-      await status('create_file', {'path': 'other/new.md'}),
-      'path_not_authorized',
+  test('native path tools deny both directions across a folder grant and protect new edits on recall', () async {
+    final prior = HttpOverrides.current;
+    HttpOverrides.global = _LocalHttp();
+    addTearDown(() => HttpOverrides.global = prior);
+    final fixture = await IsolatedWorkspace.create();
+    addTearDown(fixture.dispose);
+    final server = await ModelServer.create();
+    addTearDown(server.close);
+    final store = fixture.store;
+    await store.createDirectory('allowed');
+    await store.createDirectory('neighbor');
+    final before = utf8.encode('# Source\r\n');
+    await store.import('allowed/doc.md', before);
+    await store.import('neighbor/private.md', utf8.encode('Private'));
+    final models = ModelRegistry(
+      PreferencesStore(File('${fixture.container.path}/prefs.json')),
     );
-    expect(
-      await status('move_file', {'path': path, 'destination': 'other/a.md'}),
-      'path_not_authorized',
+    addTearDown(models.dispose);
+    await models.load();
+    final model = ModelConfig(
+      id: ModelConfig.newId(),
+      provider: ModelProvider.custom,
+      name: 'Local model',
+      model: 'test',
+      endpoint: server.endpoint,
+      protocol: ModelProtocol.chatCompletions,
     );
-    expect(
-      await status('rename_file', {'path': path, 'new_name': 'nested/a.md'}),
-      'invalid_arguments',
+    await models.put(model);
+    await models.authorize(model, 'synthetic', remember: false);
+    final service = fixtureChatService(
+      models: models,
+      currentStore: () => store,
+      document: (_) async => throw StateError('No editor needed'),
+      transport: ModelHttpTransport(clientFactory: server.client),
     );
+    final chat =
+        ChatSession(
+            store.root.absolute.path,
+            restoreTurn: (owner, turn) async =>
+                (await service.recall(owner, turn)).complete,
+          )
+          ..chooseFolder('allowed')
+          ..updateIndex(['allowed/doc.md', 'neighbor/private.md']);
+    addTearDown(chat.dispose);
+    server.handler = (request) async {
+      final response = request.response;
+      startModelSse(response);
+      if (server.bodies.length == 1) {
+        writeChatTool(response, 0, 'move_file', {
+          'path': 'allowed/doc.md',
+          'destination': 'neighbor/moved.md',
+        });
+        writeChatTool(response, 1, 'move_file', {
+          'path': 'neighbor/private.md',
+          'destination': 'allowed/private.md',
+        });
+        writeChatTool(response, 2, 'create_file', {
+          'path': 'allowed/new.md',
+          'content': '# Real saved content',
+        });
+        finishChatSse(response, tools: true);
+      } else {
+        writeChatDelta(response, 'Only the permitted create took effect.');
+        finishChatSse(response);
+      }
+    };
+    chat.draft.text = 'Move the files and create new.md';
+    await chat.send(model, service);
+    final turn = chat.turns.single;
+    expect(turn.state, ChatTurnState.complete, reason: turn.error?.name);
+    expect(turn.appliedPaths, ['allowed/new.md']);
+    final newFile = await store.resolve('allowed/new.md');
+    expect(await newFile.readAsString(), '# Real saved content');
+    expect(await (await store.resolve('allowed/doc.md')).readAsBytes(), before);
     expect(
-      await status('delete_file', {'path': path, 'confirmed': true}),
-      'invalid_arguments',
+      await (await store.resolve('neighbor/private.md')).readAsString(),
+      'Private',
     );
-    expect(
-      await status('create_file', {'path': 'docs/new.md', 'content': 42}),
-      'invalid_arguments',
-    );
-    expect(
-      await status('create_file', {
-        'path': 'docs/new.md',
-        'content': 'x\u0000',
-      }),
-      'invalid_proposal',
-    );
-    expect(
-      await status('create_file', {
-        'path': 'docs/new.md',
-        'content': 'x' * (AiEditProposal.maxProposalBytes + 1),
-      }),
-      AiTools.proposalLimitStatus,
-    );
-    expect(calls, isEmpty);
+    expect(await (await store.resolve('neighbor/moved.md')).exists(), isFalse);
+    expect(await (await store.resolve('allowed/private.md')).exists(), isFalse);
 
-    expect(
-      await status('move_file', {
-        'path': Platform.isWindows ? 'DOCS/A.MD' : path,
-        'destination': Platform.isWindows
-            ? 'Docs/Nested/A.md'
-            : 'docs/nested/A.md',
-      }),
-      'ok',
-    );
-    expect(calls.single.path, path);
-    expect(calls.single.destination, 'docs/nested/A.md');
-    tools.retirePaths((item) => item == path);
-    expect(await status('delete_file', {'path': path}), 'path_not_authorized');
-    expect(
-      await status('rename_file', {
-        'path': 'docs/nested/A.md',
-        'new_name': 'b.md',
-      }),
-      'ok',
-    );
-    expect(
-      await status('delete_file', {'path': 'docs/nested/A.md'}),
-      'path_not_authorized',
-    );
-    expect(await status('delete_file', {'path': 'docs/nested/b.md'}), 'ok');
-    expect(
-      await status('delete_file', {'path': 'docs/nested/b.md'}),
-      'path_not_authorized',
-    );
-    expect(calls, hasLength(3));
+    await newFile.writeAsString('Later manual edit');
+    expect(await chat.recallTurn(turn), isFalse);
+    expect(await newFile.readAsString(), 'Later manual edit');
+    expect(chat.turns, [turn]);
   });
 
   test(
-    'Windows case-only rename preserves bytes and on-disk spelling',
+    'Windows case-only rename preserves bytes and the exact spelling',
     () async {
       final fixture = await IsolatedWorkspace.create();
       addTearDown(fixture.dispose);
@@ -148,59 +121,4 @@ void main() {
     },
     skip: !Platform.isWindows,
   );
-
-  test('cancelled writes preserve management, directory changes follow whole files only', () async {
-    final tools = DirectoryTools(
-      'docs',
-      (_) async => true,
-      filePaths: const {'docs/d/a.md', 'docs/d/selection.md'},
-      selections: const {'docs/d/selection.md': AiSelection(0, 1, 0, 'ab')},
-      runFile: (command, _) async =>
-          command.operation != DirectoryOperation.delete,
-    );
-    Future<String> act(String name, String path, [String? leaf]) async =>
-        jsonDecode(
-              await tools.execute(name, {'path': path, 'new_name': ?leaf}),
-            )['status']
-            as String;
-    expect(await act('delete_file', 'docs/d/a.md'), 'cancelled');
-    expect(await act('rename_directory', 'docs/d', 'e'), 'ok');
-    expect(await act('delete_file', 'docs/d/a.md'), 'path_not_authorized');
-    expect(
-      await act('delete_file', 'docs/e/selection.md'),
-      'path_not_authorized',
-    );
-    expect(await act('delete_file', 'docs/e/a.md'), 'cancelled');
-    expect(await act('delete_directory', 'docs/e'), 'ok');
-    expect(await act('delete_file', 'docs/e/a.md'), 'path_not_authorized');
-  });
-
-  test('revoked file operations stop in the queue before changing disk or session paths', () async {
-    final fixture = await IsolatedWorkspace.create();
-    addTearDown(fixture.dispose);
-    final store = fixture.store;
-    await store.import('a.md', utf8.encode('original'));
-    final session = await store.open('a.md');
-    addTearDown(session.dispose);
-    void revoked() => throw const AppError(AppErrorCode.operationCancelled);
-    final cancelled = throwsA(
-      isA<AppError>().having(
-        (e) => e.code,
-        'code',
-        AppErrorCode.operationCancelled,
-      ),
-    );
-    await expectLater(
-      store.createEmptyMarkdown('b.md', beforeWrite: revoked),
-      cancelled,
-    );
-    await expectLater(
-      store.rename(session, 'b.md', beforeWrite: revoked),
-      cancelled,
-    );
-    await expectLater(store.delete(session, beforeWrite: revoked), cancelled);
-    expect(await store.list(), ['a.md']);
-    expect(session.path, 'a.md');
-    expect(await (await store.resolve('a.md')).readAsString(), 'original');
-  });
 }

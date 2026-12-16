@@ -4,7 +4,9 @@ import 'dart:io';
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart' show ChangeNotifier;
 import 'package:flutter_test/flutter_test.dart';
-import 'package:starmd/ai/ai_request_service.dart';
+
+import 'support/chat_runtime_fixture.dart';
+
 import 'package:starmd/ai/audit_checkpoint_store.dart';
 import 'package:starmd/ai/chat_session.dart';
 import 'package:starmd/ai/context_budget.dart';
@@ -191,7 +193,7 @@ void main() {
       }
       return _okReply(packet, input: 120, total: 160);
     });
-    final service = AiRequestService(
+    final service = fixtureChatService(
       models: registry,
       currentStore: () => workspace.store,
       document: (_) async => doc,
@@ -217,7 +219,7 @@ void main() {
       if (call == 2) cancelChat.cancel();
       return turn;
     });
-    final cancelService = AiRequestService(
+    final cancelService = fixtureChatService(
       models: registry,
       currentStore: () => workspace.store,
       document: (_) async => doc,
@@ -261,7 +263,7 @@ void main() {
     final transport1 = _ScriptedTransport(
       (packet, _) async => _okReply(packet, input: 100, total: 140),
     );
-    final service1 = AiRequestService(
+    final service1 = fixtureChatService(
       models: registry,
       currentStore: () => workspace.store,
       document: (_) async => doc,
@@ -299,7 +301,7 @@ void main() {
     final transport2 = _ScriptedTransport(
       (packet, _) async => _okReply(packet, input: 100, total: 140),
     );
-    final service2 = AiRequestService(
+    final service2 = fixtureChatService(
       models: registry,
       currentStore: () => workspace.store,
       document: (_) async => doc,
@@ -385,7 +387,7 @@ void main() {
     final transport1 = _ScriptedTransport(
       (packet, _) async => _okReply(packet, input: 100, total: 140),
     );
-    final service1 = AiRequestService(
+    final service1 = fixtureChatService(
       models: registry,
       currentStore: () => workspace.store,
       document: (_) async => doc,
@@ -408,7 +410,7 @@ void main() {
     final transport2 = _ScriptedTransport(
       (packet, _) async => _okReply(packet, input: 100, total: 140),
     );
-    final service2 = AiRequestService(
+    final service2 = fixtureChatService(
       models: registry,
       currentStore: () => workspace.store,
       document: (_) async => doc,
@@ -429,7 +431,7 @@ void main() {
     final transport3 = _ScriptedTransport(
       (packet, _) async => _okReply(packet, input: 100, total: 140),
     );
-    final service3 = AiRequestService(
+    final service3 = fixtureChatService(
       models: registry,
       currentStore: () => workspace.store,
       document: (_) async => doc,
@@ -484,7 +486,7 @@ void main() {
         totalTokens: 130,
       ),
     );
-    final service1 = AiRequestService(
+    final service1 = fixtureChatService(
       models: registry,
       currentStore: () => workspace.store,
       document: (_) async => doc,
@@ -506,7 +508,7 @@ void main() {
     final okTransport = _ScriptedTransport(
       (packet, _) async => _okReply(packet, input: 100, total: 140),
     );
-    final service2 = AiRequestService(
+    final service2 = fixtureChatService(
       models: registry,
       currentStore: () => workspace.store,
       document: (_) async => doc,
@@ -547,7 +549,7 @@ void main() {
     final transport3 = _ScriptedTransport(
       (packet, _) async => _okReply(packet, input: 100, total: 140),
     );
-    final service3 = AiRequestService(
+    final service3 = fixtureChatService(
       models: registry,
       currentStore: () => workspace.store,
       document: (_) async => doc,

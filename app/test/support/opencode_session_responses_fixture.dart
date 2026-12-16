@@ -47,6 +47,7 @@ void writeOpenCodeResponseCall(
   required String arguments,
   required bool completed,
   String? callId,
+  String? namespace,
 }) {
   final itemId = 'fc_$index';
   final item = {
@@ -54,6 +55,7 @@ void writeOpenCodeResponseCall(
     'id': itemId,
     'call_id': callId ?? 'call_$index',
     'name': name,
+    if (namespace != null) 'namespace': namespace,
   };
   writeOpenCodeResponseFrame(response, {
     'type': 'response.output_item.added',

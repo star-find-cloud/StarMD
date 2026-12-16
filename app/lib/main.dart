@@ -60,13 +60,9 @@ import 'ai/chat_history_store.dart';
 import 'ui/chat_page.dart';
 import 'ui/chat_folder_dialog.dart';
 import 'ai/ai_request_service.dart';
-import 'ai/directory_tools.dart';
 import 'ai/audit_checkpoint_store.dart';
-import 'ai/pending_proposal_store.dart';
 import 'ai/ai_scope.dart';
-import 'ai/ai_tools.dart';
 import 'ai/model_http_transport.dart';
-import 'ui/ai_review_dialogs.dart';
 
 part 'ui/home_views.dart';
 part 'ui/workspace_loading.dart';
@@ -134,7 +130,7 @@ class StarMdApp extends StatefulWidget {
     this.chatResponder,
     this.chatHistoryStore,
     this.auditCheckpointStore,
-    this.pendingProposalStore,
+    this.documentBackups,
     this.modelTransport,
     this.credentialVault,
   });
@@ -144,7 +140,7 @@ class StarMdApp extends StatefulWidget {
   final ChatResponder? chatResponder;
   final ChatHistoryStore? chatHistoryStore;
   final AuditCheckpointStore? auditCheckpointStore;
-  final PendingProposalStore? pendingProposalStore;
+  final DocumentBackups? documentBackups;
   final ModelHttpTransport? modelTransport;
   final CredentialVault? credentialVault;
   @override
@@ -280,7 +276,7 @@ class _StarMdAppState extends State<StarMdApp> {
       chatResponder: widget.chatResponder,
       chatHistoryStore: widget.chatHistoryStore,
       auditCheckpointStore: widget.auditCheckpointStore,
-      pendingProposalStore: widget.pendingProposalStore,
+      documentBackups: widget.documentBackups,
       modelTransport: widget.modelTransport,
       credentialVault: widget.credentialVault,
       onDark: (value) {
@@ -302,7 +298,7 @@ class Home extends StatefulWidget {
     this.chatResponder,
     this.chatHistoryStore,
     this.auditCheckpointStore,
-    this.pendingProposalStore,
+    this.documentBackups,
     this.modelTransport,
     this.credentialVault,
   });
@@ -314,7 +310,7 @@ class Home extends StatefulWidget {
   final ChatResponder? chatResponder;
   final ChatHistoryStore? chatHistoryStore;
   final AuditCheckpointStore? auditCheckpointStore;
-  final PendingProposalStore? pendingProposalStore;
+  final DocumentBackups? documentBackups;
   final ModelHttpTransport? modelTransport;
   final CredentialVault? credentialVault;
   @override
@@ -325,6 +321,7 @@ class _HomeState extends State<Home> {
   ChatSession newChatSession(String workspace) => watchHistoryChat(
     ChatSession(
       workspace,
+      restoreTurn: (chat, turn) => restoreAiTurn(chat, turn),
       onFailure: (error, stack) =>
           widget.diagnostics?.record(DiagnosticStage.action, error, stack),
     ),
@@ -340,13 +337,6 @@ class _HomeState extends State<Home> {
       AuditCheckpointStore(
         Directory(p.join(workspaces.managed.path, 'audit-checkpoints')),
       );
-  late final pendingProposals =
-      widget.pendingProposalStore ??
-      PendingProposalStore(
-        Directory(p.join(workspaces.managed.path, 'pending-proposals')),
-      );
-  Future<void> pendingProposalWrite = Future.value();
-  final restoringProposalChats = <ChatSession>{};
   Timer? historyTimer;
   bool historyLoaded = false, historyDirty = false;
   bool historyHadRecords = false;
@@ -393,7 +383,6 @@ class _HomeState extends State<Home> {
                 (existing.sending ||
                     existing.draft.text.isNotEmpty ||
                     existing.references.isNotEmpty ||
-                    existing.includeGit ||
                     existing.wikiScope != null))
         ? (newChatSession(source.workspace)
             ..chooseFolder(folder)
@@ -522,9 +511,6 @@ class _HomeState extends State<Home> {
       conversations[chat.workspace] = chat;
     });
     scheduleHistorySave();
-    if (browser?.discovered == true) {
-      unawaited(restorePendingProposalsFor(chat));
-    }
   }
 
   void newChat() {
@@ -625,10 +611,12 @@ class _HomeState extends State<Home> {
     vault: widget.credentialVault ?? const CredentialVault(),
     transport: widget.modelTransport,
   );
-  late final backups = DocumentBackups(
-    workspaces.managed,
-    workspaceRoots: () => workspaces.workspaceRoots,
-  );
+  late final backups =
+      widget.documentBackups ??
+      DocumentBackups(
+        workspaces.managed,
+        workspaceRoots: () => workspaces.workspaceRoots,
+      );
   late final editingBackup = EditingBackup(backups);
   late final AppLifecycleListener lifecycle;
   Timer? trashTimer;
@@ -646,10 +634,15 @@ class _HomeState extends State<Home> {
       currentStore: () => activeStore,
       wikiWorkspace: (store) => WikiWorkspace(store, workspaces.managed),
       document: aiDocument,
-      existingDocument: _resolveAiDocument,
-      directoryAction: runDirectoryTool,
-      fileAction: runFileTool,
-      directoryIndex: () => browser?.directories ?? directories,
+      backups: backups,
+      editorFor: (path) => liveControllers[sessionPath(path)],
+      canAccess: canAccessAiPath,
+      hasUnsavedDocuments: () =>
+          sessions.values.any((session) => session.dirty),
+      checkout: checkoutAiBranch,
+      onChanges: refreshAiChanges,
+      reportFailure: (error, stack) =>
+          widget.diagnostics?.record(DiagnosticStage.action, error, stack),
       transport: widget.modelTransport,
       auditCheckpoints: auditCheckpoints,
     );
@@ -735,6 +728,11 @@ class _HomeState extends State<Home> {
     browser?.dispose();
     clearWorkspaceNotice();
     models.removeListener(applyPreferences);
+    unawaited(
+      aiService.close().catchError((Object error, StackTrace stack) {
+        widget.diagnostics?.record(DiagnosticStage.action, error, stack);
+      }),
+    );
     wikiBuild?.dispose();
     models.dispose();
     for (final chat in [...conversations.values, ...inactiveChats]) {

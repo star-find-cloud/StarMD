@@ -503,10 +503,49 @@ final class OpenCodeFileMutations {
     };
     return locks.run(paths, () async {
       final batch = paths.toList();
-      final grant = await workspace.authorize(call, 'edit', batch);
+      final selectionOnly = workspace.selectionOnly(call);
+      final selected = selectionOnly ? workspace.selectionFor(call) : null;
+      final selectionEditor = selected == null
+          ? null
+          : workspace.editorFor?.call(selected.path);
+      if (selectionOnly &&
+          (selected == null ||
+              hunks.any(
+                (item) =>
+                    !p.equals(item.source, selected.path) ||
+                    item.destination != null ||
+                    item.hunk.kind != OpenCodePatchKind.update,
+              ))) {
+        throw const AppError(AppErrorCode.aiContextChanged);
+      }
+      final targets = [
+        for (final path in batch)
+          SessionToolFileTarget(
+            path,
+            start: selected?.start,
+            end: selected?.end,
+            revision: selected?.revision,
+          ),
+      ];
+      final grant = await workspace.authorize(
+        call,
+        'edit',
+        batch,
+        targets: targets,
+      );
       void checkDispatch() {
         grant.checkBeforeDispatch();
-        workspace.assertCurrentScope(call, 'edit', batch);
+        workspace.assertCurrentScope(call, 'edit', batch, targets: targets);
+        if (selected != null &&
+            (selectionEditor == null ||
+                !identical(
+                  workspace.editorFor?.call(selected.path),
+                  selectionEditor,
+                ) ||
+                selectionEditor.revision != selected.revision ||
+                selectionEditor.dirty)) {
+          throw const AppError(AppErrorCode.aiContextChanged);
+        }
       }
 
       checkDispatch();
@@ -580,18 +619,40 @@ final class OpenCodeFileMutations {
                 'Failed to read file to update $source: file does not exist',
               );
             }
-            final output = deriveOpenCodePatch(
-              source,
-              hunk.chunks,
-              _decode(before),
-            );
-            result = _encode(output, preserveBom: _bom(before));
+            final whole = _decode(before);
+            if (selected == null) {
+              final output = deriveOpenCodePatch(source, hunk.chunks, whole);
+              result = _encode(output, preserveBom: _bom(before));
+            } else {
+              // A selected patch never reads or modifies beyond its approved
+              // range. Preserve exact bytes outside that editor slice.
+              final original = await _current(source);
+              if (original == null ||
+                  !listEquals(selectionEditor!.baselineBytes, original) ||
+                  selectionEditor.text != _decode(original)) {
+                throw const AppError(AppErrorCode.fileChangedExternally);
+              }
+              final end =
+                  selected.end + whole.length - selectionEditor.text.length;
+              if (end < selected.start || end > whole.length) {
+                throw const AppError(AppErrorCode.fileChangedExternally);
+              }
+              final piece = whole.substring(selected.start, end);
+              final output = deriveOpenCodePatch(source, hunk.chunks, piece);
+              result = _encode(
+                whole.replaceRange(selected.start, end, output),
+                preserveBom: _bom(before),
+              );
+            }
         }
+        final original = selected == null || prepared.isEmpty
+            ? null
+            : prepared.removeLast();
         prepared.add((
           source: source,
           target: target,
-          beforeSource: before,
-          beforeTarget: atTarget,
+          beforeSource: original?.beforeSource ?? before,
+          beforeTarget: original?.beforeTarget ?? atTarget,
           after: result,
           status: status,
           caseAlias: caseAlias,

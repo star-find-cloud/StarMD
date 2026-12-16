@@ -1,7 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:starmd/ai/ai_request_service.dart';
 import 'package:starmd/ai/ai_scope.dart';
-import 'package:starmd/ai/ai_tools.dart';
 import 'package:starmd/ai/chat_session.dart';
 import 'package:starmd/models/model_config.dart';
 
@@ -24,34 +22,6 @@ void main() {
     responder = ControlledChatResponder();
   });
   tearDown(() => chat.dispose());
-
-  test('a known move preserves unrelated Git reviews but never retargets old proposals', () async {
-    chat.setIncludeGit(true);
-    final sent = chat.send(model, responder);
-    final stay = AiGitProposal.stage(keep);
-    responder.responses.single.complete(
-      AiChatReply(
-        'first answer',
-        [],
-        null,
-        gitProposals: [
-          stay,
-          AiGitProposal.stage(old),
-          AiGitProposal.commit('commit', [old, keep]),
-        ],
-      ),
-    );
-    await sent;
-    final turn = chat.turns.single;
-    chat.renameDirectory('doc/old', 'doc/new');
-    expect(chat.allowsReview(turn, responder), isTrue);
-    expect(turn.reviewableGitProposals, [stay]);
-    chat.renameDirectory('doc/new', 'doc/old');
-    expect(turn.reviewableGitProposals, [stay]);
-    chat.setIncludeGit(false);
-    chat.setIncludeGit(true);
-    expect(chat.allowsReview(turn, responder), isFalse);
-  });
 
   test(
     'moved selection stays narrow and cannot be reauthorized by moving back',

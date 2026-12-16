@@ -94,39 +94,37 @@ void main() {
     expect(chat.index, hasLength(2));
     expect(chat.allowsFolderRequest(failed.request), false);
   });
-  test('narrowing a reference or revoking Git scope removes older context from history', () async {
-    final chat = ChatSession('workspace');
-    addTearDown(chat.dispose);
-    final service = ControlledChatResponder();
-    final model = modelPreset(ModelProvider.deepseek);
-    chat.updateIndex(['a.md']);
-    chat.attach('a.md');
-    Future<ChatRequest> send() async {
-      chat.draft.text = 'request';
-      final pending = chat.send(model, service);
-      final request = service.requests.last;
-      service.responses.last.complete(const ChatReply('derived content'));
-      await pending;
-      return request;
-    }
+  test(
+    'narrowing or replacing an attachment removes older scoped history',
+    () async {
+      final chat = ChatSession('workspace');
+      addTearDown(chat.dispose);
+      final service = ControlledChatResponder();
+      final model = modelPreset(ModelProvider.deepseek);
+      chat.updateIndex(['a.md']);
+      chat.attach('a.md');
+      Future<ChatRequest> send() async {
+        chat.draft.text = 'request';
+        final pending = chat.send(model, service);
+        final request = service.requests.last;
+        service.responses.last.complete(const ChatReply('derived content'));
+        await pending;
+        return request;
+      }
 
-    await send();
-    chat.attachSelection('a.md', const AiSelection(0, 4, 0, 'safe outside'));
-    expect((await send()).history, isEmpty);
-    expect((await send()).history, hasLength(2));
-    chat.attachSelection('a.md', const AiSelection(0, 2, 0, 'safe outside'));
-    expect((await send()).history, isEmpty);
-    chat.attach('a.md');
-    chat.setIncludeGit(true);
-    final withGit = await send();
-    expect(withGit.includeGit, true);
-    chat.setIncludeGit(false);
-    final withoutGit = await send();
-    expect(withoutGit.includeGit, false);
-    // Reattaching the whole file cannot revive a revoked earlier grant.
-    expect(withoutGit.history, isEmpty);
-    expect(withoutGit.selections, isEmpty);
-  });
+      await send();
+      chat.attachSelection('a.md', const AiSelection(0, 4, 0, 'safe outside'));
+      expect((await send()).history, isEmpty);
+      expect((await send()).history, hasLength(2));
+      chat.attachSelection('a.md', const AiSelection(0, 2, 0, 'safe outside'));
+      expect((await send()).history, isEmpty);
+      chat.attach('a.md');
+      final reattached = await send();
+      // Reattaching the whole file cannot revive a revoked earlier grant.
+      expect(reattached.history, isEmpty);
+      expect(reattached.selections, isEmpty);
+    },
+  );
   test('fuzzy mentions match filename and full path; composing and email are excluded', () {
     MentionQuery? query(String text) => MentionQuery.from(
       TextEditingValue(
@@ -323,7 +321,8 @@ void main() {
       expect(service.cancellations.first.cancelled, true);
       chat.draft.text = 'new draft';
       final retry = chat.retry(chat.turns.first, service);
-      expect(identical(service.requests.first, service.requests.last), true);
+      expect(service.requests.last.prompt, service.requests.first.prompt);
+      expect(service.requests.last.paths, service.requests.first.paths);
       service.deltas.first('late leak');
       service.responses.first.complete(const ChatReply('late'));
       service.responses.last.completeError(

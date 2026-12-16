@@ -9,7 +9,6 @@ import '../wiki/wiki_check.dart';
 import '../wiki/wiki_store.dart';
 import '../wiki/wiki_workspace.dart';
 import 'context_budget.dart';
-import 'model_tool_protocol.dart';
 
 typedef _Source = ({
   String path,
@@ -20,31 +19,20 @@ typedef _Source = ({
 
 /// Per-request index. Only saved whole documents in the frozen chat grant enter it.
 class WikiSourceTools {
-  WikiSourceTools(this.workspace, this.paths, this.excluded);
+  WikiSourceTools(this.workspace, Set<String> paths, this.excluded)
+    : paths = Set.unmodifiable(paths);
   final WikiWorkspace workspace;
   final Set<String> paths;
   final Set<String> excluded;
   final _digests = <String, Digest>{};
 
-  void retirePaths(bool Function(String) affected) {
-    paths.removeWhere(affected);
-    _digests.removeWhere((file, _) => affected(file));
-    if (!_ready || !_sources.values.any((source) => affected(source.path))) {
-      return;
-    }
-    // Assessments can cite multiple files. Rebuild them from the remaining
-    // authorized paths before answering another source search.
-    _ready = false;
-    _checks.clear();
-    _sources.clear();
-    _gaps.clear();
-  }
-
-  Future<void> validate() async {
-    if (_snapshot != null && await workspace.snapshotDigest != _snapshot) {
+  Future<void> validate(void Function() check) async {
+    check();
+    if (await workspace.snapshotDigest != _snapshot) {
       throw const AppError(AppErrorCode.aiContextChanged);
     }
     for (final e in _digests.entries) {
+      check();
       try {
         final file = await workspace.documents.resolve(e.key);
         if (await file.length() > 4 * 1024 * 1024 ||
@@ -64,32 +52,8 @@ class WikiSourceTools {
       .toString();
   final _sources = <String, _Source>{};
   final _gaps = <String>{};
-  bool _ready = false;
-  bool get used => _ready;
-  static const definitions = [
-    ModelTool(
-      'wiki_find_sources',
-      'Find anchors in authorized saved sources. Query matches rank first, then passages that may affect them. '
-          'offset pages; for all-cases questions page to the end, otherwise stop once the answer is supported.',
-      {
-        'query': {'type': 'string'},
-        'offset': {'type': 'integer', 'minimum': 0},
-      },
-      optional: {'offset'},
-    ),
-    ModelTool(
-      'wiki_read_source',
-      'Read the current text behind a ref. Pass the previous next_offset_utf16 as offset; -1 ends the source.',
-      {
-        'ref': {'type': 'string'},
-        'offset': {'type': 'integer', 'minimum': 0},
-      },
-      optional: {'offset'},
-    ),
-  ];
-
-  Future<void> _index() async {
-    if (_ready) return;
+  Future<void> _index(void Function() check) async {
+    check();
     var size = 0;
     final hints = <(String, String, String), List<WikiRelation>>{};
     List<WikiClaimGroup> groups = [];
@@ -106,12 +70,12 @@ class WikiSourceTools {
       _gaps.add('wiki_unavailable_or_conflicted');
       if (e.code == AppErrorCode.mergeStale ||
           e.code == AppErrorCode.mergeUnsupported) {
-        _ready = true;
         return;
       }
     }
     var inspected = 0;
     for (final path in paths.toList()..sort()) {
+      check();
       if (++inspected > 256) {
         _gaps.add('index_budget');
         break;
@@ -121,7 +85,7 @@ class WikiSourceTools {
         break;
       }
       if (excluded.contains(path)) {
-        _gaps.add('selection_or_draft_excluded');
+        _gaps.add('selection_or_unsaved_excluded');
         continue;
       }
       late String source;
@@ -210,26 +174,27 @@ class WikiSourceTools {
       }
     }
     if (hints.isNotEmpty) _gaps.add('stale_or_unverified_hints');
-    _ready = true;
   }
 
-  Future<String> execute(String name, Map<String, dynamic> args) async {
-    final offset = args['offset'] as int? ?? 0;
-    if (offset < 0) throw const FormatException();
-    if (name == 'wiki_read_source') {
-      final source = _sources[args['ref']];
-      if (source == null) return '{"status":"unknown_or_expired_ref"}';
-      return jsonEncode({
-        'status': 'ok',
-        'path': source.path,
-        'assessments': _checks[args['ref']] ?? [],
-        'start_utf16': source.anchor.start,
-        ...contextPage(source.text, offset),
-      });
-    }
-    final query = (args['query'] as String).trim().toLowerCase();
-    if (query.length > 256) throw const FormatException();
-    await _index();
+  Map<String, Object?> read(String ref, int offset) {
+    final source = _sources[ref];
+    if (source == null) return {'status': 'unknown_or_expired_ref'};
+    return {
+      'status': 'ok',
+      'path': source.path,
+      'assessments': _checks[ref] ?? [],
+      'start_utf16': source.anchor.start,
+      ...contextPage(source.text, offset),
+    };
+  }
+
+  Future<Map<String, Object?>> find(
+    String query,
+    int offset,
+    void Function() check,
+  ) async {
+    query = query.trim().toLowerCase();
+    await _index(check);
     final matches = <String>[], qualifiers = <String>[], others = <String>[];
     final qualifier = RegExp(
       r'例外|除外|不适用|促销|舍入|取整|公式|算法|except|override|exempt|rounding|promotion',
@@ -256,7 +221,7 @@ class WikiSourceTools {
     final ordered = [...matches, ...qualifiers, ...others];
     if (offset > ordered.length) throw const FormatException();
     final page = ordered.skip(offset).take(8).toList();
-    return jsonEncode({
+    return {
       'status': 'ok',
       'coverage': 'authorized_saved_documents_only',
       'gaps': _gaps.toList(),
@@ -277,6 +242,6 @@ class WikiSourceTools {
             )['content'],
           },
       ],
-    });
+    };
   }
 }

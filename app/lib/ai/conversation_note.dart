@@ -28,7 +28,9 @@ class ConversationNote {
     caseSensitive: false,
   );
   static final _explicit = RegExp(
-    r'写入|保存到|追加到|添加到|现在执行|立即执行|并(?:读取|修改|删除|执行)|[?？;；\n]|\b(?:write to|append to|save to)\b',
+    r'写入|保存到|追加到|添加到|现在执行|立即执行|并(?:读取|修改|删除|执行)|'
+    r'(?:创建|新建|删除|移动|重命名)(?:[^，。；;\n]{0,16})(?:文件夹|目录)|'
+    r'[?？;；\n]|\b(?:write to|append to|save to)\b',
     caseSensitive: false,
   );
   static final _recordOnly = RegExp(
@@ -121,7 +123,7 @@ class ConversationNote {
       if (_preference.hasMatch(compact) ||
           _style.hasMatch(compact) ||
           _english.hasMatch(value.replaceFirst(RegExp(r'[.!]$'), '')) ||
-          _todo.hasMatch(value) ||
+          (_todo.hasMatch(value) && !_explicit.hasMatch(note)) ||
           _update(compact) ||
           RegExp(r'^(?:决定|约定|只记录|仅记录)').hasMatch(value) ||
           _recordOnly.hasMatch(note)) {

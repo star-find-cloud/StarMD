@@ -12,7 +12,6 @@ import '../models/model_config.dart';
 import 'ai_scope.dart';
 import 'conversation_note.dart';
 import 'document_audit.dart';
-import 'ai_tools.dart';
 import 'heading_choices.dart';
 import 'token_usage.dart';
 import 'wiki_tools.dart';
@@ -25,15 +24,7 @@ enum ParentAccessDecision { granted, denied }
 
 enum ChatFileOperation { pending, unchanged, changed }
 
-enum AgentProgress {
-  reading,
-  inspectingGit,
-  preparingReview,
-  usingTool,
-  continuing,
-  repairing,
-  finishing,
-}
+enum AgentProgress { reading, usingTool, continuing }
 
 enum ChatRole { user, assistant }
 
@@ -41,18 +32,12 @@ class ChatMessage {
   const ChatMessage(
     this.role,
     this.text, {
-    this.review = 'none',
     this.versions = const {},
-  }) : _reviewSource = null;
+    this.workspaceDerived = false,
+  });
 
-  ChatMessage._answer(this.text, this.versions, ChatTurn source)
-    : role = ChatRole.assistant,
-      review = source._reviewSummary,
-      _reviewSource = source;
-
-  // Local only. A retry can refresh this review without collecting later turns.
-  final ChatTurn? _reviewSource;
-  final String review;
+  /// A scoped answer is not carried into a different native tool transcript.
+  final bool workspaceDerived;
 
   /// Local source fingerprints only. Never included in wire payloads.
   final Map<String, String> versions;
@@ -65,7 +50,8 @@ class ChatCancellation {
   ChatCancellation({
     this.onCompressed,
     this.onProgress,
-    this.onUnreadRanges,
+    this.onAdmission,
+    this.onApplied,
     this.onUsage,
     this.onTool,
     this.onFileOperation,
@@ -82,8 +68,9 @@ class ChatCancellation {
   void recordTool({required bool read, required bool repeated}) =>
       onTool?.call(read, repeated);
 
-  /// Remaining half-open UTF-16 ranges by authorized document path.
-  final ValueChanged<Map<String, List<(int, int)>>>? onUnreadRanges;
+  /// Associate the displayed turn before any model or tool can run.
+  final ValueChanged<String>? onAdmission;
+  final ValueChanged<String>? onApplied;
   final ValueChanged<AgentProgress>? onProgress;
   final VoidCallback? onCompressed;
 
@@ -120,6 +107,7 @@ class _Submission {
 
 class ChatRequest {
   ChatRequest({
+    this.chatId,
     required this.workspace,
     required ModelConfig? model,
     required this.prompt,
@@ -128,11 +116,11 @@ class ChatRequest {
     List<String> folderPaths = const [],
     List<ChatMessage> history = const [],
     Map<String, AiSelection> selections = const {},
-    this.includeGit = false,
     this.wikiScope,
     this.audit,
     this.authorizationEpoch,
     this.historyIdentity,
+    this.scopeRevision = 0,
     this.headingChoices,
     this.choiceExpired = false,
     this.effort,
@@ -142,6 +130,7 @@ class ChatRequest {
        selections = Map.unmodifiable(selections),
        history = List.unmodifiable(history);
   final String workspace, prompt;
+  final String? chatId;
 
   /// Only an explicitly local, read-only check may omit the remote model.
   final ModelConfig? modelOrNull;
@@ -158,10 +147,10 @@ class ChatRequest {
   final List<ChatMessage> history;
   final Map<String, AiSelection> selections;
   final String? wikiScope;
-  final bool includeGit;
   final DocumentAudit? audit;
   final int? authorizationEpoch;
   final String? historyIdentity;
+  final int scopeRevision;
   late final String _folderFingerprint = _historyDigest(
     jsonEncode(folderPaths),
   );
@@ -177,27 +166,10 @@ class ChatRequest {
   ChatRequest withEffort(String? value, {bool retainHistory = true}) =>
       _copy(value, retainHistory ? history : const []);
 
-  // Keep the original scope, turn order and source fingerprints. Only a
-  // review already included in this request can change between attempts.
-  ChatRequest _forRetry(String? value) {
-    List<ChatMessage>? updated;
-    for (final (index, message) in history.indexed) {
-      final source = message._reviewSource;
-      if (source == null || message.review.isEmpty) continue;
-      final latest = ChatMessage._answer(
-        message.text,
-        message.versions,
-        source,
-      );
-      if (latest.review != message.review) {
-        (updated ??= history.toList())[index] = latest;
-      }
-    }
-    if (updated == null && value == effort) return this;
-    return _copy(value, updated ?? history);
-  }
+  ChatRequest _forRetry(String? value) => _copy(value, history);
 
   ChatRequest _copy(String? value, List<ChatMessage> messages) => ChatRequest(
+    chatId: chatId,
     workspace: workspace,
     model: modelOrNull,
     prompt: prompt,
@@ -206,11 +178,11 @@ class ChatRequest {
     folderPaths: folderPaths,
     history: messages,
     selections: selections,
-    includeGit: includeGit,
     wikiScope: wikiScope,
     audit: audit,
     authorizationEpoch: authorizationEpoch,
     historyIdentity: historyIdentity,
+    scopeRevision: scopeRevision,
     headingChoices: headingChoices,
     choiceExpired: choiceExpired,
     effort: value,
@@ -227,11 +199,7 @@ class ChatReply {
   String? get headingOnlyPath => null;
   Map<String, String> get versions => const {};
   final String text;
-  List<ModelReadPage>? get interruptedPages => null;
   WikiProposal? get wikiProposal => null;
-  List<AiEditProposal> get proposals => const [];
-  List<AiGitProposal> get gitProposals => const [];
-  AppErrorCode? get proposalError => null;
 }
 
 abstract interface class ChatAuthorization {
@@ -242,6 +210,8 @@ abstract interface class ChatHistoryAuthorization {
   /// Stable, non-secret identity for the currently authorized model account.
   String? historyIdentityFor(ModelConfig model);
 }
+
+abstract interface class DurableChatResponder implements ChatResponder {}
 
 abstract interface class ChatResponder {
   Future<ChatReply> respond(
@@ -281,41 +251,12 @@ class ChatTurn {
   String? get usageModelKey =>
       _stored?.modelDigest ??
       (request.modelOrNull == null ? null : _modelDigest(request.model));
-  List<HistoryProposal> get historyProposals {
-    final receipts = _stored?.proposals ?? const <HistoryProposal>[];
-    final moved = request._submission.movedPaths;
-    if (moved.isEmpty && _restoredProposals.isEmpty) return receipts;
-    final states = {
-      for (final edit in _restoredProposals) edit.snapshot.path: edit.state,
-    };
-    final current = <HistoryProposal>[];
-    for (final item in receipts) {
-      final state = item.kind == HistoryProposalKind.markdown
-          ? states[item.path] ?? item.state
-          : item.state;
-      if (state == AiEditProposalState.pending &&
-          moved.containsKey(item.path)) {
-        continue;
-      }
-      current.add(
-        state == item.state
-            ? item
-            : HistoryProposal(item.kind, item.path, state),
-      );
-    }
-    return List.unmodifiable(current);
-  }
+  List<HistoryProposal> get historyProposals => _stored?.proposals ?? const [];
 
-  String get _reviewSummary => [
-    if (!restored)
-      for (final edit in reviewableProposals)
-        '${edit.snapshot.path}: ${_reviewStatus(edit.state)}',
-    for (final receipt in historyProposals)
-      if (receipt.kind == HistoryProposalKind.markdown)
-        '${receipt.path}: ${_reviewStatus(receipt.state)}',
-    for (final git in reviewableGitProposals)
-      git.applied ? 'git executed' : 'git proposed',
-  ].join(', ');
+  String? _messageId;
+  String? get messageId => _messageId;
+  final _paths = <String>{};
+  List<String> get appliedPaths => List.unmodifiable(_paths);
 
   String? get _folderDigest =>
       request._submission.movedFolderDigest ??
@@ -347,8 +288,6 @@ class ChatTurn {
   ChatRequest _request;
   ChatRequest get request => _request;
   bool compressed = false;
-  Map<String, List<(int, int)>> _unreadRanges = const {};
-  Map<String, List<(int, int)>> get unreadRanges => _unreadRanges;
   AgentProgress? _progress;
   AgentProgress? get progress => _progress;
   ChatTurnState _state = ChatTurnState.pending;
@@ -356,17 +295,6 @@ class ChatTurn {
   AppErrorCode? _error;
   ModelStreamFormatError? _streamFormat;
   ModelStreamFormatError? get streamFormat => _streamFormat;
-  List<ModelReadPage>? _failedPages;
-  List<ModelReadPage>? get _interruptedPages =>
-      _failedPages ?? reply?.interruptedPages;
-  ModelReadPage? get lastReadPage => _interruptedPages?.lastOrNull;
-  Iterable<String> get unverifiedToolPaths {
-    final pages = _interruptedPages;
-    if (pages == null) return const [];
-    final verified = pages.map((p) => p.path).toSet();
-    return request.folderPaths.where((path) => !verified.contains(path));
-  }
-
   ChatFileOperation? _fileOperation;
   bool get filesChanged => _fileOperation == ChatFileOperation.changed;
   bool get interruptedAfterFileChange =>
@@ -378,69 +306,25 @@ class ChatTurn {
       !restored &&
       (_fileOperation == null ||
           _fileOperation == ChatFileOperation.unchanged) &&
-      (state == ChatTurnState.cancelled ||
-          state == ChatTurnState.failed ||
-          (reply?.interruptedPages != null &&
-              reply!.proposals.isEmpty &&
-              reply!.gitProposals.isEmpty &&
-              reply!.wikiProposal == null));
+      (state == ChatTurnState.cancelled || state == ChatTurnState.failed);
   ChatReply? _reply;
-  List<AiEditProposal> _restoredProposals = const [];
   ChatTurnState get state => _state;
   String get response => _response;
   AppErrorCode? get error => _error;
   ChatReply? get reply => _reply;
   ParentAccessDecision? _parentAccessDecision;
   ParentAccessDecision? get parentAccessDecision => _parentAccessDecision;
-  bool get hasRestoredProposals => _restoredProposals.isNotEmpty;
-  // AiTools removes pending edits during execution. After the reply arrives,
-  // invalidate only edits that existed when the file changed, since a later
-  // create_file may reuse an original path with a new snapshot.
-  final _retiredEdits = <AiEditProposal>{};
-  void _retireEdits(bool Function(String) affected) {
-    for (final edit in _reply?.proposals ?? _restoredProposals) {
-      if (edit.pending && affected(edit.snapshot.path)) _retiredEdits.add(edit);
-    }
-  }
-
-  List<AiEditProposal> get reviewableProposals {
-    final proposals = _reply?.proposals ?? _restoredProposals;
-    // A restored receipt may have moved before its proposal finished loading.
-    final moved = request._submission.movedPaths;
-    if (_retiredEdits.isEmpty && (!restored || moved.isEmpty)) return proposals;
-    return List.unmodifiable(
-      proposals.where(
-        (proposal) =>
-            !proposal.pending ||
-            !_retiredEdits.contains(proposal) &&
-                !(restored && moved.containsKey(proposal.snapshot.path)),
-      ),
-    );
-  }
-
-  List<AiGitProposal> get reviewableGitProposals {
-    final proposals = _reply?.gitProposals ?? const <AiGitProposal>[];
-    final grant = request._submission;
-    if (grant.movedPaths.isEmpty && grant.deletedPaths.isEmpty) {
-      return proposals;
-    }
-    return List.unmodifiable(
-      proposals.where(
-        (proposal) =>
-            proposal.applied || !proposal.allowedPaths.any(grant.retired),
-      ),
-    );
-  }
 }
 
 /// One conversation in a workspace. Its draft survives page disposal;
 /// switching models changes future requests, never historical messages.
 class ChatSession extends ChangeNotifier {
-  ChatSession(this.workspace, {this.onFailure}) {
+  ChatSession(this.workspace, {this.onFailure, this.restoreTurn}) {
     draft.addListener(_notify);
   }
   final String workspace;
   String? _historyId, _restoredModelId, _restoredModelApiId;
+  int _scopeRevision = 0;
   String get historyId => _historyId ??= _newHistoryId();
   String? get restoredModelId => _restoredModelId;
   String? get restoredModelApiId => _restoredModelApiId;
@@ -486,14 +370,11 @@ class ChatSession extends ChangeNotifier {
       : remembered;
   void chooseModel(ModelConfig model, String? effort) {
     if (_pickedModel?.fingerprint != model.fingerprint) {
-      for (final turn in _turns) {
-        if (_pickedModel == null &&
-            turn._stored?.modelDigest == _modelDigest(model)) {
-          continue;
-        }
-        turn.request._submission.revoked = true;
-        turn.request.audit?.invalid = true;
-      }
+      _revokeWhere(
+        (turn) =>
+            _pickedModel != null ||
+            turn._stored?.modelDigest != _modelDigest(model),
+      );
     }
     _pickedModel = model;
     _restoredModelId = null;
@@ -559,10 +440,7 @@ class ChatSession extends ChangeNotifier {
 
   void chooseFolder(String? value) {
     if (sending || value == _folder) return;
-    for (final turn in _turns) {
-      turn.request._submission.revoked = true;
-      turn.request.audit?.invalid = true;
-    }
+    _revokeWhere((_) => true);
     _folder = value;
     _references.removeWhere((p) => !inside(p, value));
     _selections.removeWhere((p, _) => !inside(p, value));
@@ -579,13 +457,9 @@ class ChatSession extends ChangeNotifier {
     _scopeChanged();
   }
 
-  bool _includeGit = false;
-  bool get includeGit => _includeGit;
-  void setIncludeGit(bool value) {
-    _includeGit = value;
-    _scopeChanged();
-  }
-
+  final Future<bool> Function(ChatSession, ChatTurn)? restoreTurn;
+  bool _restoring = false;
+  bool _settling = false;
   AiSelection? selectionFor(String path) => _selections[path];
 
   /// Attachments one request may carry. It only stops runaway mentions; the
@@ -630,34 +504,6 @@ class ChatSession extends ChangeNotifier {
     _scopeChanged();
   }
 
-  /// Attaches verified pending proposals restored from PendingProposalStore to
-  /// a historical turn without mutating chat history receipts.
-  bool attachRestoredProposals(ChatTurn turn, List<AiEditProposal> proposals) {
-    if (_disposed ||
-        !turn.restored ||
-        turn._reply != null ||
-        turn.state != ChatTurnState.complete ||
-        !isLatestAttempt(turn) ||
-        turn.request._submission.revoked ||
-        proposals.isEmpty) {
-      return false;
-    }
-    // History can be newer than the best-effort pending patch file.
-    final pending = {
-      for (final receipt in turn.historyProposals)
-        if (receipt.kind == HistoryProposalKind.markdown &&
-            receipt.state == AiEditProposalState.pending)
-          receipt.path,
-    };
-    final current = proposals
-        .where((edit) => pending.contains(edit.snapshot.path))
-        .toList();
-    if (current.isEmpty) return false;
-    turn._restoredProposals = List.unmodifiable(current);
-    _notify();
-    return true;
-  }
-
   final _turns = <ChatTurn>[];
   ChatCancellation? _active;
   ChatTurn? _pending;
@@ -674,7 +520,8 @@ class ChatSession extends ChangeNotifier {
             !inside(p, folder),
       )
       .toList();
-  bool get sending => _active != null;
+  bool get sending => _active != null || _restoring || _settling;
+  bool get canCancelRequest => _active?.cancelled == false;
   bool ownsRequest(ChatRequest request) =>
       sending && identical(_pending?.request, request);
 
@@ -686,9 +533,6 @@ class ChatSession extends ChangeNotifier {
 
   void retireDeletedPaths(ChatRequest request, bool Function(String) affected) {
     if (!ownsRequest(request)) return;
-    for (final turn in _turns) {
-      turn._retireEdits(affected);
-    }
     request._submission.deletedPaths.addAll(
       request.folderPaths.where(
         (p) => affected(request._submission.current(p)),
@@ -704,7 +548,6 @@ class ChatSession extends ChangeNotifier {
       _references.isEmpty &&
       _pickedModel == null &&
       _restoredModelId == null &&
-      !_includeGit &&
       _wikiScope == null;
   String get title => _turns.firstOrNull?.request.prompt ?? draft.text.trim();
   void _notify() {
@@ -723,17 +566,25 @@ class ChatSession extends ChangeNotifier {
     _notify();
   }
 
-  void _scopeChanged() {
+  void _revokeWhere(bool Function(ChatTurn) needsRevocation) {
+    var changed = false;
     for (final turn in _turns) {
-      if (!_allowsContext(
+      if (turn.request._submission.revoked || !needsRevocation(turn)) continue;
+      turn.request._submission.revoked = true;
+      turn.request.audit?.invalid = true;
+      changed = true;
+    }
+    if (changed) _scopeRevision++;
+  }
+
+  void _scopeChanged() {
+    _revokeWhere(
+      (turn) => !_allowsContext(
         turn.request,
         preserveUnverified: true,
         retired: turn.request._submission.deletedPaths,
-      )) {
-        turn.request._submission.revoked = true;
-        turn.request.audit?.invalid = true;
-      }
-    }
+      ),
+    );
     _checkPending();
   }
 
@@ -821,7 +672,6 @@ class ChatSession extends ChangeNotifier {
     if (scope != null && inside(source, scope) && inside(target, scope)) {
       final updated = <_Submission>{};
       for (final turn in _turns) {
-        turn._retireEdits((path) => moved(path) != path);
         final request = turn.request;
         final grant = request._submission;
         if (grant.revoked && !identical(request, owner) ||
@@ -898,7 +748,6 @@ class ChatSession extends ChangeNotifier {
         request.audit != null ||
         request._submission.revoked ||
         request.paths.length != _references.length ||
-        request.includeGit != _includeGit ||
         request.wikiScope != _wikiScope ||
         request.folder != folder ||
         (folder != null && turn._folderDigest != _currentFolderDigest) ||
@@ -996,6 +845,7 @@ class ChatSession extends ChangeNotifier {
           audit == null &&
               prior?.reply?.reselectHeading == true &&
               HeadingChoices.ordinal(prompt) != null,
+      chatId: historyId,
       workspace: workspace,
       model: model,
       effort: effort,
@@ -1005,10 +855,10 @@ class ChatSession extends ChangeNotifier {
       folderPaths: folder == null ? const [] : index,
       selections: _selections,
       audit: audit,
-      includeGit: audit == null && _includeGit,
       wikiScope: audit == null ? _wikiScope : null,
       authorizationEpoch: epoch,
       historyIdentity: historyIdentity,
+      scopeRevision: _scopeRevision,
       // Do not carry content to another model or resurrect detached references.
       history: audit != null
           ? const []
@@ -1027,14 +877,22 @@ class ChatSession extends ChangeNotifier {
                     _allowsContext(t.request),
               )) ...[
                 ChatMessage(ChatRole.user, turn.request.prompt),
-                ChatMessage._answer(turn.response, {
-                  for (final entry
-                      in (turn._stored?.versions ??
-                              turn.reply?.versions ??
-                              const <String, String>{})
-                          .entries)
-                    turn.request._submission.current(entry.key): entry.value,
-                }, turn),
+                ChatMessage(
+                  ChatRole.assistant,
+                  turn.response,
+                  workspaceDerived:
+                      (turn.request.paths.isNotEmpty ||
+                          turn.request.folder != null) &&
+                      ConversationNote.from(turn.request) == null,
+                  versions: {
+                    for (final entry
+                        in (turn._stored?.versions ??
+                                turn.reply?.versions ??
+                                const <String, String>{})
+                            .entries)
+                      turn.request._submission.current(entry.key): entry.value,
+                  },
+                ),
               ],
             ],
     );
@@ -1088,7 +946,6 @@ class ChatSession extends ChangeNotifier {
   }) =>
       (request.wikiScope == null || request.wikiScope == _wikiScope) &&
       _allowsFolderRequest(request, preserveUnverified, retired) &&
-      (!request.includeGit || _includeGit) &&
       request.paths.every((original) {
         final path = request._submission.current(original);
         return retired.contains(original) ||
@@ -1152,14 +1009,7 @@ class ChatSession extends ChangeNotifier {
     if (turn.state != ChatTurnState.complete || !isLatestAttempt(turn)) {
       return false;
     }
-    if (turn.restored) {
-      return turn.hasRestoredProposals &&
-          !turn.request._submission.revoked &&
-          _allowsContext(turn.request) &&
-          (_pickedModel == null ||
-              turn._stored?.modelDigest == null ||
-              turn._stored!.modelDigest == _modelDigest(_pickedModel!));
-    }
+    if (turn.restored) return false;
     return _authorized(
       turn.request,
       responder,
@@ -1235,12 +1085,14 @@ class ChatSession extends ChangeNotifier {
         turn._fileOperation = value;
         if (token.cancelled && !_disposed && _turns.contains(turn)) _notify();
       },
-      onUnreadRanges: (ranges) {
-        if (_disposed || token.cancelled || !identical(_pending, turn)) return;
-        turn._unreadRanges = Map.unmodifiable({
-          for (final entry in ranges.entries)
-            entry.key: List<(int, int)>.unmodifiable(entry.value),
-        });
+      onAdmission: (id) {
+        turn._messageId = id;
+        _notify();
+      },
+      onApplied: (path) {
+        turn._paths.add(path);
+        turn._fileOperation = ChatFileOperation.changed;
+        _notify();
       },
       onProgress: (value) {
         if (!_disposed && !token.cancelled && identical(_pending, turn)) {
@@ -1258,6 +1110,7 @@ class ChatSession extends ChangeNotifier {
         }
       },
     );
+    _settling = responder is DurableChatResponder && turn.request.audit == null;
     _active = token;
     _pending = turn;
     if (!resume) _turns.add(turn);
@@ -1278,7 +1131,8 @@ class ChatSession extends ChangeNotifier {
                 _notify();
               }
             }),
-        token.whenCancelled.then((_) => throw AppError(token._reason)),
+        if (!_settling)
+          token.whenCancelled.then((_) => throw AppError(token._reason)),
       ]);
       token.check();
       if (_disposed || !identical(_active, token)) return;
@@ -1312,13 +1166,12 @@ class ChatSession extends ChangeNotifier {
       if (!token.cancelled) onFailure?.call(e, stack);
       turn._error = code;
       turn._streamFormat = e is ModelStreamFormatError ? e : null;
-      turn._failedPages = e is ModelToolProtocolError ? e.pages : null;
-      if (code == AppErrorCode.aiToolProtocol) turn._response = '';
       turn._state = code == AppErrorCode.operationCancelled
           ? ChatTurnState.cancelled
           : ChatTurnState.failed;
     } finally {
       if (identical(_active, token)) {
+        _settling = false;
         _active = null;
         _pending = null;
       }
@@ -1326,11 +1179,86 @@ class ChatSession extends ChangeNotifier {
     }
   }
 
+  ChatRequest? recoveryRequest(
+    ChatTurn turn,
+    ModelConfig model,
+    String? identity,
+    int epoch,
+  ) {
+    final source = turn.request;
+    final stored = turn._stored;
+    if (turn.state != ChatTurnState.interrupted ||
+        turn.messageId == null ||
+        stored == null ||
+        identity == null ||
+        stored.identity != _historyDigest(identity) ||
+        stored.modelDigest != _modelDigest(model) ||
+        source.folder != folder ||
+        invalidReferences.isNotEmpty ||
+        _selections.isNotEmpty ||
+        source.paths.length != _references.length ||
+        !source.paths.every(_references.contains) ||
+        (folder != null && turn._folderDigest != _currentFolderDigest)) {
+      return null;
+    }
+    return ChatRequest(
+      chatId: historyId,
+      workspace: workspace,
+      model: model,
+      prompt: source.prompt,
+      paths: source.paths,
+      folder: source.folder,
+      folderPaths: source.folder == null ? const [] : index,
+      historyIdentity: identity,
+      authorizationEpoch: epoch,
+    );
+  }
+
+  void recoveredTurn(
+    ChatTurn turn,
+    String text,
+    ChatTurnState state,
+    Iterable<String> changed,
+  ) {
+    if (_disposed ||
+        !_turns.contains(turn) ||
+        turn.state != ChatTurnState.interrupted) {
+      return;
+    }
+    if (text.isNotEmpty) turn._response = text;
+    turn._state = state;
+    turn._paths.addAll(changed);
+    if (changed.isNotEmpty) turn._fileOperation = ChatFileOperation.changed;
+    _notify();
+  }
+
   bool canRecall(ChatTurn turn) =>
       available && !sending && identical(_turns.lastOrNull, turn);
 
-  bool recall(ChatTurn turn) {
+  Future<bool> recallTurn(ChatTurn turn) async {
     if (!canRecall(turn)) return false;
+    if (turn.messageId == null && !turn.filesChanged) return recall(turn);
+    final restore = restoreTurn;
+    if (restore == null) return false;
+    _restoring = true;
+    _notify();
+    try {
+      if (!await restore(this, turn) || _disposed || !available) return false;
+      return _removeTail(turn);
+    } finally {
+      _restoring = false;
+      _notify();
+    }
+  }
+
+  bool recall(ChatTurn turn) {
+    if (!canRecall(turn) || turn.messageId != null || turn.filesChanged) {
+      return false;
+    }
+    return _removeTail(turn);
+  }
+
+  bool _removeTail(ChatTurn turn) {
     _turns.removeLast();
     _restorePrompt(turn.request.prompt, draft.text);
     _notify();
@@ -1375,6 +1303,10 @@ class ChatSession extends ChangeNotifier {
   void cancel() {
     _active?.cancel();
     _pending?._state = ChatTurnState.cancelled;
+    if (_settling) {
+      _notify();
+      return;
+    }
     _active = null;
     _pending = null;
     _notify();

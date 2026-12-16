@@ -6,9 +6,13 @@ import 'dart:typed_data';
 
 import 'package:ffi/ffi.dart';
 
-String? opencodeTurnFileIdentity(String path) {
-  if (Platform.isLinux || Platform.isAndroid) return _linuxIdentity(path);
-  if (Platform.isWindows) return _windowsIdentity(path);
+/// Directory identity excludes change/write times: those change whenever a
+/// child is created or removed. Children carry their own checked versions.
+String? opencodeTurnFileIdentity(String path, {bool directory = false}) {
+  if (Platform.isLinux || Platform.isAndroid) {
+    return _linuxIdentity(path, directory);
+  }
+  if (Platform.isWindows) return _windowsIdentity(path, directory);
   return null;
 }
 
@@ -33,7 +37,7 @@ _Statx? _findStatx() {
   }
 }
 
-String? _linuxIdentity(String path) {
+String? _linuxIdentity(String path, bool directory) {
   final statx = _statx;
   if (statx == null) return null;
   return using((arena) {
@@ -50,7 +54,8 @@ String? _linuxIdentity(String path) {
     String time(int offset) =>
         '${data.getInt64(offset, Endian.host)}.${read32(offset + 8)}';
     if ((read32(0) & mask) != mask ||
-        (data.getUint16(28, Endian.host) & 0xf000) != 0x8000) {
+        (data.getUint16(28, Endian.host) & 0xf000) !=
+            (directory ? 0x4000 : 0x8000)) {
       return null;
     }
     return [
@@ -59,8 +64,8 @@ String? _linuxIdentity(String path) {
       read32(140),
       data.getUint64(32, Endian.host), // inode
       time(80), // birth
-      time(96), // inode change
-      time(112), // data write
+      if (!directory) time(96), // inode change
+      if (!directory) time(112), // data write
     ].join(':');
   });
 }
@@ -95,7 +100,7 @@ final _info = _kernel?.lookupFunction<_InfoNative, _Info>(
 );
 final _close = _kernel?.lookupFunction<_CloseNative, _Close>('CloseHandle');
 
-String? _windowsIdentity(String path) {
+String? _windowsIdentity(String path, bool directory) {
   final create = _create, info = _info, close = _close;
   if (create == null || info == null || close == null) return null;
   return using((arena) {
@@ -107,7 +112,9 @@ String? _windowsIdentity(String path) {
       7,
       nullptr,
       3, // OPEN_EXISTING
-      0x00200000, // FILE_FLAG_OPEN_REPARSE_POINT
+      // FILE_FLAG_OPEN_REPARSE_POINT, plus FILE_FLAG_BACKUP_SEMANTICS
+      // for opening a directory for attribute inspection.
+      directory ? 0x02200000 : 0x00200000,
       0,
     );
     if (handle == -1) return null;
@@ -121,13 +128,17 @@ String? _windowsIdentity(String path) {
       final attrs = data.getUint32(32, Endian.little);
       final creation = data.getInt64(0, Endian.little);
       final change = data.getInt64(24, Endian.little);
-      if ((attrs & 0x410) != 0 || creation == 0 || change == 0) return null;
+      if ((attrs & 0x410) != (directory ? 0x10 : 0) ||
+          creation == 0 ||
+          change == 0) {
+        return null;
+      }
       return [
         'windows',
         ...id.asTypedList(24), // volume serial + full 128-bit file ID
         creation,
-        change,
-        data.getInt64(16, Endian.little), // data write
+        if (!directory) change,
+        if (!directory) data.getInt64(16, Endian.little), // data write
       ].join(':');
     } finally {
       close(handle);

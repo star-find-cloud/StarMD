@@ -118,7 +118,7 @@ Future<SessionLocalToolResult> _read(
     // Read only the attached UTF-16 range from the authorized editor
     // snapshot, never the rest of its file or the live cursor.
     final selection = doc.text.substring(selected.start, selected.end);
-    return _selectedPage(selection, given, offset, limit);
+    return _editorPage(selection, given, offset, limit, selected: true);
   }
   var resolved = path;
   var display = given;
@@ -183,6 +183,14 @@ Future<SessionLocalToolResult> _read(
     ], targets: selectedTargets);
   }
 
+  // StarMD keeps the live editor as the authority for its unsaved text.
+  // This adapts only the byte source; scope and line paging still apply.
+  final editor = workspace.editorFor?.call(resolved);
+  if (editor?.dirty == true) {
+    verifyRead();
+    return _editorPage(editor!.text, display, offset, limit);
+  }
+
   final result = await readOpenCodeFile(
     absolutePath: resolved,
     resource: display,
@@ -209,12 +217,13 @@ Future<SessionLocalToolResult> _read(
   return result;
 }
 
-SessionLocalToolResult _selectedPage(
+SessionLocalToolResult _editorPage(
   String text,
   String resource,
   int? offset,
-  int? limit,
-) {
+  int? limit, {
+  bool selected = false,
+}) {
   final lines = text.replaceAll('\r\n', '\n').split('\n');
   if (lines.last.isEmpty) lines.removeLast();
   final first = switch (offset ?? 0) {
@@ -261,7 +270,10 @@ SessionLocalToolResult _selectedPage(
       {
         'type': 'text',
         'text': [
-          'Selected text in $resource (line numbers relative to the attached range):',
+          if (selected)
+            'Selected text in $resource (line numbers relative to the attached range):'
+          else
+            'Unsaved editor text in $resource:',
           for (var i = 0; i < page.length; i++) '${first + i + 1}: ${page[i]}',
           if (more) 'Continue with offset=${next + 1}.',
         ].join('\n'),

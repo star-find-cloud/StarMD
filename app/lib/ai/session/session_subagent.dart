@@ -190,11 +190,17 @@ final class OpenCodeSubagents {
 
   /// Called only after the app has established that the previous owner exited.
   /// Parent and child use the same workspace lease/restart service.
-  void resumeJobs(OpenCodeSessionRestart restart) {
-    final children = sessions.pendingSubagents();
+  void resumeJobs(
+    OpenCodeSessionRestart restart, {
+    bool Function(String sessionId)? canResume,
+  }) {
+    final children = sessions.pendingSubagents().where(
+      (id) => canResume?.call(id) ?? true,
+    );
     final prepared = <String>{}, exhausted = <String>{};
     restart.resumeSuspendedSessions(
-      isJobOwned: (id) => sessions.subagentParent(id) != null,
+      isJobOwned: (id) =>
+          sessions.subagentParent(id) != null || canResume?.call(id) == false,
       prepareJobs: (sweep) {
         for (final child in children) {
           final job = sessions.subagentNext(child);
@@ -226,7 +232,7 @@ final class OpenCodeSubagents {
       },
     );
     for (final child in sessions.pendingSubagents()) {
-      if (!exhausted.contains(child)) {
+      if (!exhausted.contains(child) && canResume?.call(child) != false) {
         _start(child, resumeClaim: prepared.contains(child) ? restart : null);
       }
     }

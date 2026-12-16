@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:starmd/ai/document_audit.dart';
@@ -13,6 +14,8 @@ void main() {
   testWidgets('B4-05 returning to the root expires progress before a click', (
     tester,
   ) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
     final fixture = (await tester.runAsync(IsolatedWorkspace.create))!;
     addTearDown(fixture.dispose);
     tester.platformDispatcher.localesTestValue = const [Locale('en')];

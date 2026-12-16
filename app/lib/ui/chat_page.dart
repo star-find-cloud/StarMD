@@ -1,7 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/services.dart';
-import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 
 import '../ai/chat_session.dart';
 import '../ai/clarification_choices.dart';
@@ -10,7 +9,6 @@ import '../ai/document_audit.dart';
 import '../l10n/audit_strings.dart';
 import 'audit_panel.dart';
 import '../ai/ai_scope.dart';
-import '../ai/ai_tools.dart';
 import '../ai/wiki_tools.dart';
 import '../core/diagnostics/diagnostic_scope.dart';
 import '../core/errors/app_error.dart';
@@ -34,9 +32,6 @@ class ChatPage extends StatefulWidget {
     required this.configure,
     this.enabled = true,
     this.responder = const UnconfiguredChatResponder(),
-    this.reviewPatch,
-    this.reviewBatchPatches,
-    this.reviewGit,
     this.wikiAuthorization,
     this.reviewWiki,
     this.openWiki,
@@ -55,9 +50,6 @@ class ChatPage extends StatefulWidget {
   final VoidCallback configure;
   final ChatResponder responder;
   final bool enabled;
-  final Future<void> Function(AiEditProposal)? reviewPatch;
-  final Future<void> Function(ChatTurn)? reviewBatchPatches;
-  final Future<void> Function(AiGitProposal)? reviewGit;
   final Future<void> Function(WikiProposal)? reviewWiki;
   final Future<String> Function()? wikiAuthorization;
   final VoidCallback? openWiki;
@@ -78,7 +70,6 @@ class _ChatPageState extends State<ChatPage> {
   String _lastResponse = '';
   ChatTurnState? _lastState;
   bool _scrollScheduled = false;
-  bool _reviewingPatch = false;
   MentionQuery? mention;
   List<MentionCandidate> matches = [];
   int selected = 0;
@@ -388,8 +379,7 @@ class _ChatPageState extends State<ChatPage> {
 
   bool get canSend {
     final model = selectedModel;
-    return ready &&
-        (localQuestion || model != null && widget.models.isAuthorized(model));
+    return ready && model != null && widget.models.isAuthorized(model);
   }
 
   bool get ready => localReady && widget.session.draft.text.trim().isNotEmpty;
@@ -452,17 +442,8 @@ class _ChatPageState extends State<ChatPage> {
     );
   }
 
-  bool get localQuestion => RegExp(
-    r'(全文|整篇|全篇|所有|全部).{0,25}(交叉引用|链接|锚点|断链)|(交叉引用|链接|锚点|断链).{0,25}(全文|整篇|全篇|所有|全部)|(?:check|audit|verify).{0,40}(?:cross[- ]references|internal links)',
-    caseSensitive: false,
-  ).hasMatch(widget.session.draft.text);
-
   void submit() {
     if (canSend) {
-      if (localQuestion) {
-        run(() => startAudit(local: true));
-        return;
-      }
       final model = selectedModel!;
       run(
         () => widget.session.send(
@@ -483,17 +464,6 @@ class _ChatPageState extends State<ChatPage> {
         ScaffoldMessenger.of(context)
             .showSnackBar(SnackBar(content: Text(s.error(e.code))));
       }
-    }
-  }
-
-  Future<void> reviewPatch(AiEditProposal proposal) async {
-    final review = widget.reviewPatch;
-    if (_reviewingPatch || review == null || !proposal.pending) return;
-    _reviewingPatch = true;
-    try {
-      await run(() => review(proposal));
-    } finally {
-      _reviewingPatch = false;
     }
   }
 
@@ -872,7 +842,7 @@ class _ChatPageState extends State<ChatPage> {
                                         configure: widget.configure,
                                       ),
                                     ),
-                                    if (widget.session.sending)
+                                    if (widget.session.canCancelRequest)
                                       IconButton(
                                         tooltip: s.get('chatCancel'),
                                         onPressed: widget.session.cancel,
@@ -953,12 +923,6 @@ class _ChatPageState extends State<ChatPage> {
                   ? null
                   : (_) => Navigator.pop(context, 'wiki'),
             ),
-          CheckboxListTile(
-            controlAffinity: ListTileControlAffinity.leading,
-            value: widget.session.includeGit,
-            title: Text(s.get('aiIncludeGit')),
-            onChanged: (_) => Navigator.pop(context, 'git'),
-          ),
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 8),
             child: Text(
@@ -987,16 +951,13 @@ class _ChatPageState extends State<ChatPage> {
         if (mounted && identical(session, widget.session)) {
           session.authorizeWiki(scope);
         }
-      case 'git':
-        widget.session.setIncludeGit(!widget.session.includeGit);
     }
   }
 
   Widget _contextButton() {
-    final git = widget.session.includeGit;
     final wiki = widget.session.wikiScope != null;
     return Tooltip(
-      message: s.get(git ? 'chatContextWithGit' : 'chatContext'),
+      message: s.get('chatContext'),
       child: TextButton.icon(
         key: const ValueKey('chatContext'),
         onPressed: () => run(chooseContext),
@@ -1012,22 +973,19 @@ class _ChatPageState extends State<ChatPage> {
               maxLines: 2,
               overflow: TextOverflow.ellipsis,
             );
-            if (!git && !wiki) return label;
-            final tokens = [if (git) 'Git', if (wiki) 'Wiki'];
-            Widget badge(String value) => Badge(
+            if (!wiki) return label;
+            final badge = Badge(
               backgroundColor: context.foreground,
               textColor: context.surfaceColor,
-              label: Text(value),
+              label: const Text('Wiki'),
             );
             if (constraints.maxWidth <
-                MediaQuery.textScalerOf(context)
-                    .scale(48.0 * (1 + tokens.length))) {
+                MediaQuery.textScalerOf(context).scale(96)) {
               return Column(
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  for (final token in tokens)
-                    FittedBox(fit: BoxFit.scaleDown, child: badge(token)),
+                  FittedBox(fit: BoxFit.scaleDown, child: badge),
                   label,
                 ],
               );
@@ -1036,7 +994,7 @@ class _ChatPageState extends State<ChatPage> {
               mainAxisSize: MainAxisSize.min,
               spacing: 4,
               children: [
-                badge(tokens.join(' · ')),
+                badge,
                 Flexible(child: label),
               ],
             );
@@ -1065,13 +1023,21 @@ class _ChatPageState extends State<ChatPage> {
         ),
         items: [PopupMenuItem(value: true, child: Text(s.get('chatRecall')))],
       );
-      if (confirmed == true &&
-          mounted &&
-          widget.enabled &&
-          identical(widget.session, session) &&
-          session.recall(turn)) {
-        inputFocus.requestFocus();
+      if (confirmed != true ||
+          !mounted ||
+          !widget.enabled ||
+          !identical(widget.session, session)) {
+        return;
       }
+      await run(() async {
+        final recalled = await session.recallTurn(turn);
+        if (recalled &&
+            mounted &&
+            widget.enabled &&
+            identical(widget.session, session)) {
+          inputFocus.requestFocus();
+        }
+      });
     }
 
     return GestureDetector(
@@ -1149,10 +1115,7 @@ class _ChatPageState extends State<ChatPage> {
     if (turn.state != ChatTurnState.complete ||
         turn.request.audit != null ||
         turn.reply?.reselectHeading == true ||
-        // Resolving a proposal must not turn its reply into a new question.
-        turn.reviewableProposals.isNotEmpty ||
         turn.historyProposals.isNotEmpty ||
-        turn.reviewableGitProposals.isNotEmpty ||
         turn.reply?.wikiProposal != null) {
       return null;
     }
@@ -1399,66 +1362,6 @@ class _ChatPageState extends State<ChatPage> {
     );
   }
 
-  Widget _editCard(ChatTurn turn, AiEditProposal proposal) {
-    final path = proposal.snapshot.path;
-    final name = path.split('/').last;
-    final theme = Theme.of(context);
-    final (label, icon) = switch (proposal.state) {
-      AiEditProposalState.pending => ('aiReviewPatch', Icons.chevron_right),
-      AiEditProposalState.applied => (
-        'aiProposalApplied',
-        Icons.check_circle_outline,
-      ),
-      AiEditProposalState.rejected => (
-        'aiPatchRejected',
-        Icons.cancel_outlined,
-      ),
-    };
-    return TextButton(
-      key: ValueKey('review-markdown-$path'),
-      onPressed:
-          widget.enabled &&
-              proposal.pending &&
-              widget.reviewPatch != null &&
-              widget.session.allowsReview(turn, widget.responder)
-          ? () => reviewPatch(proposal)
-          : null,
-      style: TextButton.styleFrom(
-        alignment: Alignment.centerLeft,
-        padding: const EdgeInsets.all(12),
-        backgroundColor: context.panelColor,
-        disabledBackgroundColor: context.panelColor,
-        disabledForegroundColor: context.secondaryText,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(12),
-          side: BorderSide(color: context.ruleColor),
-        ),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(name, style: theme.textTheme.titleSmall),
-          if (path != name)
-            Text(
-              path,
-              style: theme.textTheme.bodySmall?.copyWith(
-                color: context.secondaryText,
-              ),
-            ),
-          const SizedBox(height: 6),
-          Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Flexible(child: Text(s.get(label))),
-              const SizedBox(width: 4),
-              Icon(icon, size: 18),
-            ],
-          ),
-        ],
-      ),
-    );
-  }
-
   Widget _agentBubble(
     ChatTurn turn,
     BoxConstraints bounds, {
@@ -1543,43 +1446,7 @@ class _ChatPageState extends State<ChatPage> {
               child: ChatReplyView(
                 key: ObjectKey(turn),
                 text: response,
-                prompt: turn.request.prompt,
                 strings: s,
-                enabled:
-                    turn.state == ChatTurnState.complete &&
-                    (turn.request.paths.isNotEmpty ||
-                        turn.request.folder != null),
-                render: (value) => MarkdownBody(
-                  data: value,
-                  selectable: true,
-                  styleSheet: MarkdownStyleSheet(
-                    a: TextStyle(
-                      color: context.foreground,
-                      decoration: TextDecoration.underline,
-                    ),
-                    blockquoteDecoration: BoxDecoration(
-                      color: context.panelColor,
-                      border: Border(
-                        left: BorderSide(color: context.ruleColor, width: 3),
-                      ),
-                    ),
-                    codeblockDecoration: BoxDecoration(
-                      color: context.panelColor,
-                      borderRadius: BorderRadius.all(Radius.circular(8)),
-                    ),
-                    tableCellsPadding: const EdgeInsets.symmetric(
-                      horizontal: 8,
-                      vertical: 6,
-                    ),
-                  ),
-                  // Model output must not load a local file or make a request.
-                  imageBuilder: (_, _, alt) => Text(
-                    alt == null || alt.isEmpty
-                        ? s.get('chatImagePlaceholder')
-                        : alt,
-                    style: TextStyle(color: context.secondaryText),
-                  ),
-                ),
               ),
             ),
           ?menu,
@@ -1602,12 +1469,8 @@ class _ChatPageState extends State<ChatPage> {
             Text(
               s.get(switch (turn.progress) {
                 AgentProgress.reading => 'agentReading',
-                AgentProgress.inspectingGit => 'agentGit',
-                AgentProgress.preparingReview => 'agentReview',
                 AgentProgress.usingTool => 'agentTool',
                 AgentProgress.continuing => 'agentContinue',
-                AgentProgress.repairing => 'agentRepair',
-                AgentProgress.finishing => 'agentFinish',
                 null =>
                   turn.compressed
                       ? 'chatCompressed'
@@ -1622,73 +1485,38 @@ class _ChatPageState extends State<ChatPage> {
           if (turn.state == ChatTurnState.interrupted)
             Text(s.get('chatHistoryInterrupted')),
           for (final proposal in turn.historyProposals)
-            if (!(proposal.kind == HistoryProposalKind.markdown &&
-                proposal.path != null &&
-                turn.reviewableProposals.any(
-                  (live) => live.snapshot.path == proposal.path,
-                )))
-              Text(
-                s.get(switch ((proposal.kind, proposal.state)) {
-                      (
-                        HistoryProposalKind.markdown,
-                        AiEditProposalState.rejected,
-                      ) =>
-                        'aiPatchRejected',
-                      (
-                        HistoryProposalKind.markdown,
-                        AiEditProposalState.applied,
-                      ) =>
-                        'aiProposalApplied',
-                      (HistoryProposalKind.git, AiEditProposalState.applied) =>
-                        'aiGitApplied',
-                      (HistoryProposalKind.wiki, AiEditProposalState.applied) =>
-                        'wikiApplied',
-                      _ => 'chatHistoryRegenerate',
-                    }) +
-                    (proposal.path == null ? '' : ' · ${proposal.path}'),
-              ),
-          if (turn.state != ChatTurnState.pending)
-            for (final entry in turn.unreadRanges.entries)
-              for (final range in entry.value)
-                Text(
-                  '${entry.key} · ${s.auditUnread(s.auditRange(MaterialLocalizations.of(context).formatDecimal(range.$1), MaterialLocalizations.of(context).formatDecimal(range.$2)))}',
-                ),
-          if (turn.state == ChatTurnState.failed)
             Text(
-              turn.error == AppErrorCode.aiToolProtocol
-                  ? s.toolProtocolGap(
-                      turn.lastReadPage,
-                      turn.request.folderPaths.firstOrNull ??
-                          turn.request.paths.firstOrNull,
-                    )
-                  : s.replyError(turn.error!, turn.streamFormat),
+              s.get(switch ((proposal.kind, proposal.state)) {
+                    (
+                      HistoryProposalKind.markdown,
+                      AiEditProposalState.rejected,
+                    ) =>
+                      'aiPatchRejected',
+                    (
+                      HistoryProposalKind.markdown,
+                      AiEditProposalState.applied,
+                    ) =>
+                      'aiProposalApplied',
+                    (HistoryProposalKind.git, AiEditProposalState.applied) =>
+                      'aiGitApplied',
+                    (HistoryProposalKind.wiki, AiEditProposalState.applied) =>
+                      'wikiApplied',
+                    _ => 'chatHistoryPending',
+                  }) +
+                  (proposal.path == null ? '' : ' · ${proposal.path}'),
             ),
+          if (turn.appliedPaths.isNotEmpty)
+            Semantics(
+              liveRegion: true,
+              child: Text(
+                s
+                    .get('chatFilesApplied')
+                    .replaceAll('{paths}', turn.appliedPaths.join('\n')),
+              ),
+            ),
+          if (turn.state == ChatTurnState.failed)
+            Text(s.replyError(turn.error!, turn.streamFormat)),
           if (turn.interruptedAfterFileChange) Text(s.get('chatFilesChanged')),
-          if (s.toolProtocolMissing(turn.unverifiedToolPaths) case final gaps
-              when gaps.isNotEmpty)
-            Text(gaps),
-          if (turn.reply?.proposalError != null)
-            Text(s.error(turn.reply!.proposalError!)),
-          if (turn.reviewableProposals.any((p) => p.pending) &&
-              !widget.session.allowsReview(turn, widget.responder))
-            Text(s.get('chatScopeExpired')),
-          if (turn.reviewableProposals.where((p) => p.pending).length >= 2 &&
-              widget.reviewBatchPatches != null)
-            OutlinedButton.icon(
-              key: ValueKey('review-batch-${turn.attempt}'),
-              onPressed:
-                  !widget.enabled ||
-                      !widget.session.allowsReview(turn, widget.responder)
-                  ? null
-                  : () => run(() => widget.reviewBatchPatches!(turn)),
-              icon: const Icon(Icons.checklist, size: 18),
-              label: Text(s.get('aiBatchReview')),
-            ),
-          for (final proposal in turn.reviewableProposals)
-            Padding(
-              padding: const EdgeInsets.only(top: 8),
-              child: _editCard(turn, proposal),
-            ),
           if (turn.reply?.wikiProposal case final wiki?)
             TextButton(
               onPressed:
@@ -1700,27 +1528,6 @@ class _ChatPageState extends State<ChatPage> {
                   ? null
                   : () => run(() => widget.reviewWiki!(wiki)),
               child: Text(s.get(wiki.applied ? 'wikiApplied' : 'wikiReview')),
-            ),
-          for (final proposal in turn.reviewableGitProposals)
-            TextButton(
-              onPressed:
-                  !widget.enabled ||
-                      proposal.applied ||
-                      widget.reviewGit == null ||
-                      !widget.session.allowsReview(turn, widget.responder)
-                  ? null
-                  : () => run(() => widget.reviewGit!(proposal)),
-              child: Text(
-                s
-                    .get(
-                      proposal.applied
-                          ? 'aiGitApplied'
-                          : proposal.kind == AiGitProposalKind.stage
-                          ? 'aiStageReview'
-                          : 'aiCommitReview',
-                    )
-                    .replaceAll('{path}', proposal.path ?? ''),
-              ),
             ),
           if (turn.request.audit == null &&
               (turn.interruptedAfterFileChange ||

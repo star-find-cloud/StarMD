@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -22,6 +24,77 @@ class _OfflineModels extends Fake with ChangeNotifier implements ModelRegistry {
 }
 
 void main() {
+  testWidgets('tail recall waits for restoration and preserves edits made while waiting', (tester) async {
+    final models = _OfflineModels();
+    addTearDown(models.dispose);
+    final responder = ControlledChatResponder();
+    var restored = Completer<bool>();
+    var restores = 0;
+    final chat = ChatSession('workspace', restoreTurn: (session, turn) async {
+      restores++;
+      expect(session.turns.single, same(turn));
+      expect(turn.messageId, 'message-1');
+      return restored.future;
+    });
+    addTearDown(chat.dispose);
+    const prompt = 'Edit a.md and b.md';
+    chat.draft.text = prompt;
+    final sent = chat.send(modelPreset(ModelProvider.deepseek), responder);
+    final token = responder.cancellations.single;
+    token.onAdmission!('message-1');
+    token.onApplied!('a.md');
+    token.onApplied!('b.md');
+    responder.responses.single.complete(const ChatReply('Done'));
+    await sent;
+    chat.draft.text = 'Unsent';
+    await tester.pumpWidget(
+      MaterialApp(
+        locale: const Locale('es'),
+        home: Scaffold(
+          body: ChatPage(
+            session: chat,
+            models: models,
+            responder: responder,
+            configure: () {},
+            switchFolder: (_, {composer}) {},
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final turn = chat.turns.single;
+    expect(find.text('Changes applied\na.md\nb.md'), findsOneWidget);
+    expect(find.text('View changes'), findsNothing);
+    Future<void> recall() async {
+      await tester.longPress(find.text(prompt));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Recall'));
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(chat.turns.single, same(turn));
+      expect(chat.canRecall(turn), isFalse);
+      expect(find.byTooltip('Cancel request'), findsNothing);
+    }
+
+    await recall();
+    expect(restores, 1);
+    restored.complete(false);
+    await tester.pumpAndSettle();
+    expect(chat.turns.single, same(turn));
+    expect(chat.draft.text, 'Unsent');
+
+    restored = Completer<bool>();
+    await recall();
+    expect(restores, 2);
+    final input = find.byKey(const ValueKey('chatInput'));
+    await tester.enterText(input, 'Updated while restoring');
+    restored.complete(true);
+    await tester.pumpAndSettle();
+    expect(chat.turns, isEmpty);
+    expect(chat.draft.text, '$prompt\nUpdated while restoring');
+    expect(tester.widget<TextField>(input).focusNode!.hasFocus, isTrue);
+    expect(responder.requests, hasLength(1));
+  });
+
   testWidgets('message actions copy the source and preserve chat history', (
     tester,
   ) async {

@@ -255,6 +255,7 @@ void main() {
       Future<void> choose() async {
         await tester.tap(find.byKey(const ValueKey('chatContext')));
         await tester.pumpAndSettle();
+        expect(find.textContaining('Git'), findsNothing);
         expect(
           tester
               .widget<ListTile>(find.widgetWithText(ListTile, 'Semantic check'))

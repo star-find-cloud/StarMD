@@ -1,18 +1,9 @@
 import 'dart:convert';
-import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:starmd/ai/ai_request_service.dart';
 import 'package:starmd/ai/ai_scope.dart';
 import 'package:starmd/ai/chat_session.dart';
-import 'package:starmd/ai/model_http_transport.dart';
-import 'package:starmd/ai/model_tool_protocol.dart';
-import 'package:starmd/editor/live_document_controller.dart';
-import 'package:starmd/editor/source_text_controller.dart';
 import 'package:starmd/models/model_config.dart';
-import 'package:starmd/models/model_registry.dart';
-import 'package:starmd/models/preferences_store.dart';
-import 'package:starmd/oauth/chatgpt_evidence.dart';
 
 import 'chat_session_test.dart' show ControlledChatResponder;
 import 'support/isolated_workspace.dart';
@@ -25,25 +16,6 @@ class _Authorized extends ControlledChatResponder
   String historyIdentityFor(ModelConfig _) => identity;
   @override
   int epochFor(ModelConfig _) => epoch;
-}
-
-class _HistoryTransport extends ModelHttpTransport {
-  List<Map<String, Object?>> sent = [];
-  @override
-  Future<ModelTurn> sendTurn({
-    required ModelConfig model,
-    required String key,
-    required List<Map<String, Object?>> messages,
-    required ChatCancellation cancellation,
-    required void Function(String) onDelta,
-    List<ModelTool> tools = const [],
-    String? effort,
-    ChatGptEvidence? evidence,
-    int? outputTokens,
-  }) async {
-    sent = messages;
-    return const ModelTurn('ok');
-  }
 }
 
 void main() {
@@ -161,7 +133,6 @@ void main() {
       ..updateIndex(['a.md'])
       ..attachSelection('a.md', const AiSelection(2, 3, 1, 'SECRET_SOURCE'))
       ..authorizeWiki('SECRET_WIKI_SCOPE')
-      ..setIncludeGit(true)
       ..draft.text = '读取';
     addTearDown(live.dispose);
     final service = _Authorized();
@@ -185,7 +156,6 @@ void main() {
     expect(chat.sending, false);
     expect(chat.canRetry(turn, service), false);
     expect(chat.allowsReview(turn, service), false);
-    expect(chat.includeGit, false);
     expect(chat.wikiScope, null);
     expect(chat.invalidReferences, ['a.md']);
     chat.draft.text = '核对';
@@ -201,21 +171,6 @@ void main() {
     addTearDown(fixture.dispose);
     const secret = 'ORIGINAL_SECRET_BODY';
     await fixture.store.import('a.md', utf8.encode(secret));
-    final source = SourceTextController(await fixture.store.open('a.md'));
-    final controller = await LiveDocumentController.create(source);
-    addTearDown(() {
-      controller.dispose();
-      source.dispose();
-      source.session.dispose();
-    });
-    final snapshot = await AiDocumentSnapshot.capture(
-      fixture.store,
-      controller,
-      null,
-    );
-    final proposal = AiEditProposal(snapshot, [
-      const AiReplacement(0, 3, 'ORI', 'PATCH_SECRET'),
-    ]);
     final live = ChatSession(fixture.store.root.path)
       ..updateIndex(['a.md'])
       ..attach('a.md')
@@ -223,15 +178,21 @@ void main() {
     addTearDown(live.dispose);
     final service = _Authorized();
     final sent = live.send(model, service);
-    service.responses.single.complete(AiChatReply('可见摘要', [proposal], null));
+    service.responses.single.complete(const ChatReply('可见摘要'));
     await sent;
-    final file = File('${fixture.store.root.path}/a.md');
-    final pending = jsonEncode(live.toHistoryJson());
-    await snapshot.validate(fixture.store, controller);
-    proposal.applyValidatedDraft(controller);
-    final accepted = jsonEncode(live.toHistoryJson());
+    final file = await fixture.store.resolve('a.md');
     await file.writeAsString('external replacement');
-    for (final (applied, wire) in [(false, pending), (true, accepted)]) {
+    for (final applied in [false, true]) {
+      final record = live.toHistoryJson();
+      final encodedTurn = (record['turns'] as List).single as Map;
+      encodedTurn['proposals'] = [
+        {
+          'kind': 'markdown',
+          'path': 'a.md',
+          'state': applied ? 'applied' : 'pending',
+        },
+      ];
+      final wire = jsonEncode(record);
       expect(wire, isNot(contains(secret)));
       expect(wire, isNot(contains('PATCH_SECRET')));
       final chat = ChatSession.fromHistoryJson(
@@ -248,62 +209,8 @@ void main() {
       chat.dispose();
     }
   });
-  test(
-    'HIST-02 unverified historical file evidence stays off the transport',
-    () async {
-      final fixture = await IsolatedWorkspace.create();
-      addTearDown(fixture.dispose);
-      await Directory('${fixture.store.root.path}/doc').create();
-      const path = 'doc/a.md';
-      await fixture.store.import(path, utf8.encode('new source'));
-      final live = ChatSession(fixture.store.root.path)
-        ..updateIndex([path])
-        ..chooseFolder('doc')
-        ..draft.text = '分析文件';
-      addTearDown(live.dispose);
-      final old = _Authorized();
-      final done = live.send(model, old);
-      old.responses.single.complete(
-        AiChatReply(
-          'OLD_FILE_BODY',
-          [],
-          null,
-          versions: {path: '0:0:8:${'a' * 64}'},
-        ),
-      );
-      await done;
-      final chat = restore(live)
-        ..updateIndex([path])
-        ..draft.text = '沿用原要求继续';
-      addTearDown(chat.dispose);
-      final registry = ModelRegistry(
-        PreferencesStore(File('${fixture.container.path}/prefs.json')),
-      );
-      addTearDown(registry.dispose);
-      await registry.load();
-      await registry.put(model);
-      await registry.authorize(model, 'synthetic-only', remember: false);
-      final transport = _HistoryTransport();
-      final service = AiRequestService(
-        models: registry,
-        currentStore: () => fixture.store,
-        existingDocument: (_) async => null,
-        document: (_) => throw StateError(
-          'Historical verification must not create an editor',
-        ),
-        transport: transport,
-      );
-      final req = chat.prepareRequest(model, historyIdentity: old.identity);
-      expect(req.history.last.versions, contains(path));
-      await service.respond(req, ChatCancellation(), (_) {});
-      final packet = jsonEncode(transport.sent);
-      expect(packet, isNot(contains('OLD_FILE_BODY')));
-      expect(packet, contains('分析文件'));
-      expect(packet, isNot(contains('Earlier answer withheld')));
-      expect(packet, isNot(contains('new source')));
-    },
-  );
-
+  // The real TLS wire and authorization partition are exercised by
+  // chat_history_transport_test.dart, without the retired request loop.
   test(
     'unknown record versions and turn states cannot become actionable',
     () async {

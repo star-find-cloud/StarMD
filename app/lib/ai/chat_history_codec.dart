@@ -9,12 +9,6 @@ enum HistoryProposalKind {
   final String wire;
 }
 
-String _reviewStatus(AiEditProposalState state) => switch (state) {
-  AiEditProposalState.pending => 'edit proposed',
-  AiEditProposalState.applied => 'edit applied to draft',
-  AiEditProposalState.rejected => 'edit rejected',
-};
-
 /// Display-only receipt; it has no patch, command or executable owner.
 class HistoryProposal {
   const HistoryProposal(this.kind, this.path, this.state);
@@ -83,6 +77,7 @@ Map<String, Object?> _encodeSession(ChatSession chat) => {
   'version': 2,
   'id': chat.historyId,
   'workspace': chat.workspace,
+  if (chat._scopeRevision != 0) 'scopeRevision': chat._scopeRevision,
   'folder': chat.folder,
   'draft': chat.draft.text,
   'references': [...chat.references],
@@ -108,18 +103,6 @@ Map<String, Object?> _encodeTurn(ChatTurn turn) {
   final proposals = stored != null
       ? turn.historyProposals
       : [
-          for (final edit in turn.reviewableProposals)
-            HistoryProposal(
-              HistoryProposalKind.markdown,
-              edit.snapshot.path,
-              edit.state,
-            ),
-          for (final edit in turn.reviewableGitProposals)
-            HistoryProposal(
-              HistoryProposalKind.git,
-              edit.path,
-              _binaryState(edit.applied),
-            ),
           if (reply?.wikiProposal case final wiki?)
             HistoryProposal(
               HistoryProposalKind.wiki,
@@ -130,7 +113,6 @@ Map<String, Object?> _encodeTurn(ChatTurn turn) {
   final replay =
       stored?.replay ??
       (request.audit == null &&
-          !request.includeGit &&
           request.wikiScope == null &&
           request.selections.isEmpty &&
           reply?.reselectHeading != true &&
@@ -142,6 +124,8 @@ Map<String, Object?> _encodeTurn(ChatTurn turn) {
           versions.values.every(_validVersion.hasMatch));
   return {
     'prompt': request.prompt,
+    'messageId': ?turn.messageId,
+    if (turn.appliedPaths.isNotEmpty) 'appliedPaths': turn.appliedPaths,
     'response': turn.response,
     'state': _states[turn.state],
     if (turn.filesChanged) 'filesChanged': true,
@@ -207,6 +191,10 @@ ChatSession _decodeSession(
   final chat = create?.call(workspace) ?? ChatSession(workspace);
   try {
     chat._historyId = data['id'] as String;
+    chat._scopeRevision = (data['scopeRevision'] as int?) ?? 0;
+    if (chat._scopeRevision < 0) {
+      throw const FormatException('Invalid scope revision');
+    }
     chat._folder = _pathField(data['folder'], folder: true);
     chat._references.addAll(
       (data['references'] as List).map((p) => _pathField(p)!),
@@ -296,6 +284,8 @@ ChatTurn _decodeTurn(String workspace, Map<String, dynamic> data, int version) {
         proposals: List.unmodifiable(receipts),
       ),
     )
+    .._messageId = data['messageId'] as String?
+    .._paths.addAll((data['appliedPaths'] as List? ?? const []).cast<String>())
     .._usage = switch (data['usage']) {
       final List items =>
         items.map(TokenUsage.restore).whereType<TokenUsage>().toList(),

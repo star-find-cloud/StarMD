@@ -35,247 +35,104 @@ extension _AiActions on _HomeState {
     return controller;
   }
 
-  Future<void> reviewAiPatch(AiEditProposal proposal, String workspace) async {
-    if (busy || !proposal.pending) return;
-    final owner = activeChat;
-    final turn = owner.turns
-        .where((t) => t.reviewableProposals.contains(proposal))
-        .firstOrNull;
-    bool authorized() =>
-        !documentLocked(proposal.snapshot.path) &&
-        identical(owner, activeChat) &&
-        turn != null &&
-        turn.reviewableProposals.contains(proposal) &&
-        owner.allowsReview(turn, aiService);
-    if (!authorized()) throw const AppError(AppErrorCode.aiContextChanged);
-    await showPanelDialog<bool>(
-      context: context,
-      barrierDismissible: false,
-      builder: (_) => AiPatchReviewDialog(
-        proposal: proposal,
-        reject: () {
-          if (!authorized() || !proposal.reject()) {
-            throw const AppError(AppErrorCode.aiContextChanged);
-          }
-          owner.proposalStateChanged();
-          unawaited(savePendingProposals(owner));
-          scheduleHistorySave(immediate: true);
-        },
-        apply: () async {
-          final path = sessionPath(proposal.snapshot.path);
-          final previous = sessions[path];
-          if (previous != null) manualActions.add(previous);
-          try {
-            await aiService.apply(proposal, workspace, authorized: authorized);
-            owner.proposalStateChanged();
-            unawaited(savePendingProposals(owner));
-            scheduleHistorySave(immediate: true);
-            if (mounted && workspace == activeStore.root.absolute.path) {
-              final session = sessions[path];
-              if (session != null) {
-                _holdReview(session, proposal.snapshot.raw);
-              }
-            }
-          } finally {
-            if (previous != null) manualActions.remove(previous);
-          }
-        },
-      ),
-    );
-  }
+  bool canAccessAiPath(String path) =>
+      mounted &&
+      (path.isEmpty || DocumentStore.validRelativePath(path)) &&
+      !documentLocked(path) &&
+      !workspaces.isHidden(p.join(activeStore.root.absolute.path, path));
 
-  Future<void> reviewAiBatchPatches(ChatTurn turn, String workspace) async {
-    if (busy) return;
-    final owner = activeChat;
-    final pending = [
-      for (final proposal in turn.reviewableProposals)
-        if (proposal.pending) proposal,
-    ];
-    if (pending.length < 2) return;
-    bool authorizedFor(AiEditProposal proposal) =>
-        !documentLocked(proposal.snapshot.path) &&
-        identical(owner, activeChat) &&
-        turn.reviewableProposals.contains(proposal) &&
-        owner.allowsReview(turn, aiService);
-    if (!identical(owner, activeChat) || !owner.allowsReview(turn, aiService)) {
-      throw const AppError(AppErrorCode.aiContextChanged);
-    }
-    await showPanelDialog<bool>(
-      context: context,
-      barrierDismissible: false,
-      builder: (_) => AiBatchPatchReviewDialog(
-        proposals: pending,
-        reject: (proposal) {
-          if (!authorizedFor(proposal) || !proposal.reject()) {
-            throw const AppError(AppErrorCode.aiContextChanged);
-          }
-          owner.proposalStateChanged();
-          unawaited(savePendingProposals(owner));
-          scheduleHistorySave(immediate: true);
-        },
-        apply: (proposal) async {
-          final path = sessionPath(proposal.snapshot.path);
-          final previous = sessions[path];
-          if (previous != null) manualActions.add(previous);
-          try {
-            await aiService.apply(
-              proposal,
-              workspace,
-              authorized: () => authorizedFor(proposal),
-            );
-            owner.proposalStateChanged();
-            unawaited(savePendingProposals(owner));
-            scheduleHistorySave(immediate: true);
-            if (mounted && workspace == activeStore.root.absolute.path) {
-              final session = sessions[path];
-              if (session != null) {
-                _holdReview(session, proposal.snapshot.raw);
-              }
-            }
-          } finally {
-            if (previous != null) manualActions.remove(previous);
-          }
-        },
-      ),
-    );
-  }
-
-  // Undoing then redoing the exact review is not a new authored change.
-  // Stop following this pair after a save or the first unrelated edit.
-  void _holdReview(DocumentSession session, String before) {
-    final schedule = autoSaves[session];
-    if (schedule == null) return;
-    final result = session.text;
-    schedule.holdDraft();
-    void follow() {
-      if (session.text == result && session.dirty) {
-        schedule.holdDraft();
-      } else if (session.text != before) {
-        session.removeListener(follow);
-      }
-    }
-
-    session.addListener(follow);
-  }
-
-  Future<void> reviewAiGit(AiGitProposal proposal, String workspace) async {
-    guardRepository();
-    final store = activeStore;
-    final owner = activeChat;
-    final turn = owner.turns
-        .where((t) => t.reviewableGitProposals.contains(proposal))
-        .firstOrNull;
-    bool authorized() =>
-        !repositoryLocked &&
-        identical(owner, activeChat) &&
-        turn != null &&
-        turn.reviewableGitProposals.contains(proposal) &&
-        owner.allowsReview(turn, aiService);
-    if (!authorized() ||
-        proposal.applied ||
-        store.root.absolute.path != workspace) {
-      throw const AppError(AppErrorCode.aiContextChanged);
-    }
-    final service = RepositoryService(store);
-    final latest = await service.execute(
-      RepositoryCommand.status,
-      path: proposal.path,
-    );
-    if (!mounted || !identical(activeStore, store)) return;
-    final path = proposal.path;
-    final stage = proposal.kind == AiGitProposalKind.stage;
-    String diff;
-    if (stage) {
-      final file = path!;
-      if (sessions[file]?.dirty == true) {
-        throw const AppError(AppErrorCode.aiGitSaveFirst);
-      }
-      if (!latest.unstaged.contains(file)) {
-        throw const AppError(AppErrorCode.aiContextChanged);
-      }
-      diff = latest.pathDiff ?? '';
-      if (diff.isEmpty) throw const AppError(AppErrorCode.aiContextChanged);
-    } else {
-      if (latest.staged.isEmpty) {
-        throw const AppError(AppErrorCode.nothingStaged);
-      }
-      if (!latest.staged.every(proposal.allowedPaths.contains)) {
-        throw const AppError(AppErrorCode.aiGitUnapprovedIndex);
-      }
-      diff = latest.stagedDiff;
-    }
-    if (!mounted || !identical(activeStore, store)) return;
-    final confirmed = await showPanelDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        backgroundColor: Colors.white,
-        surfaceTintColor: Colors.transparent,
-        title: Text(
-          s
-              .get(stage ? 'aiStageReview' : 'aiCommitReview')
-              .replaceAll('{path}', path ?? ''),
-        ),
-        content: SizedBox(
-          width: 680,
-          child: SingleChildScrollView(
-            child: SelectableText(
+  Future<bool> restoreAiTurn(ChatSession chat, ChatTurn turn) async {
+    try {
+      final report = await aiService.recall(chat, turn);
+      if (!mounted || report.complete) return report.complete;
+      showMessage(
+        s
+            .get(
+              report.restored.isEmpty
+                  ? 'chatRestoreFailed'
+                  : 'chatRestorePartial',
+            )
+            .replaceAll('{done}', report.restored.join('\n'))
+            .replaceAll(
+              '{paths}',
               [
-                s
-                    .get('aiGitReviewBranch')
-                    .replaceAll('{branch}', latest.branch),
-                if (path != null) path else ...latest.staged,
-                if (proposal.message != null) proposal.message!,
-                '',
-                diff,
+                for (final entry in report.failures.entries)
+                  '${entry.key}: ${s.error(entry.value)}',
               ].join('\n'),
             ),
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context, false),
-            child: Text(s.get('cancel')),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(context, true),
-            child: Text(s.get('confirm')),
-          ),
-        ],
-      ),
-    );
-    if (confirmed != true || !mounted || !identical(activeStore, store)) return;
-    List<String>? identity;
-    if (!stage) {
-      identity = await form(
-        ['name', 'email', 'message'],
-        initial: ['', '', proposal.message!],
-        validate: (values) =>
-            RepositoryService.validCommit(values[0], values[1], values[2])
-            ? null
-            : s.error(AppErrorCode.invalidInput),
       );
-      if (identity == null || !mounted || !identical(activeStore, store)) {
-        return;
+      return false;
+    } on AppError catch (error) {
+      if (mounted) showMessage(s.error(error.code));
+      return false;
+    }
+  }
+
+  Future<void> refreshAiChanges(Set<String> paths) async {
+    final workspace = activeStore;
+    final navigation = navigationRevision;
+    for (final path in paths) {
+      if (!mounted || !identical(workspace, activeStore)) return;
+      final session = sessions[sessionPath(path)];
+      if (session == null) continue;
+      final revision = session.revision;
+      final disk = await diskVersion(path);
+      if (!mounted ||
+          !identical(workspace, activeStore) ||
+          !identical(sessions[sessionPath(path)], session)) {
+        disk?.dispose();
+        continue;
+      }
+      if (disk == null) {
+        for (final chat in rootChats) {
+          chat.expireSelection(path);
+        }
+        markExternal(session, _ExternalState.missing);
+      } else if (session.dirty ||
+          composing(session) ||
+          session.revision != revision ||
+          session.sameBaseline(disk)) {
+        if (!session.sameBaseline(disk)) {
+          markExternal(session, _ExternalState.conflict);
+        }
+        disk.dispose();
+      } else {
+        try {
+          await installSession(
+            disk,
+            workspace,
+            navigation,
+            expected: session,
+            expectedRevision: revision,
+            verifyDisk: true,
+          );
+        } on AppError catch (error) {
+          if (error.code != AppErrorCode.editorChanged &&
+              error.code != AppErrorCode.fileChangedExternally)
+            rethrow;
+          if (mounted && identical(sessions[sessionPath(path)], session)) {
+            markExternal(session, _ExternalState.conflict);
+          }
+        }
       }
     }
-    if (path != null && sessions[path]?.dirty == true) {
-      throw const AppError(AppErrorCode.aiGitSaveFirst);
+    if (mounted && identical(workspace, activeStore)) {
+      await refreshChanged(paths);
     }
-    if (!authorized()) throw const AppError(AppErrorCode.aiContextChanged);
-    final updated = await service.execute(
-      stage ? RepositoryCommand.stage : RepositoryCommand.commit,
-      path: path,
-      name: identity?[0],
-      email: identity?[1],
-      message: identity?[2],
-      reviewed: latest,
-    );
-    if (mounted && identical(activeStore, store)) {
-      rebuild(() {
-        proposal.applied = true;
-        owner.proposalStateChanged();
-        repository = updated;
-      });
+  }
+
+  Future<void> checkoutAiBranch(Future<void> Function() checkout) async {
+    final workspace = activeStore;
+    await requireSavedDocuments();
+    if (!mounted || !identical(workspace, activeStore)) {
+      throw const AppError(AppErrorCode.aiContextChanged);
+    }
+    try {
+      await checkout();
+    } finally {
+      if (mounted && identical(workspace, activeStore)) {
+        await refreshAiChanges(sessions.keys.toSet());
+      }
     }
   }
 

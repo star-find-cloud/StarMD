@@ -6,13 +6,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
 import 'package:path/path.dart' as p;
-import 'package:starmd/ai/ai_request_service.dart';
-import 'package:starmd/ai/ai_scope.dart';
 import 'package:starmd/ai/chat_history_store.dart';
 import 'package:starmd/ai/chat_session.dart';
-import 'package:starmd/editor/live_document_controller.dart';
-import 'package:starmd/editor/source_text_controller.dart';
-import 'package:starmd/files/document_store.dart';
 import 'package:starmd/main.dart';
 import 'package:starmd/models/model_config.dart';
 import 'package:starmd/ui/chat_page.dart';
@@ -26,8 +21,6 @@ const _draft = 'Unsent synthetic draft',
 const _partial = 'Synthetic partial response', _source = 'doc/design.md';
 
 class _Offline implements ChatResponder {
-  _Offline(this.store);
-  final DocumentStore store;
   var calls = 0;
   @override
   Future<ChatReply> respond(
@@ -41,17 +34,7 @@ class _Offline implements ChatResponder {
       return Completer<ChatReply>().future;
     }
     if (request.prompt == _second) {
-      final controller = await LiveDocumentController.create(
-        SourceTextController(await store.open(_source)),
-      );
-      final snapshot = await AiDocumentSnapshot.capture(
-        store,
-        controller,
-        null,
-      );
-      return AiChatReply('Synthetic proposed edit', [
-        AiEditProposal(snapshot, [const AiReplacement(0, 4, 'BASE', 'NEXT')]),
-      ], null);
+      return const ChatReply('Synthetic proposed edit');
     }
     return ChatReply('Answer to ${request.prompt}');
   }
@@ -92,7 +75,7 @@ void main() {
         await (await fixture.store.resolve(_source))
             .writeAsString('Externally replaced after interruption');
       }
-      final offline = _Offline(fixture.store);
+      final offline = _Offline();
       final private = Directory(p.join(fixture.container.path, 'chat-history'));
       await tester.pumpWidget(
         StarMdApp(
@@ -155,7 +138,6 @@ void main() {
         await send(_first);
         await send(_second);
         final saved = page().session;
-        expect(saved.turns[1].reply!.proposals, hasLength(1));
         page().session.draft.text = _draft;
         await tester.pump();
         await click(
@@ -200,6 +182,20 @@ void main() {
           ),
           isTrue,
         );
+        // The current runtime cannot create an executable legacy proposal.
+        // Seed only the historical receipt for the compatibility check.
+        final oldConversation = records.firstWhere(
+          (record) => (record['turns'] as List).any(
+            (turn) => turn['prompt'] == _second,
+          ),
+        );
+        final oldTurn = (oldConversation['turns'] as List).firstWhere(
+          (turn) => turn['prompt'] == _second,
+        ) as Map;
+        oldTurn['proposals'] = [
+          {'kind': 'markdown', 'path': _source, 'state': 'pending'},
+        ];
+        await ChatHistoryStore(private).save(records);
         expect(offline.calls, 3);
         await File(p.join(evidence.path, 'ready.json')).writeAsString(
           jsonEncode({

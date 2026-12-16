@@ -495,10 +495,10 @@ void main() {
       expect((await readGroup()).status, WikiFinding.accepted);
       for (final authorized in [false, true]) {
         final tools = WikiSourceTools(ws, {'a.md', if (authorized) 'b.md'}, {});
-        final hits = await tools.execute('wiki_find_sources', {'query': '3'});
-        final ref = jsonDecode(hits)['candidates'][0]['ref'];
-        final source = await tools.execute('wiki_read_source', {'ref': ref});
-        for (final output in [hits, source]) {
+        final hits = await tools.find('3', 0, () {});
+        final ref = (hits['candidates'] as List).first['ref'] as String;
+        final source = tools.read(ref, 0);
+        for (final output in [jsonEncode(hits), jsonEncode(source)]) {
           expect(output.contains('b.md'), authorized);
           expect(output.contains('私有会议记录'), authorized);
           expect(output.contains('insufficient_evidence'), !authorized);

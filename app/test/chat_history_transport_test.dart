@@ -2,7 +2,9 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:starmd/ai/ai_request_service.dart';
+
+import 'support/chat_runtime_fixture.dart';
+
 import 'package:starmd/ai/chat_history_store.dart';
 import 'package:starmd/ai/chat_session.dart';
 import 'package:starmd/ai/model_http_transport.dart';
@@ -59,7 +61,7 @@ void main() {
         final controller = await LiveDocumentController.create(
           SourceTextController(await fixture.store.open(path)),
         );
-        final service = AiRequestService(
+        final service = fixtureChatService(
           models: registry,
           currentStore: () => fixture.store,
           document: (_) async => controller,
@@ -122,7 +124,9 @@ void main() {
       await File('${fixture.store.root.path}/$path')
           .writeAsString('RAW_SOURCE_BLUE');
       final changed = await followUp();
-      expect(changed, contains('RAW_SOURCE_BLUE'));
+      // The new runner asks read on demand, rather than preloading a file.
+      expect(changed, contains(path));
+      expect(changed, isNot(contains('RAW_SOURCE_BLUE')));
       expect(changed, isNot(contains(answer)));
       expect(changed, isNot(contains(original)));
       await restored.authorize(

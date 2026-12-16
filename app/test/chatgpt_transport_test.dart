@@ -4,23 +4,19 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart' show ChangeNotifier;
 import 'package:flutter_test/flutter_test.dart';
-import 'package:starmd/ai/ai_request_service.dart';
-import 'package:starmd/ai/ai_tools.dart';
 import 'package:starmd/ai/chat_session.dart';
-import 'package:starmd/ai/directory_tools.dart';
 import 'package:starmd/ai/model_http_transport.dart';
 import 'package:starmd/ai/model_tool_protocol.dart';
 import 'package:starmd/core/errors/app_error.dart';
-import 'package:starmd/editor/live_document_controller.dart';
-import 'package:starmd/editor/source_text_controller.dart';
 import 'package:starmd/models/model_catalog.dart';
 import 'package:starmd/models/model_config.dart';
 import 'package:starmd/models/model_registry.dart';
 import 'package:starmd/oauth/chatgpt_types.dart';
-import 'package:starmd/oauth/chatgpt_evidence.dart';
 
 import 'model_http_transport_test.dart' show RealModelHttpOverrides;
+import 'support/chat_runtime_fixture.dart';
 import 'support/isolated_workspace.dart';
+import 'support/opencode_session_responses_fixture.dart';
 import 'support/model_server.dart';
 
 /// Re-route only the two production HTTPS URIs into the test's isolated server.
@@ -76,6 +72,7 @@ class _Accounts extends Fake with ChangeNotifier implements ModelRegistry {
 }
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
   final config = ModelConfig(
     id: ModelConfig.newId(),
     name: 'Test',
@@ -219,14 +216,29 @@ void main() {
     );
   });
 
-  final allTools = AiTools([], {}, [], folderPaths: {'fixture.md'}).definitions;
+  const allTools = [
+    ModelTool('read', 'Read an authorized file', {
+      'path': {'type': 'string'},
+    }),
+    ModelTool('edit', 'Edit an authorized file', {
+      'path': {'type': 'string'},
+      'oldString': {'type': 'string'},
+      'newString': {'type': 'string'},
+    }),
+  ];
+
+  const directoryTools = [
+    ModelTool('create_directory', 'Create a directory', {
+      'path': {'type': 'string'},
+    }),
+  ];
 
   test('subscription description follows the tools on each request', () async {
     server.handler = (request) async =>
         completed(request.response, [answer('OK')]);
     for (final tools in [
-      DirectoryTools.definitions,
-      [...allTools, ...DirectoryTools.definitions],
+      directoryTools,
+      [...allTools, ...directoryTools],
       allTools,
       const <ModelTool>[],
     ]) {
@@ -247,7 +259,7 @@ void main() {
       }
       final namespace = (body['tools'] as List).single;
       final description = namespace['description'] as String;
-      for (final tool in [...allTools, ...DirectoryTools.definitions]) {
+      for (final tool in [...allTools, ...directoryTools]) {
         expect(description.contains(tool.name), tools.contains(tool));
       }
     }
@@ -507,49 +519,35 @@ void main() {
     },
   );
 
-  test(
-    'all seven tools declared and wrong namespace and undeclared tool rejected',
-    () async {
-      for (final items in [
-        [call('a', 'read_markdown', {}, namespace: 'other')],
-        [call('b', 'unknown', {})],
-      ]) {
-        server.handler = (r) async => completed(r.response, items);
-        await expectLater(
-          turn(),
-          throwsA(
-            isA<AppError>().having(
-              (e) => e.code,
-              'code',
-              AppErrorCode.modelResponseInvalid,
-            ),
+  test('declared tools are wrapped and wrong namespace and undeclared tool rejected', () async {
+    for (final items in [
+      [call('a', 'read', {}, namespace: 'other')],
+      [call('b', 'unknown', {})],
+    ]) {
+      server.handler = (r) async => completed(r.response, items);
+      await expectLater(
+        turn(),
+        throwsA(
+          isA<AppError>().having(
+            (e) => e.code,
+            'code',
+            AppErrorCode.modelResponseInvalid,
           ),
-        );
-      }
-      final body = server.bodies.first;
-      final namespace = (body['tools'] as List).single;
-      expect(namespace['type'], 'namespace');
-      expect(namespace['name'], 'starmd');
-      expect(
-        [for (final t in namespace['tools']) t['name']],
-        [
-          'read_markdown',
-          'locate_heading',
-          'propose_markdown_edit',
-          'git_status',
-          'git_diff',
-          'git_stage',
-          'git_commit',
-        ],
+        ),
       );
-      expect(body['input'], [
-        {'role': 'developer', 'content': 'Help'},
-      ]);
-      expect(body['store'], false);
-      expect(body['stream'], true);
-      expect(body.containsKey('max_output_tokens'), false);
-    },
-  );
+    }
+    final body = server.bodies.first;
+    final namespace = (body['tools'] as List).single;
+    expect(namespace['type'], 'namespace');
+    expect(namespace['name'], 'starmd');
+    expect([for (final t in namespace['tools']) t['name']], ['read', 'edit']);
+    expect(body['input'], [
+      {'role': 'developer', 'content': 'Help'},
+    ]);
+    expect(body['store'], false);
+    expect(body['stream'], true);
+    expect(body.containsKey('max_output_tokens'), false);
+  });
 
   test('AG03 repeated subscription call IDs are remapped and replay with matching pairs', () async {
     final input = <Map<String, Object?>>[
@@ -558,8 +556,8 @@ void main() {
     server.handler = (r) async {
       if (server.bodies.length == 1) {
         completed(r.response, [
-          call('same', 'git_status', {}),
-          call('same', 'git_diff', {}),
+          call('same', 'read', {}),
+          call('same', 'edit', {}),
         ]);
       } else {
         completed(r.response, [answer('done')]);
@@ -573,7 +571,7 @@ void main() {
       onDelta: (_) {},
       tools: allTools,
     );
-    expect(first.calls.map((call) => call.name), ['git_status', 'git_diff']);
+    expect(first.calls.map((call) => call.name), ['read', 'edit']);
     expect(first.calls.map((call) => call.id), ['same', 'starmd_call_1']);
     final offered = first.continuation
         .where((item) => item['type'] == 'function_call')
@@ -662,184 +660,110 @@ void main() {
     );
   });
 
-  test(
-    'Responses sends only the authorized page, including its final marker',
-    () async {
-      final workspace = await IsolatedWorkspace.create();
-      addTearDown(workspace.dispose);
-      await workspace.store.import(
-        'paged.md',
-        utf8.encode('x' * 2048 + 'LAST_PAGE'),
-      );
-      final source = SourceTextController(
-        await workspace.store.open('paged.md'),
-      );
-      final controller = await LiveDocumentController.create(source);
-      addTearDown(() {
-        controller.dispose();
-        source.dispose();
-        source.session.dispose();
-      });
-      final service = AiRequestService(
-        models: _Accounts(),
-        currentStore: () => workspace.store,
-        document: (_) async => controller,
-        transport: transport,
-      );
-      server.handler = (r) async {
-        final body = server.bodies.last;
-        if (server.bodies.length == 1) {
-          expect(jsonEncode(body), isNot(contains('LAST_PAGE')));
-          completed(r.response, [
-            call('page', 'read_markdown', {'path': 'paged.md', 'offset': 2048}),
-          ]);
-        } else {
-          final items = body['input'] as List;
-          final output = items.singleWhere(
-            (i) => i['type'] == 'function_call_output',
-          );
-          expect(output['call_id'], 'page');
-          expect(
-            jsonDecode(output['output'] as String)['content'],
-            'LAST_PAGE',
-          );
-          completed(r.response, [answer('done')]);
-        }
-      };
-      final chat = ChatSession(workspace.store.root.absolute.path)
-        ..updateIndex(['paged.md'])
-        ..attach('paged.md');
-      addTearDown(chat.dispose);
-      chat.draft.text = 'read last page';
-      await chat.send(config, service);
-      expect(chat.turns.single.response, 'done');
-      expect(server.bodies.length, 2);
-    },
-  );
-
   for (final switchAccount in [false, true]) {
-    test(switchAccount ? 'account switch blocks a pending tool call' : 'scoped read crosses the wire with matching call ID after rotation; edits await review', () async {
-      final workspace = await IsolatedWorkspace.create();
-      addTearDown(workspace.dispose);
-      const sentinel = 'saffron-184';
-      await workspace.store.import('fixture.md', utf8.encode(sentinel));
-      final accounts = _Accounts();
-      final source = SourceTextController(
-        await workspace.store.open('fixture.md'),
-      );
-      final controller = await LiveDocumentController.create(source);
-      addTearDown(() {
-        controller.dispose();
-        source.dispose();
-        source.session.dispose();
-      });
-      var reads = 0;
-      final operations = <int>{};
-      final trace = <(ChatGptEvidenceEvent, int, int?)>[];
-      final service = AiRequestService(
-        evidenceSink: (event, operation, round, call) {
-          operations.add(operation);
-          trace.add((event, round, call));
-        },
-        models: accounts,
-        currentStore: () => workspace.store,
-        document: (path) async {
-          reads++;
-          expect(path, 'fixture.md');
-          return controller;
-        },
-        transport: transport,
-      );
-      server.handler = (r) async {
-        if (server.bodies.length == 1) {
-          if (switchAccount) accounts.epoch++;
-          completed(r.response, [
-            call('r1', 'read_markdown', {'path': 'fixture.md'}),
-            call('r2', 'read_markdown', {'path': 'private.md'}),
-            call('e1', 'propose_markdown_edit', {
-              'path': 'fixture.md',
-              'edits': [
-                {'old_text': sentinel, 'new_text': 'reviewed'},
-              ],
-            }),
-          ]);
-        } else {
-          final items = server.bodies.last['input'] as List;
-          final outputs = items
-              .where((i) => i['type'] == 'function_call_output')
-              .toList();
-          final read = jsonDecode(outputs.first['output'] as String);
-          completed(r.response, [answer('Read ${read['content']}')]);
-        }
-      };
-      final pending = service.respond(
-        ChatRequest(
-          workspace: workspace.store.root.absolute.path,
-          model: config,
-          prompt: 'Read my folder',
-          paths: [],
-          folder: '',
-          folderPaths: ['fixture.md'],
-        ),
-        ChatCancellation(),
-        (_) {},
-      );
-      if (switchAccount) {
-        await expectLater(
-          pending,
-          throwsA(
-            isA<AppError>().having(
-              (e) => e.code,
-              'code',
-              AppErrorCode.credentialScopeChanged,
-            ),
-          ),
+    test(
+      switchAccount
+          ? 'application subscription account change blocks a pending write'
+          : 'application subscription routes native reads and writes through rotating bearer',
+      () async {
+        final workspace = await IsolatedWorkspace.create();
+        addTearDown(workspace.dispose);
+        const sentinel = 'saffron-184';
+        const path = 'fixture.md';
+        await workspace.store.import(path, utf8.encode(sentinel));
+        await workspace.store.import(
+          'private.md',
+          utf8.encode('private contents'),
         );
-        expect(server.bodies, hasLength(1));
-        expect(reads, 0);
+        final accounts = _Accounts();
+        final service = fixtureChatService(
+          models: accounts,
+          currentStore: () => workspace.store,
+          document: (_) => throw StateError('No editor needed'),
+          transport: transport,
+        );
+        final chat = ChatSession(workspace.store.root.absolute.path)
+          ..updateIndex([path, 'private.md'])
+          ..attach(path);
+        addTearDown(chat.dispose);
+        var received = 0;
+        server.handler = (request) async {
+          startModelSse(request.response);
+          received++;
+          if (received <= 2) {
+            startOpenCodeResponse(request.response, 'response_$received');
+            if (switchAccount) accounts.epoch++;
+            if (received == 1 && !switchAccount) {
+              for (final (index, target) in [path, 'private.md'].indexed) {
+                writeOpenCodeResponseCall(
+                  request.response,
+                  index: index,
+                  namespace: 'starmd',
+                  name: 'read',
+                  arguments: jsonEncode({'path': target}),
+                  completed: true,
+                );
+              }
+            } else {
+              writeOpenCodeResponseCall(
+                request.response,
+                index: 0,
+                callId: 'replace',
+                namespace: 'starmd',
+                name: 'edit',
+                arguments: jsonEncode({
+                  'path': path,
+                  'oldString': sentinel,
+                  'newString': 'updated',
+                }),
+                completed: true,
+              );
+            }
+            writeOpenCodeResponseFrame(request.response, {
+              'type': 'response.completed',
+              'response': {
+                'id': 'response_$received',
+                'status': 'completed',
+                'output': [],
+              },
+            });
+          } else {
+            finishOpenCodeResponse(request.response, 'Saved');
+          }
+        };
+        chat.draft.text = 'Read and update fixture.md';
+        await chat.send(config, service);
+        final turn = chat.turns.single;
+        final scopeBody = server.bodies.first;
+        final namespace = (scopeBody['tools'] as List).first;
+        expect(namespace['name'], 'starmd');
         expect(
-          trace.where((e) => e.$1 == ChatGptEvidenceEvent.outputAccepted),
-          isEmpty,
+          (namespace['tools'] as List).map((v) => v['name']),
+          containsAll(['read', 'edit']),
         );
-        return;
-      }
-      final reply = await pending;
-      expect(jsonEncode(server.bodies.first), isNot(contains(sentinel)));
-      expect(server.paths, ['/v1/responses', '/v1/responses']);
-      expect(server.authorizations, ['Bearer fixture-1', 'Bearer fixture-2']);
-      final outputs = (server.bodies.last['input'] as List)
-          .where((i) => i['type'] == 'function_call_output')
-          .toList();
-      expect(
-        [
-          for (final i in outputs)
-            [
-              i['call_id'],
-              i['namespace'],
-              i['name'],
-              jsonDecode(i['output'])['status'],
-            ],
-        ],
-        [
-          ['r1', 'starmd', 'read_markdown', 'ok'],
-          ['r2', 'starmd', 'read_markdown', 'path_not_authorized'],
-          ['e1', 'starmd', 'propose_markdown_edit', 'queued_for_review'],
-        ],
-      );
-      expect(jsonDecode(outputs.first['output'])['content'], sentinel);
-      expect(reply.text, 'Read $sentinel');
-      expect(operations, hasLength(1));
-      expect(trace, [
-        (ChatGptEvidenceEvent.readReceived, 1, 1),
-        (ChatGptEvidenceEvent.readReceived, 1, 2),
-        (ChatGptEvidenceEvent.completed, 1, null),
-        (ChatGptEvidenceEvent.readSucceeded, 1, 1),
-        (ChatGptEvidenceEvent.outputAccepted, 2, 1),
-        (ChatGptEvidenceEvent.completed, 2, null),
-      ]);
-      expect(reply.proposals.single.result, 'reviewed');
-      expect(source.session.text, sentinel);
-      expect((await workspace.store.open('fixture.md')).text, sentinel);
-    });
+        expect(jsonEncode(scopeBody), isNot(contains(sentinel)));
+        if (switchAccount) {
+          expect(turn.error, AppErrorCode.credentialScopeChanged);
+          expect(server.bodies, hasLength(1));
+          expect((await workspace.store.open(path)).text, sentinel);
+          return;
+        }
+        expect(turn.response, 'Saved', reason: '${turn.error}');
+        expect(server.authorizations, [
+          'Bearer fixture-1',
+          'Bearer fixture-2',
+          'Bearer fixture-3',
+        ]);
+        expect(server.paths, everyElement('/v1/responses'));
+        final outputs = (server.bodies[1]['input'] as List)
+            .where((i) => i['type'] == 'function_call_output')
+            .toList();
+        expect(outputs.map((v) => v['call_id']), ['call_0', 'call_1']);
+        expect(jsonEncode(outputs.first), contains(sentinel));
+        expect(jsonEncode(outputs.last), isNot(contains('private contents')));
+        expect((await workspace.store.open(path)).text, 'updated');
+        expect(turn.appliedPaths, [path]);
+      },
+    );
   }
 }

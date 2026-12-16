@@ -96,7 +96,6 @@ void folderMentionTests() {
       const excerpt = AiSelection(0, 3, 0, 'excerpt');
       source.attachSelection('doc/.rule/common.md', excerpt);
       source.attach('docs/outside.md');
-      source.setIncludeGit(true);
       await tester.showKeyboard(input);
       final prefix = '${source.draft.text}compare ';
       source.draft.value = TextEditingValue(
@@ -166,7 +165,6 @@ void folderMentionTests() {
       expect(tester.widget<TextField>(input).focusNode!.hasFocus, isTrue);
       expect(scoped.references, ['doc/.rule/art.md', 'doc/.rule/common.md']);
       expect(scoped.selectionFor('doc/.rule/common.md'), same(excerpt));
-      expect(scoped.includeGit, isFalse);
       expect(source.references, contains('docs/outside.md'));
       expect(scoped.index, hasLength(12));
       expect(scoped.index, isNot(contains('docs/outside.md')));
@@ -223,7 +221,6 @@ void folderMentionTests() {
       expect(request.folderPaths, ['doc/.rule/art.md', 'doc/.rule/common.md']);
       expect(request.paths, request.folderPaths);
       expect(request.prompt, 'inspect');
-      expect(request.includeGit, isFalse);
       expect(request.selections['doc/.rule/common.md'], same(excerpt));
       expect(latest.draft.text, 'another  after');
       expect(child.turns, isEmpty);

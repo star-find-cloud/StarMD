@@ -1,0 +1,321 @@
+// Existing StarMD path-management operations, registered on the same
+// OpenCode tool boundary as read/edit/patch. All effects share the turn journal.
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:path/path.dart' as p;
+
+import '../core/errors/app_error.dart';
+import '../files/document_store.dart';
+import 'file_tools/opencode_file_mutation.dart';
+import 'file_tools/opencode_file_workspace.dart';
+import 'file_tools/opencode_turn_file_backup.dart';
+import 'session/session_runner.dart';
+import 'session/session_store.dart';
+import 'session/session_tool_registry.dart';
+
+final class ChatPathTools {
+  ChatPathTools(this.workspace, this.sessions, this.journal, this.locks);
+
+  final OpenCodeFileWorkspace workspace;
+  final OpenCodeSessionStore sessions;
+  final OpencodeTurnFileBackup journal;
+  final OpenCodeFileLocks locks;
+
+  List<SessionToolDefinition> get definitions => [
+    for (final directory in [true, false])
+      for (final operation in ['create', 'move', 'rename', 'delete'])
+        _definition(operation, directory),
+  ];
+
+  SessionToolDefinition _definition(String operation, bool directory) {
+    final kind = directory ? 'directory' : 'file';
+    const string = {'type': 'string'};
+    return SessionToolDefinition(
+      name: '${operation}_$kind',
+      permission: 'edit',
+      handlesPermission: true,
+      description: switch (operation) {
+        'create' =>
+          'Create a new $kind under an existing parent. Never overwrite.',
+        'move' =>
+          'Move a $kind to the complete destination path. Never overwrite.',
+        'rename' =>
+          'Rename a $kind in the same parent using a single new name.',
+        _ =>
+          'Delete the authorized $kind. Changes are recorded for turn recall.',
+      },
+      parameters: {
+        'type': 'object',
+        'properties': {
+          'path': string,
+          if (operation == 'move') 'destination': string,
+          if (operation == 'rename') 'new_name': string,
+          if (!directory && operation == 'create') 'content': string,
+        },
+        'required': [
+          'path',
+          if (operation == 'move') 'destination',
+          if (operation == 'rename') 'new_name',
+        ],
+        'additionalProperties': false,
+      },
+      outputSchema: const {'type': 'object'},
+      execute: (call) => _operate(call, operation, directory),
+    );
+  }
+
+  Future<SessionLocalToolResult> _operate(
+    SessionToolInvocation call,
+    String operation,
+    bool directory,
+  ) async {
+    final applied = <String>[];
+    try {
+      final input = call.call.recordInput;
+      final from = workspace.canonical(input['path'] as String);
+      final source = workspace.relative(from);
+      if (source.isEmpty) throw const AppError(AppErrorCode.invalidPath);
+      final leaf = input['new_name'] as String?;
+      if (leaf != null &&
+          (!DocumentStore.validRelativePath(leaf) || leaf.contains('/'))) {
+        throw const AppError(AppErrorCode.invalidPath);
+      }
+      final to = operation == 'rename'
+          ? workspace.canonical(p.join(p.dirname(from), leaf!))
+          : operation == 'move'
+          ? workspace.canonical(input['destination'] as String)
+          : null;
+      final target = to == null ? null : workspace.relative(to);
+      if (target?.isEmpty == true ||
+          (!directory &&
+              !DocumentStore.validRelativePath(source, markdownOnly: true)) ||
+          (!directory &&
+              target != null &&
+              !DocumentStore.validRelativePath(target, markdownOnly: true))) {
+        throw const AppError(AppErrorCode.invalidPath);
+      }
+      if (from == to) {
+        return const SessionLocalToolResult(
+          output: (value: {'applied': <String>[]}),
+        );
+      }
+      if (directory && to != null && p.isWithin(from, to)) {
+        throw const AppError(AppErrorCode.invalidPath);
+      }
+      final paths = [from, ?to];
+      final initial = await workspace.authorize(call, 'edit', paths);
+      void check() {
+        call.cancellation.check();
+        initial.checkBeforeDispatch();
+        workspace.assertCurrentScope(call, 'edit', paths);
+      }
+
+      Future<Map<String, FileSystemEntityType>> currentTree() async {
+        check();
+        final type = await workspace.inspect(from);
+        if (type !=
+            (directory
+                ? FileSystemEntityType.directory
+                : FileSystemEntityType.file)) {
+          throw const AppError(AppErrorCode.invalidPath);
+        }
+        final result = {from: type};
+        if (directory) {
+          await for (final item in Directory(
+            from,
+          ).list(recursive: true, followLinks: false)) {
+            check();
+            final entry = workspace.canonical(item.path);
+            workspace.assertCurrentScope(call, 'edit', [entry]);
+            final kind = await workspace.inspect(entry);
+            if (kind != FileSystemEntityType.directory &&
+                kind != FileSystemEntityType.file) {
+              throw const AppError(AppErrorCode.invalidPath);
+            }
+            result[entry] = kind;
+          }
+        }
+        return result;
+      }
+
+      final tree = operation == 'create'
+          ? const <String, FileSystemEntityType>{}
+          : await currentTree();
+      final destination = <String, String>{
+        if (to != null)
+          for (final entry in tree.keys)
+            entry: entry == from
+                ? to
+                : workspace.canonical(
+                    p.join(to, p.relative(entry, from: from)),
+                  ),
+      };
+      final affected = {...paths, ...tree.keys, ...destination.values};
+      final grant = await workspace.authorize(call, 'edit', affected.toList());
+      void dispatch() {
+        check();
+        grant.checkBeforeDispatch();
+        workspace.assertCurrentScope(call, 'edit', affected.toList());
+      }
+
+      final owner = sessions.fileMutationOwner(
+        call.sessionId,
+        call.assistantMessageId,
+      );
+      if (owner == null) throw const AppError(AppErrorCode.invalidInput);
+
+      await locks.run(affected, () async {
+        dispatch();
+        final change = await journal.begin(
+          sessionId: owner.sessionId,
+          turnId: owner.turnId,
+          paths: affected.map(workspace.relative),
+        );
+        Future<void> verify() async {
+          if (operation != 'create') {
+            final fresh = await currentTree();
+            if (fresh.length != tree.length ||
+                !tree.entries.every(
+                  (entry) => fresh[entry.key] == entry.value,
+                )) {
+              throw const AppError(AppErrorCode.fileChangedExternally);
+            }
+          }
+          for (final path in affected) {
+            await change.checkBeforeWrite(workspace.relative(path));
+          }
+        }
+
+        Future<void> record(
+          String path,
+          OpencodeTurnFileResult expected,
+        ) async {
+          applied.add(path);
+          await change.recordApplied(path, expected: expected);
+        }
+
+        try {
+          if (operation == 'create') {
+            final kind = await workspace.inspect(from);
+            if (kind != FileSystemEntityType.notFound) {
+              throw const AppError(AppErrorCode.pathAlreadyExists);
+            }
+            if (directory) {
+              await workspace.documents.createDirectory(
+                source,
+                check: verify,
+                beforeWrite: dispatch,
+                applied: () =>
+                    record(source, const OpencodeTurnFileResult.directory()),
+              );
+            } else {
+              await workspace.documents.resolveDirectory(
+                p.posix.dirname(source) == '.' ? '' : p.posix.dirname(source),
+              );
+              final bytes = utf8.encode(input['content'] as String? ?? '');
+              await workspace.documents.replaceWorkspaceBytes(
+                source,
+                bytes,
+                createParents: false,
+                existed: false,
+                check: verify,
+                dispatch: dispatch,
+                applied: () =>
+                    record(source, OpencodeTurnFileResult.bytes(bytes)),
+              );
+            }
+          } else if (to != null) {
+            final next = target!;
+            if (directory) {
+              await workspace.documents.moveDirectory(
+                source,
+                next,
+                const [],
+                check: verify,
+                beforeWrite: dispatch,
+                applied: () async {
+                  for (final entry in destination.entries) {
+                    final origin = workspace.relative(entry.key);
+                    final moved = workspace.relative(entry.value);
+                    applied.add(moved);
+                    await change.recordMoved(origin, moved);
+                    if (!p.equals(entry.key, entry.value)) {
+                      await record(
+                        origin,
+                        const OpencodeTurnFileResult.missing(),
+                      );
+                    }
+                  }
+                },
+              );
+            } else {
+              final document = await workspace.documents.open(source);
+              try {
+                await verify();
+                await workspace.documents.rename(
+                  document,
+                  next,
+                  allowCaseOnly: true,
+                  check: verify,
+                  beforeWrite: dispatch,
+                );
+                applied.add(next);
+                await change.recordMoved(source, next);
+                if (!p.equals(from, to)) {
+                  await record(source, const OpencodeTurnFileResult.missing());
+                }
+              } finally {
+                document.dispose();
+              }
+            }
+          } else {
+            final entries = tree.entries.toList()
+              ..sort((a, b) => b.key.length.compareTo(a.key.length));
+            for (final entry in entries) {
+              final relative = workspace.relative(entry.key);
+              Future<void> verifyOne() => change.checkBeforeWrite(relative);
+              Future<void> removed() =>
+                  record(relative, const OpencodeTurnFileResult.missing());
+              if (entry.value == FileSystemEntityType.directory) {
+                await workspace.documents.removeWorkspaceDirectory(
+                  relative,
+                  check: verifyOne,
+                  dispatch: dispatch,
+                  applied: removed,
+                );
+              } else {
+                await workspace.documents.removeWorkspaceFile(
+                  relative,
+                  check: verifyOne,
+                  dispatch: dispatch,
+                  applied: removed,
+                );
+              }
+            }
+          }
+        } finally {
+          await change.finish();
+        }
+      }, cancellation: call.cancellation);
+      return SessionLocalToolResult(output: (value: {'applied': applied}));
+    } catch (error) {
+      final failure = workspace.failure(
+        error,
+        'The requested path operation could not finish.',
+      );
+      if (failure == null) rethrow;
+      if (applied.isEmpty) return failure;
+      return SessionLocalToolResult(
+        error: failure.error,
+        metadata: {'applied': applied},
+        content: [
+          {
+            'type': 'text',
+            'text': jsonEncode({'applied': applied}),
+          },
+        ],
+      );
+    }
+  }
+}

@@ -65,10 +65,7 @@ class HeadingIndex {
       if (title != null && title.isNotEmpty && title.length <= maxTitleLength) {
         final candidate = HeadingCandidate(
           title,
-          [
-            for (final parent in parents)
-              if (parent.title case final name?) name,
-          ],
+          [for (final parent in parents) ?parent.title],
           level,
           h.line,
           h.start - snapshot.start,

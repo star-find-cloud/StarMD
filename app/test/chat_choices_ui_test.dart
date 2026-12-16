@@ -336,7 +336,6 @@ void main() {
     expect(chooseFolder, findsNothing);
     expect(responder.requests.single.folderPaths, isEmpty);
     expect(chat.references, isEmpty);
-    expect(chat.includeGit, isFalse);
     expect(chat.wikiScope, isNull);
     expect(wikiAuthorizationRequests, 0);
   });

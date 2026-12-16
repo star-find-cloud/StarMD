@@ -1,12 +1,9 @@
-import 'dart:convert';
-
 import '../core/errors/app_error.dart';
 import '../wiki/wiki_evidence.dart';
 import '../wiki/wiki_store.dart';
 import '../wiki/wiki_workspace.dart';
 import 'ai_scope.dart';
 import 'context_budget.dart';
-import 'model_tool_protocol.dart';
 
 typedef WikiSuggestion = ({String choice, String reason});
 
@@ -19,44 +16,13 @@ class WikiProposal {
 }
 
 class WikiTools {
-  WikiTools(this.workspace, this.scope, this.documents);
+  WikiTools(this.workspace, this.scope);
   final WikiWorkspace workspace;
   final String scope;
-  final List<AiDocumentSnapshot> documents;
+  Future<WikiReview>? _preparing;
   WikiReview? _review;
   final _choices = <String, WikiSuggestion>{};
   WikiProposal? proposal;
-  static const str = {'type': 'string'};
-  static const definitions = [
-    ModelTool(
-      'wiki_merge_prepare',
-      'Prepare the authorized Wiki merge locally. Return session and counts.',
-      {},
-    ),
-    ModelTool(
-      'wiki_merge_conflicts',
-      'Read one conflict with scoped evidence. offset continues an earlier next_offset.',
-      {
-        'session': str,
-        'offset': {'type': 'integer', 'minimum': 0},
-      },
-      optional: {'offset'},
-    ),
-    ModelTool(
-      'wiki_merge_propose',
-      'Queue a suggestion for human review. Omit record, choice and reason to submit the automatic result or remaining conflicts for manual review.',
-      {
-        'session': str,
-        'record': str,
-        'choice': {
-          'type': 'string',
-          'enum': ['ours', 'theirs', 'delete'],
-        },
-        'reason': str,
-      },
-      optional: {'record', 'choice', 'reason'},
-    ),
-  ];
   Future<void> validate() async {
     if (await workspace.authorization() != scope) {
       throw const AppError(AppErrorCode.aiContextChanged);
@@ -65,11 +31,10 @@ class WikiTools {
   }
 
   Future<void> close() async => _review?.cancel();
-  Map<String, Object?>? _side(WikiRelation? row) {
+  Map<String, Object?>? _side(WikiRelation? row, AiDocumentSnapshot? doc) {
     if (row == null) return null;
     String short(String v) =>
         contextPage(v, 0, limit: 160)['content'] as String;
-    final doc = documents.where((d) => d.path == row.path).firstOrNull;
     final resolved = doc == null ? null : locateWikiEvidence(row, doc.raw);
     final hit = resolved?.paragraph;
     final allowed =
@@ -88,58 +53,85 @@ class WikiTools {
     };
   }
 
-  Future<String> execute(String name, Map<String, dynamic> args) async {
-    String result(String status, [Map<String, Object?> body = const {}]) =>
-        jsonEncode({'status': status, ...body});
+  /// Concurrent calls in the same turn share the same private review and token.
+  Future<Map<String, Object?>> prepare() async {
     await validate();
-    if (name == 'wiki_merge_prepare') {
-      final session = _review ??= await workspace.prepare();
-      await validate();
-      return result('ok', {
-        'session': session.id,
-        'automatic': session.plan.automatic.length,
-        'conflicts': session.plan.conflicts.length,
-      });
+    final WikiReview review;
+    try {
+      review = _review ?? await (_preparing ??= workspace.prepare());
+      _review = review;
+    } finally {
+      _preparing = null;
     }
+    await validate();
+    return {
+      'status': 'ok',
+      'session': review.id,
+      'automatic': review.plan.automatic.length,
+      'conflicts': review.plan.conflicts.length,
+    };
+  }
+
+  Future<Map<String, Object?>> conflicts(
+    String session,
+    int offset,
+    Future<AiDocumentSnapshot?> Function(String path) evidence,
+  ) async {
+    await validate();
+    final review = _review;
+    if (review == null || review.id != session) {
+      return {'status': 'stale_session'};
+    }
+    final conflicts = review.plan.conflicts;
+    if (offset > conflicts.length) return {'status': 'invalid_arguments'};
+    if (offset == conflicts.length) return {'status': 'ok', 'next_offset': -1};
+    final entry = conflicts.entries.elementAt(offset);
+    final conflict = entry.value;
+    final documents = <String, AiDocumentSnapshot?>{};
+    for (final row in [conflict.base, conflict.ours, conflict.theirs]) {
+      if (row != null && !documents.containsKey(row.path)) {
+        documents[row.path] = await evidence(row.path);
+      }
+    }
+    await validate();
+    for (final doc in documents.values.nonNulls) {
+      doc.validateMemory(doc.controller);
+    }
+    return {
+      'status': 'ok',
+      'record': entry.key,
+      'base': _side(conflict.base, documents[conflict.base?.path]),
+      'ours': _side(conflict.ours, documents[conflict.ours?.path]),
+      'theirs': _side(conflict.theirs, documents[conflict.theirs?.path]),
+      'next_offset': offset + 1 == conflicts.length ? -1 : offset + 1,
+    };
+  }
+
+  Future<Map<String, Object?>> suggest(Map<String, Object?> args) async {
+    await validate();
     final session = _review;
     if (session == null || session.id != args['session']) {
-      return result('stale_session');
+      return {'status': 'stale_session'};
     }
     final conflicts = session.plan.conflicts;
-    if (name == 'wiki_merge_conflicts') {
-      final offset = args['offset'] ?? 0;
-      if (offset is! int || offset < 0 || offset > conflicts.length) {
-        return result('invalid_arguments');
-      }
-      if (offset == conflicts.length) return result('ok', {'next_offset': -1});
-      final entry = conflicts.entries.elementAt(offset);
-      return result('ok', {
-        'record': entry.key,
-        'base': _side(entry.value.base),
-        'ours': _side(entry.value.ours),
-        'theirs': _side(entry.value.theirs),
-        'next_offset': offset + 1 == conflicts.length ? -1 : offset + 1,
-      });
-    }
-    if (name != 'wiki_merge_propose') return result('tool_not_authorized');
     if (args.length != 1) {
       final id = args['record'],
           choice = args['choice'],
           reason = args['reason'];
       if (id is! String ||
           !conflicts.containsKey(id) ||
-          !['ours', 'theirs', 'delete'].contains(choice) ||
+          choice is! String ||
           reason is! String ||
-          reason.trim().isEmpty ||
-          reason.length > 500) {
-        return result('invalid_arguments');
+          reason.trim().isEmpty) {
+        return {'status': 'invalid_arguments'};
       }
-      _choices[id] = (choice: choice as String, reason: reason);
+      _choices[id] = (choice: choice, reason: reason);
     }
     proposal = WikiProposal(scope, _choices);
-    return result('queued_for_review', {
+    return {
+      'status': 'queued_for_review',
       'suggested': _choices.length,
       'conflicts': conflicts.length,
-    });
+    };
   }
 }
