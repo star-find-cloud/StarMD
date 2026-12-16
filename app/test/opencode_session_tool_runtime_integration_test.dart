@@ -428,45 +428,68 @@ void main() {
     },
   );
 
-  test(
-    'rejecting the second prompt declines both still-pending calls',
-    () async {
-      final fixture = await _fixture();
-      fixture.respond([('read', _valid), ('read', _valid)]);
-      final run = fixture.send();
-      final prompts = await fixture.prompts(2);
-      final second = prompts.singleWhere(
-        (prompt) => prompt.request.callId == 'call_1',
-      );
-      expect(
-        fixture.permissions.reply(second.id, SessionPermissionReply.reject),
-        isTrue,
-      );
-      await run;
-      expect(fixture.reads, isEmpty);
-      expect(
-        fixture.toolErrors['call_0']?['message'],
-        'The user declined this tool call',
-      );
-      expect(
-        fixture.toolErrors['call_1']?['message'],
-        'The user declined this tool call',
-      );
-      expect(
-        fixture.store
-            .events(_session)
-            .where((event) => event.kind == SessionEventKind.toolFailed)
-            .map((event) => event.data['id']),
-        ['call_1', 'call_0'],
-      );
-      expect(fixture.server.bodies, hasLength(1));
-      expect(fixture.permissions.pending(_session), isEmpty);
-      expect(
-        fixture.store.executionSummary(_session).outcome,
-        SessionExecutionOutcome.interrupted,
-      );
-    },
-  );
+  // Permission replies settle immediately; step.ts:199,228–230,352–370
+  // publishes declines after streaming, in provider call order, not UI order.
+  test('rejecting the second prompt records both declines in call order after streaming', () async {
+    final fixture = await _fixture();
+    final providerDone = Completer<void>();
+    addTearDown(() {
+      if (!providerDone.isCompleted) providerDone.complete();
+    });
+    fixture.respond([
+      ('read', _valid),
+      ('read', _valid),
+    ], beforeFinish: providerDone.future);
+    final run = fixture.send();
+    final prompts = await fixture.prompts(2);
+    final second = prompts.singleWhere(
+      (prompt) => prompt.request.callId == 'call_1',
+    );
+    expect(
+      fixture.permissions.reply(second.id, SessionPermissionReply.reject),
+      isTrue,
+    );
+    // Drain the reply futures while the provider is deliberately still open.
+    await Future<void>.delayed(Duration.zero);
+    final beforeEof = _firstStepSettlements(fixture.store);
+    final pendingAfterReply = fixture.permissions.pending(_session);
+    providerDone.complete();
+    await run;
+
+    final reopened = await fixture.reopen();
+    final settled = _firstStepSettlements(reopened);
+    expect(_settlementOrder(settled), [
+      (SessionEventKind.stepStreamed, null),
+      (SessionEventKind.toolFailed, 'call_0'),
+      (SessionEventKind.toolFailed, 'call_1'),
+      (SessionEventKind.stepFailed, null),
+    ]);
+    expect(
+      settled
+          .where((event) => event.kind == SessionEventKind.toolFailed)
+          .map((event) => event.data['error']),
+      List.filled(2, {
+        'type': 'aborted',
+        'message': 'The user declined this tool call',
+      }),
+    );
+    final interrupted = reopened
+        .events(_session)
+        .singleWhere(
+          (event) => event.kind == SessionEventKind.executionInterrupted,
+        );
+    expect(interrupted.sequence, greaterThan(settled.last.sequence));
+    expect(interrupted.data['reason'], 'user');
+    expect(beforeEof, isEmpty);
+    expect(pendingAfterReply, isEmpty);
+    expect(fixture.reads, isEmpty);
+    expect(fixture.server.bodies, hasLength(1));
+    expect(
+      reopened.executionSummary(_session).outcome,
+      SessionExecutionOutcome.interrupted,
+    );
+    expect(reopened.executionSummary(_session).claimedMs, isNull);
+  });
 
   for (final closeService in [false, true]) {
     test(
@@ -508,13 +531,20 @@ void main() {
     );
   }
 
-  for (final defect in [false, true]) {
+  // step.ts:172–174,186–230,361–370. Tool.Error settles in its own
+  // fiber. A defect waits for the provider boundary and all sibling exits.
+  for (final (defect, afterEof) in [
+    (false, false),
+    (true, false),
+    (true, true),
+  ]) {
     test(
-      'only an adapter defect stops an active sibling (defect: $defect)',
+      'ordinary errors and adapter defects settle differently (defect: $defect, after EOF: $afterEof)',
       () async {
         final active = Completer<void>(), stop = Completer<void>();
-        final deliver = Completer<void>();
-        final releaseResult = Completer<void>();
+        final finishPeer = Completer<void>(), providerDone = Completer<void>();
+        final resultProduced = Completer<void>(),
+            releaseResult = Completer<void>();
         var effects = 0;
         final fixture = await _fixture(
           peer: (invocation) async {
@@ -524,10 +554,10 @@ void main() {
             );
             invocation.cancellation.registerHardCancel(() async {
               await listener.close();
-              if (!stop.isCompleted) stop.complete();
+              stop.complete();
             });
             active.complete();
-            await deliver.future;
+            await finishPeer.future;
             invocation.cancellation.check();
             await listener.close();
             invocation.cancellation.check();
@@ -546,6 +576,7 @@ void main() {
               execute: (_) async {
                 await active.future;
                 await releaseResult.future;
+                resultProduced.complete();
                 return defect
                     ? const SessionLocalToolResult(output: (value: 1))
                     : const SessionLocalToolResult(
@@ -559,34 +590,94 @@ void main() {
           ],
         );
         addTearDown(() {
-          if (!deliver.isCompleted) deliver.complete();
+          if (!finishPeer.isCompleted) finishPeer.complete();
+          if (!providerDone.isCompleted) providerDone.complete();
           if (!releaseResult.isCompleted) releaseResult.complete();
         });
-        fixture.respond([('grep', '{}'), ('bad_result', '{}')]);
+        fixture.respond([
+          ('grep', '{}'),
+          ('bad_result', '{}'),
+        ], beforeFinish: providerDone.future);
         final run = fixture.send();
         await active.future.timeout(const Duration(seconds: 4));
-        await _until(
-          () => fixture.store
-              .events(_session)
-              .any((event) => event.kind == SessionEventKind.stepStreamed),
-        );
+        late final List<(SessionEventKind, Object?)> beforeEof;
+        late final bool stoppedBeforeEof;
+        if (afterEof) {
+          beforeEof = _settlementOrder(_firstStepSettlements(fixture.store))
+              .toList();
+          stoppedBeforeEof = stop.isCompleted;
+          providerDone.complete();
+          await _until(
+            () => _firstStepSettlements(fixture.store)
+                .any((event) => event.kind == SessionEventKind.stepStreamed),
+          );
+          expect(_settlementOrder(_firstStepSettlements(fixture.store)), [
+            (SessionEventKind.stepStreamed, null),
+          ]);
+        }
         releaseResult.complete();
+        await resultProduced.future.timeout(const Duration(seconds: 4));
+        await Future<void>.delayed(Duration.zero);
+        if (!defect) {
+          await _until(() => fixture.toolErrors.containsKey('call_1'));
+          finishPeer.complete();
+          await _until(
+            () =>
+                _firstStepSettlements(fixture.store)
+                    .any((event) => event.kind == SessionEventKind.toolSuccess),
+          );
+        }
+        if (!afterEof) {
+          beforeEof = _settlementOrder(_firstStepSettlements(fixture.store))
+              .toList();
+          stoppedBeforeEof = stop.isCompleted;
+          providerDone.complete();
+        }
+
+        if (defect) await stop.future.timeout(const Duration(seconds: 4));
+        await run;
+        final reopened = await fixture.reopen();
+        final settled = _firstStepSettlements(reopened);
+        expect(stoppedBeforeEof, isFalse);
         if (defect) {
-          await stop.future.timeout(const Duration(seconds: 4));
-          await run;
+          expect(_settlementOrder(settled), [
+            (SessionEventKind.stepStreamed, null),
+            (SessionEventKind.toolFailed, 'call_0'),
+            (SessionEventKind.toolFailed, 'call_1'),
+            (SessionEventKind.stepFailed, null),
+          ]);
+          expect(
+            settled
+                .where((event) => event.kind == SessionEventKind.toolFailed)
+                .map((event) => (event.data['error'] as Map)['type']),
+            ['aborted', 'aborted'],
+          );
+          expect((settled.last.data['error'] as Map)['type'], 'aborted');
+          expect(beforeEof, isEmpty);
           expect(fixture.server.bodies, hasLength(1));
-          expect(fixture.toolErrors['call_0']?['type'], 'aborted');
-          expect(fixture.toolErrors['call_1']?['type'], 'unknown');
           expect(effects, 0);
         } else {
-          await _until(() => fixture.toolErrors.containsKey('call_1'));
-          deliver.complete();
-          await run;
+          expect(_settlementOrder(settled), [
+            (SessionEventKind.toolFailed, 'call_1'),
+            (SessionEventKind.toolSuccess, 'call_0'),
+            (SessionEventKind.stepStreamed, null),
+            (SessionEventKind.stepEnded, null),
+          ]);
+          expect(settled.first.data['error'], {
+            'type': 'tool.execution',
+            'message': 'ordinary error',
+          });
+          expect(beforeEof, _settlementOrder(settled).take(2));
           expect(fixture.server.bodies, hasLength(2));
-          expect(fixture.toolErrors['call_0'], isNull);
           expect(effects, 1);
           expect(stop.isCompleted, isFalse);
         }
+        expect(
+          reopened.executionSummary(_session).outcome,
+          defect
+              ? SessionExecutionOutcome.failed
+              : SessionExecutionOutcome.succeeded,
+        );
       },
     );
   }
@@ -597,7 +688,8 @@ void main() {
       () async {
         final normalStarted = Completer<void>(), halted = Completer<void>();
         final finishNormal = Completer<void>(),
-            closeProvider = Completer<void>();
+            closeProvider = Completer<void>(),
+            resultProduced = Completer<void>();
         var effects = 0;
         final fixture = await _fixture(
           peer: (invocation) async {
@@ -626,7 +718,10 @@ void main() {
               name: 'bad_result',
               description: 'Test contract failure during streaming',
               parameters: const {'type': 'object'},
-              execute: (_) => const SessionLocalToolResult(output: (value: 1)),
+              execute: (_) {
+                resultProduced.complete();
+                return const SessionLocalToolResult(output: (value: 1));
+              },
             ),
           ],
         );
@@ -663,9 +758,10 @@ void main() {
             completed: true,
           );
           if (!normalFirst) {
-            await _until(
-              () => fixture.toolErrors.containsKey('call_$defectIndex'),
-            );
+            // Let the typed contract violation reach the runtime before the
+            // delayed sibling's call arrives, without expecting durable failure.
+            await resultProduced.future;
+            await Future<void>.delayed(Duration.zero);
             sendNormal();
           }
           await closeProvider.future;
@@ -673,8 +769,10 @@ void main() {
         };
         final run = fixture.send();
         await normalStarted.future.timeout(const Duration(seconds: 4));
-        await _until(() => fixture.toolErrors.containsKey('call_$defectIndex'));
+        await resultProduced.future.timeout(const Duration(seconds: 4));
+        await Future<void>.delayed(Duration.zero);
         finishNormal.complete();
+        late final List<SessionEvent> beforeEof;
         try {
           await _until(
             () =>
@@ -690,13 +788,22 @@ void main() {
           expect(halted.isCompleted, isFalse);
           expect(effects, 1);
           expect(fixture.server.bodies, hasLength(1));
+          beforeEof = _firstStepSettlements(fixture.store);
         } finally {
           closeProvider.complete();
         }
         await run;
         expect(fixture.server.bodies, hasLength(2));
-        expect(fixture.toolErrors['call_$defectIndex']?['type'], 'unknown');
         final reopened = await fixture.reopen();
+        final settled = _firstStepSettlements(reopened);
+        expect(_settlementOrder(settled), [
+          (SessionEventKind.toolSuccess, 'call_$normalIndex'),
+          (SessionEventKind.stepStreamed, null),
+          (SessionEventKind.toolFailed, 'call_$defectIndex'),
+          (SessionEventKind.stepEnded, null),
+        ]);
+        expect(_settlementOrder(beforeEof), _settlementOrder(settled).take(1));
+        expect((settled[2].data['error'] as Map)['type'], 'unknown');
         expect(
           reopened.executionSummary(_session).outcome,
           SessionExecutionOutcome.succeeded,
@@ -902,7 +1009,7 @@ final class _Fixture {
   final List<Map<String, Object?>> reads;
   SessionToolSelection? selected = _selection;
 
-  void respond(List<(String, String)> calls) {
+  void respond(List<(String, String)> calls, {Future<void>? beforeFinish}) {
     server.handler = (request) async {
       final response = request.response;
       startModelSse(response);
@@ -920,6 +1027,7 @@ final class _Fixture {
           completed: true,
         );
       }
+      if (beforeFinish != null) await beforeFinish;
       writeOpenCodeResponseFrame(response, {'type': 'response.completed'});
     };
   }
@@ -961,6 +1069,31 @@ final class _Fixture {
       .whereType<Map>()
       .map((tool) => tool['name']);
 }
+
+List<SessionEvent> _firstStepSettlements(OpenCodeSessionStore store) {
+  final events = store.events(_session);
+  final assistant = events
+      .firstWhere((event) => event.kind == SessionEventKind.stepStarted)
+      .data['assistantMessageID'];
+  const terminals = {
+    SessionEventKind.toolFailed,
+    SessionEventKind.toolSuccess,
+    SessionEventKind.stepStreamed,
+    SessionEventKind.stepEnded,
+    SessionEventKind.stepFailed,
+  };
+  return events
+      .where(
+        (event) =>
+            event.data['assistantMessageID'] == assistant &&
+            terminals.contains(event.kind),
+      )
+      .toList();
+}
+
+Iterable<(SessionEventKind, Object?)> _settlementOrder(
+  List<SessionEvent> events,
+) => events.map((event) => (event.kind, event.data['id']));
 
 Future<void> _until(bool Function() predicate) async {
   final watch = Stopwatch()..start();

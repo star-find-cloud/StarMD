@@ -43,6 +43,7 @@ final class _LocalRun {
   final cancellation = SessionToolCancellation._();
   late final Future<void> settled;
   bool finished = false;
+  _Json? terminalError;
   ({Object error, StackTrace stack})? publicationFailure;
 }
 
@@ -130,6 +131,7 @@ final class _StepAttempt {
       }
 
       if (cancellation.reason != null) {
+        _publishLocalTerminals();
         writer.failUnsettled(_toolInterrupted);
         writer.failAssistant(_stepInterrupted);
         writer.settle();
@@ -173,9 +175,12 @@ final class _StepAttempt {
         return _StepRetry(retry, error, freshAssistant: false);
       }
       if (error != null) writer.failAssistant(error);
+      _publishLocalTerminals();
       if (_toolAborted || _toolDeclined) {
         writer.failUnsettled(_toolInterrupted);
         writer.failAssistant(_stepInterrupted);
+      } else if (_adapterDefect) {
+        writer.failUnsettled(_unexpectedTool);
       } else if (writer.providerFailed) {
         writer.failUnsettled(_toolInterrupted);
       }
@@ -215,8 +220,19 @@ final class _StepAttempt {
     }
   }
 
-  void _interruptTool(_LocalRun local, {Map<String, Object?>? error}) {
-    writer.failTool(local.call.id, error ?? _toolInterrupted);
+  void _publishLocalTerminals() {
+    // Permission replies may arrive in a different order from calls. The
+    // durable abnormal terminals use call order after the provider and tools
+    // have settled; a batch interrupt is classified before the defect fallback.
+    for (final local in _locals) {
+      if (local.terminalError case final error?) {
+        writer.failTool(local.call.id, error);
+      }
+    }
+  }
+
+  void _interruptTool(_LocalRun local, {_Json? error}) {
+    local.terminalError = error;
     if (!_toolAborted && request.cancellation.reason == null) {
       _toolAborted = true;
       _stopTools(except: local);
@@ -265,10 +281,10 @@ final class _StepAttempt {
         ]);
       } on SessionToolDeclined {
         _toolDeclined = true;
-        writer.failTool(call.id, const {
+        local.terminalError = const {
           'type': 'aborted',
           'message': 'The user declined this tool call',
-        });
+        };
         if (_joiningTools) _stopTools(except: local);
         return;
       } on SessionToolPermissionCancelled {
@@ -281,7 +297,6 @@ final class _StepAttempt {
         );
         return;
       } on SessionToolAdapterDefect {
-        writer.failTool(call.id, _unexpectedTool);
         _adapterDefect = true;
         if (_joiningTools) _stopTools(except: local);
         return;
