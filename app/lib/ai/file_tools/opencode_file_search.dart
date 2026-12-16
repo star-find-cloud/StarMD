@@ -94,6 +94,9 @@ const Map<String, Object?> openCodeGrepOutput = {
 };
 
 typedef _Json = Map<String, Object?>;
+typedef _IgnoreContext = ({bool git, List<_Ignore> rules});
+
+const _IgnoreContext _noIgnoreContext = (git: false, rules: []);
 
 /// Caller supplies canonical native paths and a live hard-scope check.
 /// Never follows symlinks or invokes a shell; incrementally emits matching
@@ -104,6 +107,7 @@ Future<SessionLocalToolResult> globOpenCodeFiles({
   required String pattern,
   required FutureOr<bool> Function(String absolutePath) canAccess,
   FutureOr<bool> Function(String absolutePath)? canReadAncestorIgnore,
+  FutureOr<bool> Function(String absoluteFolder)? canInspectAncestorGitFolder,
   bool hidden = false,
   int? limit,
   void Function()? check,
@@ -122,6 +126,7 @@ Future<SessionLocalToolResult> globOpenCodeFiles({
     absolutePath,
     canAccess,
     canReadAncestorIgnore,
+    canInspectAncestorGitFolder,
     check,
   );
   try {
@@ -137,7 +142,7 @@ Future<SessionLocalToolResult> globOpenCodeFiles({
       absolutePath,
       hidden: hidden,
       filter: match,
-      inherited: await search.ancestorIgnores(),
+      inherited: await search.ancestorIgnoreContext(),
     )) {
       files.add(path);
       if (files.length > max) break;
@@ -168,6 +173,7 @@ Future<SessionLocalToolResult> grepOpenCodeFiles({
   required String pattern,
   required FutureOr<bool> Function(String absolutePath) canAccess,
   FutureOr<bool> Function(String absolutePath)? canReadAncestorIgnore,
+  FutureOr<bool> Function(String absoluteFolder)? canInspectAncestorGitFolder,
   String? include,
   bool literal = false,
   bool caseSensitive = true,
@@ -183,6 +189,7 @@ Future<SessionLocalToolResult> grepOpenCodeFiles({
     absolutePath,
     canAccess,
     canReadAncestorIgnore,
+    canInspectAncestorGitFolder,
     check,
   );
   final _SearchPattern matcher;
@@ -224,7 +231,7 @@ Future<SessionLocalToolResult> grepOpenCodeFiles({
             absolutePath,
             hidden: true,
             filter: filter,
-            inherited: await search.ancestorIgnores(),
+            inherited: await search.ancestorIgnoreContext(),
           );
     await for (final path in files) {
       matches.addAll(
@@ -262,11 +269,13 @@ final class _HostSearch {
     this.target,
     this.canAccess,
     this.canReadAncestorIgnore,
+    this.canInspectAncestorGitFolder,
     this.check,
   );
   final String workspace, target;
   final FutureOr<bool> Function(String) canAccess;
   final FutureOr<bool> Function(String)? canReadAncestorIgnore;
+  final FutureOr<bool> Function(String)? canInspectAncestorGitFolder;
   final void Function()? check;
   final _elapsed = Stopwatch()..start();
 
@@ -310,10 +319,10 @@ final class _HostSearch {
     String root, {
     required bool hidden,
     _Glob? filter,
-    List<_Ignore> inherited = const [],
+    _IgnoreContext inherited = _noIgnoreContext,
   }) async* {
     checkSearch();
-    final ignores = [...inherited, ...await _ignores(root)];
+    final context = await _folderIgnores(root, inherited, probeGit: true);
     await for (final child in Directory(root).list(followLinks: false)) {
       checkSearch();
       if (child is! Directory && child is! File) continue;
@@ -322,7 +331,7 @@ final class _HostSearch {
       final inside = p.split(p.relative(child.path, from: target)).join('/');
       bool ignored = false;
       var priority = -1;
-      for (final rule in ignores) {
+      for (final rule in context.rules) {
         if (rule.priority < priority) continue;
         final result = rule.matches(child.path, child is Directory);
         if (result != null) {
@@ -339,7 +348,7 @@ final class _HostSearch {
             child.path,
             hidden: hidden,
             filter: filter,
-            inherited: ignores,
+            inherited: context,
           );
         }
         continue;
@@ -356,32 +365,82 @@ final class _HostSearch {
     }
   }
 
-  /// Do not open an ancestor's local rule merely because the target directory
-  /// is in scope. An independent live read grant must authorize that rule.
-  Future<List<_Ignore>> ancestorIgnores() async {
+  /// Inspect ancestors only within the selected workspace. Authority to
+  /// inspect a folder's Git marker and authority to read an individual ignore
+  /// file are separate; a narrow search grant does not imply either one.
+  Future<_IgnoreContext> ancestorIgnoreContext() async {
     final authorize = canReadAncestorIgnore;
-    if (authorize == null || !p.isWithin(workspace, target)) return const [];
+    final probe = canInspectAncestorGitFolder;
+    if ((authorize == null && probe == null) ||
+        !p.isWithin(workspace, target)) {
+      return _noIgnoreContext;
+    }
     final ancestors = <String>[];
     for (var folder = p.dirname(target); ; folder = p.dirname(folder)) {
       ancestors.add(folder);
       if (p.equals(folder, workspace)) break;
     }
-    final result = <_Ignore>[];
+    var context = _noIgnoreContext;
     for (final folder in ancestors.reversed) {
       checkSearch();
-      if (await FileSystemEntity.type(folder, followLinks: false) !=
-          FileSystemEntityType.directory) {
+      final mayProbeGit = probe != null && await probe(folder);
+      checkSearch();
+      if (mayProbeGit &&
+          await FileSystemEntity.type(folder, followLinks: false) !=
+              FileSystemEntityType.directory) {
         break;
       }
-      result.addAll(await _ignores(folder, ancestor: authorize));
+      context = await _folderIgnores(
+        folder,
+        context,
+        probeGit: mayProbeGit,
+        ancestor: true,
+      );
     }
-    return result;
+    return context;
+  }
+
+  Future<_IgnoreContext> _folderIgnores(
+    String folder,
+    _IgnoreContext inherited, {
+    required bool probeGit,
+    bool ancestor = false,
+  }) async {
+    // ripgrep v16.0.0 crates/ignore/src/dir.rs:369–381,578–611,656–677.
+    // Default require-git uses an on-disk .git marker, not git CLI state.
+    // A regular gitdir file delimits linked worktrees without opening its
+    // referent (which often lies outside the selected workspace). Product
+    // scope deliberately does not follow a link used as a marker.
+    final marker = probeGit
+        ? await FileSystemEntity.type(
+            p.join(folder, '.git'),
+            followLinks: false,
+          )
+        : FileSystemEntityType.notFound;
+    checkSearch();
+    final startsGit =
+        marker == FileSystemEntityType.file ||
+        marker == FileSystemEntityType.directory;
+    final git = probeGit && (startsGit || inherited.git);
+    final authorize = ancestor ? canReadAncestorIgnore : null;
+    return (
+      git: git,
+      rules: [
+        // No Git rule crosses a repository boundary. If an ancestor's
+        // metadata is not authorized, don't assume there is no boundary.
+        for (final rule in inherited.rules)
+          if (rule.priority != 0 || git && !startsGit) rule,
+        if (!ancestor || authorize != null)
+          ...await _ignores(folder, git: git, ancestor: authorize),
+      ],
+    );
   }
 
   // Ignore file types have precedence even when their rules originated in an
   // ancestor. Within a kind, later rules from the same/nearer folder win.
   Future<List<_Ignore>> _ignores(
     String folder, {
+    required bool git,
     FutureOr<bool> Function(String)? ancestor,
   }) async {
     final result = <_Ignore>[];
@@ -391,8 +450,14 @@ final class _HostSearch {
       '.rgignore',
     ].indexed) {
       checkSearch();
+      if (priority == 0 && !git) continue;
       final file = File(p.join(folder, name));
-      if (ancestor != null && !await ancestor(file.path)) continue;
+      if (ancestor != null &&
+          (!await ancestor(file.path) ||
+              await FileSystemEntity.type(folder, followLinks: false) !=
+                  FileSystemEntityType.directory)) {
+        continue;
+      }
       checkSearch();
       if (await FileSystemEntity.type(file.path, followLinks: false) !=
           FileSystemEntityType.file) {

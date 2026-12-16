@@ -327,6 +327,22 @@ Future<SessionLocalToolResult> _search(
     }
   }
 
+  Future<bool> canInspectAncestorGitFolder(String directory) async {
+    bool authorized() => workspace.alreadyAllowed(call, 'read', directory);
+    check();
+    if (!authorized()) return false;
+    try {
+      if (await workspace.inspect(directory) !=
+          FileSystemEntityType.directory) {
+        return false;
+      }
+      check();
+      return authorized();
+    } on AppError {
+      return false;
+    }
+  }
+
   if (grep) {
     return grepOpenCodeFiles(
       absolutePath: root,
@@ -338,6 +354,7 @@ Future<SessionLocalToolResult> _search(
       limit: input['limit'] as int?,
       canAccess: canAccess,
       canReadAncestorIgnore: canReadAncestorIgnore,
+      canInspectAncestorGitFolder: canInspectAncestorGitFolder,
       check: check,
     );
   }
@@ -349,6 +366,7 @@ Future<SessionLocalToolResult> _search(
     limit: input['limit'] as int?,
     canAccess: canAccess,
     canReadAncestorIgnore: canReadAncestorIgnore,
+    canInspectAncestorGitFolder: canInspectAncestorGitFolder,
     check: check,
   );
 }

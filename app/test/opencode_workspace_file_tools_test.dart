@@ -722,8 +722,8 @@ void main() {
     final injected = records(SessionEventKind.synthetic).single;
     final paths = (injected.data['metadata'] as Map)['instruction'] as Map;
     expect(paths['paths'], [
-      file('section/deep/AGENTS.md').path,
-      file('section/CLAUDE.md').path,
+      p.join(root.path, 'section', 'deep', 'AGENTS.md'),
+      p.join(root.path, 'section', 'CLAUDE.md'),
     ]);
     expect(
       injected.data['text'],
@@ -895,6 +895,32 @@ void main() {
         records(SessionEventKind.toolSuccess).single.data.toString(),
         contains('actual match'),
       );
+    },
+  );
+  test(
+    'ordinary workspace does not lose search matches to a standalone gitignore',
+    () async {
+      await file('nested/note.md').create(recursive: true);
+      await file('nested/note.md').writeAsString('ordinary file\n');
+      await file('nested/other.md').writeAsString('ordinary file\n');
+      await file('.gitignore').writeAsString('note.md\n');
+      await file('.ignore').writeAsString('other.md\n');
+      bind((step) async* {
+        if (step == 1) {
+          yield tool('ordinary', 'grep', {
+            'path': 'nested',
+            'pattern': 'ordinary',
+            'literal': true,
+          });
+        }
+        yield _finish;
+      });
+      await admit();
+      await coordinator.run(_session);
+      final search = records(SessionEventKind.toolSuccess).single.data
+          .toString();
+      expect(search, contains('note.md'));
+      expect(search, isNot(contains('other.md')));
     },
   );
 }

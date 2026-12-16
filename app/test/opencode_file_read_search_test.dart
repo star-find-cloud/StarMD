@@ -63,6 +63,7 @@ void main() {
     bool hidden = false,
     FutureOr<bool> Function(String)? access,
     FutureOr<bool> Function(String)? ancestorIgnore,
+    FutureOr<bool> Function(String)? ancestorGit,
     void Function()? check,
   }) => globOpenCodeFiles(
     absolutePath: path(target),
@@ -72,6 +73,7 @@ void main() {
     hidden: hidden,
     canAccess: access ?? (_) => true,
     canReadAncestorIgnore: ancestorIgnore,
+    canInspectAncestorGitFolder: ancestorGit,
     check: check,
   );
 
@@ -84,6 +86,7 @@ void main() {
     bool caseSensitive = true,
     FutureOr<bool> Function(String)? access,
     FutureOr<bool> Function(String)? ancestorIgnore,
+    FutureOr<bool> Function(String)? ancestorGit,
   }) => grepOpenCodeFiles(
     absolutePath: path(target),
     workspaceRoot: root.path,
@@ -94,6 +97,7 @@ void main() {
     caseSensitive: caseSensitive,
     canAccess: access ?? (_) => true,
     canReadAncestorIgnore: ancestorIgnore,
+    canInspectAncestorGitFolder: ancestorGit,
   );
 
   // read-filesystem.ts: whole-file content differs from normalized page lines.
@@ -609,8 +613,101 @@ void main() {
   );
 
   test(
+    'ordinary folders honor .ignore and .rgignore, not .gitignore',
+    () async {
+      await put('.gitignore', 'notes.md\n');
+      await put('.ignore', 'general.txt\n');
+      await put('.rgignore', 'rg-only.txt\n');
+      await put('notes.md', 'needle');
+      await put('general.txt', 'needle');
+      await put('rg-only.txt', 'needle');
+      await put('ordinary.md', 'needle');
+      expect(_paths(_hits(await grep('needle'))), {'notes.md', 'ordinary.md'});
+      expect(
+        _hits(await glob('!*.does-not-exist')).map((entry) => entry['path']),
+        unorderedEquals(['notes.md', 'ordinary.md']),
+      );
+    },
+  );
+
+  test(
+    'a nested Git marker resets outer Git rules but not ordinary ignore rules',
+    () async {
+      await put('.git/HEAD', 'ref: refs/heads/main\n');
+      await Directory(path('.git/objects')).create();
+      await Directory(path('.git/refs')).create();
+      await put('.gitignore', 'outer-only.md\npruned/\n');
+      await put('.ignore', 'ordinary-skip.md\n');
+      await put('outside/outer-only.md', 'needle');
+      await put('inside/.git/HEAD', 'ref: refs/heads/main\n');
+      await Directory(path('inside/.git/objects')).create();
+      await Directory(path('inside/.git/refs')).create();
+      await put('inside/.gitignore', 'inner-only.md\n');
+      await put('inside/outer-only.md', 'needle');
+      await put('inside/ordinary-skip.md', 'needle');
+      await put('inside/inner-only.md', 'needle');
+      await put('pruned/.git/HEAD', 'ref: refs/heads/main\n');
+      await put('pruned/outer-only.md', 'needle');
+
+      expect(_paths(_hits(await grep('needle'))), {'inside/outer-only.md'});
+      expect(
+        _paths(
+          _hits(
+            await grep('needle', target: 'inside', ancestorIgnore: (_) => true),
+          ),
+        ),
+        {'inside/outer-only.md'},
+      );
+      expect(
+        _paths(
+          _hits(
+            await grep('needle', target: 'pruned', ancestorIgnore: (_) => true),
+          ),
+        ),
+        {'pruned/outer-only.md'},
+      );
+    },
+  );
+
+  test(
+    'a linked-worktree .git file activates rules without following its gitdir',
+    () async {
+      final outside = await Directory.systemTemp.createTemp('gitdir-oracle-');
+      addTearDown(() => outside.delete(recursive: true));
+      await File(p.join(outside.path, 'HEAD'))
+          .writeAsString('ref: refs/heads/main\n');
+      await Directory(p.join(outside.path, 'objects')).create();
+      await Directory(p.join(outside.path, 'refs')).create();
+      await put('.gitignore', 'outer.md\n');
+      final gitdir = outside.path;
+      await put('linked/.git', 'gitdir: $gitdir\n');
+      await put('linked/.gitignore', 'worktree.md\n');
+      await put('linked/outer.md', 'needle');
+      await put('linked/worktree.md', 'needle');
+      await put('linked/visible.md', 'needle');
+
+      final candidates = <String>{};
+      final result = await grep(
+        'needle',
+        target: 'linked',
+        ancestorIgnore: (candidate) {
+          candidates.add(candidate);
+          return true;
+        },
+      );
+      expect(_paths(_hits(result)), {'linked/outer.md', 'linked/visible.md'});
+      expect(
+        candidates.every((candidate) => p.isWithin(root.path, candidate)),
+        isTrue,
+      );
+      expect(candidates, isNot(contains(path('.git'))));
+    },
+  );
+
+  test(
     'nested searches use only authorized in-workspace ancestor ignore rules',
     () async {
+      await put('.git/HEAD', 'ref: refs/heads/main\n');
       await put('.gitignore', '*.hidden\n');
       await put('nested/.ignore', '!keep.hidden\n*.other\n');
       await put('nested/src/secret.hidden', 'needle');
@@ -627,6 +724,7 @@ void main() {
         'needle',
         target: 'nested/src',
         ancestorIgnore: onlyRoot,
+        ancestorGit: (_) => true,
       );
       expect(_paths(_hits(rootOnly)), {
         'nested/src/visible.txt',
@@ -651,6 +749,7 @@ void main() {
               'needle',
               target: 'nested/src',
               ancestorIgnore: allowBoth,
+              ancestorGit: (_) => true,
             ),
           ),
         ),
@@ -666,12 +765,75 @@ void main() {
         '!*.nothing',
         target: 'nested/src',
         ancestorIgnore: allowBoth,
+        ancestorGit: (_) => true,
       );
       expect(
         _hits(onlyNegatedGlob).map((e) => e['path']),
         unorderedEquals(['nested/src/keep.hidden', 'nested/src/visible.txt']),
       );
     },
+  );
+
+  test('ancestor Git metadata must be independently approved', () async {
+    await put('.git/HEAD', 'ref: refs/heads/main\n');
+    await put('.gitignore', 'outer.md\n');
+    await put('.ignore', 'ordinary.md\n');
+    await put('middle/src/.gitignore', 'local.md\n');
+    for (final name in ['outer.md', 'ordinary.md', 'local.md']) {
+      await put('middle/src/$name', 'needle');
+    }
+
+    final probes = <String>{};
+    final result = await grep(
+      'needle',
+      target: 'middle/src',
+      ancestorIgnore: (_) => true,
+      ancestorGit: (folder) {
+        probes.add(folder);
+        return p.equals(folder, root.path);
+      },
+    );
+    expect(probes, {root.path, path('middle')});
+    expect(_paths(_hits(result)), {
+      'middle/src/outer.md',
+      'middle/src/local.md',
+    });
+
+    final approved = await grep(
+      'needle',
+      target: 'middle/src',
+      ancestorIgnore: (_) => true,
+      ancestorGit: (_) => true,
+    );
+    expect(_paths(_hits(approved)), isEmpty);
+
+    final noParentRules = await grep(
+      'needle',
+      target: 'middle/src',
+      ancestorIgnore: (_) => false,
+      ancestorGit: (_) => true,
+    );
+    expect(_paths(_hits(noParentRules)), {
+      'middle/src/outer.md',
+      'middle/src/ordinary.md',
+    });
+  });
+
+  test(
+    'a symlink cannot activate Git ignores in a searched ordinary folder',
+    () async {
+      final outside = await Directory.systemTemp.createTemp(
+        'outside-git-marker-',
+      );
+      addTearDown(() => outside.delete(recursive: true));
+      await Link(path('.git')).create(outside.path);
+      await put('.gitignore', 'notes.md\n');
+      await put('notes.md', 'needle');
+      expect(_paths(_hits(await grep('needle'))), {'notes.md'});
+    },
+    skip: Platform.isWindows
+        ? 'Creating symlinks may require developer mode or elevated privileges.'
+        : false,
   );
 
   test(
