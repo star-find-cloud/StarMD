@@ -806,6 +806,58 @@ void main() {
     );
   }
 
+  for (final scheduleRecovery in [false, true]) {
+    test(
+      'Cancelling a parked child ${scheduleRecovery ? 'after' : 'before'} recovery is scheduled lets the same child run new work',
+      () async {
+        final id = await launchBlockedChild();
+        final before = childRequests;
+        await close();
+        await open();
+        blockedChild = null;
+
+        expect(sessions.executionSummary(id).claimedMs, isNotNull);
+        final restart = OpenCodeSessionRestart(sessions, coordinator);
+        if (scheduleRecovery) {
+          subagents.resumeJobs(restart);
+          expect(sessions.restartAttempts(id), 1);
+        }
+        expect(coordinator.isActive(id), isFalse);
+        await subagents.stopTree(id);
+        await subagents.awaitIdle(id);
+        await coordinator.awaitIdle(_parent);
+
+        expect(childRequests, before);
+        expect(sessions.executionSummary(id).claimedMs, isNull);
+        expect(sessions.restartAttempts(id), 0);
+        expect(sessions.subagentLatest(id)?.state, 'cancelled');
+        expect(
+          (subagentReports().single.payload['metadata'] as Map)['state'],
+          'cancelled',
+        );
+        expect(await note.readAsString(), 'initial');
+        expect(restart.resumePreparedChild(id), isFalse);
+
+        await close();
+        await open();
+        expect(sessions.executionSummary(id).claimedMs, isNull);
+        expect(sessions.restartAttempts(id), 0);
+        resumeChild = true;
+        await run('new work after cancelling recovery');
+        expect(child, id);
+        expect(childRequests - before, 2);
+        expect(sessions.subagentLatest(id)?.state, 'completed');
+        expect(await note.readAsString(), 'new work after cancelling recovery');
+        expect(
+          subagentReports().map(
+            (report) => (report.payload['metadata'] as Map)['state'],
+          ),
+          ['cancelled', 'completed'],
+        );
+      },
+    );
+  }
+
   test('Host shutdown does not report a child cancellation', () async {
     final id = await launchBlockedChild();
     final before = childRequests;

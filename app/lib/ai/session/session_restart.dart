@@ -104,10 +104,13 @@ final class OpenCodeSessionRestart {
       throw StateError('Start recovered children after restart accounting');
     }
     if (!_preparedChildren.containsKey(sessionId)) return false;
-    return _coordinator._startRecovered(
-      sessionId,
-      childPromptId: _preparedChildren.remove(sessionId),
-    );
+    final prompt = _preparedChildren.remove(sessionId);
+    // An explicit cancellation can settle a prepared job before its worker
+    // starts. Its continuation must not take ownership of the next job.
+    if (prompt != null && !_store._isSubagentRestartInput(sessionId, prompt)) {
+      return false;
+    }
+    return _coordinator._startRecovered(sessionId, childPromptId: prompt);
   }
 }
 

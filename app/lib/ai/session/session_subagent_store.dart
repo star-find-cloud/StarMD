@@ -262,7 +262,21 @@ extension OpenCodeSubagentStore on OpenCodeSessionStore {
 
   /// A parked child can be stopped before a local executor is started.
   void cancelParkedSubagent(String childId) {
-    final parent = _transaction(() => _recordChildCancellation(childId));
+    final parent = _transaction(() {
+      if (executionActive(childId)) return null;
+      final job = subagentNext(childId);
+      final parent = _recordChildCancellation(childId);
+      if (parent != null && job?.state == 'running') {
+        // Retire only the cancelled execution's claim and its old wakes.
+        final started = _one(
+          'SELECT sequence FROM session_event WHERE session_id = ? AND type = ? '
+          'ORDER BY sequence DESC LIMIT 1',
+          [childId, SessionEventKind.executionStarted.wire],
+        );
+        _releaseExecutionClaim(childId, started?['sequence'] as int? ?? 0);
+      }
+      return parent;
+    });
     if (parent != null && stagedBoundary(parent) == null) {
       _wakeExecution(parent);
     }
