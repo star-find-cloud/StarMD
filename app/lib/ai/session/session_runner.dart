@@ -361,13 +361,14 @@ final class OpenCodeSessionRunner {
         retry,
         recoverOverflow: triedOverflow || selected.compaction == null
             ? null
-            : () async {
+            : (cause) async {
                 triedOverflow = true;
                 final compacted = await _compactSession(
                   sessionId: sessionId,
                   selection: selected,
                   cancellation: cancellation,
                   trigger: SessionCompactionTrigger.overflow,
+                  overflowCause: cause,
                 );
                 return compacted.status == SessionCompactionStatus.completed;
               },

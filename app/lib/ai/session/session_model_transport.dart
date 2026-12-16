@@ -227,6 +227,7 @@ final class OpenCodeModelTransport {
     final retryable =
         recognized?.retryable == true ||
         status == 408 ||
+        status == 409 ||
         status == 429 ||
         status >= 500;
     final code = recognized?.retryable == true
@@ -236,11 +237,14 @@ final class OpenCodeModelTransport {
             401 || 403 => 'authentication_failed',
             408 || 504 => 'timeout',
             429 => 'rate_limit_exceeded',
-            >= 500 => 'server_error',
+            409 || >= 500 => 'server_error',
             _ => 'provider_error',
           };
     int? retryAfterMs;
-    if (status == 429 || status == 503 || status == 500) {
+    if (retryable &&
+        (code == 'rate_limit_exceeded' ||
+            code == 'server_error' ||
+            code == 'timeout')) {
       final delay = reply.headers.value('retry-after');
       if (delay != null) {
         final seconds = int.tryParse(delay);

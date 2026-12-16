@@ -413,12 +413,12 @@ extension _RunnerCompaction on OpenCodeSessionRunner {
     List<SessionCompactionEntry> history,
     int budget,
     SessionRunCancellation cancellation, {
-    required bool native,
+    required bool canSwap,
   }) async {
     if (held == null) return null;
     final index = held.indexIn(history);
     try {
-      if (native ||
+      if (!canSwap ||
           index < 0 ||
           OpenCodeSessionCompaction.tailTokens(history, index) >
               OpenCodeSessionCompaction.tailLimit(budget)) {
@@ -445,6 +445,7 @@ extension _RunnerCompaction on OpenCodeSessionRunner {
     required SessionRunCancellation cancellation,
     required SessionCompactionTrigger trigger,
     String? inputId,
+    SessionModelErrorKind? overflowCause,
   }) async {
     const skipped = (status: SessionCompactionStatus.skipped, error: null);
     final manual = trigger == SessionCompactionTrigger.manual;
@@ -482,15 +483,26 @@ extension _RunnerCompaction on OpenCodeSessionRunner {
       final id = checkpoint ??= _store.beginCompaction(
         sessionId,
         reason: trigger.name,
+        cause: overflowCause == SessionModelErrorKind.payloadTooLarge
+            ? overflowCause!.wire
+            : null,
       );
       final held = _heldCompactions.remove(sessionId);
       final swapped = await _useHeldCompaction(
         sessionId,
         held,
         active.history,
-        producer.limits.budget(trigger, active.estimate),
+        producer.limits.budget(
+          trigger,
+          active.estimate,
+          overflowCause: overflowCause,
+        ),
         cancellation,
-        native: nativeMode != null,
+        // A speculative structured summary cannot prove a byte-rejected
+        // request received its initial unpruned, media-free conversion.
+        canSwap:
+            nativeMode == null &&
+            overflowCause != SessionModelErrorKind.payloadTooLarge,
       );
       if (swapped != null) {
         spent = swapped.spending;
@@ -532,8 +544,13 @@ extension _RunnerCompaction on OpenCodeSessionRunner {
           ),
           system: active.system,
           history: active.history,
-          budget: settings.budget(trigger, active.estimate),
+          budget: settings.budget(
+            trigger,
+            active.estimate,
+            overflowCause: overflowCause,
+          ),
           settings: settings,
+          overflowCause: overflowCause,
           retry: _retryCompaction(cancellation),
         );
         spent.addUsage(result.usage, result.cost);
@@ -580,6 +597,7 @@ extension _RunnerCompaction on OpenCodeSessionRunner {
           tools: selection.tools,
           settings: producer.limits,
           trigger: trigger,
+          overflowCause: overflowCause,
           estimate: trigger == SessionCompactionTrigger.overflow
               ? active.estimate
               : input.estimate,

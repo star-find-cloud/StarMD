@@ -79,10 +79,7 @@ extension OpenCodeNativeCompactionTransport on OpenCodeModelTransport {
       final idle = idleTimeout;
       final incoming = idle == null ? reply : reply.timeout(idle);
       if (reply.statusCode < 200 || reply.statusCode >= 300) {
-        final detail =
-            reply.statusCode == 400 ||
-                reply.statusCode == 413 ||
-                reply.statusCode == 422
+        final detail = reply.statusCode >= 400
             ? await OpenCodeModelTransport._errorDetail(incoming)
             : null;
         throw OpenCodeModelTransport._httpFailure(reply, detail);
@@ -229,9 +226,29 @@ Future<SessionNativeCompactionResult> _readCompactionTrigger(
         responseId = id as String?;
       case 'error':
       case 'response.failed':
-        final error = _map(response['error'] ?? event['error']);
-        final code = error['code'] ?? event['code'];
-        throw _providerFailure(code is String ? code : null);
+        final raw = event['error'] ?? response['error'];
+        final error = _map(raw);
+        final message =
+            _string(event['message']) ??
+            _string(raw) ??
+            _string(error['message']);
+        final code = _string(event['code']) ?? _string(error['code']);
+        final status =
+            _tokens(event['status']) ?? _tokens(event['status_code']);
+        if (event['type'] == 'error' &&
+            event['error'] == null &&
+            event['response'] == null &&
+            message == null &&
+            code == null &&
+            status == null) {
+          throw _providerFailure('server_error');
+        }
+        throw _providerFailure(
+          code ?? _string(error['type']),
+          category: _string(error['type']),
+          evidence: message == null ? frame : '$message\n$frame',
+          status: status,
+        );
       case 'response.incomplete':
         throw _malformed('Compaction response was incomplete');
       case 'response.output_item.added':

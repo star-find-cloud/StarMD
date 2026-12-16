@@ -99,9 +99,8 @@ SessionModelStreamException _providerFailure(
     'invalid_reasoning_signature' ||
     'invalid_thinking_signature' ||
     'invalid_encrypted_content' => 'invalid_reasoning_signature',
-    'rate_limit_exceeded' || 'too_many_requests' => 'rate_limit_exceeded',
-    'server_error' || 'internal_server_error' || 'overloaded' => 'server_error',
     'insufficient_quota' => 'insufficient_quota',
+    _ when signals.contains('insufficient_quota') => 'insufficient_quota',
     'subscription_sharing_usage_limit_exceeded' => 'chatgpt_usage_limit',
     'subscription_sharing_usage_unavailable' ||
     'subscription_sharing_user_unavailable' => 'chatgpt_usage_unavailable',
@@ -109,6 +108,26 @@ SessionModelStreamException _providerFailure(
     'chatpass_v2_scope_not_authorized' ||
     'chatpass_v2_invalid_authorization_context' ||
     'invalid_api_key' => 'authentication_failed',
+    _ when status == 401 || status == 403 => 'authentication_failed',
+    _
+        when status == 429 ||
+            signals.any(
+              (code) =>
+                  code != null &&
+                  (code.contains('rate_limit') ||
+                      code == 'too_many_requests' ||
+                      code == 'throttlingexception'),
+            ) =>
+      'rate_limit_exceeded',
+    _ when status == 408 || status == 504 => 'timeout',
+    _ when status == 409 || status != null && status >= 500 => 'server_error',
+    'server_error' ||
+    'internal_server_error' ||
+    'overloaded' ||
+    'overloaded_error' ||
+    'internal_error' ||
+    'serviceunavailableexception' when status == null || status < 400 =>
+      'server_error',
     _ => 'provider_error',
   };
   final kind = switch (code) {
@@ -120,7 +139,10 @@ SessionModelStreamException _providerFailure(
   return SessionModelStreamException(
     kind: kind,
     code: code,
-    retryable: code == 'rate_limit_exceeded' || code == 'server_error',
+    retryable:
+        code == 'rate_limit_exceeded' ||
+        code == 'server_error' ||
+        code == 'timeout',
     message: switch (kind) {
       SessionModelErrorKind.contextOverflow =>
         'The provider context limit was exceeded',

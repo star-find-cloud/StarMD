@@ -69,7 +69,7 @@ final class _StepAttempt {
 
   Future<_StepResult> run(
     _SessionRetry policy, {
-    Future<bool> Function()? recoverOverflow,
+    Future<bool> Function(SessionModelErrorKind cause)? recoverOverflow,
   }) async {
     final cancellation = request.cancellation;
     StreamIterator<SessionStreamEvent>? stream;
@@ -147,14 +147,15 @@ final class _StepAttempt {
       }
 
       // step.ts:258–271: recover before publishing a failed assistant, and
-      // only when no output has started. A request byte cap is not proof
-      // that the context token window is full; this runner has no media-byte
-      // trim policy. A dispatched local tool must never be repeated here.
+      // only when no output has started. The summary builder needs to know
+      // whether the rejection was for bytes or tokens. In either case a
+      // dispatched local tool must never be repeated here.
       if (!writer.outputStarted &&
           streamError is SessionModelStreamException &&
-          streamError.kind == SessionModelErrorKind.contextOverflow &&
+          (streamError.kind == SessionModelErrorKind.contextOverflow ||
+              streamError.kind == SessionModelErrorKind.payloadTooLarge) &&
           recoverOverflow != null &&
-          await recoverOverflow()) {
+          await recoverOverflow(streamError.kind)) {
         cancellation.check();
         return const _StepCompacted();
       }

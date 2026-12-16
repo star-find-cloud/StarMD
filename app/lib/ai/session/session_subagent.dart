@@ -80,7 +80,7 @@ final class OpenCodeSubagents {
       'properties': {
         'sessionID': {'type': 'string'},
         'status': {
-          'enum': ['running', 'completed', 'failed', 'cancelled'],
+          'enum': ['running', 'completed', 'error', 'cancelled'],
         },
         'output': {'type': 'string'},
       },
@@ -140,16 +140,22 @@ final class OpenCodeSubagents {
         description: input['description'] as String,
         prompt: input['prompt'] as String,
         model: model,
-        steerRunning: child != null && coordinator.draining.contains(child),
       );
       final state = switch (job.state) {
         'queued' || 'running' => 'running',
+        'failed' => 'error',
         _ => job.state,
       };
       if (state == 'running') {
         call.progress({'sessionID': job.childId, 'status': state});
-        if (job.joined) {
+        if (job.joined && coordinator.isActive(job.childId)) {
           coordinator.wake(job.childId, promotable: SessionPromotable.steer);
+        } else if (job.state == 'queued' &&
+            sessions.subagentNext(job.childId)?.id == job.id &&
+            !_workers.containsKey(job.childId)) {
+          // Persist the running period before returning its ID. A caller
+          // can steer it even if its first executor has not started.
+          sessions.admitSubagent(job);
         }
         _start(job.childId);
       }

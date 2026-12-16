@@ -72,10 +72,13 @@ extension SessionCompactionStorage on OpenCodeSessionStore {
     String sessionId, {
     required String reason,
     String? inputId,
+    String? cause,
   }) => _transaction(() {
     _requireSession(sessionId);
     if (reason != 'auto' && reason != 'overflow' && reason != 'manual' ||
-        (reason == 'manual') != (inputId != null)) {
+        (reason == 'manual') != (inputId != null) ||
+        cause != null &&
+            (reason != 'overflow' || cause != 'payload-too-large')) {
       throw const AppError(AppErrorCode.invalidInput);
     }
     final id = inputId ?? OpenCodeSessionStore._newId('msg');
@@ -94,6 +97,7 @@ extension SessionCompactionStorage on OpenCodeSessionStore {
       'messageID': id,
       'reason': reason == 'manual' ? 'manual' : 'auto',
       'trigger': reason,
+      'cause': ?cause,
       'inputID': ?inputId,
     });
     return id;
@@ -217,6 +221,7 @@ extension SessionCompactionStorage on OpenCodeSessionStore {
         'status': 'running',
         'reason': data['reason'],
         'trigger': data['trigger'],
+        'cause': ?data['cause'],
         'inputID': ?data['inputID'],
       });
       if (data['inputID'] != null) {

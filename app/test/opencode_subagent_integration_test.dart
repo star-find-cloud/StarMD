@@ -36,7 +36,7 @@ void main() {
   String? child, nextWork;
   Completer<void>? blockedChild, childReached, letChildWork;
   String? chosenModel;
-  bool sentFollowups = false;
+  bool sentFollowups = false, crossTurnFollowup = false;
   var childRequests = 0;
   var resumeChild = false, nested = false;
 
@@ -96,7 +96,9 @@ void main() {
               if (resumeChild) 'sessionID': child,
               'model': ?chosenModel,
             });
-          } else if (childReached != null && !sentFollowups) {
+          } else if (!crossTurnFollowup &&
+              childReached != null &&
+              !sentFollowups) {
             await childReached!.future;
             sentFollowups = true;
             for (final work in ['middle edit', 'final edit']) {
@@ -107,8 +109,8 @@ void main() {
                 'sessionID': child,
               });
             }
-          } else if (letChildWork case final released?) {
-            if (!released.isCompleted) released.complete();
+          } else if (!crossTurnFollowup && letChildWork?.isCompleted == false) {
+            letChildWork!.complete();
           }
         } else {
           child = request.sessionId;
@@ -121,7 +123,10 @@ void main() {
             return;
           }
           final job = subagents.runningJob(child!);
-          if (childReached case final reached? when !reached.isCompleted) {
+          if (childReached case final reached?
+              when !reached.isCompleted &&
+                  (!crossTurnFollowup ||
+                      (job != null && acted.contains(job.id)))) {
             reached.complete();
             await letChildWork!.future;
           }
@@ -203,7 +208,7 @@ void main() {
     childModels = [];
     nextWork = child = chosenModel = null;
     blockedChild = childReached = letChildWork = null;
-    sentFollowups = false;
+    sentFollowups = crossTurnFollowup = false;
     childRequests = 0;
     resumeChild = nested = false;
     await open();
@@ -580,6 +585,82 @@ void main() {
     return job;
   }
 
+  test('A follow-up joins a durable running child before its recovery executor wakes', () async {
+    final job = await admitBeforeChildClaim('original before reopen');
+    await close();
+    await open();
+    final follow = sessions.enqueueSubagent(
+      parentId: _parent,
+      assistantId: 'startup-delegation',
+      invocationId: 'steer-before-executor',
+      childId: job.childId,
+      maxDepth: 1,
+      agent: 'writer',
+      description: 'Steer the recovering child',
+      prompt: 'latest task before start',
+    );
+    expect(follow.joined, isTrue);
+    expect(coordinator.isActive(job.childId), isFalse);
+    subagents.resumeJobs(OpenCodeSessionRestart(sessions, coordinator));
+    await subagents.awaitIdle(job.childId);
+    await coordinator.awaitIdle(_parent);
+    expect(childInputs.first, contains('original before reopen'));
+    expect(childInputs.first, contains('latest task before start'));
+    expect(await note.readAsString(), 'latest task before start');
+    expect(sessions.pendingSubagents(), isEmpty);
+    final reports = sessions
+        .messages(_parent)
+        .where((m) => (m.payload['metadata'] as Map?)?['source'] == 'subagent');
+    expect(reports, hasLength(1));
+  });
+
+  test(
+    'A new parent turn steers the next child request and owns its actual edit',
+    () async {
+      crossTurnFollowup = true;
+      final reached = childReached = Completer<void>();
+      letChildWork = Completer<void>();
+      addTearDown(() {
+        if (letChildWork?.isCompleted == false) letChildWork!.complete();
+      });
+
+      nextWork = 'first owner edit';
+      final first = await sessions.prompt(
+        sessionId: _parent,
+        resume: false,
+        prepare: (_) => {'text': 'First parent turn'},
+      );
+      await coordinator.run(_parent);
+      await reached.future.timeout(const Duration(seconds: 4));
+      expect(await note.readAsString(), 'first owner edit');
+      final before = childInputs.length;
+      resumeChild = true;
+      nextWork = 'second owner edit';
+      final second = await sessions.prompt(
+        sessionId: _parent,
+        resume: false,
+        prepare: (_) => {'text': 'Second parent turn'},
+      );
+      await coordinator.run(_parent);
+      expect(
+        sessions.inbox(child!).single.payload['text'],
+        'second owner edit',
+      );
+      letChildWork!.complete();
+      await subagents.awaitIdle(child!);
+      await coordinator.awaitIdle(_parent);
+      expect(childInputs[before], contains('second owner edit'));
+      expect(await note.readAsString(), 'second owner edit');
+
+      final restore = OpenCodeFileRevert(sessions, journal);
+      expect((await restore.stage(_parent, second.id)).complete, isTrue);
+      expect(await note.readAsString(), 'first owner edit');
+      restore.commit(_parent);
+      expect((await restore.stage(_parent, first.id)).complete, isTrue);
+      expect(await note.readAsString(), 'initial');
+    },
+  );
+
   test(
     'A recovered child sees its original task in its first model request',
     () async {
@@ -653,6 +734,6 @@ void main() {
       reports.single.payload['text'],
       contains('restart budget exhausted'),
     );
-    expect((reports.single.payload['metadata'] as Map)['state'], 'failed');
+    expect((reports.single.payload['metadata'] as Map)['state'], 'error');
   });
 }

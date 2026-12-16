@@ -78,7 +78,6 @@ extension OpenCodeSubagentStore on OpenCodeSessionStore {
     required String description,
     required String prompt,
     String? model,
-    bool steerRunning = false,
   }) => _transaction(() {
     final prior = _one(
       'SELECT j.*, c.parent_session_id FROM session_subagent_job j '
@@ -101,8 +100,8 @@ extension OpenCodeSubagentStore on OpenCodeSessionStore {
     } else if (subagentParent(id) != parentId) {
       throw const AppError(AppErrorCode.invalidInput);
     }
-    final current = steerRunning ? subagentNext(id) : null;
-    final joined = current?.state == 'running' && current?.owner == owner;
+    final current = subagentNext(id);
+    final joined = current?.state == 'running';
     final state = joined ? 'running' : 'queued';
     final jobId = OpenCodeSessionStore._newId('msg');
     _db.execute(
@@ -135,7 +134,21 @@ extension OpenCodeSubagentStore on OpenCodeSessionStore {
       state: state,
       joined: joined,
     );
-    if (joined) _admitSubagentPrompt(job, SessionDelivery.steer);
+    if (joined) {
+      _admitSubagentPrompt(job, SessionDelivery.steer);
+      // A running job is durable before there is necessarily a live drain.
+      // Keep its original input and new steer together on the first wake.
+      final parked = _one(
+        "SELECT delivery FROM session_inbox WHERE session_id = ? AND id = ?",
+        [id, current!.id],
+      );
+      if (parked?['delivery'] == SessionDelivery.queue.wire) {
+        _publish(id, SessionEventKind.inboxDeliveryChanged, {
+          'inboxID': current.id,
+          'delivery': SessionDelivery.steer.wire,
+        });
+      }
+    }
     return job;
   });
 
@@ -218,17 +231,13 @@ extension OpenCodeSubagentStore on OpenCodeSessionStore {
       ]) !=
       null;
 
-  bool _isSubagentRestartInput(String sessionId, String promptId) {
-    final active = subagentNext(sessionId);
-    if (active?.state != 'running') return false;
-    final owner = active!.owner;
-    return _one(
-          'SELECT 1 FROM session_subagent_job WHERE child_session_id = ? AND job_id = ? '
-          "AND root_session_id = ? AND root_turn_id = ? AND state = 'running'",
-          [sessionId, promptId, owner.sessionId, owner.turnId],
-        ) !=
-        null;
-  }
+  bool _isSubagentRestartInput(String sessionId, String promptId) =>
+      _one(
+        "SELECT 1 FROM session_subagent_job WHERE child_session_id = ? "
+        "AND job_id = ? AND state = 'running'",
+        [sessionId, promptId],
+      ) !=
+      null;
 
   String? subagentPendingPrompt(String childId) =>
       _one(
@@ -286,9 +295,9 @@ extension OpenCodeSubagentStore on OpenCodeSessionStore {
       return false;
     }
     final group = _db.select(
-      "SELECT job_id FROM session_subagent_job WHERE child_session_id = ? "
-      "AND root_session_id = ? AND root_turn_id = ? AND state = 'running'",
-      [job.childId, job.owner.sessionId, job.owner.turnId],
+      "SELECT job_id FROM session_subagent_job "
+      "WHERE child_session_id = ? AND state = 'running'",
+      [job.childId],
     );
     for (final row in group) {
       final id = row['job_id'] as String;
@@ -314,7 +323,7 @@ extension OpenCodeSubagentStore on OpenCodeSessionStore {
             'source': 'subagent',
             'childID': job.childId,
             'agent': job.agent,
-            'state': state,
+            'state': succeeded ? 'completed' : 'error',
           },
         },
       },
