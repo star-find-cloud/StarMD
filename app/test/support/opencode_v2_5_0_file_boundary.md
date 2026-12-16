@@ -47,3 +47,9 @@ Known boundaries needing explicit evidence: Windows and Windows identity calls a
 - The exact previous branch failed three scoped fixture cases (ordinary directory falsely filtered, nested repo inherits outer rules, linked-worktree boundary incorrectly inherits). These and authorized/denied ancestry cases are verified separately; the runner-level fixture checks ordinary .ignore still wins without a Git marker.
 - The durable instruction production path is unchanged. The test expectation now uses native path joining rather than composing slash-embedded segments on Windows. The cloud run remains Linux; supervisor runs the delivered Windows suite without editing its expected paths.
 - Full Rust regex is still outstanding. See [native search plan](opencode_v2_5_0_native_search_plan.md) for locked upstream versions, in-process API, platform build route and acceptance gates. No workaround or permanent reduced capability is accepted from this partial repair.
+
+## Partial authorization over a confirmed Git tree
+
+An ancestor without permission to inspect its repository marker might start a nested worktree, but cannot remove a previously confirmed Git context from its descendants. Keep that context, discard lower-confidence inherited Git rules at the gap, and still honor an authorized target folder's own .gitignore. Do not infer Git from a denied marker; ordinary .ignore/.rgignore remain independent. No symlink following, permission broadening, or extra prompt.
+
+The same actual registry/runner/SQLite fixtures run grep and glob for no marker, a regular .git file, and a .git directory in the denied middle. The exact 3ad5428 archive fails all six confirmed-root cases and passes the six unconfirmed-root controls. The corrected code passes all twelve. Previously reviewed Windows path, recovery and native-engine requirements are unchanged.

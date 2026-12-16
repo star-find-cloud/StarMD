@@ -421,17 +421,20 @@ final class _HostSearch {
     final startsGit =
         marker == FileSystemEntityType.file ||
         marker == FileSystemEntityType.directory;
-    final git = probeGit && (startsGit || inherited.git);
+    // An unreadable ancestor may introduce a new repository, but it cannot
+    // make a descendant of a confirmed repository cease to be in one.
+    final git = startsGit || inherited.git;
+    final inheritGitRules = probeGit && !startsGit;
     final authorize = ancestor ? canReadAncestorIgnore : null;
     return (
       git: git,
       rules: [
-        // No Git rule crosses a repository boundary. If an ancestor's
-        // metadata is not authorized, don't assume there is no boundary.
+        // Drop outer Git rules across a known boundary or an unreadable gap,
+        // independently of whether local rules can apply in a Git context.
         for (final rule in inherited.rules)
-          if (rule.priority != 0 || git && !startsGit) rule,
+          if (rule.priority != 0 || inheritGitRules) rule,
         if (!ancestor || authorize != null)
-          ...await _ignores(folder, git: git, ancestor: authorize),
+          ...await _ignores(folder, git: probeGit && git, ancestor: authorize),
       ],
     );
   }

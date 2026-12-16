@@ -923,4 +923,90 @@ void main() {
       expect(search, isNot(contains('other.md')));
     },
   );
+  for (final toolName in ['grep', 'glob']) {
+    for (final confirmedRoot in [true, false]) {
+      for (final marker in ['absent', 'directory', 'file']) {
+        test(
+          '$toolName: partial Git authority root=$confirmedRoot middle=$marker',
+          () async {
+            final middle = p.join(root.path, 'middle');
+            final target = await Directory(p.join(middle, 'target'))
+                .create(recursive: true);
+            if (confirmedRoot) {
+              await Directory(p.join(root.path, '.git')).create();
+            }
+            await File(p.join(root.path, '.gitignore'))
+                .writeAsString('outer.md\n');
+            final markerPath = p.join(middle, '.git');
+            if (marker == 'directory') await Directory(markerPath).create();
+            if (marker == 'file') {
+              await File(markerPath)
+                  .writeAsString('gitdir: /unopened-fixture-metadata\n');
+            }
+            await File(p.join(middle, '.gitignore'))
+                .writeAsString('middle.md\n');
+            await File(p.join(target.path, '.gitignore'))
+                .writeAsString('local.md\n');
+            await File(p.join(target.path, '.ignore'))
+                .writeAsString('ordinary.md\n');
+            for (final name in [
+              'local.md',
+              'outer.md',
+              'middle.md',
+              'ordinary.md',
+              'plain.md',
+            ]) {
+              await File(p.join(target.path, name)).writeAsString('needle\n');
+            }
+            permissions.setSessionRules(_session, [
+              SessionPermissionRule(
+                'read',
+                middle,
+                SessionPermissionEffect.deny,
+              ),
+              SessionPermissionRule(
+                'read',
+                p.join(middle, '.gitignore'),
+                SessionPermissionEffect.deny,
+              ),
+            ]);
+            bind((step) async* {
+              if (step == 1) {
+                yield tool('partial-git', toolName, {
+                  'path': 'middle/target',
+                  'pattern': toolName == 'grep' ? 'needle' : '',
+                  if (toolName == 'grep') 'literal': true,
+                });
+              }
+              yield _finish;
+            });
+            await admit();
+            await coordinator.run(_session);
+            final result = records(SessionEventKind.toolSuccess).single.data
+                .toString();
+            expect(result, contains('plain.md'));
+            expect(
+              result,
+              contains('outer.md'),
+              reason: 'inheritance across denied middle is unknown',
+            );
+            expect(
+              result,
+              contains('middle.md'),
+              reason: 'the denied parent must not supply rules',
+            );
+            expect(result, isNot(contains('ordinary.md')));
+            expect(
+              result,
+              confirmedRoot
+                  ? isNot(contains('local.md'))
+                  : contains('local.md'),
+              reason: 'only already established Git membership may activate target-local rules',
+            );
+            expect(lifecycle, isEmpty);
+          },
+        );
+      }
+    }
+  }
 }

@@ -774,6 +774,104 @@ void main() {
     },
   );
 
+  for (final marker in ['none', 'gitdir file', 'directory']) {
+    test(
+      'keeps Git membership across denied ancestor metadata: $marker',
+      () async {
+        await put('.git/HEAD', 'ref: refs/heads/main\n');
+        await put('.gitignore', 'outer.md\n');
+        await put('.ignore', 'ordinary.md\n');
+        await put('middle/.gitignore', 'denied.md\n');
+        await put('middle/.ignore', 'also-denied.md\n');
+        if (marker == 'gitdir file') {
+          await put('middle/.git', 'gitdir: ../../not-in-the-workspace\n');
+        } else if (marker == 'directory') {
+          await put('middle/.git/HEAD', 'ref: refs/heads/main\n');
+        }
+        await put('middle/src/.gitignore', 'local.md\n');
+        for (final name in [
+          'outer.md',
+          'ordinary.md',
+          'denied.md',
+          'also-denied.md',
+          'local.md',
+        ]) {
+          await put('middle/src/$name', 'needle');
+        }
+
+        final probed = <String>{};
+        bool probe(String directory) {
+          probed.add(directory);
+          return p.equals(directory, root.path);
+        }
+
+        final granted = <String>{};
+        bool allowsRule(String candidate) {
+          if (!p.equals(p.dirname(candidate), root.path)) return false;
+          granted.add(candidate);
+          return true;
+        }
+
+        final matches = await grep(
+          'needle',
+          target: 'middle/src',
+          ancestorIgnore: allowsRule,
+          ancestorGit: probe,
+        );
+        final paths = await glob(
+          '!*.nothing',
+          target: 'middle/src',
+          ancestorIgnore: allowsRule,
+          ancestorGit: probe,
+        );
+        final expected = {
+          'middle/src/outer.md',
+          'middle/src/denied.md',
+          'middle/src/also-denied.md',
+        };
+        expect(
+          {
+            'grep': _paths(_hits(matches)),
+            'glob': _hits(paths).map((entry) => entry['path']).toSet(),
+          },
+          {'grep': expected, 'glob': expected},
+        );
+        expect(probed, {root.path, path('middle')});
+        expect(granted, {
+          path('.gitignore'),
+          path('.ignore'),
+          path('.rgignore'),
+        });
+      },
+    );
+  }
+
+  test(
+    'an unreadable ancestor marker cannot establish unknown Git membership',
+    () async {
+      await put('middle/.git', 'gitdir: ../../not-in-the-workspace\n');
+      await put('middle/src/.gitignore', 'local.md\n');
+      await put('middle/src/local.md', 'needle');
+
+      final matches = await grep(
+        'needle',
+        target: 'middle/src',
+        ancestorIgnore: (_) => false,
+        ancestorGit: (directory) => p.equals(directory, root.path),
+      );
+      final paths = await glob(
+        '!*.nothing',
+        target: 'middle/src',
+        ancestorIgnore: (_) => false,
+        ancestorGit: (directory) => p.equals(directory, root.path),
+      );
+      expect(_paths(_hits(matches)), {'middle/src/local.md'});
+      expect(_hits(paths).map((entry) => entry['path']), [
+        'middle/src/local.md',
+      ]);
+    },
+  );
+
   test('ancestor Git metadata must be independently approved', () async {
     await put('.git/HEAD', 'ref: refs/heads/main\n');
     await put('.gitignore', 'outer.md\n');
@@ -794,10 +892,7 @@ void main() {
       },
     );
     expect(probes, {root.path, path('middle')});
-    expect(_paths(_hits(result)), {
-      'middle/src/outer.md',
-      'middle/src/local.md',
-    });
+    expect(_paths(_hits(result)), {'middle/src/outer.md'});
 
     final approved = await grep(
       'needle',
