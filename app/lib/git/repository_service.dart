@@ -79,6 +79,10 @@ class RepositoryService {
       RegExp(r'^[^\s@<>]+@[^\s@<>]+$').hasMatch(email.trim()) &&
       message.trim().isNotEmpty &&
       !message.contains('\u0000');
+
+  /// The trusted caller owns authorization of result paths. [diffPaths]
+  /// restricts the text and detail maps, not the two status path lists or the
+  /// Index identity used by [expectedIndex].
   Future<RepositorySnapshot> execute(
     RepositoryCommand command, {
     String? path,
@@ -87,6 +91,11 @@ class RepositoryService {
     String? message,
     String? originUrl,
     RepositorySnapshot? reviewed,
+    void Function()? beforeDispatch,
+    bool agent = false,
+    bool includeDiffs = true,
+    Set<String>? diffPaths,
+    RepositorySnapshot? expectedIndex,
   }) => store.queue.run(() async {
     await store.resolveDirectory('');
     if ((command == RepositoryCommand.stage ||
@@ -97,6 +106,9 @@ class RepositoryService {
     if (path != null) await store.validateRepositoryPath(path);
     await PlatformSpecific.initialize();
     final root = store.root.path;
+    // Recheck any live permission after queueing and initialization. Do not
+    // turn permission/cancellation into a generic native Git failure.
+    beforeDispatch?.call();
     try {
       return await _background(
         root,
@@ -107,6 +119,10 @@ class RepositoryService {
         message,
         reviewed,
         originUrl,
+        agent,
+        includeDiffs,
+        diffPaths,
+        expectedIndex,
       );
     } on AppError {
       rethrow;
@@ -126,9 +142,25 @@ Future<RepositorySnapshot> _background(
   String? message,
   RepositorySnapshot? reviewed,
   String? originUrl,
+  bool agent,
+  bool includeDiffs,
+  Set<String>? diffPaths,
+  RepositorySnapshot? expectedIndex,
 ) => Isolate.run(
-  () =>
-      _execute(root, command, path, name, email, message, reviewed, originUrl),
+  () => _execute(
+    root,
+    command,
+    path,
+    name,
+    email,
+    message,
+    reviewed,
+    originUrl,
+    agent,
+    includeDiffs,
+    diffPaths,
+    expectedIndex,
+  ),
 );
 
 RepositorySnapshot _execute(
@@ -140,6 +172,10 @@ RepositorySnapshot _execute(
   String? message,
   RepositorySnapshot? reviewed,
   String? originUrl,
+  bool agent,
+  bool includeDiffs,
+  Set<String>? diffPaths,
+  RepositorySnapshot? expectedIndex,
 ) {
   final metadataType = FileSystemEntity.typeSync(
     '$root/.git',
@@ -164,6 +200,8 @@ RepositorySnapshot _execute(
       originUrl: origin,
       flags: const {GitRepositoryInit.noReinit},
     );
+  } else if (agent) {
+    repo = _openAgentRepository(root);
   } else {
     try {
       repo = Repository.open(root);
@@ -212,19 +250,28 @@ RepositorySnapshot _execute(
           index.write();
         } else {
           final head = repo.headCommit;
+          final oid = head.oid;
           try {
-            repo.resetDefault(oid: head.oid, pathspec: [path!]);
+            // libgit2 interprets brackets as a character class in a pathspec.
+            // DocumentStore already excludes the other glob metacharacters.
+            final literal = path!.replaceAll('[', r'\[').replaceAll(']', r'\]');
+            repo.resetDefault(oid: oid, pathspec: [literal]);
           } finally {
+            oid.free();
             head.free();
           }
         }
         index.read();
       }
       if (command == RepositoryCommand.commit) {
-        if (name == null ||
-            email == null ||
-            message == null ||
-            !RepositoryService.validCommit(name, email, message)) {
+        final configuredIdentity = agent && name == null && email == null;
+        if (message == null ||
+            message.trim().isEmpty ||
+            message.contains('\u0000') ||
+            !configuredIdentity &&
+                (name == null ||
+                    email == null ||
+                    !RepositoryService.validCommit(name, email, message))) {
           throw const AppError(AppErrorCode.invalidInput);
         }
         final parent = repo.isBranchUnborn ? null : repo.headCommit;
@@ -237,6 +284,9 @@ RepositorySnapshot _execute(
               index: index,
             );
             try {
+              if (agent && expectedIndex != null) {
+                _checkExpectedIndex(repo, parent, diff, expectedIndex);
+              }
               if (diff.length == 0) {
                 throw const AppError(AppErrorCode.nothingStaged);
               }
@@ -246,10 +296,9 @@ RepositorySnapshot _execute(
           } finally {
             previousTree?.free();
           }
-          final signature = Signature.create(
-            name: name.trim(),
-            email: email.trim(),
-          );
+          final signature = configuredIdentity
+              ? _configuredSignature(repo, message)
+              : Signature.create(name: name!.trim(), email: email!.trim());
           try {
             final treeId = index.writeTree();
             try {
@@ -280,45 +329,45 @@ RepositorySnapshot _execute(
       final head = repo.isBranchUnborn ? null : repo.headCommit;
       final tree = head?.tree;
       final cached = Diff.treeToIndex(repo: repo, tree: tree, index: index);
-      final working = _workingDiff(repo, index);
-      final history = <String>[];
+      final working = _workingDiff(repo, index, includeContent: includeDiffs);
       try {
         // Read both sides independently. The wrapper's status map collapses
         // renamed paths and can omit the new worktree path.
-        final staged = _fileChanges(cached);
-        final unstaged = _fileChanges(working);
-        var current = head;
-        // Bounded first-parent history; no unbounded native traversal on mobile.
-        for (var i = 0; current != null && i < 50; i++) {
-          history.add(
-            '${current.oid.sha.substring(0, 8)} ${current.message.trim()}',
-          );
-          final parents = current.parents;
-          final next = parents.isEmpty
-              ? null
-              : Commit.lookup(repo: repo, oid: parents.first);
-          for (final oid in parents) {
-            oid.free();
-          }
-          if (current != head) current.free();
-          current = next;
-        }
-        if (current != null && current != head) current.free();
+        final staged = includeDiffs
+            ? _fileChanges(cached, paths: diffPaths)
+            : const <String, RepositoryFileChange>{};
+        final unstaged = includeDiffs
+            ? _fileChanges(working, paths: diffPaths)
+            : const <String, RepositoryFileChange>{};
+        final full = includeDiffs && diffPaths == null;
         final ref = repo.isBranchUnborn ? null : repo.head;
         try {
           return RepositorySnapshot(
             _branch(repo, ref),
-            List.unmodifiable(staged.keys.toList()..sort()),
-            List.unmodifiable(unstaged.keys.toList()..sort()),
-            cached.patch,
-            working.patch,
-            List.unmodifiable(history),
+            List.unmodifiable(
+              (full ? staged.keys.toList() : _changePaths(cached))..sort(),
+            ),
+            List.unmodifiable(
+              (full ? unstaged.keys.toList() : _changePaths(working))..sort(),
+            ),
+            !includeDiffs
+                ? ''
+                : full
+                ? cached.patch
+                : _selectedDiff(cached, diffPaths!),
+            !includeDiffs
+                ? ''
+                : full
+                ? working.patch
+                : _selectedDiff(working, diffPaths!),
+            full ? _history(repo, head) : const [],
             stagedChanges: staged,
             worktreeChanges: unstaged,
             headOid: head?.oid.sha,
             stagedIdentity: _stagedIdentity(cached),
-            pathDiff: command == RepositoryCommand.status && path != null
-                ? _pathDiff(working, path)
+            pathDiff:
+                full && command == RepositoryCommand.status && path != null
+                ? _selectedDiff(working, {path})
                 : null,
           );
         } finally {
@@ -338,13 +387,169 @@ RepositorySnapshot _execute(
   }
 }
 
-String _pathDiff(Diff diff, String path) {
+/// An Agent's selected worktree is not a grant to a linked Git directory or
+/// a linked common directory outside it. Inspect the pointer before libgit2
+/// can follow it; the independent Git page keeps its existing open behavior.
+Repository _openAgentRepository(String root) {
+  final marker = p.join(root, '.git');
+  final type = FileSystemEntity.typeSync(marker, followLinks: false);
+  final String metadata;
+  if (type == FileSystemEntityType.directory) {
+    metadata = _agentMetadataDirectory(root, marker);
+  } else if (type == FileSystemEntityType.file) {
+    final contents = File(marker).readAsStringSync().trimRight();
+    const prefix = 'gitdir:';
+    if (!contents.startsWith(prefix)) {
+      throw const AppError(AppErrorCode.gitRepositoryUnavailable);
+    }
+    metadata = _agentMetadataDirectory(
+      root,
+      p.join(root, contents.substring(prefix.length).trimLeft()),
+    );
+  } else {
+    throw AppError(
+      type == FileSystemEntityType.notFound
+          ? AppErrorCode.gitRepositoryUnavailable
+          : AppErrorCode.invalidPath,
+    );
+  }
+  final commonMarker = p.join(metadata, 'commondir');
+  final commonType = FileSystemEntity.typeSync(
+    commonMarker,
+    followLinks: false,
+  );
+  final String common;
+  if (commonType == FileSystemEntityType.notFound) {
+    common = metadata;
+  } else if (commonType == FileSystemEntityType.file) {
+    common = _agentMetadataDirectory(
+      root,
+      p.join(metadata, File(commonMarker).readAsStringSync().trimRight()),
+    );
+  } else {
+    throw const AppError(AppErrorCode.invalidPath);
+  }
+
+  final Repository repo;
+  try {
+    repo = Repository.open(root);
+  } on LibGit2Error {
+    throw const AppError(AppErrorCode.gitRepositoryUnavailable);
+  }
+  if (repo.isBare ||
+      !p.equals(repo.workdir, root) ||
+      !p.equals(repo.path, metadata) ||
+      !p.equals(repo.commonDir, common)) {
+    repo.free();
+    throw const AppError(AppErrorCode.invalidPath);
+  }
+  return repo;
+}
+
+String _agentMetadataDirectory(String root, String input) {
+  final rootParts = p.split(p.normalize(root));
+  final parts = p.split(input);
+  if (parts.length <= rootParts.length) {
+    throw const AppError(AppErrorCode.invalidPath);
+  }
+  for (var i = 0; i < rootParts.length; i++) {
+    if (!p.equals(rootParts[i], parts[i])) {
+      throw const AppError(AppErrorCode.invalidPath);
+    }
+  }
+  // Validate the original path in order: normalizing a/../b would hide
+  // whether "a" is a link and let the native open interpret that differently.
+  var current = root;
+  for (final part in parts.skip(rootParts.length)) {
+    if (part == '.') continue;
+    if (part == '..') {
+      if (p.equals(current, root)) {
+        throw const AppError(AppErrorCode.invalidPath);
+      }
+      current = p.dirname(current);
+      continue;
+    }
+    current = p.join(current, part);
+    if (FileSystemEntity.typeSync(current, followLinks: false) !=
+            FileSystemEntityType.directory ||
+        !p.equals(current, Directory(current).resolveSymbolicLinksSync())) {
+      throw const AppError(AppErrorCode.invalidPath);
+    }
+  }
+  if (p.equals(current, root)) throw const AppError(AppErrorCode.invalidPath);
+  return current;
+}
+
+Signature _configuredSignature(Repository repo, String message) {
+  final Signature signature;
+  try {
+    signature = repo.defaultSignature;
+  } on LibGit2Error {
+    throw const AppError(AppErrorCode.invalidInput);
+  }
+  if (!RepositoryService.validCommit(
+    signature.name,
+    signature.email,
+    message,
+  )) {
+    signature.free();
+    throw const AppError(AppErrorCode.invalidInput);
+  }
+  return signature;
+}
+
+void _checkExpectedIndex(
+  Repository repo,
+  Commit? head,
+  Diff staged,
+  RepositorySnapshot expected,
+) {
+  final ref = head == null ? null : repo.head;
+  final oid = head?.oid;
+  try {
+    if (_branch(repo, ref) != expected.branch ||
+        oid?.sha != expected.headOid ||
+        _stagedIdentity(staged) != expected.stagedIdentity) {
+      throw const AppError(AppErrorCode.aiContextChanged);
+    }
+  } finally {
+    oid?.free();
+    ref?.free();
+  }
+}
+
+List<String> _history(Repository repo, Commit? head) {
+  final result = <String>[];
+  var current = head;
+  // Bounded first-parent history; no unbounded native traversal on mobile.
+  for (var i = 0; current != null && i < 50; i++) {
+    result.add('${current.oid.sha.substring(0, 8)} ${current.message.trim()}');
+    final parents = current.parents;
+    final Commit? next;
+    try {
+      next = parents.isEmpty
+          ? null
+          : Commit.lookup(repo: repo, oid: parents.first);
+    } finally {
+      for (final oid in parents) {
+        oid.free();
+      }
+      if (current != head) current.free();
+    }
+    current = next;
+  }
+  if (current != null && current != head) current.free();
+  return List.unmodifiable(result);
+}
+
+bool _selectedDelta(DiffDelta delta, Set<String> paths) =>
+    paths.contains(delta.oldFile.path) && paths.contains(delta.newFile.path);
+
+String _selectedDiff(Diff diff, Set<String> paths) {
   final patches = StringBuffer();
   final deltas = diff.deltas;
   for (var i = 0; i < deltas.length; i++) {
-    if (deltas[i].oldFile.path != path || deltas[i].newFile.path != path) {
-      continue;
-    }
+    if (!_selectedDelta(deltas[i], paths)) continue;
     final patch = Patch.fromDiff(diff: diff, index: i);
     try {
       patches.write(patch.text);
@@ -375,15 +580,16 @@ String _branch(Repository repo, Reference? ref) =>
         .trim()
         .replaceFirst('ref: refs/heads/', '');
 
-Diff _workingDiff(Repository repo, Index index) => Diff.indexToWorkdir(
-  repo: repo,
-  index: index,
-  flags: {
-    GitDiff.includeUntracked,
-    GitDiff.showUntrackedContent,
-    GitDiff.recurseUntrackedDirs,
-  },
-);
+Diff _workingDiff(Repository repo, Index index, {bool includeContent = true}) =>
+    Diff.indexToWorkdir(
+      repo: repo,
+      index: index,
+      flags: {
+        GitDiff.includeUntracked,
+        if (includeContent) GitDiff.showUntrackedContent,
+        GitDiff.recurseUntrackedDirs,
+      },
+    );
 
 void _checkReviewed(
   Repository repo,
@@ -425,13 +631,31 @@ void _checkReviewed(
   }
 }
 
-Map<String, RepositoryFileChange> _fileChanges(Diff diff) {
+bool _changedDelta(DiffDelta delta) =>
+    delta.status != GitDelta.unmodified && delta.status != GitDelta.ignored;
+
+Iterable<String> _deltaPaths(DiffDelta delta) sync* {
+  if (delta.status == GitDelta.deleted || delta.status == GitDelta.renamed) {
+    yield delta.oldFile.path;
+  }
+  if (delta.status != GitDelta.deleted) yield delta.newFile.path;
+}
+
+List<String> _changePaths(Diff diff) => {
+  for (final delta in diff.deltas)
+    if (_changedDelta(delta)) ..._deltaPaths(delta),
+}.toList();
+
+Map<String, RepositoryFileChange> _fileChanges(
+  Diff diff, {
+  Set<String>? paths,
+}) {
   final changes = <String, RepositoryFileChange>{};
   final deltas = diff.deltas;
   for (var i = 0; i < deltas.length; i++) {
     final delta = deltas[i];
-    if (delta.status == GitDelta.unmodified ||
-        delta.status == GitDelta.ignored) {
+    if (!_changedDelta(delta) ||
+        paths != null && !_selectedDelta(delta, paths)) {
       continue;
     }
     final kind = switch (delta.status) {
@@ -447,11 +671,8 @@ Map<String, RepositoryFileChange> _fileChanges(Diff diff) {
             : FileChangeKind.modified,
     };
     final change = _fileChange(diff, i, kind);
-    if (delta.status == GitDelta.deleted || delta.status == GitDelta.renamed) {
-      changes[delta.oldFile.path] = change;
-    }
-    if (delta.status != GitDelta.deleted) {
-      changes[delta.newFile.path] = change;
+    for (final path in _deltaPaths(delta)) {
+      changes[path] = change;
     }
   }
   return Map.unmodifiable(changes);
