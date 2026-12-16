@@ -71,6 +71,12 @@ final class SessionToolScope {
   final bool Function(String path) canAccess;
   final SessionToolSelection? Function()? _current;
 
+  /// The current selection-only capability, if this is a selection scope.
+  SessionToolSelection? get selection => _current?.call();
+  bool get selectionOnly => _current != null;
+
+  bool allowsTarget(SessionToolFileTarget target) => _contains([target]);
+
   bool _contains(List<SessionToolFileTarget> targets) {
     if (targets.isEmpty) return true;
     final readSelection = _current;
@@ -183,7 +189,13 @@ final class SessionToolPermission {
   final _pending = <String, _Pending>{};
   SessionToolPermissionFailure? _closure;
 
-  static const _pathActions = {'read', 'edit', 'external_directory'};
+  static const _pathActions = {
+    'read',
+    'edit',
+    'external_directory',
+    'glob',
+    'grep',
+  };
   static final _windowsResource = RegExp(r'^(?:[A-Za-z]:[\\/]|//|\\\\)');
   static final _machineName = RegExp(r'^[a-z][a-z0-9-]{1,62}$');
   static final _workspaceId = RegExp(r'^wrk_[A-Za-z0-9_-]+$');
@@ -478,7 +490,11 @@ final class SessionToolPermission {
       _matches(action, pattern, _windows);
 
   bool _ignoresCase(String action, String resource) {
-    if (!_pathActions.contains(action)) return _windows;
+    if (!_pathActions.contains(action) ||
+        action == 'glob' ||
+        action == 'grep') {
+      return _windows;
+    }
     if (_windowsResource.hasMatch(resource)) return true;
     final colon = resource.indexOf(':');
     if (colon > 1) {

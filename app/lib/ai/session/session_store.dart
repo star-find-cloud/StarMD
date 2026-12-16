@@ -247,6 +247,7 @@ final class OpenCodeSessionStore {
     bool resume = true,
     required FutureOr<Map<String, Object?>> Function(String id) prepare,
   }) async {
+    if (_pendingFileRevert(sessionId) case final pending?) await pending;
     _requireSession(sessionId);
     final id = messageId ?? _newId('msg');
     final existing = _reconcile(
@@ -265,6 +266,7 @@ final class OpenCodeSessionStore {
     if (payload['text'] is! String) {
       throw const AppError(AppErrorCode.invalidInput);
     }
+    if (_pendingFileRevert(sessionId) case final pending?) await pending;
     if (revertSequence != null) {
       // A prepared prompt commits its observed revert before inbox admission.
       // A later admission failure must not undo that durable history change.
@@ -457,12 +459,78 @@ final class OpenCodeSessionStore {
           )?['sequence']
           as int?;
 
+  static final _fileReverts = <(String, String), Completer<void>>{};
+
+  Future<void>? _pendingFileRevert(String sessionId) =>
+      _fileReverts[(_location, sessionId)]?.future;
+
+  /// Hold this session's idle boundary while restoring its actual files.
+  /// Other sessions and workspaces keep normal scheduling.
+  Future<T> withFileRevert<T>(
+    String sessionId,
+    Future<T> Function() operation,
+  ) async {
+    _requireIdle(sessionId);
+    final slot = (_location, sessionId);
+    if (_fileReverts.containsKey(slot)) {
+      throw const AppError(AppErrorCode.invalidInput);
+    }
+    final released = _fileReverts[slot] = Completer<void>();
+    try {
+      return await operation();
+    } finally {
+      _fileReverts.remove(slot);
+      released.complete();
+    }
+  }
+
+  /// Identifies all user turns affected by a transcript/file rewind.
+  List<String> fileRevertTurns(String sessionId, String messageId) {
+    final cutoff = _boundary(sessionId, messageId);
+    return List.unmodifiable(
+      _db
+          .select(
+            'SELECT id FROM session_message WHERE session_id = ? AND type = ? '
+            'AND sequence >= ? ORDER BY sequence',
+            [sessionId, SessionMessageKind.user.wire, cutoff],
+          )
+          .map((row) => row['id'] as String),
+    );
+  }
+
+  String? _stagedFileRevertIntent(String sessionId) {
+    final sequence = _stagedRevertSequence(sessionId);
+    if (sequence == null) return null;
+    final data =
+        _one(
+              'SELECT data FROM session_event WHERE session_id = ? AND sequence = ?',
+              [sessionId, sequence],
+            )?['data']
+            as String?;
+    return data == null ? null : _jsonMap(data)['fileRevertIntent'] as String?;
+  }
+
+  /// Reconcile the private file ledger after an explicit or implicit prompt
+  /// commit. An uncommitted/partially applied restore never appears here.
+  Iterable<String> committedFileRevertIntents(String sessionId) sync* {
+    for (final row in _db.select(
+      'SELECT data FROM session_event WHERE session_id = ? AND type = ?',
+      [sessionId, SessionEventKind.revertCommitted.wire],
+    )) {
+      if (_jsonMap(row['data'] as String)['fileRevertIntent']
+          case final String id) {
+        yield id;
+      }
+    }
+  }
+
   /// Validates the boundary before the caller's restore work. Publication does
   /// not itself restore anything. The execution owner must be idle.
   Future<void> stageRevert(
     String sessionId,
     String messageId, {
     FutureOr<void> Function()? beforeStage,
+    String? fileRevertIntent,
   }) async {
     _requireIdle(sessionId);
     _boundary(sessionId, messageId);
@@ -472,6 +540,7 @@ final class OpenCodeSessionStore {
       _boundary(sessionId, messageId);
       _publish(sessionId, SessionEventKind.revertStaged, {
         'revert': {'messageID': messageId},
+        'fileRevertIntent': ?fileRevertIntent,
       });
     });
   }
@@ -502,13 +571,19 @@ final class OpenCodeSessionStore {
   /// Keeps the existing durable log and never rewrites file or Git state.
   void commitRevert(String sessionId) {
     _requireIdle(sessionId);
+    if (_pendingFileRevert(sessionId) != null) {
+      throw const AppError(AppErrorCode.invalidInput);
+    }
     _transaction(() => _commitStagedRevert(sessionId));
   }
 
   void _commitStagedRevert(String sessionId) {
     final to = stagedBoundary(sessionId);
     if (to != null) {
-      _publish(sessionId, SessionEventKind.revertCommitted, {'to': to});
+      _publish(sessionId, SessionEventKind.revertCommitted, {
+        'to': to,
+        'fileRevertIntent': ?_stagedFileRevertIntent(sessionId),
+      });
     }
   }
 
@@ -540,6 +615,23 @@ final class OpenCodeSessionStore {
           ),
     );
   }
+
+  /// The last admitted user message before this assistant step. A synthetic
+  /// notice cannot own file mutations; a promoted steer is a new user turn.
+  String? fileMutationTurn(String sessionId, String assistantMessageId) =>
+      _one(
+            'SELECT u.id FROM session_message a JOIN session_message u '
+            'ON u.session_id = a.session_id AND u.sequence < a.sequence '
+            'WHERE a.session_id = ? AND a.id = ? AND a.type = ? AND u.type = ? '
+            'ORDER BY u.sequence DESC LIMIT 1',
+            [
+              sessionId,
+              assistantMessageId,
+              SessionMessageKind.assistant.wire,
+              SessionMessageKind.user.wire,
+            ],
+          )?['id']
+          as String?;
 
   /// Reads events after an exclusive session sequence; -1 includes creation.
   List<SessionEvent> events(

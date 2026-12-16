@@ -1,0 +1,529 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:path/path.dart' as p;
+import 'package:starmd/ai/file_tools/opencode_turn_file_backup.dart';
+import 'package:starmd/core/errors/app_error.dart';
+import 'package:starmd/files/document_store.dart';
+import 'package:starmd/files/workspace_file_mode.dart';
+import 'package:starmd/git/repository_service.dart';
+
+const _session = 's1';
+
+class _Fixture {
+  _Fixture(this.temp, this.workspace, this.privateDirectory);
+
+  static Future<_Fixture> create() async {
+    final temp = await Directory.systemTemp.createTemp('starmd-turn-file-');
+    final root = await Directory(p.join(temp.path, 'workspace')).create();
+    final private = await Directory(p.join(temp.path, 'private')).create();
+    return _Fixture(temp, DocumentStore(root, WorkspaceQueue()), private);
+  }
+
+  final Directory temp, privateDirectory;
+  final DocumentStore workspace;
+  final unsaved = <String>{};
+  final denied = <String>{};
+  OpencodeTurnFileBackup? _journal;
+  OpencodeTurnFileBackup get journal => _journal!;
+
+  Future<void> reopen() async {
+    _journal?.close();
+    _journal = await OpencodeTurnFileBackup.open(
+      workspace: workspace,
+      privateDirectory: privateDirectory,
+      hasUnsavedChanges: unsaved.contains,
+      canAccess: (path) => !denied.contains(path),
+    );
+  }
+
+  Future<void> dispose() async {
+    _journal?.close();
+    await temp.delete(recursive: true);
+  }
+
+  File file(String path) => File(p.join(workspace.root.path, path));
+
+  Future<OpencodeTurnFileMutation> begin(String turn, String path) =>
+      journal.begin(sessionId: _session, turnId: turn, paths: [path]);
+
+  Future<void> write(String turn, String path, List<int> data) async {
+    final attempt = await begin(turn, path);
+    try {
+      await physicalWrite(attempt, path, data);
+      await attempt.recordApplied(
+        path,
+        expected: OpencodeTurnFileResult.bytes(data),
+      );
+    } finally {
+      await attempt.finish();
+    }
+  }
+
+  Future<void> physicalWrite(
+    OpencodeTurnFileMutation attempt,
+    String path,
+    List<int> data,
+  ) async {
+    await workspace.replaceWorkspaceBytes(
+      path,
+      data,
+      createParents: false,
+      existed: await file(path).exists(),
+      check: () => attempt.checkBeforeWrite(path),
+      dispatch: () {},
+    );
+  }
+
+  Future<void> remove(String turn, String path) async {
+    final attempt = await begin(turn, path);
+    try {
+      await workspace.removeWorkspaceFile(
+        path,
+        check: () => attempt.checkBeforeWrite(path),
+        dispatch: () {},
+      );
+      await attempt.recordApplied(
+        path,
+        expected: const OpencodeTurnFileResult.missing(),
+      );
+    } finally {
+      await attempt.finish();
+    }
+  }
+
+  Future<OpencodeTurnFileReport> stage(List<String> turns) =>
+      journal.stage(sessionId: _session, turnIds: turns);
+}
+
+Matcher _appError(AppErrorCode code) =>
+    isA<AppError>().having((error) => error.code, 'code', code);
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  late _Fixture fixture;
+
+  setUp(() async {
+    fixture = await _Fixture.create();
+    addTearDown(fixture.dispose);
+    await fixture.reopen();
+  });
+
+  test('stage and clear after reopen preserve exact markup, empty files and absence', () async {
+    const original = [0xef, 0xbb, 0xbf, 0x41, 0x0d, 0x0a, 0x42, 0x0a, 0x43];
+    await fixture.file('before.md').writeAsBytes(original);
+    await fixture.file('empty.md').create();
+    await fixture.file('other.md').writeAsString('outside the turn');
+    await Future.wait([
+      fixture.write('t1', 'before.md', utf8.encode('replacement')),
+      fixture.write('t1', 'empty.md', utf8.encode('filled')),
+      fixture.write('t1', 'new.md', const []),
+    ]);
+    await fixture.reopen();
+
+    final staged = await fixture.stage(['t1']);
+    expect(staged.complete, isTrue, reason: staged.failures.toString());
+    expect(
+      staged.restored,
+      unorderedEquals(['before.md', 'empty.md', 'new.md']),
+    );
+    expect(await fixture.file('before.md').readAsBytes(), original);
+    expect(await fixture.file('empty.md').readAsBytes(), isEmpty);
+    expect(await fixture.file('new.md').exists(), isFalse);
+    expect(await fixture.file('other.md').readAsString(), 'outside the turn');
+
+    await fixture.reopen();
+    final cleared = await fixture.journal.clear(_session);
+    expect(cleared.complete, isTrue, reason: cleared.failures.toString());
+    expect(await fixture.file('before.md').readAsString(), 'replacement');
+    expect(await fixture.file('empty.md').readAsString(), 'filled');
+    expect(await fixture.file('new.md').readAsBytes(), isEmpty);
+  });
+
+  test(
+    'repeated writes and consecutive stages retain each correct origin',
+    () async {
+      final file = fixture.file('note.md');
+      await file.writeAsString('base');
+      await fixture.write('t1', 'note.md', utf8.encode('intermediate'));
+      await fixture.write('t1', 'note.md', utf8.encode('first'));
+      await fixture.write('t2', 'note.md', utf8.encode('second'));
+      expect((await fixture.stage(['t2'])).complete, isTrue);
+      expect(await file.readAsString(), 'first');
+      final retry = await fixture.stage(['t2']);
+      expect(retry.unchanged, ['note.md']);
+      expect(retry.complete, isTrue);
+      await fixture.reopen();
+      final extended = await fixture.stage(['t1', 't2']);
+      expect(extended.complete, isTrue, reason: extended.failures.toString());
+      expect(await file.readAsString(), 'base');
+      expect((await fixture.stage(['t2'])).complete, isTrue);
+      expect(await file.readAsString(), 'first');
+
+      final cleared = await fixture.journal.clear(_session);
+      expect(cleared.complete, isTrue, reason: cleared.failures.toString());
+      expect(await file.readAsString(), 'second');
+      expect((await fixture.stage(['t2'])).complete, isTrue);
+      fixture.journal.commit(_session);
+      await fixture.reopen();
+      expect((await fixture.journal.clear(_session)).unchanged, isEmpty);
+      expect(await file.readAsString(), 'first');
+      expect((await fixture.stage(['t1'])).complete, isTrue);
+      expect(await file.readAsString(), 'base');
+    },
+  );
+
+  test('restore exact move endpoints, not a source left untouched after partial failure', () async {
+    final source = fixture.file('source.md'),
+        target = fixture.file('target.md');
+    await source.writeAsString('source');
+    await target.writeAsString('prior target');
+    await fixture.write('t1', 'target.md', await source.readAsBytes());
+    final refused = await fixture.begin('t1', 'source.md');
+    await refused.finish(); // Source was never physically removed.
+    await fixture.reopen();
+    expect((await fixture.stage(['t1'])).restored, ['target.md']);
+    expect(await source.readAsString(), 'source');
+    expect(await target.readAsString(), 'prior target');
+    expect((await fixture.journal.clear(_session)).complete, isTrue);
+
+    await fixture.write('t2', 'new-target.md', await source.readAsBytes());
+    await fixture.remove('t2', 'source.md');
+    expect(await source.exists(), isFalse);
+    await fixture.reopen();
+    final moved = await fixture.stage(['t2']);
+    expect(moved.restored, unorderedEquals(['source.md', 'new-target.md']));
+    expect(await source.readAsString(), 'source');
+    expect(await fixture.file('new-target.md').exists(), isFalse);
+  });
+
+  test('dirty and revoked paths can be retried; a same-byte new file still conflicts', () async {
+    for (final path in ['safe.md', 'dirty.md', 'denied.md']) {
+      await fixture.file(path).writeAsString('before');
+      await fixture.write('t1', path, utf8.encode('after'));
+    }
+    final replaced = fixture.file('created.md');
+    await fixture.write('t1', 'created.md', utf8.encode('agent bytes'));
+    await fixture.file('external.tmp').writeAsString('agent bytes');
+    await fixture.file('external.tmp').rename(replaced.path);
+    fixture.unsaved.add('dirty.md');
+    fixture.denied.add('denied.md');
+    await fixture.reopen();
+
+    final partial = await fixture.stage(['t1']);
+    expect(partial.restored, ['safe.md']);
+    expect(partial.failures, {
+      'dirty.md': AppErrorCode.unsavedDocuments,
+      'denied.md': AppErrorCode.invalidPath,
+      'created.md': AppErrorCode.fileChangedExternally,
+    });
+    expect(await replaced.readAsString(), 'agent bytes');
+    expect(await fixture.file('dirty.md').readAsString(), 'after');
+    expect(await fixture.file('denied.md').readAsString(), 'after');
+    expect(await fixture.file('safe.md').readAsString(), 'before');
+
+    fixture.unsaved.clear();
+    fixture.denied.clear();
+    final retry = await fixture.stage(['t1']);
+    expect(retry.restored, unorderedEquals(['dirty.md', 'denied.md']));
+    expect(retry.failures.keys, ['created.md']);
+    await fixture.file('safe.md').writeAsString('current user edit');
+    final cleared = await fixture.journal.clear(_session);
+    expect(cleared.failures, {'safe.md': AppErrorCode.fileChangedExternally});
+    expect(await fixture.file('safe.md').readAsString(), 'current user edit');
+    expect(await fixture.file('dirty.md').readAsString(), 'after');
+  });
+
+  test(
+    'outside edit after prepare stops dispatch and is not guessed on reopen',
+    () async {
+      final file = fixture.file('note.md');
+      await file.writeAsString('original');
+      final attempt = await fixture.begin('t1', 'note.md');
+      await file.writeAsString('manual external update');
+      await expectLater(
+        fixture.physicalWrite(attempt, 'note.md', utf8.encode('agent intent')),
+        throwsA(_appError(AppErrorCode.fileChangedExternally)),
+      );
+      await attempt.finish();
+      await fixture.reopen();
+      expect((await fixture.stage(['t1'])).failures, {
+        'note.md': AppErrorCode.fileChangedExternally,
+      });
+      expect(await file.readAsString(), 'manual external update');
+    },
+  );
+
+  test('reopen distinguishes recorded effects from filesystem writes missing a receipt', () async {
+    await fixture.file('confirmed.md').writeAsString('before');
+    final confirmed = await fixture.begin('t1', 'confirmed.md');
+    final bytes = utf8.encode('new data');
+    await fixture.physicalWrite(confirmed, 'confirmed.md', bytes);
+    await confirmed.recordApplied(
+      'confirmed.md',
+      expected: OpencodeTurnFileResult.bytes(bytes),
+    );
+    final unknown = await fixture.begin('t1', 'unknown.md');
+    await fixture.physicalWrite(unknown, 'unknown.md', bytes);
+    await fixture.reopen(); // The second attempt did not publish a result.
+
+    final staged = await fixture.stage(['t1']);
+    expect(staged.restored, ['confirmed.md']);
+    expect(staged.failures, {'unknown.md': AppErrorCode.fileChangedExternally});
+    expect(await fixture.file('confirmed.md').readAsString(), 'before');
+    expect(await fixture.file('unknown.md').readAsString(), 'new data');
+  });
+
+  test(
+    'prepared journal storage cannot overlap the selected workspace',
+    () async {
+      await expectLater(
+        OpencodeTurnFileBackup.open(
+          workspace: fixture.workspace,
+          privateDirectory: fixture.workspace.root,
+        ),
+        throwsA(_appError(AppErrorCode.invalidPath)),
+      );
+    },
+  );
+  test(
+    'only the exact durable commit intent retires a staged recovery',
+    () async {
+      final file = fixture.file('note.md');
+      await file.writeAsString('before');
+      await fixture.write('t1', 'note.md', utf8.encode('after'));
+      final first = await fixture.journal.stage(
+        sessionId: _session,
+        turnIds: ['t1'],
+        intentId: 'staged-a',
+      );
+      expect(first.restored, ['note.md']);
+      await fixture.reopen();
+      fixture.journal.commit(_session, intentId: 'unrelated');
+      expect((await fixture.journal.clear(_session)).restored, ['note.md']);
+      expect(await file.readAsString(), 'after');
+
+      final next = await fixture.journal.stage(
+        sessionId: _session,
+        turnIds: ['t1'],
+        intentId: 'staged-b',
+      );
+      expect(next.restored, ['note.md']);
+      await fixture.reopen();
+      fixture.journal.commit(_session, intentId: 'staged-b');
+      expect((await fixture.journal.clear(_session)).restored, isEmpty);
+      expect(await file.readAsString(), 'before');
+    },
+  );
+
+  test(
+    'matching commit cannot erase an ambiguous interrupted restoration',
+    () async {
+      final file = fixture.file('note.md');
+      await file.writeAsString('before');
+      await fixture.write('t1', 'note.md', utf8.encode('after'));
+      final crashy = await OpencodeTurnFileBackup.open(
+        workspace: DocumentStore(
+          fixture.workspace.root,
+          WorkspaceQueue(),
+          replace: (temporary, target) async {
+            await temporary.rename(target.path);
+            throw FileSystemException('result lost after replacement');
+          },
+        ),
+        privateDirectory: fixture.privateDirectory,
+      );
+      addTearDown(crashy.close);
+      final result = await crashy.stage(
+        sessionId: _session,
+        turnIds: ['t1'],
+        intentId: 'uncertain',
+      );
+      expect(result.failures, {'note.md': AppErrorCode.storageFailed});
+      expect(await file.readAsString(), 'before');
+      await fixture.reopen();
+      fixture.journal.commit(_session, intentId: 'uncertain');
+      final cleared = await fixture.journal.clear(_session);
+      expect(cleared.failures, {'note.md': AppErrorCode.fileChangedExternally});
+      expect(await file.readAsString(), 'before');
+    },
+  );
+  test('isolated native Git worktree recovers files without touching Index or HEAD', () async {
+    final repo = RepositoryService(fixture.workspace);
+    await repo.execute(RepositoryCommand.init);
+    const path = 'note.md';
+    final file = fixture.file(path);
+    await file.writeAsString('HEAD content');
+    await repo.execute(RepositoryCommand.stage, path: path);
+    await repo.execute(
+      RepositoryCommand.commit,
+      name: 'Fixture',
+      email: 'fixture@example.invalid',
+      message: 'initial fixture',
+    );
+    await file.writeAsString('staged content');
+    await repo.execute(RepositoryCommand.stage, path: path);
+    final index = await fixture.file('.git/index').readAsBytes();
+    final head = await fixture.file('.git/HEAD').readAsBytes();
+    await file.writeAsString('worktree before');
+    await fixture.write('t1', path, utf8.encode('agent result'));
+    await fixture.reopen();
+    final reverted = await fixture.stage(['t1']);
+    expect(reverted.restored, [path]);
+    expect(await file.readAsString(), 'worktree before');
+    expect(await fixture.file('.git/index').readAsBytes(), index);
+    expect(await fixture.file('.git/HEAD').readAsBytes(), head);
+  });
+  test(
+    'reopen restores deleted executable mode and preserves private files',
+    () async {
+      final executable = fixture.file('run.sh');
+      final private = fixture.file('private.md');
+      await executable.writeAsString('local fixture');
+      await private.writeAsString('before');
+      const executableMode = 489; // 0751
+      const privateMode = 384; // 0600
+      setWorkspaceFileMode(executable.path, executableMode);
+      setWorkspaceFileMode(private.path, privateMode);
+
+      await fixture.remove('t1', 'run.sh');
+      await fixture.write('t1', 'private.md', utf8.encode('after'));
+      expect((await private.stat()).mode & 511, privateMode);
+      await fixture.reopen();
+      final restored = await fixture.stage(['t1']);
+      expect(restored.restored, unorderedEquals(['run.sh', 'private.md']));
+      expect(await executable.readAsString(), 'local fixture');
+      expect((await executable.stat()).mode & 511, executableMode);
+      expect(await private.readAsString(), 'before');
+      expect((await private.stat()).mode & 511, privateMode);
+
+      await fixture.reopen();
+      final cleared = await fixture.journal.clear(_session);
+      expect(cleared.restored, unorderedEquals(['run.sh', 'private.md']));
+      expect(await executable.exists(), isFalse);
+      expect(await private.readAsString(), 'after');
+      expect((await private.stat()).mode & 511, privateMode);
+    },
+    skip: Platform.isWindows
+        ? 'POSIX permission bits are not Windows ACLs'
+        : false,
+  );
+
+  test(
+    'equal bytes with changed permission bits are a real reversible effect',
+    () async {
+      const path = 'mode-only.md';
+      final file = fixture.file(path);
+      final bytes = utf8.encode('same content');
+      const before = 416; // 0640
+      const after = 384; // 0600
+      await file.writeAsBytes(bytes);
+      setWorkspaceFileMode(file.path, before);
+      final mutation = await fixture.begin('t1', path);
+      await fixture.workspace.replaceWorkspaceBytes(
+        path,
+        bytes,
+        createParents: false,
+        existed: true,
+        mode: after,
+        check: () => mutation.checkBeforeWrite(path),
+        dispatch: () {},
+        applied: () => mutation.recordApplied(
+          path,
+          expected: OpencodeTurnFileResult.bytes(bytes),
+        ),
+      );
+      await mutation.finish();
+      expect((await file.stat()).mode & 511, after);
+      await fixture.reopen();
+
+      expect((await fixture.stage(['t1'])).restored, [path]);
+      expect(await file.readAsBytes(), bytes);
+      expect((await file.stat()).mode & 511, before);
+      expect((await fixture.journal.clear(_session)).restored, [path]);
+      expect(await file.readAsBytes(), bytes);
+      expect((await file.stat()).mode & 511, after);
+    },
+    skip: Platform.isWindows
+        ? 'POSIX permission bits are not Windows ACLs'
+        : false,
+  );
+  test(
+    'case-distinct source and target are separate on Linux',
+    () async {
+      const source = 'readme.md';
+      const target = 'README.md';
+      await fixture.file(source).writeAsString('before');
+      await fixture.write('t1', target, utf8.encode('after'));
+      await fixture.remove('t1', source);
+      await fixture.reopen();
+
+      final staged = await fixture.stage(['t1']);
+      expect(staged.restored, unorderedEquals([source, target]));
+      expect(await fixture.file(source).readAsString(), 'before');
+      expect(await fixture.file(target).exists(), isFalse);
+      final cleared = await fixture.journal.clear(_session);
+      expect(cleared.restored, unorderedEquals([source, target]));
+      expect(await fixture.file(source).exists(), isFalse);
+      expect(await fixture.file(target).readAsString(), 'after');
+    },
+    skip: !Platform.isLinux
+        ? 'Runs against a real case-sensitive Linux worktree'
+        : false,
+  );
+
+  test(
+    'Windows case-only file move restores actual leaf spelling after reopen',
+    () async {
+      const source = 'readme.md';
+      const target = 'README.md';
+      await fixture.file(source).writeAsString('before');
+      expect(
+        await FileSystemEntity.identical(
+          fixture.file(source).path,
+          fixture.file(target).path,
+        ),
+        isTrue,
+      );
+      final bytes = utf8.encode('after');
+      await fixture.write('t1', source, bytes);
+      final rename = await fixture.journal.begin(
+        sessionId: _session,
+        turnId: 't1',
+        paths: [source, target],
+      );
+      await fixture.workspace.renameWorkspaceFileCase(
+        source,
+        target,
+        check: () => rename.checkBeforeWrite(source),
+        dispatch: () {},
+        applied: () => rename.recordApplied(
+          target,
+          expected: OpencodeTurnFileResult.bytes(bytes, basename: target),
+        ),
+      );
+      await rename.finish();
+      Future<List<String>> actualNames() => fixture.workspace.root
+          .list(followLinks: false)
+          .map((entry) => p.basename(entry.path))
+          .toList();
+
+      expect(await actualNames(), [target]);
+      await fixture.reopen();
+      final staged = await fixture.stage(['t1']);
+      expect(staged.restored, [source], reason: staged.failures.toString());
+      expect(await actualNames(), [source]);
+      expect(await fixture.file(source).readAsString(), 'before');
+
+      await fixture.reopen();
+      final cleared = await fixture.journal.clear(_session);
+      expect(cleared.restored, [source], reason: cleared.failures.toString());
+      expect(await actualNames(), [target]);
+      expect(await fixture.file(target).readAsString(), 'after');
+    },
+    skip: !Platform.isWindows
+        ? 'Needs the real Windows case-folding filesystem'
+        : false,
+  );
+}

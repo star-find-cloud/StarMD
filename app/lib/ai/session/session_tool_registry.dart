@@ -31,6 +31,7 @@ final class SessionToolDefinition {
     required SessionToolExecutor execute,
     Map<String, Object?>? outputSchema,
     this.permission,
+    this.handlesPermission = false,
   }) : _registration = (
          model: SessionModelTool(
            name: name.replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '_'),
@@ -46,6 +47,10 @@ final class SessionToolDefinition {
   /// An explicit action understood by the application's permission service;
   /// null opts out of approval, not policy denial by the effective tool name.
   final String? permission;
+
+  /// A file adapter may resolve a batch and authorize its actual paths before
+  /// I/O. [permission] still controls model visibility for that action.
+  final bool handlesPermission;
   String get _action => permission ?? _registration.model.name;
   final ({
     SessionModelTool model,
@@ -167,7 +172,7 @@ final class SessionToolSnapshot {
       progress: invocation.progress,
     );
     SessionLocalToolResult? Function()? beforeDispatch;
-    if (permission != null) {
+    if (permission != null && !tool.handlesPermission) {
       final authorize = _authorize;
       if (authorize == null) {
         return _failure(

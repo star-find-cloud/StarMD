@@ -358,6 +358,27 @@ class DocumentBackups {
     }
   }
 
+  /// Private restore data for agent turns, separate from the manually rotated
+  /// Markdown catalog. Only the selected workspace's journal is returned.
+  Future<Directory> turnRecoveryDirectory(String workspaceRoot) async {
+    final root = p.normalize(p.absolute(workspaceRoot));
+    _outsideWorkspace(root);
+    await _privateFolder();
+    final key = sha256.convert(
+      utf8.encode(Platform.isWindows ? root.toLowerCase() : root),
+    );
+    final turns = Directory(p.join(_folder.path, 'agent-turns'));
+    final location = Directory(p.join(turns.path, key.toString()));
+    for (final directory in [turns, location]) {
+      if (await FileSystemEntity.type(directory.path, followLinks: false) ==
+          FileSystemEntityType.notFound) {
+        await directory.create();
+      }
+      await _directory(directory);
+    }
+    return location;
+  }
+
   Future<void> _privateFolder() async {
     for (final root in _workspaceRoots?.call() ?? const <String>[]) {
       _outsideWorkspace(root);

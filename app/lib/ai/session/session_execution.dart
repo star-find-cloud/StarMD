@@ -50,7 +50,9 @@ extension SessionExecutionLifecycle on OpenCodeSessionStore {
   /// Returns null if the caller must join an existing execution instead.
   /// A prior process's claim retains its time but does not reserve a live owner.
   SessionExecution? startExecution(String sessionId) {
-    if (executionActive(sessionId)) return null;
+    if (executionActive(sessionId) || _pendingFileRevert(sessionId) != null) {
+      return null;
+    }
     return _claimExecution(sessionId);
   }
 

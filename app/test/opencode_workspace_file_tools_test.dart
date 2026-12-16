@@ -1,0 +1,700 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:path/path.dart' as p;
+import 'package:starmd/ai/file_tools/opencode_file_mutation.dart';
+import 'package:starmd/ai/file_tools/opencode_file_queries.dart';
+import 'package:starmd/ai/file_tools/opencode_file_revert.dart';
+import 'package:starmd/ai/file_tools/opencode_file_workspace.dart';
+import 'package:starmd/ai/file_tools/opencode_turn_file_backup.dart';
+import 'package:starmd/ai/session/session_runner.dart';
+import 'package:starmd/ai/session/session_model_transport.dart';
+import 'package:starmd/ai/session/session_store.dart';
+import 'package:starmd/ai/session/session_tool_permission.dart';
+import 'package:starmd/ai/session/session_tool_registry.dart';
+import 'package:starmd/ai/session/session_tool_runtime.dart';
+import 'package:starmd/files/document_store.dart';
+import 'package:starmd/files/workspace_file_mode.dart';
+import 'package:starmd/models/model_config.dart';
+
+import 'support/model_server.dart';
+import 'support/opencode_session_responses_fixture.dart';
+
+class _LoopbackHttp extends HttpOverrides {}
+
+const _session = 'real-files';
+const _finish = SessionModelFinish(reason: 'stop');
+const _eof = SessionModelStreamException(
+  kind: SessionModelErrorKind.interrupted,
+  message: 'Test physical stream ended before the terminal frame',
+);
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  late Directory tmp, root;
+  late File transcript;
+  late OpenCodeSessionStore sessions;
+  late OpencodeTurnFileBackup journal;
+  late OpenCodeFileWorkspace workspace;
+  late SessionToolPermission permissions;
+  late OpenCodeFileLocks locks;
+  late SessionRunCoordinator coordinator;
+  late List<Object> lifecycle;
+  DocumentSession? editor;
+  SessionToolSelection? selection;
+  var selectionOnly = false;
+  Future<void> Function(File target)? beforeReplacement;
+  File file(String name) => File(p.join(root.path, name));
+
+  setUp(() async {
+    tmp = await Directory.systemTemp.createTemp('starmd-real-file-tools-');
+    root = await Directory(p.join(tmp.path, 'workspace')).create();
+    final private = await Directory(p.join(tmp.path, 'private')).create();
+    transcript = File(p.join(private.path, 'session.sqlite3'));
+    sessions = await OpenCodeSessionStore.open(transcript);
+    sessions.create(sessionId: _session, workspaceId: 'test');
+    beforeReplacement = null;
+    final documents = DocumentStore(
+      root,
+      WorkspaceQueue(),
+      replace: (staging, target) async {
+        await beforeReplacement?.call(target);
+        await staging.rename(target.path);
+      },
+    );
+    permissions = SessionToolPermission(
+      rules: const [
+        SessionPermissionRule('*', '*', SessionPermissionEffect.allow),
+        SessionPermissionRule(
+          'read',
+          '*/outside-read.md',
+          SessionPermissionEffect.deny,
+        ),
+      ],
+    );
+    locks = OpenCodeFileLocks();
+    workspace = OpenCodeFileWorkspace(
+      documents: documents,
+      permissions: permissions,
+      scopeFor: (_) => selectionOnly
+          ? SessionToolScope.selection(
+              canAccess: (_) => true,
+              current: () => selection,
+            )
+          : SessionToolScope.workspace(canAccess: (_) => true),
+      editorFor: (_) => editor,
+    );
+    journal = await OpencodeTurnFileBackup.open(
+      workspace: documents,
+      privateDirectory: private,
+      hasUnsavedChanges: (_) => editor?.dirty ?? false,
+      withPaths: <T>(paths, action) =>
+          locks.run(paths.map(workspace.canonical), action),
+    );
+    lifecycle = [];
+    selection = null;
+    selectionOnly = false;
+    editor = null;
+    addTearDown(() async {
+      await coordinator.close();
+      sessions.close();
+      journal.close();
+      await tmp.delete(recursive: true);
+    });
+  });
+
+  void bind(
+    Stream<SessionStreamEvent> Function(int step) script, {
+    String model = 'fixture',
+    SessionModelStream? transportStream,
+  }) {
+    var step = 0;
+    final mutations = OpenCodeFileMutations(
+      workspace: workspace,
+      sessions: sessions,
+      backup: journal,
+      locks: locks,
+    );
+    final runtime = SessionToolRuntime(
+      registry: SessionToolRegistry([
+        ...openCodeFileQueries(workspace),
+        ...mutations.tools,
+      ]),
+      permissions: permissions,
+      accessFor: (_, _) =>
+          throw StateError('File handlers resolve their actual resources'),
+    );
+    final runner = OpenCodeSessionRunner(
+      sessions,
+      stream: transportStream ?? ((_) => script(++step)),
+      select: (id) => runtime.select(
+        SessionRunnerSelection(
+          agent: 'build',
+          model: SessionModelRef(providerId: 'local', id: model),
+          system: const [],
+        ),
+        sessionId: id,
+      ),
+      retryWait: (_) async {},
+    );
+    coordinator = SessionRunCoordinator(
+      sessions,
+      drain: runner.drain,
+      reportLifecycleFailure: (error, _) => lifecycle.add(error),
+    );
+  }
+
+  Future<SessionAdmission> admit() => sessions.prompt(
+    sessionId: _session,
+    resume: false,
+    prepare: (_) => {'text': 'work'},
+  );
+  Iterable<SessionEvent> records(SessionEventKind kind) =>
+      sessions.events(_session).where((e) => e.kind == kind);
+  SessionToolCall tool(String id, String name, Map<String, Object?> input) =>
+      SessionToolCall(id: id, name: name, input: input);
+  Future<void> waitForWrites(int n) async {
+    final limit = Stopwatch()..start();
+    while (records(SessionEventKind.toolSuccess).length < n) {
+      if (limit.elapsed > const Duration(seconds: 5)) {
+        throw StateError(
+          'Expected $n tool successes, got ${sessions.events(_session).map((e) => (e.kind, e.data)).toList()}',
+        );
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+    }
+  }
+
+  test('complete writes survive drop, incomplete call does not run, staged revert restores bytes', () async {
+    final original = [239, 187, 191, ...'before\r\n'.codeUnits];
+    await file('original.md').writeAsBytes(original);
+    await file('incomplete.md').writeAsString('untouched');
+    bind((step) async* {
+      if (step != 1) {
+        yield _finish;
+        return;
+      }
+      yield tool('written', 'write', {
+        'path': 'original.md',
+        'content': 'changed',
+      });
+      yield tool('created', 'write', {
+        'path': 'nested/new.md',
+        'content': 'new text',
+      });
+      await waitForWrites(2);
+      yield const SessionToolInputStart(id: 'partial', name: 'write');
+      yield const SessionToolInputDelta(
+        id: 'partial',
+        name: 'write',
+        text: '{"path":"incomplete.md"',
+      );
+      throw _eof;
+    });
+    final turn = await admit();
+    await coordinator.run(_session);
+    expect(records(SessionEventKind.retryScheduled), hasLength(1));
+    expect(records(SessionEventKind.toolCalled), hasLength(2));
+    expect(records(SessionEventKind.toolSuccess), hasLength(2));
+    expect(await file('original.md').readAsBytes(), [
+      239,
+      187,
+      191,
+      ...'changed'.codeUnits,
+    ]);
+    expect(await file('nested/new.md').readAsString(), 'new text');
+    expect(await file('incomplete.md').readAsString(), 'untouched');
+    final rewind = OpenCodeFileRevert(sessions, journal);
+    final report = await rewind.stage(_session, turn.id);
+    expect(report.failures, isEmpty);
+    expect(report.restored, unorderedEquals(['original.md', 'nested/new.md']));
+    expect(await file('original.md').readAsBytes(), original);
+    expect(await file('nested/new.md').exists(), false);
+    expect(await file('incomplete.md').readAsString(), 'untouched');
+    expect(sessions.stagedBoundary(_session), turn.id);
+    expect(lifecycle, isEmpty);
+  });
+
+  test('read-after-write and grep use actual authorized bytes; path outside is rejected', () async {
+    await file('outside-read.md').writeAsString('shared secret\n');
+    bind((step) async* {
+      if (step == 1) {
+        yield tool('write', 'write', {
+          'path': 'in.md',
+          'content': 'shared text\n',
+        });
+      }
+      if (step == 2) {
+        yield tool('read', 'read', {'path': 'in.md'});
+        yield tool('find', 'grep', {
+          'pattern': 'shared',
+          'literal': true,
+          'path': '.',
+        });
+        yield tool('outside', 'read', {'path': '../private/session.sqlite3'});
+      }
+      yield _finish;
+    });
+    await admit();
+    await coordinator.run(_session);
+    expect(records(SessionEventKind.toolSuccess).length, 3);
+    final successful = records(SessionEventKind.toolSuccess)
+        .map((e) => e.data.toString())
+        .join('\n');
+    expect(successful, contains('shared text'));
+    expect(successful, isNot(contains('shared secret')));
+    expect(
+      records(SessionEventKind.toolFailed).single.data.toString(),
+      contains('invalidPath'),
+    );
+  });
+
+  test('selection edit modifies only attached occurrence and read shows only current selection', () async {
+    const contents = 'old outside\nold inside\nno outside';
+    await file('range.md').writeAsString(contents);
+    editor = await workspace.documents.open('range.md');
+    selectionOnly = true;
+    selection = SessionToolSelection(
+      file('range.md').path,
+      start: 12,
+      end: 22,
+      revision: editor!.revision,
+    );
+    bind((step) async* {
+      if (step == 1) yield tool('read', 'read', {'path': 'range.md'});
+      if (step == 2) {
+        yield tool('edit', 'edit', {
+          'path': 'range.md',
+          'oldString': 'old',
+          'newString': 'new',
+        });
+      }
+      yield _finish;
+    });
+    await admit();
+    await coordinator.run(_session);
+    expect(
+      await file('range.md').readAsString(),
+      'old outside\nnew inside\nno outside',
+    );
+    final successful = records(SessionEventKind.toolSuccess)
+        .map((e) => e.data.toString())
+        .join('\n');
+    expect(successful, contains('old inside'));
+    expect(successful, isNot(contains('old outside')));
+  });
+  test('patch checks all resolved paths before changing any file', () async {
+    await file('first.md').writeAsString('before\n');
+    await file('denied.md').writeAsString('keep\n');
+    permissions.setSessionRules(_session, const [
+      SessionPermissionRule(
+        'edit',
+        '*/denied.md',
+        SessionPermissionEffect.deny,
+      ),
+    ]);
+    bind((step) async* {
+      if (step == 1) {
+        yield tool('patch', 'patch', {
+          'patchText': [
+            '*** Begin Patch',
+            '*** Update File: first.md',
+            '@@',
+            '-before',
+            '+after',
+            '*** Delete File: denied.md',
+            '*** End Patch',
+          ].join('\n'),
+        });
+      }
+      yield _finish;
+    }, model: 'gpt-5-fixture');
+    final turn = await admit();
+    await coordinator.run(_session);
+    expect(await file('first.md').readAsString(), 'before\n');
+    expect(await file('denied.md').readAsString(), 'keep\n');
+    expect(
+      records(SessionEventKind.toolFailed).single.data.toString(),
+      contains('permission.rejected'),
+    );
+    final report = await OpenCodeFileRevert(
+      sessions,
+      journal,
+    ).stage(_session, turn.id);
+    expect(report.restored, isEmpty);
+    expect(report.failures, isEmpty);
+  });
+
+  test(
+    'restore reports partial effects and keeps a later independent write',
+    () async {
+      await file('left.md').writeAsString('left before');
+      await file('right.md').writeAsString('right before');
+      bind((step) async* {
+        if (step == 1) {
+          yield tool('left', 'write', {
+            'path': 'left.md',
+            'content': 'left tool',
+          });
+          yield tool('right', 'write', {
+            'path': 'right.md',
+            'content': 'right tool',
+          });
+          await waitForWrites(2);
+        }
+        yield _finish;
+      });
+      final turn = await admit();
+      await coordinator.run(_session);
+      await file('right.md').writeAsString('right later user');
+      final revert = OpenCodeFileRevert(sessions, journal);
+      final result = await revert.stage(_session, turn.id);
+      expect(result.restored, ['left.md']);
+      expect(result.failures.keys, ['right.md']);
+      expect(sessions.stagedBoundary(_session), isNull);
+      expect(await file('left.md').readAsString(), 'left before');
+      expect(await file('right.md').readAsString(), 'right later user');
+      final cleared = await revert.clear(_session);
+      expect(cleared.complete, isTrue);
+      expect(await file('left.md').readAsString(), 'left tool');
+      expect(await file('right.md').readAsString(), 'right later user');
+    },
+  );
+  test(
+    'failed source removal leaves the move target journaled and reversible',
+    () async {
+      await file('from.md').writeAsString('old source\n');
+      await file('to.md').writeAsString('old target\n');
+      beforeReplacement = (target) async {
+        if (p.basename(target.path) == 'to.md') {
+          beforeReplacement = null;
+          await file('from.md').writeAsString('external source\n');
+        }
+      };
+      bind((step) async* {
+        if (step == 1) {
+          yield tool('move', 'patch', {
+            'patchText': [
+              '*** Begin Patch',
+              '*** Update File: from.md',
+              '*** Move to: to.md',
+              '@@',
+              '-old source',
+              '+moved text',
+              '*** End Patch',
+            ].join('\n'),
+          });
+        }
+        yield _finish;
+      }, model: 'gpt-5-fixture');
+      final turn = await admit();
+      await coordinator.run(_session);
+      expect(await file('from.md').readAsString(), 'external source\n');
+      expect(await file('to.md').readAsString(), 'moved text\n');
+      expect(
+        records(SessionEventKind.toolFailed).single.data.toString(),
+        contains('but failed to remove'),
+      );
+      final restored = await OpenCodeFileRevert(
+        sessions,
+        journal,
+      ).stage(_session, turn.id);
+      expect(restored.complete, isTrue);
+      expect(restored.restored, ['to.md']);
+      expect(await file('from.md').readAsString(), 'external source\n');
+      expect(await file('to.md').readAsString(), 'old target\n');
+    },
+  );
+  test('TLS provider drops after two actual writes, restart replays only landings', () async {
+    final previous = HttpOverrides.current;
+    HttpOverrides.global = _LoopbackHttp();
+    addTearDown(() => HttpOverrides.global = previous);
+    final server = await ModelServer.create();
+    addTearDown(server.close);
+    final transport = OpenCodeModelTransport(
+      clientFactory: server.client,
+      authorize: (_) => (
+        config: ModelConfig(
+          id: ModelConfig.newId(),
+          provider: ModelProvider.custom,
+          name: 'Node 5 synthetic TLS',
+          model: 'fixture',
+          endpoint: server.endpoint,
+          protocol: ModelProtocol.responses,
+        ),
+        key: 'test-key',
+      ),
+    );
+    await file('first.md').writeAsString('one before');
+    await file('third.md').writeAsString('unchanged');
+    server.handler = (request) async {
+      final count = server.bodies.length;
+      final response = request.response;
+      startModelSse(response);
+      startOpenCodeResponse(response, 'r$count');
+      if (count == 1) {
+        writeOpenCodeResponseCall(
+          response,
+          index: 0,
+          name: 'write',
+          arguments: '{"path":"first.md","content":"one after"}',
+          completed: true,
+        );
+        writeOpenCodeResponseCall(
+          response,
+          index: 1,
+          name: 'write',
+          arguments: '{"path":"second.md","content":"two created"}',
+          completed: true,
+        );
+        await response.flush();
+        await waitForWrites(2);
+        writeOpenCodeResponseCall(
+          response,
+          index: 2,
+          name: 'write',
+          arguments: '{"path":"third.md","content":',
+          completed: false,
+        );
+        await response.flush();
+        return; // Server closes this actual TLS SSE response without a terminal.
+      }
+      finishOpenCodeResponse(
+        response,
+        'Recovered without repeating local edits.',
+      );
+    };
+    bind(
+      (_) => throw StateError('The test must use transport'),
+      transportStream: transport.stream,
+    );
+    final turn = await admit();
+    try {
+      await coordinator.run(_session).timeout(const Duration(seconds: 15));
+    } on SessionRunFailure catch (error) {
+      fail(
+        'TLS runner returned ${error.error}; requests: ${server.bodies.length}; events: ${sessions.events(_session).map((e) => (e.kind, e.data)).toList()}',
+      );
+    }
+    expect(server.bodies.length, 2);
+    final replay = server.bodies.last['input'].toString();
+    expect(replay, contains('call_0'));
+    expect(replay, contains('call_1'));
+    expect(replay, isNot(contains('call_2')));
+    expect(records(SessionEventKind.toolSuccess), hasLength(2));
+    expect(await file('first.md').readAsString(), 'one after');
+    expect(await file('second.md').readAsString(), 'two created');
+    expect(await file('third.md').readAsString(), 'unchanged');
+    final rewind = OpenCodeFileRevert(sessions, journal);
+    final applied = await rewind.stage(_session, turn.id);
+    expect(applied.restored, unorderedEquals(['first.md', 'second.md']));
+    expect(await file('first.md').readAsString(), 'one before');
+    expect(await file('second.md').exists(), false);
+  });
+
+  test('implicit prompt commit reconciles exact file intent after reopening transcript', () async {
+    await file('one.md').writeAsString('baseline\n');
+    bind((step) async* {
+      if (step == 1) {
+        yield tool('write', 'write', {
+          'path': 'one.md',
+          'content': 'AI bytes\n',
+        });
+      }
+      yield _finish;
+    });
+    final original = await admit();
+    await coordinator.run(_session);
+    final rewind = OpenCodeFileRevert(sessions, journal);
+    expect((await rewind.stage(_session, original.id)).complete, true);
+    expect(await file('one.md').readAsString(), 'baseline\n');
+    final next = await admit(); // Prompts implicitly commit the observed stage.
+    expect(sessions.stagedBoundary(_session), isNull);
+    expect(sessions.committedFileRevertIntents(_session), hasLength(1));
+    final reopened = await OpenCodeSessionStore.open(transcript);
+    try {
+      final reconstructed = OpenCodeFileRevert(reopened, journal);
+      expect((await reconstructed.clear(_session)).restored, isEmpty);
+      expect(await file('one.md').readAsString(), 'baseline\n');
+      expect([
+        ...reopened.inbox(_session).map((entry) => entry.id),
+        ...reopened.messages(_session).map((entry) => entry.id),
+      ], contains(next.id));
+    } finally {
+      reopened.close();
+    }
+  });
+  test(
+    'same path writes serialize and stage returns only the first bytes',
+    () async {
+      await file('one.md').writeAsString('initial');
+      bind((step) async* {
+        if (step == 1) {
+          yield tool('first', 'write', {'path': 'one.md', 'content': 'first'});
+          yield tool('second', 'write', {
+            'path': 'one.md',
+            'content': 'second',
+          });
+          await waitForWrites(2);
+        }
+        yield _finish;
+      });
+      final turn = await admit();
+      await coordinator.run(_session);
+      expect(await file('one.md').readAsString(), 'second');
+      final stage = await OpenCodeFileRevert(
+        sessions,
+        journal,
+      ).stage(_session, turn.id);
+      expect(stage.restored, ['one.md']);
+      expect(await file('one.md').readAsString(), 'initial');
+    },
+  );
+
+  test(
+    'live permission changes block queued write before disk or journal',
+    () async {
+      await file('lock.md').writeAsString('original');
+      permissions.setSessionRules(_session, const [
+        SessionPermissionRule('edit', '*', SessionPermissionEffect.ask),
+      ]);
+      bind((step) async* {
+        if (step == 1) {
+          yield tool('waiting', 'write', {
+            'path': 'lock.md',
+            'content': 'blocked',
+          });
+        }
+        yield _finish;
+      });
+      final turn = await admit();
+      final run = coordinator.run(_session);
+      final start = Stopwatch()..start();
+      while (permissions.pending(_session).isEmpty &&
+          start.elapsed < const Duration(seconds: 3)) {
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+      }
+      final pending = permissions.pending(_session).single;
+      expect(await file('lock.md').readAsString(), 'original');
+      expect(pending.request.targets.single.path, file('lock.md').path);
+      permissions.setSessionRules(_session, const [
+        SessionPermissionRule(
+          'edit',
+          '*/lock.md',
+          SessionPermissionEffect.deny,
+        ),
+      ]);
+      expect(permissions.reply(pending.id, SessionPermissionReply.once), false);
+      await run;
+      expect(await file('lock.md').readAsString(), 'original');
+      expect(
+        records(SessionEventKind.toolFailed).single.data.toString(),
+        contains('permission.rejected'),
+      );
+      final stage = await OpenCodeFileRevert(
+        sessions,
+        journal,
+      ).stage(_session, turn.id);
+      expect(stage.restored, isEmpty);
+    },
+  );
+
+  test(
+    'existing private file permissions are not widened by a whole file write',
+    () async {
+      await file('private.md').writeAsString('before');
+      setWorkspaceFileMode(file('private.md').path, 384); // 0600
+      bind((step) async* {
+        if (step == 1) {
+          yield tool('write', 'write', {
+            'path': 'private.md',
+            'content': 'after',
+          });
+        }
+        yield _finish;
+      });
+      await admit();
+      await coordinator.run(_session);
+      expect(await file('private.md').readAsString(), 'after');
+      expect((await file('private.md').stat()).mode & 511, 384);
+    },
+    skip: Platform.isWindows ? 'POSIX permission bits' : false,
+  );
+  test(
+    'case-only patch move preserves native spelling and restores original path',
+    () async {
+      await file('same.md').writeAsString('before\n');
+      bind((step) async* {
+        if (step == 1) {
+          yield tool('case', 'patch', {
+            'patchText': [
+              '*** Begin Patch',
+              '*** Update File: same.md',
+              '*** Move to: Same.md',
+              '@@',
+              '-before',
+              '+after',
+              '*** End Patch',
+            ].join('\n'),
+          });
+        }
+        yield _finish;
+      }, model: 'gpt-5-fixture');
+      final turn = await admit();
+      await coordinator.run(_session);
+      expect(await root.list().map((e) => p.basename(e.path)).toList(), [
+        'Same.md',
+      ]);
+      expect(await file('Same.md').readAsString(), 'after\n');
+      final report = await OpenCodeFileRevert(
+        sessions,
+        journal,
+      ).stage(_session, turn.id);
+      expect(report.complete, isTrue);
+      expect(await root.list().map((e) => p.basename(e.path)).toList(), [
+        'same.md',
+      ]);
+      expect(await file('same.md').readAsString(), 'before\n');
+    },
+  );
+  test(
+    'corrected filename still requests its own canonical read grant',
+    () async {
+      final corrected = file('with\u00a0space.md');
+      await corrected.writeAsString('report title');
+      permissions.setSessionRules(_session, [
+        SessionPermissionRule(
+          'read',
+          corrected.path,
+          SessionPermissionEffect.ask,
+        ),
+      ]);
+      bind((step) async* {
+        if (step == 1) {
+          yield tool('filename', 'read', {'path': 'with space.md'});
+        }
+        yield _finish;
+      });
+      await admit();
+      final run = coordinator.run(_session);
+      final start = Stopwatch()..start();
+      while (permissions.pending(_session).isEmpty &&
+          start.elapsed < const Duration(seconds: 3)) {
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+      }
+      final pending = permissions.pending(_session).single;
+      expect(pending.request.targets.single.path, corrected.path);
+      expect(records(SessionEventKind.toolSuccess), isEmpty);
+      expect(
+        permissions.reply(pending.id, SessionPermissionReply.once),
+        isTrue,
+      );
+      await run;
+      expect(
+        records(SessionEventKind.toolSuccess).single.data.toString(),
+        contains('report title'),
+      );
+    },
+  );
+}

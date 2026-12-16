@@ -154,6 +154,10 @@ final class SessionRunCoordinator {
   Future<void> run(String sessionId, {bool continued = false}) async {
     while (true) {
       _requireOpen();
+      if (_store._pendingFileRevert(sessionId) case final pending?) {
+        await pending;
+        continue;
+      }
       final current = _periods?[sessionId];
       if (current != null &&
           (current.settling || current.cancellation.reason != null)) {
@@ -181,6 +185,14 @@ final class SessionRunCoordinator {
     SessionPromotable promotable = SessionPromotable.input,
   }) {
     _requireOpen();
+    if (_store._pendingFileRevert(sessionId) case final pending?) {
+      unawaited(
+        pending.then((_) {
+          if (!_closed) wake(sessionId, promotable: promotable);
+        }),
+      );
+      return;
+    }
     final current = _periods?[sessionId];
     if (current == null) {
       _start(sessionId, promotable);

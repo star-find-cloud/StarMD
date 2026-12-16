@@ -83,16 +83,16 @@ final class SessionToolRuntime {
             grant.checkBeforeDispatch();
             return null;
           } on SessionToolPermissionFailure catch (failure) {
-            return _permissionFailure(failure);
+            return permissionFailure(failure);
           }
         },
       );
     } on SessionToolPermissionFailure catch (failure) {
-      return (rejection: _permissionFailure(failure), beforeDispatch: null);
+      return (rejection: permissionFailure(failure), beforeDispatch: null);
     }
   }
 
-  static SessionLocalToolResult _permissionFailure(
+  static SessionLocalToolResult permissionFailure(
     SessionToolPermissionFailure failure,
   ) => switch (failure.kind) {
     SessionPermissionFailureKind.declined => throw const SessionToolDeclined(),

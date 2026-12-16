@@ -8,6 +8,7 @@ import 'package:path/path.dart' as p;
 
 import '../core/errors/app_error.dart';
 import 'platform_files.dart' show filesChannel;
+import 'workspace_file_mode.dart';
 
 part 'linked_documents.dart';
 
@@ -205,6 +206,21 @@ class DocumentStore {
     await _resolve(relative, allowMissingParents: true);
   }
 
+  /// Checks a workspace-relative tool path without following links or creating
+  /// missing components. The empty path is the already selected workspace.
+  Future<FileSystemEntityType> inspectWorkspacePath(String relative) async {
+    if (relative.isEmpty) {
+      await _validateRoot();
+      return FileSystemEntityType.directory;
+    }
+    final path = await _resolve(
+      relative,
+      anyKind: true,
+      allowMissingParents: true,
+    );
+    return FileSystemEntity.type(path, followLinks: false);
+  }
+
   Future<Directory> resolveDirectory(String relative) async {
     if (relative.isEmpty) {
       await _validateRoot();
@@ -261,9 +277,10 @@ class DocumentStore {
     bool markdownOnly = false,
     bool directory = false,
     bool allowMissingParents = false,
+    bool anyKind = false,
   }) async {
     final wikiSnapshot =
-        !directory && !markdownOnly && relative == wikiSnapshotPath;
+        !anyKind && !directory && !markdownOnly && relative == wikiSnapshotPath;
     if (!wikiSnapshot &&
         !validRelativePath(relative, markdownOnly: markdownOnly)) {
       throw const AppError(AppErrorCode.invalidPath);
@@ -280,6 +297,7 @@ class DocumentStore {
               !(allowMissingParents &&
                   type == FileSystemEntityType.notFound)) ||
           (i == parts.length - 1 &&
+              !anyKind &&
               type !=
                   (directory
                       ? FileSystemEntityType.directory
@@ -517,6 +535,143 @@ class DocumentStore {
       return SaveOutcome(cleanupFailed: cleanupFailed);
     });
   }
+
+  /// Write checked tool/recovery bytes at a regular workspace path. The
+  /// caller supplies the per-path baseline check and journals each actual
+  /// effect before releasing its mutation lock.
+  Future<void> replaceWorkspaceBytes(
+    String relative,
+    List<int> bytes, {
+    required bool createParents,
+    required bool existed,
+    int? mode,
+    required Future<void> Function() check,
+    required void Function() dispatch,
+    Future<void> Function()? applied,
+  }) => queue.run(() async {
+    final target = File(
+      p.joinAll([root.absolute.path, ...relative.split('/')]),
+    );
+    final kind = await inspectWorkspacePath(relative);
+    if (kind != FileSystemEntityType.file &&
+        kind != FileSystemEntityType.notFound) {
+      throw const AppError(AppErrorCode.invalidPath);
+    }
+    await check();
+    final permissions = Platform.isWindows
+        ? null
+        : mode ?? (existed ? (await target.stat()).mode & 511 : null);
+    if (createParents) await target.parent.create(recursive: true);
+    final staging = await target.parent.createTemp('.starmd-save-');
+    final temporary = File(p.join(staging.path, 'content'));
+    try {
+      await temporary.writeAsBytes(bytes, flush: true);
+      setWorkspaceFileMode(temporary.path, permissions);
+      await check();
+      dispatch();
+      if (existed) {
+        await replace(temporary, target);
+      } else {
+        // Exclusive creation cannot replace a file that appeared after the
+        // absence check. A failed write can leave an uncertain physical effect.
+        await target.create(exclusive: true);
+        if (bytes.isNotEmpty) {
+          final output = await target.open(mode: FileMode.append);
+          try {
+            setWorkspaceFileMode(target.path, permissions);
+            await output.writeFrom(bytes);
+            await output.flush();
+          } finally {
+            await output.close();
+          }
+        } else {
+          setWorkspaceFileMode(target.path, permissions);
+        }
+      }
+      if (applied != null) await applied();
+    } finally {
+      try {
+        await cleanup(staging);
+      } on FileSystemException {
+        // Temporary cleanup does not change whether the worktree write applied.
+      }
+    }
+  });
+
+  /// Remove one existing regular file after its checked baseline.
+  Future<void> removeWorkspaceFile(
+    String relative, {
+    required Future<void> Function() check,
+    required void Function() dispatch,
+    Future<void> Function()? applied,
+  }) => queue.run(() async {
+    if (await inspectWorkspacePath(relative) != FileSystemEntityType.file) {
+      throw const AppError(AppErrorCode.fileChangedExternally);
+    }
+    await check();
+    dispatch();
+    await File(p.joinAll([root.absolute.path, ...relative.split('/')]))
+        .delete();
+    if (applied != null) await applied();
+  });
+
+  /// Distinguish two spellings of one directory entry from two distinct
+  /// hard links to the same inode before planning a case-only move.
+  Future<bool> sameFileCaseAlias(String from, String to) async {
+    if (from == to ||
+        from.toLowerCase() != to.toLowerCase() ||
+        await inspectWorkspacePath(from) != FileSystemEntityType.file ||
+        await inspectWorkspacePath(to) != FileSystemEntityType.file) {
+      return false;
+    }
+    final before = File(p.joinAll([root.absolute.path, ...from.split('/')]));
+    final after = File(p.joinAll([root.absolute.path, ...to.split('/')]));
+    if (!await FileSystemEntity.identical(before.path, after.path) ||
+        !await FileSystemEntity.identical(
+          before.parent.path,
+          after.parent.path,
+        )) {
+      return false;
+    }
+    final oldName = p.basename(before.path), newName = p.basename(after.path);
+    if (oldName == newName) return true;
+    var matchingEntries = 0;
+    await for (final entry in before.parent.list(followLinks: false)) {
+      final name = p.basename(entry.path);
+      if ((name == oldName || name == newName) && ++matchingEntries > 1) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /// Change a regular file's own spelling on a case-folding filesystem,
+  /// without ever unlinking an alias of the same file.
+  Future<void> renameWorkspaceFileCase(
+    String from,
+    String to, {
+    required Future<void> Function() check,
+    required void Function() dispatch,
+    Future<void> Function()? applied,
+  }) => queue.run(() async {
+    final before = File(p.joinAll([root.absolute.path, ...from.split('/')]));
+    final after = File(p.joinAll([root.absolute.path, ...to.split('/')]));
+    if (!await sameFileCaseAlias(from, to)) {
+      throw const AppError(AppErrorCode.fileChangedExternally);
+    }
+    await check();
+    dispatch();
+    if (p.basename(before.path) != p.basename(after.path)) {
+      await before.rename(after.path);
+      final expected = p.basename(after.path);
+      if (!await after.parent
+          .list(followLinks: false)
+          .any((entry) => p.basename(entry.path) == expected)) {
+        throw const AppError(AppErrorCode.fileChangedExternally);
+      }
+    }
+    if (applied != null) await applied();
+  });
 
   Future<List<String>> list() async => (await scan()).files;
 
