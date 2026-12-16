@@ -502,8 +502,6 @@ final class _ResponsesParser extends _ModelParser {
   final _phases = <String, String>{};
   final _tools = <String, _ToolFragment>{};
   final _closedItems = <String>{};
-  final _itemByCall = <String, String>{};
-  final _closedCalls = <String>{};
   final _random = Random.secure();
 
   static const _hosted = {
@@ -516,21 +514,11 @@ final class _ResponsesParser extends _ModelParser {
   String? _id(Map<String, Object?> event) =>
       _items[_tokens(event['output_index'])] ?? _string(event['item_id']);
 
-  // The provider's output slot takes precedence over a changed item ID.
-  // A local fallback names the stream item only; call IDs are provider data.
-  String _resolveItem(Map<String, Object?> item, int? index) {
-    final type = item['type'];
-    final callId = type == 'function_call'
-        ? _nonEmptyString(item['call_id'])
-        : null;
-    final id =
-        _items[index] ??
-        (callId == null ? null : _itemByCall[callId]) ??
-        _string(item['id']) ??
-        _newItemId(type);
-    if (callId != null) _itemByCall.putIfAbsent(callId, () => id);
-    return id;
-  }
+  // A known output slot takes precedence over a changed provider item ID.
+  // call_id is the invocation identity checked by the runner; it must not
+  // collapse two distinct stream items into one at this protocol boundary.
+  String _resolveItem(Map<String, Object?> item, int? index) =>
+      _items[index] ?? _string(item['id']) ?? _newItemId(item['type']);
 
   String _newItemId(Object? type) {
     final prefix = switch (type) {
@@ -554,11 +542,9 @@ final class _ResponsesParser extends _ModelParser {
       status == 'cancelled' ||
       status == 'canceled';
 
-  void _abandonTool(String id, String? callId) {
-    final tracked = _tools.remove(id);
+  void _abandonTool(String id) {
+    _tools.remove(id);
     _closedItems.add(id);
-    final actual = tracked?.id ?? callId;
-    if (actual != null) _closedCalls.add(actual);
   }
 
   Map<String, Object?> _itemNative(String id) => {
@@ -635,10 +621,9 @@ final class _ResponsesParser extends _ModelParser {
           case 'function_call':
             final callId = _nonEmptyString(item['call_id']);
             if (_explicitlyIncomplete(item['status'])) {
-              _abandonTool(id, callId);
+              _abandonTool(id);
             } else if (callId != null &&
                 !_closedItems.contains(id) &&
-                !_closedCalls.contains(callId) &&
                 !_tools.containsKey(id)) {
               final tool = _tools[id] = _function(id, callId, item);
               toolInput(out, tool, _string(item['arguments']) ?? '');
@@ -691,21 +676,17 @@ final class _ResponsesParser extends _ModelParser {
         if (output != null && output is! List) {
           throw _malformed('Invalid Responses terminal output');
         }
-        if (output is List) {
-          for (var index = 0; index < output.length; index++) {
-            final item = _object(output[index], 'Responses terminal item');
-            // Terminal output uses the array position as its output slot.
-            final id = _resolveItem(item, index);
-            if (item['type'] == 'message') {
-              _finishItem(out, id, item);
-            } else if (item['type'] == 'function_call' &&
-                type == 'response.completed' &&
-                _tools.containsKey(id)) {
-              _finishItem(out, id, item);
+        if (type == 'response.completed') {
+          if (output is List) {
+            for (var index = 0; index < output.length; index++) {
+              final item = _object(output[index], 'Responses terminal item');
+              // A terminal array can settle a tracked function, not author
+              // message text. Only item.done can replace streamed text.
+              if (item['type'] != 'function_call') continue;
+              final id = _resolveItem(item, index);
+              if (_tools.containsKey(id)) _finishItem(out, id, item);
             }
           }
-        }
-        if (type == 'response.completed') {
           // Some streams never send item.done or terminal output. A proper
           // response.completed confirms still-open calls, except items the
           // provider previously marked incomplete. Malformed inputs still
@@ -713,12 +694,8 @@ final class _ResponsesParser extends _ModelParser {
           for (final entry in _tools.entries.toList()) {
             final id = entry.key;
             final tool = entry.value;
-            final callId = tool.id;
             _tools.remove(id);
-            if (callId != null &&
-                tool.name != null &&
-                _closedItems.add(id) &&
-                _closedCalls.add(callId)) {
+            if (tool.id != null && tool.name != null && _closedItems.add(id)) {
               finishTool(out, tool);
             }
           }
@@ -782,13 +759,13 @@ final class _ResponsesParser extends _ModelParser {
     final callId = _nonEmptyString(item['call_id']);
     final status = item['status'];
     if (status != null && status != 'completed') {
-      _abandonTool(id, callId);
+      _abandonTool(id);
       return;
     }
     final name = _nonEmptyString(item['name']);
     // A terminal item lacking call identity cannot create a call. If its
     // stream item already has a complete identity, finishAll may settle it.
-    if (callId == null || name == null || _closedCalls.contains(callId)) return;
+    if (callId == null || name == null) return;
     if (!_closedItems.add(id)) return;
     final tool = _tools.remove(id) ?? _function(id, callId, item);
     if (tool.id != callId || (tool.name != null && tool.name != name)) {
@@ -799,7 +776,6 @@ final class _ResponsesParser extends _ModelParser {
     if (arguments != null && arguments is! String) {
       throw _malformed('Invalid Responses tool arguments');
     }
-    _closedCalls.add(callId);
     finishTool(out, tool, finalRaw: _string(arguments));
   }
 

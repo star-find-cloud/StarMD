@@ -412,9 +412,18 @@ void main() {
         'item_id': 'fc_compat_alias',
         'delta': '{"path":"provisional.md"}',
       });
-      // Done-only frames with no item.id still have a real call_id.
-      frame(reply, {'type': 'response.output_item.done', 'item': doneOnly});
-      frame(reply, {'type': 'response.output_item.done', 'item': doneOnly});
+      // The repeated done belongs to the same output slot even without
+      // item.id. Its call_id is independent of the stream item identity.
+      frame(reply, {
+        'type': 'response.output_item.done',
+        'output_index': 1,
+        'item': doneOnly,
+      });
+      frame(reply, {
+        'type': 'response.output_item.done',
+        'output_index': 1,
+        'item': {...doneOnly, 'id': 'fc_compat_done_alias'},
+      });
       frame(reply, {
         'type': 'response.completed',
         'response': {
@@ -442,6 +451,167 @@ void main() {
       'tool-calls',
     );
   });
+
+  test('Responses keeps distinct items with a duplicate call ID visible to the publisher', () async {
+    server.handler = (request) async {
+      final reply = request.response;
+      startModelSse(reply);
+      for (final (index, path) in [(0, 'a.md'), (1, 'b.md')]) {
+        final item = {
+          'id': 'fc_$index',
+          'type': 'function_call',
+          'call_id': 'duplicate-call',
+          'name': 'read_note',
+          'arguments': jsonEncode({'path': path}),
+        };
+        frame(reply, {
+          'type': 'response.output_item.added',
+          'output_index': index,
+          'item': {...item, 'status': 'in_progress'},
+        });
+        frame(reply, {
+          'type': 'response.output_item.done',
+          'output_index': index,
+          'item': {...item, 'status': 'completed'},
+        });
+      }
+      frame(reply, {
+        'type': 'response.completed',
+        'response': {'status': 'completed'},
+      });
+    };
+    final got = await read(protocol: ModelProtocol.responses).done;
+    expect(got.error, isNull);
+    final starts = got.events.whereType<SessionToolInputStart>().toList();
+    expect(starts.map((event) => event.id), [
+      'duplicate-call',
+      'duplicate-call',
+    ]);
+    expect(starts.map((event) => (event.native!['fixture'] as Map)['itemId']), [
+      'fc_0',
+      'fc_1',
+    ]);
+    // This fixture reads provider events only. The runner sees the repeated
+    // input start and fails the step before the second call can dispatch.
+    expect(
+      got.events.whereType<SessionToolCall>().map((call) => call.input['path']),
+      ['a.md', 'b.md'],
+    );
+  });
+
+  for (final status in ['completed', 'incomplete']) {
+    test(
+      'Responses $status closes the streamed text without a terminal array replacement',
+      () async {
+        server.handler = (request) async {
+          final reply = request.response;
+          startModelSse(reply);
+          const item = {'id': 'msg_streamed', 'type': 'message'};
+          frame(reply, {
+            'type': 'response.output_item.added',
+            'output_index': 0,
+            'item': item,
+          });
+          frame(reply, {
+            'type': 'response.output_text.delta',
+            'output_index': 0,
+            'item_id': 'msg_streamed',
+            'delta': 'STREAMED',
+          });
+          frame(reply, {
+            'type': 'response.$status',
+            'response': {
+              'status': status,
+              if (status == 'incomplete')
+                'incomplete_details': {'reason': 'max_output_tokens'},
+              'output': [
+                {
+                  ...item,
+                  'content': [
+                    {'type': 'output_text', 'text': 'TERMINAL'},
+                  ],
+                },
+                {
+                  'id': 'msg_not_streamed',
+                  'type': 'message',
+                  'content': [
+                    {'type': 'output_text', 'text': 'NOT STREAMED'},
+                  ],
+                },
+              ],
+            },
+          });
+        };
+        final got = await read(protocol: ModelProtocol.responses).done;
+        expect(got.error, isNull);
+        expect(
+          got.events.whereType<SessionTextStart>().single.id,
+          'msg_streamed',
+        );
+        expect(
+          got.events.whereType<SessionTextDelta>().single.text,
+          'STREAMED',
+        );
+        final end = got.events.whereType<SessionTextEnd>().single;
+        expect(end.id, 'msg_streamed');
+        expect(end.text, isNull);
+        expect(
+          got.events.whereType<SessionModelFinish>().single.reason,
+          status == 'completed' ? 'stop' : 'length',
+        );
+      },
+    );
+  }
+
+  test(
+    'Responses output_item.done supplies explicit authoritative text',
+    () async {
+      server.handler = (request) async {
+        final reply = request.response;
+        startModelSse(reply);
+        const item = {'id': 'msg_explicit', 'type': 'message'};
+        frame(reply, {
+          'type': 'response.output_item.added',
+          'output_index': 0,
+          'item': item,
+        });
+        frame(reply, {
+          'type': 'response.output_text.delta',
+          'output_index': 0,
+          'item_id': 'msg_explicit',
+          'delta': 'STREAMED',
+        });
+        frame(reply, {
+          'type': 'response.output_item.done',
+          'output_index': 0,
+          'item': {
+            ...item,
+            'content': [
+              {'type': 'output_text', 'text': 'EXPLICIT'},
+            ],
+          },
+        });
+        frame(reply, {
+          'type': 'response.completed',
+          'response': {
+            'status': 'completed',
+            'output': [
+              {
+                ...item,
+                'content': [
+                  {'type': 'output_text', 'text': 'TERMINAL'},
+                ],
+              },
+            ],
+          },
+        });
+      };
+      final got = await read(protocol: ModelProtocol.responses).done;
+      expect(got.error, isNull);
+      expect(got.events.whereType<SessionTextDelta>().single.text, 'STREAMED');
+      expect(got.events.whereType<SessionTextEnd>().single.text, 'EXPLICIT');
+    },
+  );
 
   test('Responses completed without output settles only valid open argument buffers', () async {
     server.handler = (request) async {

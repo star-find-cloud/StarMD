@@ -15,6 +15,102 @@ class _LoopbackHttp extends HttpOverrides {}
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
+  // core/test/session-step-duplicate-tool-id.test.ts: provider items stay
+  // distinct even when the second one reuses the first item's call ID.
+  for (final firstCompleted in [false, true]) {
+    test('Responses rejects different items with a shared call ID '
+        '(first complete: $firstCompleted)', () async {
+      final fixture = await _responsesFixture();
+      fixture.server.handler = (request) async {
+        final response = request.response;
+        startModelSse(response);
+        if (fixture.server.bodies.length > 1) {
+          startOpenCodeResponse(response, 'resp_unexpected_retry');
+          finishOpenCodeResponse(response, 'unexpected follow-up');
+          return;
+        }
+        startOpenCodeResponse(response, 'resp_duplicate_items');
+        for (final (index, file) in [(0, 'a.md'), (1, 'b.md')]) {
+          writeOpenCodeResponseCall(
+            response,
+            index: index,
+            name: 'fixture_document',
+            arguments: '{"name":"$file"}',
+            completed: index != 0 || firstCompleted,
+            callId: 'duplicated_call',
+          );
+        }
+        finishOpenCodeResponse(response, 'must not succeed');
+      };
+      await fixture.send();
+      final reopened = await fixture.reopen();
+      expect(fixture.calls, [if (firstCompleted) 'a.md']);
+      expect(fixture.server.bodies, hasLength(1));
+      expect(
+        reopened.executionSummary(_responsesFixtureSession).outcome,
+        SessionExecutionOutcome.failed,
+      );
+      expect(
+        reopened
+            .events(_responsesFixtureSession)
+            .where((event) => event.kind == SessionEventKind.toolCalled),
+        hasLength(firstCompleted ? 1 : 0),
+      );
+      final failed = reopened
+          .events(_responsesFixtureSession)
+          .singleWhere((event) => event.kind == SessionEventKind.stepFailed);
+      expect(
+        (failed.data['error'] as Map)['message'],
+        contains('Duplicate tool'),
+      );
+    });
+  }
+
+  // open-responses.ts onResponseFinish and lifecycle.finish: the terminal
+  // wrapper closes live text, but is not an explicit completed text item.
+  for (final (incomplete, withDoneItem) in [
+    (false, false),
+    (true, false),
+    (false, true),
+  ]) {
+    test('Responses durable text follows the actual item boundary '
+        '(incomplete: $incomplete, item done: $withDoneItem)', () async {
+      final fixture = await _responsesFixture();
+      fixture.server.handler = (request) async {
+        final response = request.response;
+        startModelSse(response);
+        if (fixture.server.bodies.length == 1) {
+          startOpenCodeResponse(response, 'resp_text');
+          finishOpenCodeResponse(
+            response,
+            'TERMINAL',
+            streamedText: 'STREAMED',
+            withDoneItem: withDoneItem,
+            incomplete: incomplete,
+          );
+        } else {
+          startOpenCodeResponse(response, 'resp_continued');
+          finishOpenCodeResponse(response, 'continued');
+        }
+      };
+      await fixture.send();
+      expect(fixture.liveText, contains('STREAMED'));
+      final reopened = await fixture.reopen();
+      final firstAssistant = reopened
+          .messages(_responsesFixtureSession)
+          .firstWhere(
+            (message) => message.kind == SessionMessageKind.assistant,
+          );
+      final text = (firstAssistant.payload['content'] as List)
+          .whereType<Map>()
+          .where((part) => part['type'] == 'text')
+          .single['text'];
+      expect(text, withDoneItem ? 'TERMINAL' : 'STREAMED');
+      expect(firstAssistant.payload['finish'], incomplete ? 'length' : 'stop');
+      expect(fixture.server.bodies, hasLength(incomplete ? 2 : 1));
+    });
+  }
+
   // Upstream core/test/session-runner.test.ts:5004,5054,6488,7524.
   test('Responses executes completed calls concurrently and replays settled '
       'results after a dropped stream without running them again', () async {
@@ -214,6 +310,96 @@ void main() {
       SessionExecutionOutcome.succeeded,
     );
   });
+}
+
+const _responsesFixtureSession = 'responses-fixture';
+
+Future<
+  ({
+    ModelServer server,
+    List<String> calls,
+    List<String> liveText,
+    Future<void> Function() send,
+    Future<OpenCodeSessionStore> Function() reopen,
+  })
+>
+_responsesFixture() async {
+  final oldHttp = HttpOverrides.current;
+  HttpOverrides.global = _LoopbackHttp();
+  addTearDown(() => HttpOverrides.global = oldHttp);
+  final server = await ModelServer.create();
+  addTearDown(server.close);
+  final folder = await Directory.systemTemp.createTemp('response-regression-');
+  addTearDown(() => folder.delete(recursive: true));
+  final database = File('${folder.path}/chat.db');
+  final store = await OpenCodeSessionStore.open(database);
+  addTearDown(store.close);
+  store.create(sessionId: _responsesFixtureSession, workspaceId: 'fixture');
+  final model = ModelConfig(
+    id: ModelConfig.newId(),
+    provider: ModelProvider.custom,
+    name: 'loopback Responses',
+    model: 'synthetic',
+    endpoint: server.endpoint,
+    protocol: ModelProtocol.responses,
+  );
+  final transport = OpenCodeModelTransport(
+    clientFactory: server.client,
+    authorize: (_) => (config: model, key: 'test-key'),
+  );
+  final calls = <String>[];
+  final liveText = <String>[];
+  final runner = OpenCodeSessionRunner(
+    store,
+    stream: transport.stream,
+    select: (_) => const SessionRunnerSelection(
+      agent: 'build',
+      model: SessionModelRef(providerId: 'openai', id: 'synthetic'),
+      tools: [
+        SessionModelTool(
+          name: 'fixture_document',
+          description: 'A synthetic document acknowledgement',
+          parameters: {'type': 'object'},
+        ),
+      ],
+    ),
+    executeTool: (invocation) {
+      calls.add(invocation.call.input['name'] as String);
+      return const SessionLocalToolResult(
+        content: [
+          {'type': 'text', 'text': 'accepted'},
+        ],
+      );
+    },
+    onLiveDelta: (delta) {
+      if (delta.kind == 'text') liveText.add(delta.text);
+    },
+  );
+  final coordinator = SessionRunCoordinator(
+    store,
+    drain: runner.drain,
+    reportLifecycleFailure: (error, _) => fail('$error'),
+  );
+  addTearDown(coordinator.close);
+  return (
+    server: server,
+    calls: calls,
+    liveText: liveText,
+    send: () async {
+      await store.prompt(
+        sessionId: _responsesFixtureSession,
+        prepare: (_) => {'text': 'exercise the provider boundary'},
+      );
+      await coordinator
+          .awaitIdle(_responsesFixtureSession)
+          .timeout(const Duration(seconds: 10));
+    },
+    reopen: () async {
+      final reopened = await OpenCodeSessionStore.open(database);
+      addTearDown(reopened.close);
+      return reopened;
+    },
+  );
 }
 
 Future<void> _waitFor(bool Function() condition) async {

@@ -46,12 +46,13 @@ void writeOpenCodeResponseCall(
   required String name,
   required String arguments,
   required bool completed,
+  String? callId,
 }) {
   final itemId = 'fc_$index';
   final item = {
     'type': 'function_call',
     'id': itemId,
-    'call_id': 'call_$index',
+    'call_id': callId ?? 'call_$index',
     'name': name,
   };
   writeOpenCodeResponseFrame(response, {
@@ -80,7 +81,13 @@ void writeOpenCodeResponseCall(
   }
 }
 
-void finishOpenCodeResponse(HttpResponse response, String text) {
+void finishOpenCodeResponse(
+  HttpResponse response,
+  String text, {
+  String? streamedText,
+  bool withDoneItem = true,
+  bool incomplete = false,
+}) {
   const id = 'msg_provider';
   writeOpenCodeResponseFrame(response, {
     'type': 'response.output_item.added',
@@ -98,7 +105,7 @@ void finishOpenCodeResponse(HttpResponse response, String text) {
     'output_index': 0,
     'content_index': 0,
     'item_id': id,
-    'delta': text,
+    'delta': streamedText ?? text,
   });
   final item = {
     'type': 'message',
@@ -109,17 +116,20 @@ void finishOpenCodeResponse(HttpResponse response, String text) {
       {'type': 'output_text', 'text': text, 'annotations': []},
     ],
   };
+  if (withDoneItem) {
+    writeOpenCodeResponseFrame(response, {
+      'type': 'response.output_item.done',
+      'output_index': 0,
+      'item': item,
+    });
+  }
   writeOpenCodeResponseFrame(response, {
-    'type': 'response.output_item.done',
-    'output_index': 0,
-    'item': item,
-  });
-  writeOpenCodeResponseFrame(response, {
-    'type': 'response.completed',
+    'type': incomplete ? 'response.incomplete' : 'response.completed',
     'response': {
       'id': 'resp_next',
       'model': 'synthetic',
-      'status': 'completed',
+      'status': incomplete ? 'incomplete' : 'completed',
+      if (incomplete) 'incomplete_details': {'reason': 'max_output_tokens'},
       'output': [item],
       'usage': {
         'input_tokens': 14,

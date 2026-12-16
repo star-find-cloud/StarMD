@@ -6,11 +6,16 @@
 
 初版 `628cf44952500623aa36ede822fb4399004874b9` 的 112 项交付测试在 Windows 通过，独立补充复现仍发现五类差异，第三节点没有通过。下面的改动只回应这些问题，不改变纯文本长度续写的逻辑步数，也不把可返回给模型的普通工具异常改成停止整轮。
 
-- **Responses 终态恢复。** `packages/ai/src/protocols/open-responses.ts` 中的 `resolveItem`、`onResponseFinish` 和 `utils/tool-stream.ts` 的 `finishAll`。相同输出索引关联 item 及已缓冲参数；输出没有 item ID 时可用本地 item 身份，模型的 call ID 不伪造。正常 `response.completed` 可补齐已跟踪调用，无须强制每个 item 附 status 或最终响应附 output。明确未完成、错误 JSON、未确认的断流均不触发调用；相同调用不会执行两次。
+- **Responses 终态恢复。** `packages/ai/src/protocols/open-responses.ts` 中的 `resolveItem`、`onResponseFinish` 和 `utils/tool-stream.ts` 的 `finishAll`。相同输出索引关联 item 及已缓冲参数；输出没有 item ID 时可用本地 item 身份，模型的 call ID 不伪造。正常 `response.completed` 可补齐已跟踪调用，无须强制每个 item 附 status 或最终响应附 output。明确未完成、错误 JSON、未确认的断流均不触发调用。重复身份的具体边界见下面的第二轮补交。
 - **用量分账。** `packages/ai/src/protocols/{openai-chat,open-responses}.ts` 和 `packages/core/src/session/usage.ts:8–19`。缓存和推理从规范化后的总输入/总输出中拆出，不重复计入净输入和可见输出；原提供方字段仍以原生元数据保留。回归用输入 14、缓存 5、输出 7、推理 2，断言分别记录 9、5、5、2，另覆盖 Chat 单列推理的计数格式。
 - **机器不可达和连接拒绝。** `packages/core/src/model-retry.ts:38–88` 单独预算 DNS 失败、断网和无路由。Dart 在传输边界把系统错误码映射成相同的机器可读原因；不读取异常文案。源头分别为 Linux libc `netdb.h` 和 `asm-generic/errno.h`、[Winsock 系统错误码](https://learn.microsoft.com/en-us/windows/win32/winsock/windows-sockets-error-codes-2)、[Darwin errno](https://github.com/apple/darwin-xnu/blob/main/bsd/sys/errno.h) 与 [netdb.h](https://raw.githubusercontent.com/apple-oss-distributions/Libinfo/main/lookup.subproj/netdb.h)、[Android bionic netdb.h](https://raw.githubusercontent.com/aosp-mirror/platform_bionic/master/libc/include/netdb.h)。注入 socket 层错误和测试时钟，真实运行传输映射、主循环及持久事件，验证不可达继续到一小时窗口、单次间隔不超过 30 秒；服务器拒绝仍然只发起 11 次，二者预算互不消耗。不实测设备或真实断网。
 - **Steer 与择轮。** `packages/core/src/session/runner/llm.ts:201–245` 和 `packages/core/test/session-runner.test.ts:5165–5185`。上下文准备中取消追加输入 S，不会让待下一轮的 B 在当前请求提前下发。对照原测试检查三次请求里的用户消息顺序。
 - **停止与终态。** `packages/core/src/session/runner/step.ts:119–128,449–505`。允许协作停止的工具等至多五秒再触发适配器关闭；未等待停止信号的工具、会话关停以及同批明确中断可直接强制关闭。只有适配器确认其 I/O 与副作用确实结束，或原操作已完成，才释放运行权。验证同批停止、已停止工具的迟到结果不回填、超时关闭及无适配器时不提前释放。Dart 不能强杀任意 Future：不提供可确认关闭路径、又拒不结束的代码仍会占用运行权；不把五秒超时当作文件写入已经停止。
+
+## 第二轮补交：Responses 条目身份和文字
+
+- **条目身份不是 call ID。** `packages/ai/src/protocols/open-responses.ts:981–1013` 优先用已登记的输出索引，再用 wire item ID，最后才为明确可识别的条目分配本地 ID。按同一条目去重复，不按共享 `call_id` 合并不同条目或折叠输入。不同条目的重复调用交给既有发布器拒绝，见 `packages/core/src/session/runner/publish-stream-event.ts:313–340,510–525` 及 `packages/core/test/session-step-duplicate-tool-id.test.ts`。本机 HTTPS 联测用两个 item 各自引用 `a.md` 与 `b.md`：第一项发送了参数但尚未确认时，两项都不能执行；第一项已经确认时，只能执行 `a.md`，步骤仍因第二项重复而失败。不改变已结算调用在正常重试中的历史复用。
+- **终态关闭而不重写直播文字。** 源码 `packages/ai/src/protocols/open-responses.ts:1261–1283,1379–1432` 与 `utils/lifecycle.ts:68–101` 区分明确的 `output_item.done` 与响应结尾。只有前者可提供权威全文。`response.completed` 和 `response.incomplete` 通用终态只关闭已有文字部件，最终数组不能把已经流出的 STREAMED 改成 TERMINAL。用真实 HTTPS 核对直播与重开 SQLite 后文字，两种终态及显式 done 的对照均覆盖。四个负向场景在父提交 `858e3977` 可复现。
 
 ## 对照范围
 
@@ -40,6 +45,6 @@ flutter test --no-pub --reporter expanded test/opencode_session*test.dart \
   test/stream_recovery_transport_test.dart
 ```
 
-整改版 Dot Linux：上面 127 项全部通过（含 16 项主循环、15 项模型传输、4 项真实重试逻辑的 socket 结果注入用例、HTTPS/SQLite 联测及已有会话与传输回归）。依赖锁、格式、定向静态分析和 Git 空白检查通过。Linux 主机沿用第二节点测试中的系统 SQLite 动态库；不改变生产加载。
+第二轮补交 Dot Linux：上面 136 项全部通过（含 16 项主循环、19 项模型传输、4 项 socket 结果注入与真实重试用例、6 项 HTTPS/SQLite 联测及已有会话与传输回归）。依赖锁、格式、定向静态分析和 Git 空白检查通过。Linux 主机沿用第二节点测试中的系统 SQLite 动态库；不改变生产加载。
 
 此阶段只启用 StarMD 现有 Chat Completions 与 Responses 的 HTTPS 路径。未实现上游会话 WebSocket 续传、媒体附件或原生压缩窗口。不调用真实模型账号、未验实际文件恢复、移动端、生产入口或上游 Bun。Windows Debug 由原监督会话独立验收。
