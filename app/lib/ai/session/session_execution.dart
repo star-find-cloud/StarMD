@@ -93,9 +93,14 @@ extension SessionExecutionLifecycle on OpenCodeSessionStore {
   bool settleInterrupted(
     SessionExecution execution, {
     required SessionInterruptionReason reason,
-  }) => _settleExecution(execution, SessionEventKind.executionInterrupted, {
-    'reason': reason.wire,
-  }, releaseClaim: reason != SessionInterruptionReason.shutdown);
+    bool reportSubagentCancellation = true,
+  }) => _settleExecution(
+    execution,
+    SessionEventKind.executionInterrupted,
+    {'reason': reason.wire},
+    releaseClaim: reason != SessionInterruptionReason.shutdown,
+    reportSubagentCancellation: reportSubagentCancellation,
+  );
 
   SessionExecutionSummary executionSummary(String sessionId) {
     final row = _requireSession(sessionId);
@@ -125,6 +130,7 @@ extension SessionExecutionLifecycle on OpenCodeSessionStore {
     SessionEventKind kind,
     Map<String, Object?> data, {
     bool releaseClaim = true,
+    bool reportSubagentCancellation = false,
   }) {
     final id = execution.sessionId;
     final owners = _live[_location];
@@ -132,6 +138,7 @@ extension SessionExecutionLifecycle on OpenCodeSessionStore {
         !identical(owners?[id], execution)) {
       return false;
     }
+    String? cancellationParent;
     final settled = _transaction(() {
       final current = _one(
         'SELECT sequence FROM session_event WHERE session_id = ? AND type = ? '
@@ -152,11 +159,20 @@ extension SessionExecutionLifecycle on OpenCodeSessionStore {
             ? (_) => _releaseExecutionClaim(id, execution.startedSequence)
             : null,
       );
+      if (reportSubagentCancellation &&
+          kind == SessionEventKind.executionInterrupted &&
+          data['reason'] == SessionInterruptionReason.user.wire) {
+        cancellationParent = _recordChildCancellation(id);
+      }
       return true;
     });
     // A failed write throws before here. It does not free the lease while
     // the previous transaction still owns the claim and has no terminal.
     _forgetExecution(execution);
+    if (cancellationParent case final parent?
+        when stagedBoundary(parent) == null) {
+      _wakeExecution(parent);
+    }
     return settled;
   }
 

@@ -1,7 +1,6 @@
 // Derived from OpenCode v2.5.0; see app/assets/opencode_session/LICENSE.opencode.
 // core/src/tool/plugin/subagent.ts and session/{subagent-job,subagent-completion,background-result}.ts.
 import 'dart:async';
-import 'dart:convert';
 
 import '../../core/errors/app_error.dart';
 import 'session_runner.dart';
@@ -235,8 +234,11 @@ final class OpenCodeSubagents {
 
   /// A user stop applies to the whole delegated subtree.
   Future<void> stopTree(String sessionId) async {
+    final child = sessions.subagentParent(sessionId) != null;
+    final active = coordinator.isActive(sessionId);
     coordinator.interrupt(sessionId);
-    await sessions.stopSubagentTree(sessionId);
+    if (child && !active) sessions.cancelParkedSubagent(sessionId);
+    await sessions.stopSubagentTree(sessionId, includeSelf: !child);
     await coordinator.awaitIdle(sessionId);
   }
 
@@ -299,19 +301,15 @@ final class OpenCodeSubagents {
     final succeeded =
         sessions.executionSummary(job.childId).outcome ==
         SessionExecutionOutcome.succeeded;
-    final notification = _result(job, succeeded);
-    if (sessions.completeSubagent(
-          job,
-          succeeded: succeeded,
-          text: notification,
-        ) &&
+    final body = _resultBody(job, succeeded);
+    if (sessions.completeSubagent(job, succeeded: succeeded, body: body) &&
         wake &&
         sessions.stagedBoundary(job.parentId) == null) {
       coordinator.wake(job.parentId, promotable: SessionPromotable.steer);
     }
   }
 
-  String _result(SessionSubagentJob job, bool succeeded) {
+  String _resultBody(SessionSubagentJob job, bool succeeded) {
     final conversation = sessions.messages(job.childId);
     final start = conversation.indexWhere((m) => m.id == job.id);
     final after = start < 0
@@ -327,7 +325,6 @@ final class OpenCodeSubagents {
           part['text'] as String,
     ].where((value) => value.isNotEmpty).join('\n\n');
 
-    final state = succeeded ? 'completed' : 'error';
     final terminal = succeeded
         ? null
         : sessions
@@ -339,16 +336,13 @@ final class OpenCodeSubagents {
               )
               .lastOrNull;
     final message = (terminal?.data['error'] as Map?)?['message'];
-    final body = !succeeded
+    return !succeeded
         ? message is String
               ? message
               : 'Subagent stopped or failed.'
         : text.isEmpty
         ? 'Subagent completed without a text response.'
         : text;
-    return '<background-result kind="subagent" sessionID=${jsonEncode(job.childId)} '
-        'state="$state" description=${jsonEncode(job.description)}>\n'
-        '$body\n</background-result>';
   }
 
   /// Do not treat a host shutdown like user cancellation of durable work.

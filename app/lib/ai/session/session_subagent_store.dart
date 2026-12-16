@@ -252,17 +252,35 @@ extension OpenCodeSubagentStore on OpenCodeSessionStore {
   void _failSubagentRestart(String childId) {
     final job = subagentNext(childId);
     if (job?.state != 'running') return;
-    final owned = job!;
     _completeSubagent(
-      owned,
-      succeeded: false,
-      exhaust: true,
-      text:
-          '<background-result kind="subagent" sessionID=${jsonEncode(childId)} '
-          'state="error" description=${jsonEncode(owned.description)}>\n'
-          'Subagent restart budget exhausted. No further task or write was executed.\n'
-          '</background-result>',
+      job!,
+      state: 'failed',
+      discardPending: true,
+      body: 'Subagent restart budget exhausted. No further task or write was executed.',
     );
+  }
+
+  /// A parked child can be stopped before a local executor is started.
+  void cancelParkedSubagent(String childId) {
+    final parent = _transaction(() => _recordChildCancellation(childId));
+    if (parent != null && stagedBoundary(parent) == null) {
+      _wakeExecution(parent);
+    }
+  }
+
+  // Called in the child terminal transaction on explicit user interruption.
+  // Rewind/shutdown do not call it for an active delegated group.
+  String? _recordChildCancellation(String childId) {
+    final job = subagentNext(childId);
+    if (job == null) return null;
+    return _completeSubagent(
+          job,
+          state: 'cancelled',
+          discardPending: true,
+          body: 'Subagent cancelled',
+        )
+        ? job.parentId
+        : null;
   }
 
   /// Publishes the outcome into the parent's durable inbox in the same
@@ -270,38 +288,40 @@ extension OpenCodeSubagentStore on OpenCodeSessionStore {
   bool completeSubagent(
     SessionSubagentJob job, {
     required bool succeeded,
-    required String text,
+    required String body,
   }) => _transaction(
     () => _completeSubagent(
       job,
-      succeeded: succeeded,
-      text: text,
-      exhaust: false,
+      state: succeeded ? 'completed' : 'failed',
+      body: body,
+      discardPending: false,
     ),
   );
 
   bool _completeSubagent(
     SessionSubagentJob job, {
-    required bool succeeded,
-    required String text,
-    required bool exhaust,
+    required String state,
+    required String body,
+    required bool discardPending,
   }) {
-    final state = succeeded ? 'completed' : 'failed';
+    final cancelled = state == 'cancelled';
+    final eligible = cancelled
+        ? "state IN ('queued', 'running')"
+        : "state = 'running'";
     if (_one(
-          "SELECT 1 FROM session_subagent_job WHERE job_id = ? AND state = 'running'",
+          'SELECT 1 FROM session_subagent_job WHERE job_id = ? AND $eligible',
           [job.id],
         ) ==
         null) {
       return false;
     }
     final group = _db.select(
-      "SELECT job_id FROM session_subagent_job "
-      "WHERE child_session_id = ? AND state = 'running'",
+      'SELECT job_id FROM session_subagent_job WHERE child_session_id = ? AND $eligible',
       [job.childId],
     );
     for (final row in group) {
       final id = row['job_id'] as String;
-      if (exhaust &&
+      if (discardPending &&
           _one('SELECT 1 FROM session_inbox WHERE id = ?', [id]) != null) {
         _publish(job.childId, SessionEventKind.inboxCancelled, {'inboxID': id});
       }
@@ -310,6 +330,7 @@ extension OpenCodeSubagentStore on OpenCodeSessionStore {
         [state, id],
       );
     }
+    final status = state == 'failed' ? 'error' : state;
     _publish(job.parentId, SessionEventKind.inboxEnqueued, {
       'inboxID': OpenCodeSessionStore._newId('msg'),
       'wakeOnRestart': true,
@@ -317,13 +338,16 @@ extension OpenCodeSubagentStore on OpenCodeSessionStore {
         'type': SessionPromptKind.synthetic.wire,
         'delivery': SessionDelivery.steer.wire,
         'payload': {
-          'text': text,
+          'text':
+              '<background-result kind="subagent" sessionID=${jsonEncode(job.childId)} '
+              'state="$status" description=${jsonEncode(job.description)}>\n'
+              '$body\n</background-result>',
           'description': job.description,
           'metadata': {
             'source': 'subagent',
             'childID': job.childId,
             'agent': job.agent,
-            'state': succeeded ? 'completed' : 'error',
+            'state': status,
           },
         },
       },
@@ -348,24 +372,25 @@ extension OpenCodeSubagentStore on OpenCodeSessionStore {
     ],
   );
 
-  Future<void> stopSubagentTree(String sessionId) => _stopSubagentJobs(
+  Future<void> stopSubagentTree(
+    String sessionId, {
+    bool includeSelf = true,
+  }) => _stopSubagentJobs(
     () => _db.select(
       'WITH RECURSIVE children(id) AS (SELECT ? UNION ALL '
       'SELECT child_session_id FROM session_subagent JOIN children '
       'ON parent_session_id = children.id) '
       'SELECT job_id, child_session_id, state FROM session_subagent_job '
-      "WHERE child_session_id IN children AND state IN ('queued', 'running')",
-      [sessionId],
+      "WHERE child_session_id IN children AND state IN ('queued', 'running')"
+      "${includeSelf ? '' : ' AND child_session_id <> ?'}",
+      [sessionId, if (!includeSelf) sessionId],
     ),
   );
 
   Future<void> _stopSubagentJobs(List<Row> Function() select) async {
     final running = <String>{};
     _transaction(() {
-      for (final row in select()) {
-        final child = row['child_session_id'] as String;
-        final jobId = row['job_id'] as String;
-        if (row['state'] == 'running') running.add(child);
+      void retire(String child, String jobId) {
         _db.execute(
           "UPDATE session_subagent_job SET state = 'cancelled' WHERE job_id = ?",
           [jobId],
@@ -375,9 +400,29 @@ extension OpenCodeSubagentStore on OpenCodeSessionStore {
           _publish(child, SessionEventKind.inboxCancelled, {'inboxID': jobId});
         }
       }
+
+      for (final row in select()) {
+        final child = row['child_session_id'] as String;
+        final jobId = row['job_id'] as String;
+        if (row['state'] == 'running') running.add(child);
+        retire(child, jobId);
+      }
+      // A live child has one shared execution period. Stop its accepted
+      // steers together; keep their already-written files in their own turns.
+      for (final child in running) {
+        for (final row in _db.select(
+          "SELECT job_id FROM session_subagent_job WHERE child_session_id = ? AND state = 'running'",
+          [child],
+        )) {
+          retire(child, row['job_id'] as String);
+        }
+      }
     });
     for (final child in running) {
-      SessionRunCoordinator._forSubmission(this, child)?.interrupt(child);
+      SessionRunCoordinator._forSubmission(
+        this,
+        child,
+      )?.interrupt(child, reportSubagentCancellation: false);
     }
     for (final child in running) {
       await SessionRunCoordinator._forSubmission(this, child)?.awaitIdle(child);

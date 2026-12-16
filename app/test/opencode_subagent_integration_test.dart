@@ -391,6 +391,16 @@ void main() {
     expect(coordinator.isActive(child!), isFalse);
     expect(sessions.pendingSubagents(), isEmpty);
     expect(await note.readAsString(), 'initial');
+    expect(
+      sessions
+          .events(_parent)
+          .where(
+            (event) =>
+                event.kind == SessionEventKind.inboxEnqueued &&
+                event.data.toString().contains('state: cancelled'),
+          ),
+      isEmpty,
+    );
     expect(lifecycle, isEmpty);
   });
 
@@ -735,5 +745,85 @@ void main() {
       contains('restart budget exhausted'),
     );
     expect((reports.single.payload['metadata'] as Map)['state'], 'error');
+  });
+
+  Iterable<SessionMessage> subagentReports() => sessions
+      .messages(_parent)
+      .where(
+        (message) =>
+            (message.payload['metadata'] as Map?)?['source'] == 'subagent',
+      );
+
+  Future<String> launchBlockedChild() async {
+    final started = blockedChild = Completer<void>();
+    nextWork = 'write only if resumed';
+    await sessions.prompt(
+      sessionId: _parent,
+      resume: false,
+      prepare: (_) => {'text': 'Delegate'},
+    );
+    await coordinator.run(_parent);
+    await started.future.timeout(const Duration(seconds: 4));
+    final id = child!;
+    expect(coordinator.isActive(id), isTrue);
+    return id;
+  }
+
+  for (final stopTree in [false, true]) {
+    test(
+      'Independently cancelling a child through ${stopTree ? 'stopTree' : 'interrupt'} is reported once',
+      () async {
+        final id = await launchBlockedChild();
+        if (stopTree) {
+          await subagents.stopTree(id);
+        } else {
+          expect(coordinator.interrupt(id), isTrue);
+        }
+        await subagents.awaitIdle(id);
+        await coordinator.awaitIdle(_parent);
+        expect(sessions.subagentLatest(id)?.state, 'cancelled');
+        expect(subagentReports(), hasLength(1));
+        final report = subagentReports().single.payload;
+        expect(
+          report['text'],
+          allOf(contains('state="cancelled"'), contains('Subagent cancelled')),
+        );
+        expect((report['metadata'] as Map)['state'], 'cancelled');
+        expect(await note.readAsString(), 'initial');
+        final before = childRequests;
+
+        await close();
+        await open();
+        subagents.resumeJobs(OpenCodeSessionRestart(sessions, coordinator));
+        await subagents.awaitIdle(id);
+        await coordinator.awaitIdle(_parent);
+        expect(subagentReports(), hasLength(1));
+        expect(sessions.subagentLatest(id)?.state, 'cancelled');
+        expect(childRequests, before);
+        expect(await note.readAsString(), 'initial');
+        expect(lifecycle, isEmpty);
+      },
+    );
+  }
+
+  test('Host shutdown does not report a child cancellation', () async {
+    final id = await launchBlockedChild();
+    final before = childRequests;
+    await close();
+    await open();
+    expect(sessions.subagentLatest(id)?.state, 'running');
+    expect(subagentReports(), isEmpty);
+    blockedChild = null;
+    subagents.resumeJobs(OpenCodeSessionRestart(sessions, coordinator));
+    await subagents.awaitIdle(id);
+    await coordinator.awaitIdle(_parent);
+    expect(childRequests, greaterThan(before));
+    expect(await note.readAsString(), 'write only if resumed');
+    expect(sessions.subagentLatest(id)?.state, 'completed');
+    expect(
+      (subagentReports().single.payload['metadata'] as Map)['state'],
+      'completed',
+    );
+    expect(lifecycle, isEmpty);
   });
 }

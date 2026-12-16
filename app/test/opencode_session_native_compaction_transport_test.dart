@@ -536,6 +536,113 @@ void main() {
   });
 
   test(
+    'text compaction byte conversion and shrink never include its kept tail',
+    () async {
+      const oldDetail = 'old-detail-before-shrink';
+      const kept = 'current-user-problem-kept-separately';
+      final summaryBodies = <String>[];
+      final normalBodies = <String>[];
+      final adapter = transport();
+      server.handler = (request) async {
+        final body = jsonEncode(server.bodies.last['input']);
+        final summarizing = body.contains(
+          'You MUST summarize the conversation above',
+        );
+        if (summarizing) {
+          summaryBodies.add(body);
+          if (summaryBodies.length == 1) {
+            request.response.statusCode = 413;
+            request.response.headers.contentType = ContentType.json;
+            request.response.write(
+              '{"error":{"code":"context_length_exceeded","message":"request body is too large"}}',
+            );
+            return;
+          }
+        } else {
+          normalBodies.add(body);
+        }
+        startModelSse(request.response);
+        void emit(Object frame) =>
+            request.response.write('data: ${jsonEncode(frame)}\n\n');
+        if (summarizing && summaryBodies.length == 2) {
+          emit({
+            'type': 'response.failed',
+            'response': {
+              'status': 'failed',
+              'error': {'message': 'exceeds the context window'},
+            },
+          });
+          return;
+        }
+        emit({
+          'type': 'response.output_text.delta',
+          'item_id': 'msg_fixture',
+          'content_index': 0,
+          'delta': summarizing
+              ? '## Objective\n- fixture summary'
+              : 'ordinary answer',
+        });
+        emit({
+          'type': 'response.completed',
+          'response': {'id': 'ordinary', 'status': 'completed'},
+        });
+      };
+      final runner = OpenCodeSessionRunner(
+        store,
+        stream: adapter.stream,
+        select: (_) => const SessionRunnerSelection(
+          agent: 'build',
+          model: _model,
+          system: [],
+          tools: [],
+          compaction: SessionCompactionSettings(auto: false, keep: 32),
+        ),
+      );
+      final coordinator = SessionRunCoordinator(
+        store,
+        drain: runner.drain,
+        reportLifecycleFailure: (error, _) => fail('Runner failure: $error'),
+      );
+      addTearDown(coordinator.close);
+      Future<void> turn(String text) async {
+        await store.prompt(
+          sessionId: session,
+          delivery: SessionDelivery.steer,
+          resume: false,
+          prepare: (_) => {'text': text},
+        );
+        await coordinator.run(session);
+      }
+
+      await turn('${'a' * 4000}$oldDetail${'b' * 4000}');
+      final first = store.messages(session).first;
+      await turn(kept);
+      store.enqueueCompaction(session, resume: false);
+      await coordinator.run(session);
+
+      expect(summaryBodies, hasLength(3));
+      expect(summaryBodies[0], contains(kept));
+      expect(summaryBodies[0], isNot(contains('[User]:')));
+      expect(summaryBodies[1], contains(oldDetail));
+      expect(summaryBodies[1], contains('[User]:'));
+      expect(summaryBodies[1], isNot(contains(kept)));
+      expect(summaryBodies[2], isNot(contains(oldDetail)));
+      expect(summaryBodies[2], isNot(contains(kept)));
+      final checkpoint = store
+          .messages(session)
+          .singleWhere(
+            (message) => message.kind == SessionMessageKind.compaction,
+          );
+      expect(checkpoint.payload['status'], 'completed');
+      expect(checkpoint.payload['keepID'], isNot(anyOf(null, first.id)));
+      await turn('new request');
+      expect(normalBodies.last, contains(kept));
+      expect(normalBodies.last, contains('fixture summary'));
+      expect(normalBodies.last, contains('new request'));
+    },
+  );
+
+  test(
     'compatible custom routes cannot receive native requests or key',
     () async {
       final gateway = ModelConfig(

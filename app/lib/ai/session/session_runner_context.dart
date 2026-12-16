@@ -487,22 +487,17 @@ extension _RunnerCompaction on OpenCodeSessionRunner {
             ? overflowCause!.wire
             : null,
       );
+      // The rejected provider kind is diagnostic only. Both ordinary
+      // overflows enter the same budget and held-summary reuse path.
+      final budget = producer.limits.budget(trigger, active.estimate);
       final held = _heldCompactions.remove(sessionId);
       final swapped = await _useHeldCompaction(
         sessionId,
         held,
         active.history,
-        producer.limits.budget(
-          trigger,
-          active.estimate,
-          overflowCause: overflowCause,
-        ),
+        budget,
         cancellation,
-        // A speculative structured summary cannot prove a byte-rejected
-        // request received its initial unpruned, media-free conversion.
-        canSwap:
-            nativeMode == null &&
-            overflowCause != SessionModelErrorKind.payloadTooLarge,
+        canSwap: nativeMode == null,
       );
       if (swapped != null) {
         spent = swapped.spending;
@@ -544,13 +539,8 @@ extension _RunnerCompaction on OpenCodeSessionRunner {
           ),
           system: active.system,
           history: active.history,
-          budget: settings.budget(
-            trigger,
-            active.estimate,
-            overflowCause: overflowCause,
-          ),
+          budget: budget,
           settings: settings,
-          overflowCause: overflowCause,
           retry: _retryCompaction(cancellation),
         );
         spent.addUsage(result.usage, result.cost);
@@ -597,7 +587,6 @@ extension _RunnerCompaction on OpenCodeSessionRunner {
           tools: selection.tools,
           settings: producer.limits,
           trigger: trigger,
-          overflowCause: overflowCause,
           estimate: trigger == SessionCompactionTrigger.overflow
               ? active.estimate
               : input.estimate,

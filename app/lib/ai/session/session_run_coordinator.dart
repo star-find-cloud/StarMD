@@ -74,6 +74,7 @@ final class _RunPeriod {
   // the old owner cannot discard another live connection's accepted intent.
   final pending = <SessionRunCoordinator, SessionPromotable>{};
   bool settling = false;
+  bool reportSubagentCancellation = true;
 
   SessionPromotable? get pendingScope => pending.isEmpty
       ? null
@@ -223,12 +224,20 @@ final class SessionRunCoordinator {
 
   /// Acknowledge the stop now; terminal release is owned by the drain.
   /// [resume] re-wakes only pending steering work, not queued next-turn input.
-  bool interrupt(String sessionId, {bool resume = false}) {
+  bool interrupt(
+    String sessionId, {
+    bool resume = false,
+    bool reportSubagentCancellation = true,
+  }) {
     unawaited(_store.cancelCompactionBackground(sessionId));
     final current = _periods?[sessionId];
     final interrupted =
         current != null &&
-        _requestStop(current, SessionInterruptionReason.user);
+        _requestStop(
+          current,
+          SessionInterruptionReason.user,
+          reportSubagentCancellation: reportSubagentCancellation,
+        );
     if (resume &&
         (_store._hasPendingSteer(sessionId) ||
             _store.pendingCompaction(sessionId, includeQueued: true) != null)) {
@@ -237,7 +246,11 @@ final class SessionRunCoordinator {
     return interrupted;
   }
 
-  bool _requestStop(_RunPeriod period, SessionInterruptionReason reason) {
+  bool _requestStop(
+    _RunPeriod period,
+    SessionInterruptionReason reason, {
+    bool reportSubagentCancellation = true,
+  }) {
     if (period.cancellation.reason != null) return false;
     // A user stop retires preceding wakes. Scope teardown is not a stop
     // request for the other connections sharing this location.
@@ -249,6 +262,7 @@ final class SessionRunCoordinator {
       period.pending.clear();
     }
     if (period.settling) return false;
+    period.reportSubagentCancellation = reportSubagentCancellation;
     period.cancellation._interrupt(reason);
     return true;
   }
@@ -371,6 +385,7 @@ final class SessionRunCoordinator {
         SessionExecutionOutcome.interrupted => _store.settleInterrupted(
           lease,
           reason: reason!,
+          reportSubagentCancellation: period.reportSubagentCancellation,
         ),
       };
       if (!settled) throw const AppError(AppErrorCode.invalidInput);

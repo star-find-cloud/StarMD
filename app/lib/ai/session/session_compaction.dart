@@ -57,11 +57,8 @@ final class SessionCompactionSettings {
 
   int budget(
     SessionCompactionTrigger trigger,
-    SessionCompactionEstimate estimate, {
-    SessionModelErrorKind? overflowCause,
-  }) =>
-      trigger == SessionCompactionTrigger.overflow &&
-          overflowCause != SessionModelErrorKind.payloadTooLarge
+    SessionCompactionEstimate estimate,
+  ) => trigger == SessionCompactionTrigger.overflow
       ? math.min(cap, (_total(estimate) * _shrinkShares.first).floor())
       : cap;
 
@@ -281,7 +278,6 @@ final class OpenCodeSessionCompaction {
     required SessionCompactionSettings settings,
     required SessionCompactionTrigger trigger,
     required SessionCompactionEstimate estimate,
-    SessionModelErrorKind? overflowCause,
     String? effort,
     Future<bool> Function(SessionModelStreamException error)? retry,
     void Function(SessionModelFinish event)? onUsage,
@@ -311,30 +307,24 @@ final class OpenCodeSessionCompaction {
       ...system,
       for (final entry in history) ...entry.messages,
     ], tools);
-    final withoutTail = _Request([
-      ...system,
-      for (final entry in prefix) ...entry.messages,
-    ], tools);
+    final withoutTail = keepAt < 0
+        ? full
+        : _Request([
+            ...system,
+            for (final entry in prefix) ...entry.messages,
+          ], tools);
     final prompt = _buildSummaryPrompt(
       previous?.record.payload['summary'] as String?,
     );
     final overhead = _tokens(prompt) + _tokens(_summaryNudge);
     final overflow = trigger == SessionCompactionTrigger.overflow;
-    final budget = settings.budget(
-      trigger,
-      estimate,
-      overflowCause: overflowCause,
-    );
+    final budget = settings.budget(trigger, estimate);
     var target = budget - overhead;
     final output = _outputLimit(settings, (measured: budget, estimated: 0));
     var fit =
         (overflow ? budget : math.max(budget, _summaryRoom(settings, output))) -
         overhead;
-    var unprunedText = overflowCause == SessionModelErrorKind.payloadTooLarge;
     var asText = overflow;
-    Iterable<SessionCompactionEntry> textHistory = unprunedText
-        ? history
-        : prefix;
     var rejections = 0;
     int? firstRejected;
 
@@ -414,16 +404,11 @@ final class OpenCodeSessionCompaction {
           : null;
       final plan =
           unchanged ??
-          _flatten(
-            system,
-            textHistory,
-            previous,
-            unprunedText ? double.infinity : target,
-          ) ??
+          _flatten(system, prefix, previous, target) ??
           (rejections > 0
               ? null
               : asText
-              ? _flatten(system, textHistory, previous, double.infinity)
+              ? _flatten(system, prefix, previous, double.infinity)
               : withoutTail);
       if (plan == null) {
         throw SessionRunFailure(const {
@@ -443,21 +428,16 @@ final class OpenCodeSessionCompaction {
             !asText &&
             (identical(plan, full) || identical(plan, withoutTail))) {
           asText = true;
-          unprunedText = true;
-          textHistory = identical(plan, full) ? history : prefix;
           continue;
         }
         if (tooLarge || error.kind == SessionModelErrorKind.contextOverflow) {
           if (rejections >= _shrinkShares.length) {
             throw SessionRunFailure(error.error);
           }
-          unprunedText = false;
           firstRejected ??= size == null ? _requestSize(plan) : _total(size);
           target = (firstRejected * _shrinkShares[rejections++]).floor();
           fit = target;
-          if (size != null ||
-              identical(plan, full) ||
-              identical(plan, withoutTail)) {
+          if (size != null || identical(plan, withoutTail)) {
             asText = true;
           }
           continue;
@@ -480,7 +460,6 @@ final class OpenCodeSessionCompaction {
     required List<SessionModelMessage> system,
     required int budget,
     required SessionCompactionSettings settings,
-    SessionModelErrorKind? overflowCause,
     Future<bool> Function(SessionModelStreamException error)? retry,
   }) async {
     if (!history.any(
@@ -499,20 +478,14 @@ final class OpenCodeSessionCompaction {
         : null;
     final full = _Request(request.messages, request.tools);
     final output = _outputLimit(settings, (measured: budget, estimated: 0));
-    var unprunedText = overflowCause == SessionModelErrorKind.payloadTooLarge;
-    var asText = unprunedText, rejections = 0, target = budget;
+    var asText = false, rejections = 0, target = budget;
     int? firstRejected;
     while (true) {
       request.cancellation.check();
       final unchanged = !asText && _requestSize(full) <= target;
       final plan = unchanged
           ? full
-          : _flatten(
-                  system,
-                  history,
-                  previous,
-                  unprunedText ? double.infinity : target,
-                ) ??
+          : _flatten(system, history, previous, target) ??
                 (rejections == 0
                     ? asText
                           ? _flatten(system, history, previous, double.infinity)
@@ -544,17 +517,15 @@ final class OpenCodeSessionCompaction {
         final tooLarge = error.kind == SessionModelErrorKind.payloadTooLarge;
         if (tooLarge && !asText && identical(plan, full)) {
           asText = true;
-          unprunedText = true;
           continue;
         }
         if (tooLarge || error.kind == SessionModelErrorKind.contextOverflow) {
           if (rejections >= _shrinkShares.length) {
             throw SessionRunFailure(error.error);
           }
-          unprunedText = false;
           firstRejected ??= _requestSize(plan);
           target = (firstRejected * _shrinkShares[rejections++]).floor();
-          asText = true;
+          if (identical(plan, full)) asText = true;
           continue;
         }
         if (retry == null || !await retry(error)) {

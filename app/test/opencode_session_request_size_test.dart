@@ -17,6 +17,10 @@ const _session = 'real-request-size';
 const _summary = '## Objective\n- Continue the user task.';
 const _private = 'provider-private-marker';
 const _current = 'this exact current user request is still live';
+const _retained = 'this preceding recent exchange is kept apart';
+const _heldSummary = '## Objective\n- Completed cached background summary.';
+final _olderSecond =
+    'historical middle start ${'historical context ' * 240} historical middle end';
 final _history =
     'old exchange start ${'previous detail ' * 500} old exchange end';
 
@@ -29,6 +33,10 @@ const _tool = SessionModelTool(
 typedef _Failure = ({int status, Object? body});
 const _bareByteCap = (status: 413, body: null);
 const _plainByteCap = (status: 413, body: 'Payload too large. $_private');
+const _tokenCap = (
+  status: 413,
+  body: 'Input exceeded this model context window limit. $_private',
+);
 const _streamedByteCap = (
   status: 200,
   body: {
@@ -84,6 +92,11 @@ final class _Fixture {
 Future<_Fixture> _fixture({
   ModelProtocol protocol = ModelProtocol.chatCompletions,
   SessionToolExecutor? executeTool,
+  SessionCompactionSettings compaction = const SessionCompactionSettings(
+    keep: 160,
+    background: false,
+  ),
+  void Function(SessionRunnerRequest)? onStreamDone,
 }) async {
   final previous = HttpOverrides.current;
   HttpOverrides.global = _LoopbackHttp();
@@ -113,14 +126,19 @@ Future<_Fixture> _fixture({
     store,
     stream: (request) {
       sent.add(request);
-      return transport.stream(request);
+      final events = transport.stream(request);
+      if (onStreamDone == null) return events;
+      return (() async* {
+        yield* events;
+        onStreamDone(request);
+      })();
     },
     select: (_) => SessionRunnerSelection(
       agent: 'build',
       model: const SessionModelRef(providerId: 'openai', id: 'synthetic'),
       system: const [],
       tools: executeTool == null ? const [] : const [_tool],
-      compaction: const SessionCompactionSettings(keep: 160, background: false),
+      compaction: compaction,
     ),
     executeTool: executeTool,
     retryWait: (_) async {},
@@ -136,6 +154,39 @@ Future<_Fixture> _fixture({
     expect(failures, isEmpty);
   });
   return _Fixture(server, database, store, coordinator, sent);
+}
+
+// Use two sizeable older exchanges so the first budget can trim details
+// and a further rejection can still shrink the prefix without deleting
+// its last exchange. Small recent turns belong to the kept tail instead.
+Future<_Fixture> _recoverForeground(
+  _Failure failure, {
+  bool rejectFirstSummary = false,
+}) async {
+  final fixture = await _fixture();
+  fixture.server.handler = (request) async {
+    final response = request.response;
+    final number = fixture.server.bodies.length;
+    if (number == 4) {
+      _reject(response, failure);
+      return;
+    }
+    if (rejectFirstSummary && number == 5) {
+      _reject(response, _plainByteCap);
+      return;
+    }
+    startModelSse(response);
+    writeChatDelta(
+      response,
+      fixture.sent.last.toolsDisabled ? _summary : 'real fixture response',
+    );
+    finishChatSse(response);
+  };
+
+  for (final text in [_history, _olderSecond, _retained, _current]) {
+    await fixture.prompt(text);
+  }
+  return fixture;
 }
 
 Matcher get _payloadFailure => throwsA(
@@ -184,73 +235,68 @@ void main() {
       false,
     ),
     ('SSE request-body cap', _streamedByteCap, false, false),
-    (
-      'affirmative context-token evidence',
-      (
-        status: 413,
-        body: 'Input exceeded this model context window limit. $_private',
-      ),
-      true,
-      false,
-    ),
+    ('affirmative context-token evidence', _tokenCap, true, false),
   ]) {
     test(
       'real provider $label recovers according to the typed cause',
       () async {
-        final fixture = await _fixture();
+        final fixture = await _recoverForeground(
+          failure,
+          rejectFirstSummary: rejectFirstSummary,
+        );
         final bodies = fixture.server.bodies;
-        fixture.server.handler = (request) async {
-          final response = request.response;
-          if (bodies.length == 2) {
-            _reject(response, failure);
-            return;
-          }
-          if (rejectFirstSummary && bodies.length == 3) {
-            _reject(response, _plainByteCap);
-            return;
-          }
-          startModelSse(response);
-          writeChatDelta(
-            response,
-            fixture.sent.last.toolsDisabled
-                ? _summary
-                : 'real fixture response',
-          );
-          finishChatSse(response);
-        };
-
-        await fixture.prompt(_history);
-        await fixture.prompt(_current);
         expect(fixture.sent.map((request) => request.toolsDisabled), [
+          false,
+          false,
           false,
           false,
           true,
           if (rejectFirstSummary) true,
           false,
         ]);
-        final firstSummary = jsonEncode(bodies[2]['messages']);
-        if (tokens) {
-          expect(firstSummary, isNot(contains(_history)));
-        } else {
-          // The byte-only failure supplies no evidence to prune the context.
-          // First serialize the entire earlier exchange as inert text.
-          expect(
-            firstSummary,
-            allOf(contains('[User]: $_history'), contains('[User]: $_current')),
-          );
-        }
+        final firstSummary = jsonEncode(bodies[4]['messages']);
+        expect(firstSummary, contains('[User]: historical middle start'));
+        expect(firstSummary, isNot(contains(_history)));
+        expect(
+          firstSummary,
+          isNot(anyOf(contains(_current), contains(_retained))),
+        );
         if (rejectFirstSummary) {
-          final nextSummary = jsonEncode(bodies[3]['messages']);
+          final nextSummary = jsonEncode(bodies[5]['messages']);
           expect(
             utf8.encode(nextSummary).length,
             lessThan(utf8.encode(firstSummary).length),
           );
-          expect(nextSummary, isNot(contains(_history)));
+          expect(nextSummary, contains('[User]: historical middle start'));
+          expect(
+            nextSummary,
+            isNot(anyOf(contains(_current), contains(_retained))),
+          );
         }
+        final rebuilt = jsonEncode(bodies.last['messages']);
         expect(
-          jsonEncode(bodies.last['messages']),
-          allOf(contains(_current), contains('conversation-checkpoint')),
+          rebuilt,
+          allOf(
+            contains('<recent-context>'),
+            contains(_current),
+            contains(_retained),
+          ),
         );
+        final messages = fixture.store.messages(_session);
+        final retained = messages.indexWhere(
+          (entry) => entry.payload['text'] == _retained,
+        );
+        final older = messages.indexWhere(
+          (entry) => entry.payload['text'] == _olderSecond,
+        );
+        expect(
+          messages
+              .where((entry) => entry.payload['text'] == _current)
+              .single
+              .kind,
+          SessionMessageKind.user,
+        );
+        expect(messages[retained].kind, SessionMessageKind.user);
         final events = await fixture.reopenedEvents();
         final started = _events(
           events,
@@ -258,7 +304,15 @@ void main() {
         ).single;
         expect(started.data['trigger'], 'overflow');
         expect(started.data['cause'], tokens ? isNull : 'payload-too-large');
-        expect(_events(events, SessionEventKind.compactionEnded), hasLength(1));
+        final keepId = _events(
+          events,
+          SessionEventKind.compactionEnded,
+        ).single.data['keepID'];
+        // The retained tail can start with an assistant reply (recentStart),
+        // but it must start after the older user exchange and keep both
+        // exact recent user inputs.
+        final keepAt = messages.indexWhere((entry) => entry.id == keepId);
+        expect(keepAt, allOf(greaterThan(older), lessThanOrEqualTo(retained)));
         expect(_events(events, SessionEventKind.stepFailed), isEmpty);
         expect(_events(events, SessionEventKind.executionFailed), isEmpty);
         expect(_events(events, SessionEventKind.retryScheduled), isEmpty);
@@ -266,6 +320,112 @@ void main() {
           jsonEncode([for (final event in events) event.data]),
           isNot(contains(_private)),
         );
+      },
+    );
+  }
+
+  test(
+    'byte and token primary rejection choose identical ordinary summary plans',
+    () async {
+      final byte = await _recoverForeground(
+        _plainByteCap,
+        rejectFirstSummary: true,
+      );
+      final token = await _recoverForeground(
+        _tokenCap,
+        rejectFirstSummary: true,
+      );
+      // Compare both the first and the shrunk wire bodies, including output
+      // limits. Only the diagnostic cause of the original rejection differs.
+      expect(
+        byte.server.bodies.sublist(4, 6),
+        token.server.bodies.sublist(4, 6),
+      );
+    },
+  );
+
+  for (final bytes in [true, false]) {
+    test(
+      'a completed eligible background summary serves ${bytes ? 'byte' : 'token'} overflow',
+      () async {
+        final backgroundFinished = Completer<void>();
+        var primary = 0, summary = 0;
+        final fixture = await _fixture(
+          compaction: const SessionCompactionSettings(
+            contextWindow: 10000,
+            outputLimit: 1024,
+            keep: 160,
+            buffer: 0,
+          ),
+          onStreamDone: (request) {
+            if (request.toolsDisabled && !backgroundFinished.isCompleted) {
+              backgroundFinished.complete();
+            }
+          },
+        );
+        fixture.server.handler = (request) async {
+          final response = request.response;
+          if (fixture.sent.last.toolsDisabled) {
+            final text = ++summary == 1 ? _heldSummary : _summary;
+            startModelSse(response);
+            writeChatDelta(response, text);
+            if (summary == 1) {
+              response.write(
+                'data: {"choices":[],"usage":{"prompt_tokens":1900,'
+                '"completion_tokens":20}}\n\n',
+              );
+            }
+            finishChatSse(response);
+            return;
+          }
+          if (++primary == 2) {
+            _reject(response, bytes ? _bareByteCap : _tokenCap);
+            return;
+          }
+          startModelSse(response);
+          writeChatDelta(response, 'recent response still in the primary tail');
+          if (primary == 1) {
+            // 9600 total: below ceiling 10000, above background threshold
+            // 9500. The next short user prompt keeps the existing tail valid.
+            response.write(
+              'data: {"choices":[],"usage":{"prompt_tokens":9000,'
+              '"completion_tokens":600}}\n\n',
+            );
+          }
+          finishChatSse(response);
+        };
+        await fixture.prompt(_history);
+        await backgroundFinished.future.timeout(const Duration(seconds: 5));
+        final before = await fixture.reopenedEvents();
+        expect(_events(before, SessionEventKind.compactionStarted), isEmpty);
+        expect(
+          _events(
+            before,
+            SessionEventKind.compactionUsage,
+          ).single.data['background'],
+          isTrue,
+        );
+        await fixture.prompt(_current);
+        expect(primary, 3);
+        expect(summary, 1);
+        final rebuilt = jsonEncode(fixture.server.bodies.last['messages']);
+        expect(
+          rebuilt,
+          allOf(
+            contains('Completed cached background summary.'),
+            contains('recent response still in the primary tail'),
+            contains(_current),
+          ),
+        );
+        final events = await fixture.reopenedEvents();
+        final started = _events(
+          events,
+          SessionEventKind.compactionStarted,
+        ).single;
+        expect(started.data['trigger'], 'overflow');
+        expect(started.data['cause'], bytes ? 'payload-too-large' : isNull);
+        final ended = _events(events, SessionEventKind.compactionEnded).single;
+        expect(ended.data['summary'], _heldSummary);
       },
     );
   }
@@ -396,14 +556,21 @@ void main() {
           expect(parts.map((part) => part['type']), everyElement('text'));
           expect(
             parts.map((part) => part['text']).join('\n'),
-            allOf(
-              contains('[Assistant tool call]: fixture_write'),
-              contains('[Tool result]: one-shot tool completed'),
+            isNot(
+              anyOf(
+                contains('fixture_write'),
+                contains('one-shot tool completed'),
+                contains(_current),
+              ),
             ),
           );
           expect(
             jsonEncode(fixture.server.bodies.last['input']),
-            contains(_current),
+            allOf(
+              contains(_current),
+              contains('[Assistant tool call]: fixture_write'),
+              contains('[Tool result]: one-shot tool completed'),
+            ),
           );
         }
         expect(effects, 1);
