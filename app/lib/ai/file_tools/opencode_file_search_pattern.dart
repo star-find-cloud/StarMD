@@ -175,7 +175,7 @@ final class _SearchPattern {
   }) {
     // ripgrep 16.0.0 crates/printer/src/{json.rs:626–657,util.rs:511–535}.
     final after = line.lengthBytes + (line.terminated ? 1 : 0);
-    final hasPrefix = _absoluteStart && !line.firstLine;
+    final hasPrefix = _absoluteStart && !line.startsReportingBuffer;
     final clipsCrlf = _crlfLook && line.hasTrailingCrlf;
     final candidates = _matches(line, check, reporting: false);
     if (hasPrefix || clipsCrlf) {
@@ -642,7 +642,8 @@ final class _SearchParser {
   _Build _absoluteStartAssert() {
     absoluteStart = true;
     return _assert(
-      (line, pos, reporting) => pos == 0 && (!reporting || line.firstLine),
+      (line, pos, reporting) =>
+          pos == 0 && (!reporting || line.startsReportingBuffer),
     );
   }
 
@@ -940,7 +941,8 @@ _PositionTest _boundary(_Boundary kind, bool unicode) => (line, index, _) {
 final class _SearchLine {
   _SearchLine(
     this._bytes, {
-    required this.firstLine,
+    required bool firstLine,
+    required this.startsReportingBuffer,
     required this.terminated,
     required void Function() check,
   }) {
@@ -996,7 +998,7 @@ final class _SearchLine {
   }
 
   final Uint8List _bytes;
-  final bool firstLine, terminated;
+  final bool startsReportingBuffer, terminated;
   late final int _prefix;
   final runes = <int>[];
   final offsets = <int>[];

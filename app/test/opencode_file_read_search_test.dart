@@ -1134,6 +1134,69 @@ void main() {
     },
   );
 
+  test(
+    'POSIX path classes are ASCII in glob, grep include and ignores',
+    () async {
+      for (final name in ['A', 'g', 'e', '7', '!', '_', ' ', 'é', '中', '[']) {
+        await put('$name.md', 'needle\n');
+      }
+      final names = <String, Set<String>>{
+        'alnum': {'A', 'g', 'e', '7'},
+        'alpha': {'A', 'g', 'e'},
+        'blank': {' '},
+        'cntrl': {},
+        'digit': {'7'},
+        'graph': {'A', 'g', 'e', '7', '!', '_', '['},
+        'lower': {'g', 'e'},
+        'print': {'A', 'g', 'e', '7', '!', '_', ' ', '['},
+        'punct': {'!', '_', '['},
+        'space': {' '},
+        'upper': {'A'},
+        'xdigit': {'A', 'e', '7'},
+      };
+      Set<Object?> listed(SessionLocalToolResult result) =>
+          _hits(result).map((entry) => entry['path']).toSet();
+      for (final item in names.entries) {
+        final pattern = '[[:${item.key}:]].md';
+        final expected = {for (final name in item.value) '$name.md'};
+        expect(listed(await glob(pattern)), expected, reason: pattern);
+        expect(
+          _paths(_hits(await grep('needle', include: pattern))),
+          expected,
+          reason: pattern,
+        );
+      }
+      expect(listed(await glob('[[:alpha:][:digit:]_].md')), {
+        'A.md',
+        'g.md',
+        'e.md',
+        '7.md',
+        '_.md',
+      });
+      expect(listed(await glob('[^[:alnum:]].md')), {
+        '!.md',
+        '_.md',
+        ' .md',
+        '[.md',
+      });
+      expect(listed(await glob('[[:digit:]-A].md')), {'7.md', 'A.md'});
+      expect(listed(await glob('[[:word:]].md')), {'[.md'});
+
+      await put('.ignore', '[[:alpha:]].md\n');
+      final remaining = {
+        '7.md',
+        '!.md',
+        '_.md',
+        ' .md',
+        'é.md',
+        '中.md',
+        '[.md',
+      };
+      expect(listed(await glob('')), remaining);
+      expect(_paths(_hits(await grep('needle'))), remaining);
+    },
+  );
+
   test('filename globs use globset byte and recursion semantics', () async {
     await put('one/a.md', '');
     await put('one/b.md', '');

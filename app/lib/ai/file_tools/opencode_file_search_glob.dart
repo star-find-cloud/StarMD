@@ -215,6 +215,8 @@ final class _GlobParser {
     if (negated) index++;
     final included = List<bool>.filled(256, false);
     var first = true;
+    var inRange = false;
+    final ranges = <(int, int)>[];
     void include(int start, int end) {
       if (start > end) throw const FormatException('Invalid character range');
       final lo = utf8.encode(String.fromCharCode(start));
@@ -237,23 +239,59 @@ final class _GlobParser {
     }
 
     while (index < chars.length) {
-      final start = chars[index++];
-      if (start == 0x5d && !first) {
+      final char = chars[index++];
+      if (char == 0x5d && !first) {
+        if (inRange) ranges.add((0x2d, 0x2d));
+        for (final (low, high) in ranges) {
+          include(low, high);
+        }
         return _consume((byte) => byte != _slash && included[byte] != negated);
       }
-      first = false;
-      if (index + 1 < chars.length &&
-          chars[index] == 0x2d &&
-          chars[index + 1] != 0x5d) {
-        index++;
-        include(start, chars[index++]);
+      if (char == 0x2d && !first && !inRange) {
+        inRange = true;
+      } else if (inRange) {
+        final (low, _) = ranges.removeLast();
+        if (low > char) throw const FormatException('Invalid character range');
+        ranges.add((low, char));
+        inRange = false;
       } else {
-        include(start, start);
+        final posix = char == 0x5b ? _takePosix() : null;
+        if (posix == null) {
+          ranges.add((char, char));
+        } else {
+          for (var i = 0; i < posix.bounds.length; i += 2) {
+            ranges.add((posix.bounds[i], posix.bounds[i + 1] - 1));
+          }
+        }
       }
+      first = false;
     }
     if (!allowUnclosed) throw const FormatException('Unclosed character class');
     index = afterOpening;
     _foundUnclosed = true;
     return _literal(0x5b);
+  }
+
+  // globset/glob.rs:1033–1134. Unlike regex, globset recognizes twelve
+  // ASCII classes and no inner negation. A complete but unknown class
+  // spelling is consumed and represented by the literal opening bracket.
+  _RuneSet? _takePosix() {
+    if (index == chars.length || chars[index] != 0x3a) return null;
+    final start = index + 1;
+    var end = start;
+    while (end < chars.length &&
+        end - start < 8 &&
+        chars[end] >= 0x61 &&
+        chars[end] <= 0x7a) {
+      end++;
+    }
+    if (end + 1 >= chars.length ||
+        chars[end] != 0x3a ||
+        chars[end + 1] != 0x5d) {
+      return null;
+    }
+    index = end + 2;
+    final name = String.fromCharCodes(chars.getRange(start, end));
+    return name == 'ascii' || name == 'word' ? null : _asciiClasses[name];
   }
 }

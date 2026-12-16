@@ -556,15 +556,22 @@ final class _HostSearch {
     final line = BytesBuilder(copy: false);
     var offset = 0;
     var lineNumber = 1;
+    var decodingReader = false;
 
     void collect(Uint8List bytes, {required bool terminated}) {
       checkSearch();
       final input = _SearchLine(
         bytes,
         firstLine: lineNumber == 1,
+        // The decoded reader publishes complete lines before rolling the
+        // unterminated tail to position zero on the next fill at EOF.
+        // ripgrep 16.0.0 crates/searcher/src/line_buffer.rs:377–458.
+        startsReportingBuffer: lineNumber == 1 || decodingReader && !terminated,
         terminated: terminated,
         check: checkSearch,
       );
+      // A BOM alone is zero decoded bytes, not a final empty physical line.
+      if (!terminated && input.lengthBytes == 0) return;
       final spans = pattern.spansForLine(
         input,
         check: checkSearch,
@@ -598,6 +605,7 @@ final class _HostSearch {
 
     await for (final chunk in _searchByteChunks(File(path).openRead())) {
       checkSearch();
+      decodingReader = chunk.decoded;
       // Searcher/Glue's line-buffer Quit mode discards the chunk that first
       // reveals NUL, not matches already emitted from earlier chunks. Explicit
       // decoded streams convert NUL into LF; raw explicit files keep NUL.
