@@ -14,8 +14,13 @@
 
 ## 第二轮补交：Responses 条目身份和文字
 
-- **条目身份不是 call ID。** `packages/ai/src/protocols/open-responses.ts:981–1013` 优先用已登记的输出索引，再用 wire item ID，最后才为明确可识别的条目分配本地 ID。按同一条目去重复，不按共享 `call_id` 合并不同条目或折叠输入。不同条目的重复调用交给既有发布器拒绝，见 `packages/core/src/session/runner/publish-stream-event.ts:313–340,510–525` 及 `packages/core/test/session-step-duplicate-tool-id.test.ts`。本机 HTTPS 联测用两个 item 各自引用 `a.md` 与 `b.md`：第一项发送了参数但尚未确认时，两项都不能执行；第一项已经确认时，只能执行 `a.md`，步骤仍因第二项重复而失败。不改变已结算调用在正常重试中的历史复用。
+- **条目身份不是 call ID。** `packages/ai/src/protocols/open-responses.ts:981–1013` 优先用已登记的输出索引，再用 wire item ID，最后才为明确可识别的条目分配本地 ID。不按共享 `call_id` 合并不同条目或折叠输入；同项终态数组回放与独立完成事件的区别见下一节。不同条目的重复调用交给既有发布器拒绝，见 `packages/core/src/session/runner/publish-stream-event.ts:313–340,510–525` 及 `packages/core/test/session-step-duplicate-tool-id.test.ts`。本机 HTTPS 联测用两个 item 各自引用 `a.md` 与 `b.md`：第一项发送了参数但尚未确认时，两项都不能执行；第一项已经确认时，只能执行 `a.md`，步骤仍因第二项重复而失败。不改变已结算调用在正常重试中的历史复用。
 - **终态关闭而不重写直播文字。** 源码 `packages/ai/src/protocols/open-responses.ts:1261–1283,1379–1432` 与 `utils/lifecycle.ts:68–101` 区分明确的 `output_item.done` 与响应结尾。只有前者可提供权威全文。`response.completed` 和 `response.incomplete` 通用终态只关闭已有文字部件，最终数组不能把已经流出的 STREAMED 改成 TERMINAL。用真实 HTTPS 核对直播与重开 SQLite 后文字，两种终态及显式 done 的对照均覆盖。四个负向场景在父提交 `858e3977` 可复现。
+
+## 第三轮补交：明确空正文与同项重复完成
+
+- **空字符串存在，不等于没有正文。** `packages/ai/src/protocols/open-responses.ts:1261–1283`、`utils/lifecycle.ts:68–101` 和 `packages/ai/test/provider/open-responses-finals.test.ts:21–88`。当已流出 Draft，显式 done 的有效空 text 或 refusal 将其更新为空字符串。没有有效正文仍保留 Draft；没有流式正文且最终为空时不创建空文本块。HTTPS 连到实际运行器，重开 SQLite 核对存储值。
+- **独立的两次 done 不等于终态重复列出。** `packages/ai/src/protocols/open-responses.ts:1286–1336,1379–1398`、`utils/tool-stream.ts:212–219`。已结算的 pending item 已被移除，第二次独立 done 仍送往发布器，由重复输入规则写入失败终态。最终数组只恢复仍为 pending 的调用，不重新派发已经完成的调用。对照相同 item ID、缺 ID 或同 output slot 更换 ID 的三组重复事件，以及一次 done 后仅在终态数组列出的正向样本。前者都只有一次工具执行、无额外模型请求；后者继续正常会话。两种空字符串和三种重复 done 在父提交 `483724ea` 实跑为失败。
 
 ## 对照范围
 
@@ -45,6 +50,6 @@ flutter test --no-pub --reporter expanded test/opencode_session*test.dart \
   test/stream_recovery_transport_test.dart
 ```
 
-第二轮补交 Dot Linux：上面 136 项全部通过（含 16 项主循环、19 项模型传输、4 项 socket 结果注入与真实重试用例、6 项 HTTPS/SQLite 联测及已有会话与传输回归）。依赖锁、格式、定向静态分析和 Git 空白检查通过。Linux 主机沿用第二节点测试中的系统 SQLite 动态库；不改变生产加载。
+第三轮补交 Dot Linux：上面 154 项全部通过（含 16 项主循环、29 项模型传输、4 项 socket 结果注入与真实重试用例、14 项 HTTPS/SQLite 联测及已有会话与传输回归）。依赖锁、格式、定向静态分析和 Git 空白检查通过。Linux 主机沿用第二节点测试中的系统 SQLite 动态库；不改变生产加载。
 
 此阶段只启用 StarMD 现有 Chat Completions 与 Responses 的 HTTPS 路径。未实现上游会话 WebSocket 续传、媒体附件或原生压缩窗口。不调用真实模型账号、未验实际文件恢复、移动端、生产入口或上游 Bun。Windows Debug 由原监督会话独立验收。

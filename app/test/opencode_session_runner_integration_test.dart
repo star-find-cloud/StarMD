@@ -111,6 +111,160 @@ void main() {
     });
   }
 
+  for (final (partType, withDraft, expected) in [
+    ('output_text', true, <String>['']),
+    ('refusal', true, <String>['']),
+    ('missing', true, <String>['Draft']),
+    ('output_text', false, <String>[]),
+  ]) {
+    test('Responses separates explicit empty $partType from no text '
+        '(active draft: $withDraft)', () async {
+      final fixture = await _responsesFixture();
+      fixture.server.handler = (request) async {
+        final response = request.response;
+        startModelSse(response);
+        startOpenCodeResponse(response, 'resp_empty');
+        const baseItem = {
+          'type': 'message',
+          'role': 'assistant',
+          'id': 'msg_empty',
+        };
+        writeOpenCodeResponseFrame(response, {
+          'type': 'response.output_item.added',
+          'output_index': 0,
+          'item': {...baseItem, 'status': 'in_progress', 'content': []},
+        });
+        if (withDraft) {
+          writeOpenCodeResponseFrame(response, {
+            'type': 'response.output_text.delta',
+            'output_index': 0,
+            'item_id': 'msg_empty',
+            'content_index': 0,
+            'delta': 'Draft',
+          });
+        }
+        final item = {
+          ...baseItem,
+          'status': 'completed',
+          'content': [
+            if (partType == 'output_text')
+              {'type': partType, 'text': ''}
+            else if (partType == 'refusal')
+              {'type': partType, 'refusal': ''},
+          ],
+        };
+        writeOpenCodeResponseFrame(response, {
+          'type': 'response.output_item.done',
+          'output_index': 0,
+          'item': item,
+        });
+        writeOpenCodeResponseFrame(response, {
+          'type': 'response.completed',
+          'response': {
+            'id': 'resp_empty',
+            'status': 'completed',
+            'output': [item],
+          },
+        });
+      };
+      await fixture.send();
+      final reopened = await fixture.reopen();
+      final assistant = reopened
+          .messages(_responsesFixtureSession)
+          .firstWhere(
+            (message) => message.kind == SessionMessageKind.assistant,
+          );
+      expect(
+        (assistant.payload['content'] as List)
+            .whereType<Map>()
+            .where((part) => part['type'] == 'text')
+            .map((part) => part['text']),
+        expected,
+      );
+      expect(fixture.liveText, withDraft ? contains('Draft') : isEmpty);
+    });
+  }
+
+  for (final (variant, repeat) in [
+    ('same item done twice', true),
+    ('second done omits ID but has the same slot', true),
+    ('second done changes item ID at the same slot', true),
+    ('terminal listing, not a second done', false),
+  ]) {
+    test('Responses $variant', () async {
+      final fixture = await _responsesFixture();
+      fixture.server.handler = (request) async {
+        final response = request.response;
+        startModelSse(response);
+        if (fixture.server.bodies.length > 1) {
+          startOpenCodeResponse(response, 'resp_after_call');
+          finishOpenCodeResponse(response, 'finished the conversation');
+          return;
+        }
+        startOpenCodeResponse(response, 'resp_tool_boundary');
+        const item = {
+          'type': 'function_call',
+          'id': 'fc_once',
+          'call_id': 'call_once',
+          'name': 'fixture_document',
+          'arguments': '{"name":"a.md"}',
+          'status': 'completed',
+        };
+        writeOpenCodeResponseFrame(response, {
+          'type': 'response.output_item.done',
+          'output_index': 0,
+          'item': item,
+        });
+        if (repeat) {
+          final next = {...item};
+          if (variant.startsWith('second done omits')) next.remove('id');
+          if (variant.startsWith('second done changes')) {
+            next['id'] = 'fc_other';
+          }
+          writeOpenCodeResponseFrame(response, {
+            'type': 'response.output_item.done',
+            'output_index': 0,
+            'item': next,
+          });
+        }
+        writeOpenCodeResponseFrame(response, {
+          'type': 'response.completed',
+          'response': {
+            'id': 'resp_tool_boundary',
+            'status': 'completed',
+            'output': [item],
+          },
+        });
+      };
+      await fixture.send();
+      final reopened = await fixture.reopen();
+      final events = reopened.events(_responsesFixtureSession);
+      expect(fixture.calls, ['a.md']);
+      expect(fixture.server.bodies, hasLength(repeat ? 1 : 2));
+      expect(
+        events.where((e) => e.kind == SessionEventKind.toolCalled),
+        hasLength(1),
+      );
+      final failures = events.where(
+        (e) => e.kind == SessionEventKind.stepFailed,
+      );
+      if (repeat) {
+        expect(
+          (failures.single.data['error'] as Map)['message'],
+          contains('Duplicate tool'),
+        );
+      } else {
+        expect(failures, isEmpty);
+      }
+      expect(
+        reopened.executionSummary(_responsesFixtureSession).outcome,
+        repeat
+            ? SessionExecutionOutcome.failed
+            : SessionExecutionOutcome.succeeded,
+      );
+    });
+  }
+
   // Upstream core/test/session-runner.test.ts:5004,5054,6488,7524.
   test('Responses executes completed calls concurrently and replays settled '
       'results after a dropped stream without running them again', () async {

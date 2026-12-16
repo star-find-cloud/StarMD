@@ -412,18 +412,12 @@ void main() {
         'item_id': 'fc_compat_alias',
         'delta': '{"path":"provisional.md"}',
       });
-      // The repeated done belongs to the same output slot even without
-      // item.id. Its call_id is independent of the stream item identity.
       frame(reply, {
         'type': 'response.output_item.done',
         'output_index': 1,
         'item': doneOnly,
       });
-      frame(reply, {
-        'type': 'response.output_item.done',
-        'output_index': 1,
-        'item': {...doneOnly, 'id': 'fc_compat_done_alias'},
-      });
+      // Repeated terminal output is a snapshot, not another item.done.
       frame(reply, {
         'type': 'response.completed',
         'response': {
@@ -498,6 +492,56 @@ void main() {
       ['a.md', 'b.md'],
     );
   });
+
+  for (final (label, firstId, secondId) in [
+    ('same existing ID', 'fc_again', 'fc_again'),
+    ('missing IDs', null, null),
+    ('changed provider ID', 'fc_again', 'fc_alias'),
+  ]) {
+    test(
+      'Responses preserves two independent item.done frames with $label',
+      () async {
+        server.handler = (request) async {
+          final reply = request.response;
+          startModelSse(reply);
+          const item = {
+            'type': 'function_call',
+            'call_id': 'repeat-call',
+            'name': 'read_note',
+            'status': 'completed',
+            'arguments': '{"path":"only-once.md"}',
+          };
+          for (final id in [firstId, secondId]) {
+            frame(reply, {
+              'type': 'response.output_item.done',
+              'output_index': 0,
+              'item': {...item, 'id': ?id},
+            });
+          }
+          frame(reply, {
+            'type': 'response.completed',
+            'response': {
+              'output': [item],
+            },
+          });
+        };
+        final got = await read(protocol: ModelProtocol.responses).done;
+        expect(got.error, isNull);
+        final starts = got.events.whereType<SessionToolInputStart>().toList();
+        expect(starts.map((event) => event.id), ['repeat-call', 'repeat-call']);
+        final itemIds = starts.map(
+          (event) => (event.native!['fixture'] as Map)['itemId'],
+        );
+        expect(itemIds.first, firstId ?? matches(RegExp(r'^fc_[0-9a-f]{32}$')));
+        expect(itemIds.last, itemIds.first);
+        expect(got.events.whereType<SessionToolCall>(), hasLength(2));
+        expect(
+          got.events.whereType<SessionModelFinish>().single.reason,
+          'tool-calls',
+        );
+      },
+    );
+  }
 
   for (final status in ['completed', 'incomplete']) {
     test(
@@ -612,6 +656,114 @@ void main() {
       expect(got.events.whereType<SessionTextEnd>().single.text, 'EXPLICIT');
     },
   );
+
+  for (final (label, content, expected) in <(String, Object?, String?)>[
+    (
+      'empty output text',
+      [
+        {'type': 'output_text', 'text': ''},
+      ],
+      '',
+    ),
+    (
+      'empty refusal',
+      [
+        {'type': 'refusal', 'refusal': ''},
+      ],
+      '',
+    ),
+    ('absent content', null, null),
+    (
+      'invalid content',
+      [
+        {'type': 'refusal', 'refusal': 42},
+        false,
+      ],
+      null,
+    ),
+    ('non-array content', {'type': 'output_text', 'text': ''}, null),
+  ]) {
+    test(
+      'Responses explicit item.done with $label resolves the draft',
+      () async {
+        server.handler = (request) async {
+          final reply = request.response;
+          startModelSse(reply);
+          const item = {'id': 'msg_1', 'type': 'message'};
+          frame(reply, {
+            'type': 'response.output_item.added',
+            'item': {...item, 'phase': 'commentary'},
+          });
+          frame(reply, {
+            'type': 'response.output_text.delta',
+            'item_id': 'msg_1',
+            'delta': 'Draft',
+          });
+          frame(reply, {
+            'type': 'response.output_text.done',
+            'item_id': 'msg_1',
+            'text': 'Part final',
+          });
+          frame(reply, {
+            'type': 'response.output_item.done',
+            'item': {...item, 'phase': 'final_answer', 'content': ?content},
+          });
+          frame(reply, {
+            'type': 'response.completed',
+            'response': {'id': 'resp_1'},
+          });
+        };
+        final got = await read(protocol: ModelProtocol.responses).done;
+        expect(got.error, isNull);
+        expect(got.events.whereType<SessionTextDelta>().single.text, 'Draft');
+        final end = got.events.whereType<SessionTextEnd>().single;
+        expect(end.text, expected);
+        expect(end.native, {
+          'fixture': {'itemId': 'msg_1', 'phase': 'final_answer'},
+        });
+      },
+    );
+  }
+
+  for (final (kind, field) in [
+    ('output_text', 'text'),
+    ('refusal', 'refusal'),
+  ]) {
+    test(
+      'Responses explicit empty $kind without a draft has no text block',
+      () async {
+        server.handler = (request) async {
+          final reply = request.response;
+          startModelSse(reply);
+          const item = {'id': 'msg_1', 'type': 'message'};
+          frame(reply, {'type': 'response.output_item.added', 'item': item});
+          frame(reply, {
+            'type': 'response.$kind.done',
+            'item_id': 'msg_1',
+            field: '',
+          });
+          frame(reply, {
+            'type': 'response.output_item.done',
+            'item': {
+              ...item,
+              'content': [
+                {'type': kind, field: ''},
+              ],
+            },
+          });
+          frame(reply, {
+            'type': 'response.completed',
+            'response': {'id': 'resp_1'},
+          });
+        };
+        final got = await read(protocol: ModelProtocol.responses).done;
+        expect(got.error, isNull);
+        expect(got.events.whereType<SessionTextStart>(), isEmpty);
+        expect(got.events.whereType<SessionTextDelta>(), isEmpty);
+        expect(got.events.whereType<SessionTextEnd>(), isEmpty);
+      },
+    );
+  }
 
   test('Responses completed without output settles only valid open argument buffers', () async {
     server.handler = (request) async {

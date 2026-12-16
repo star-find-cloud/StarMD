@@ -501,6 +501,7 @@ final class _ResponsesParser extends _ModelParser {
   final _items = <int, String>{};
   final _phases = <String, String>{};
   final _tools = <String, _ToolFragment>{};
+  // Finished functions leave _tools; only abandoned functions are sealed here.
   final _closedItems = <String>{};
   final _random = Random.secure();
 
@@ -691,14 +692,10 @@ final class _ResponsesParser extends _ModelParser {
           // response.completed confirms still-open calls, except items the
           // provider previously marked incomplete. Malformed inputs still
           // produce input errors rather than executable calls.
-          for (final entry in _tools.entries.toList()) {
-            final id = entry.key;
-            final tool = entry.value;
-            _tools.remove(id);
-            if (tool.id != null && tool.name != null && _closedItems.add(id)) {
-              finishTool(out, tool);
-            }
+          for (final tool in _tools.values) {
+            if (tool.id != null && tool.name != null) finishTool(out, tool);
           }
+          _tools.clear();
         }
         closeBlocks(out);
         final raw = _string(_map(response['incomplete_details'])['reason']);
@@ -766,7 +763,9 @@ final class _ResponsesParser extends _ModelParser {
     // A terminal item lacking call identity cannot create a call. If its
     // stream item already has a complete identity, finishAll may settle it.
     if (callId == null || name == null) return;
-    if (!_closedItems.add(id)) return;
+    if (_closedItems.contains(id)) return;
+    // An independent item.done opens a fresh lifecycle when nothing is pending.
+    // The runner handles duplicate invocation IDs.
     final tool = _tools.remove(id) ?? _function(id, callId, item);
     if (tool.id != callId || (tool.name != null && tool.name != name)) {
       throw _malformed('Responses tool call identity changed');
@@ -793,24 +792,22 @@ final class _ResponsesParser extends _ModelParser {
     if (_string(item['phase']) case final phase?) _phases[id] = phase;
     switch (type) {
       case 'message':
+        final parts = <String>[];
         final content = item['content'];
-        if (content != null && content is! List) {
-          throw _malformed('Invalid Responses message content');
-        }
-        final text = StringBuffer();
         if (content is List) {
           for (final value in content) {
-            final part = _object(value, 'Responses message content');
-            final data = switch (part['type']) {
+            final part = _map(value);
+            final text = switch (part['type']) {
               'output_text' => _string(part['text']),
               'refusal' => _string(part['refusal']),
               _ => null,
             };
-            if (data != null) text.write(data);
+            if (text != null) parts.add(text);
           }
         }
-        final finalText = text.isEmpty ? null : text.toString();
-        if (finalText != null) {
+        // A valid empty part replaces a draft, but never starts a new block.
+        final finalText = parts.isEmpty ? null : parts.join();
+        if (_blocks.containsKey(id) || finalText?.isNotEmpty == true) {
           openBlock(out, id, false, metadata: _itemNative(id));
         }
         endBlock(out, id, text: finalText);
