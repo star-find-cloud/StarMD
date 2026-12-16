@@ -11,9 +11,11 @@ import '../../models/model_config.dart';
 import '../../oauth/chatgpt_http_client.dart';
 import 'session_model_protocol.dart';
 import 'session_model_request.dart';
+import 'session_native_compaction_codec.dart';
 import 'session_store.dart' show SessionRunInterrupted;
 
 part 'session_model_stream.dart';
+part 'session_native_compaction_transport.dart';
 
 typedef SessionAuthorizeModel =
     FutureOr<({ModelConfig config, String key})> Function(
@@ -109,9 +111,11 @@ final class OpenCodeModelTransport {
       if (reply.statusCode < 200 || reply.statusCode >= 300) {
         final detail =
             reply.statusCode == 400 ||
+                reply.statusCode == 408 ||
+                reply.statusCode == 413 ||
                 reply.statusCode == 422 ||
                 config.chatGptSubscription && reply.statusCode >= 400
-            ? await _errorCode(incoming)
+            ? await _errorDetail(incoming)
             : null;
         throw _httpFailure(reply, detail);
       }
@@ -179,34 +183,47 @@ final class OpenCodeModelTransport {
     }
   }
 
-  static Future<String?> _errorCode(Stream<List<int>> reply) async {
+  static Future<({String? code, String? category, String evidence})?>
+  _errorDetail(Stream<List<int>> reply) async {
     final body = <int>[];
     await for (final chunk in reply) {
       if (body.length + chunk.length > 16384) return null;
       body.addAll(chunk);
     }
+    final evidence = utf8.decode(body, allowMalformed: true);
+    Map<String, Object?> error = const {};
     try {
-      final decoded = jsonDecode(utf8.decode(body));
-      return _map(_map(decoded)['error'])['code'] as String?;
+      final decoded = _map(jsonDecode(evidence));
+      error = _map(decoded['error']);
+      if (error.isEmpty) error = decoded;
     } on FormatException {
-      return null;
-    } on TypeError {
-      return null;
+      // Gateways may send a plain-text error.
     }
+    return (
+      code: _string(error['code']),
+      category: _string(error['type']),
+      evidence: evidence,
+    );
   }
 
   static SessionModelStreamException _httpFailure(
     HttpClientResponse reply,
-    String? detail,
+    ({String? code, String? category, String evidence})? detail,
   ) {
     final status = reply.statusCode;
-    final recognized = detail != null ? _providerFailure(detail) : null;
+    final recognized = detail != null || status == 413
+        ? _providerFailure(
+            detail?.code ?? detail?.category,
+            category: detail?.category,
+            evidence: detail?.evidence,
+            status: status,
+          )
+        : null;
     if (recognized != null &&
         recognized.code != 'provider_error' &&
         !recognized.retryable) {
       return recognized;
     }
-    if (status == 413) return _providerFailure('context_length_exceeded');
     final retryable =
         recognized?.retryable == true ||
         status == 408 ||

@@ -64,7 +64,11 @@ final class _StepWriter {
       sessionId: request.sessionId,
       assistantMessageId: request.assistantMessageId,
       agent: request.agent,
-      model: {'providerID': request.model.providerId, 'id': request.model.id},
+      model: {
+        'providerID': request.model.providerId,
+        'id': request.model.id,
+        'variant': ?request.effort,
+      },
       dispatchedAt: dispatchedAt,
     );
   }

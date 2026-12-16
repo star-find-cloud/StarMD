@@ -27,6 +27,9 @@ final class SessionCompactionSettings {
     this.outputLimit = 0,
     this.keep = 15000,
     this.auto = true,
+    this.background = true,
+    this.cacheTtl = const Duration(minutes: 5),
+    this.nativeMode,
     this.buffer,
   }) : assert(contextWindow >= 0),
        assert(inputLimit >= 0),
@@ -34,7 +37,30 @@ final class SessionCompactionSettings {
        assert(keep >= 0);
 
   final int contextWindow, inputLimit, outputLimit, keep;
-  final bool auto;
+  final bool auto, background;
+  final Duration cacheTtl;
+  final SessionNativeCompactionMode? nativeMode;
+
+  SessionCompactionSettings forSummaryModel(SessionCompactionModel model) =>
+      SessionCompactionSettings(
+        contextWindow: model.contextWindow,
+        inputLimit: model.inputLimit,
+        outputLimit: model.outputLimit,
+        keep: keep,
+        auto: auto,
+        background: background,
+        cacheTtl: cacheTtl,
+        buffer: buffer,
+      );
+
+  int get cap => ceiling ?? _ceiling(_unknownWindow, buffer)!;
+
+  int budget(
+    SessionCompactionTrigger trigger,
+    SessionCompactionEstimate estimate,
+  ) => trigger == SessionCompactionTrigger.overflow
+      ? math.min(cap, (_total(estimate) * _shrinkShares.first).floor())
+      : cap;
 
   /// A token count or a percentage string, for example '25%'.
   final Object? buffer;
@@ -46,6 +72,28 @@ final class SessionCompactionSettings {
   /// Unknown windows do not trigger automatic compaction.
   int? get ceiling => _ceiling(inputWindow, buffer);
 }
+
+/// Resolution happens through the owner-supplied model catalog, not by trying
+/// a credential or treating a provider-rejected request as unavailable.
+final class SessionCompactionModel {
+  const SessionCompactionModel(
+    this.model, {
+    this.contextWindow = 0,
+    this.inputLimit = 0,
+    this.outputLimit = 0,
+    this.effort,
+  });
+
+  final SessionModelRef model;
+  final int contextWindow, inputLimit, outputLimit;
+  final String? effort;
+}
+
+typedef SessionResolveCompactionModel =
+    FutureOr<SessionCompactionModel?> Function(
+      String sessionId,
+      SessionModelRef activeModel,
+    );
 
 const _reserve = 16000;
 const _unknownWindow = 200000;
@@ -115,8 +163,78 @@ final class OpenCodeSessionCompaction {
       // again, even if a very small window cannot hold that checkpoint.
       return false;
     }
+    if (history.firstOrNull?.record.payload['nativeWindow'] != null &&
+        estimate.measured == 0) {
+      return false;
+    }
     final ceiling = settings.ceiling;
     return ceiling != null && _total(estimate) >= ceiling;
+  }
+
+  static int backgroundAnchor(
+    SessionCompactionSettings settings,
+    List<SessionCompactionEntry> history,
+    SessionModelRef model,
+    SessionCompactionEstimate estimate,
+  ) {
+    final ceiling = settings.ceiling;
+    if (!settings.background ||
+        !settings.auto ||
+        settings.nativeMode != null ||
+        ceiling == null) {
+      return -1;
+    }
+    final first = history.indexWhere((entry) => _hasAnchor(entry, model));
+    final cycleStart = first < 0
+        ? 0
+        : _promptTokens(history[first].record.payload['tokens'] as Map);
+    if (_total(estimate) <
+        ceiling - math.min(60000, (ceiling - cycleStart) / 2)) {
+      return -1;
+    }
+    return _anchorIndex(history, model);
+  }
+
+  static bool backgroundAnchorIsCached(
+    SessionMessage anchor,
+    SessionModelRef model,
+    String? effort,
+    Duration ttl,
+    DateTime now,
+  ) {
+    final stamp = anchor.payload['model'] as Map;
+    if (stamp['id'] != model.id || stamp['variant'] != effort) return false;
+    final age = now.millisecondsSinceEpoch - anchor.createdMs;
+    return age <= (ttl - const Duration(seconds: 30)).inMilliseconds;
+  }
+
+  static int tailTokens(List<SessionCompactionEntry> history, int from) =>
+      _tokens(
+        history
+            .skip(from)
+            .where((entry) => entry.recent.isNotEmpty)
+            .map((entry) => entry.recent)
+            .join('\n\n'),
+      );
+
+  static int tailLimit(int budget) => (budget * .4).floor();
+
+  static List<SessionModelMessage> retainNativeUsers(
+    Iterable<SessionCompactionEntry> history,
+    int keep,
+  ) {
+    final users = [
+      for (final entry in history)
+        if (entry.record.kind == SessionMessageKind.user) ...entry.messages,
+    ];
+    var start = users.length, used = 0;
+    while (start > 0) {
+      final next = used + _size([users[start - 1]]);
+      if (next > keep) break;
+      used = next;
+      start--;
+    }
+    return users.sublist(start);
   }
 
   static SessionCompactionEstimate estimate(
@@ -164,6 +282,7 @@ final class OpenCodeSessionCompaction {
     Future<bool> Function(SessionModelStreamException error)? retry,
     void Function(SessionModelFinish event)? onUsage,
     void Function(String text)? onDelta,
+    bool background = false,
   }) async {
     final previous =
         history.firstOrNull?.record.kind == SessionMessageKind.compaction
@@ -181,7 +300,7 @@ final class OpenCodeSessionCompaction {
         'message': 'Nothing to compact yet',
       });
     }
-    final keepId = _keepId(recent, previous, settings.keep);
+    final keepId = background ? null : _keepId(recent, previous, settings.keep);
     final keepAt = history.indexWhere((entry) => entry.record.id == keepId);
     final prefix = keepAt < 0 ? history : history.take(keepAt);
     final full = _Request([
@@ -196,11 +315,8 @@ final class OpenCodeSessionCompaction {
       previous?.record.payload['summary'] as String?,
     );
     final overhead = _tokens(prompt) + _tokens(_summaryNudge);
-    final cap = settings.ceiling ?? _ceiling(_unknownWindow, settings.buffer)!;
     final overflow = trigger == SessionCompactionTrigger.overflow;
-    final budget = overflow
-        ? math.min(cap, (_total(estimate) * _shrinkShares.first).floor())
-        : cap;
+    final budget = settings.budget(trigger, estimate);
     var target = budget - overhead;
     final output = _outputLimit(settings, (measured: budget, estimated: 0));
     var fit =
@@ -214,7 +330,9 @@ final class OpenCodeSessionCompaction {
     final anchorData = anchor >= 0 ? history[anchor].record.payload : null;
     final anchorModel = anchorData?['model'] as Map?;
     final sameShape =
-        anchorModel?['id'] == model.id && anchorData?['agent'] == agent;
+        anchorModel?['id'] == model.id &&
+        anchorModel?['variant'] == effort &&
+        anchorData?['agent'] == agent;
 
     Future<String> send(
       _Request plan,
@@ -303,7 +421,14 @@ final class OpenCodeSessionCompaction {
       } on _CompactionFailure catch (failure) {
         throw SessionRunFailure(failure.error);
       } on SessionModelStreamException catch (error) {
-        if (error.kind == SessionModelErrorKind.contextOverflow) {
+        final tooLarge = error.kind == SessionModelErrorKind.payloadTooLarge;
+        if (tooLarge &&
+            !asText &&
+            (identical(plan, full) || identical(plan, withoutTail))) {
+          asText = true;
+          continue;
+        }
+        if (tooLarge || error.kind == SessionModelErrorKind.contextOverflow) {
           if (rejections >= _shrinkShares.length) {
             throw SessionRunFailure(error.error);
           }
@@ -315,6 +440,92 @@ final class OpenCodeSessionCompaction {
               identical(plan, withoutTail)) {
             asText = true;
           }
+          continue;
+        }
+        if (retry == null || !await retry(error)) {
+          throw SessionRunFailure(error.error);
+        }
+      }
+    }
+  }
+
+  /// Native compaction returns a provider window, never a text summary.
+  /// Transport confirmation is a separate result, so tool-looking provider
+  /// output cannot dispatch local work through this operation.
+  Future<SessionNativeCompactionResult> compactNatively({
+    required SessionNativeCompactor compact,
+    required SessionNativeCompactionMode mode,
+    required SessionRunnerRequest request,
+    required List<SessionCompactionEntry> history,
+    required List<SessionModelMessage> system,
+    required int budget,
+    required SessionCompactionSettings settings,
+    Future<bool> Function(SessionModelStreamException error)? retry,
+  }) async {
+    if (!history.any(
+      (entry) =>
+          entry.recent.isNotEmpty &&
+          entry.record.kind != SessionMessageKind.compaction,
+    )) {
+      throw SessionRunFailure(const {
+        'type': 'compaction.unavailable',
+        'message': 'Nothing to compact yet',
+      });
+    }
+    final previous =
+        history.firstOrNull?.record.kind == SessionMessageKind.compaction
+        ? history.first
+        : null;
+    final full = _Request(request.messages, request.tools);
+    final output = _outputLimit(settings, (measured: budget, estimated: 0));
+    var asText = false, rejections = 0, target = budget;
+    int? firstRejected;
+    while (true) {
+      request.cancellation.check();
+      final unchanged = !asText && _requestSize(full) <= target;
+      final plan = unchanged
+          ? full
+          : _flatten(system, history, previous, target) ??
+                (rejections == 0
+                    ? asText
+                          ? _flatten(system, history, previous, double.infinity)
+                          : full
+                    : null);
+      if (plan == null) {
+        throw SessionRunFailure(const {
+          'type': 'compaction.failed',
+          'message': 'The compaction request cannot be reduced further without losing the latest exchange or checkpoint',
+        });
+      }
+      try {
+        return await compact(
+          SessionRunnerRequest(
+            sessionId: request.sessionId,
+            assistantMessageId: request.assistantMessageId,
+            agent: request.agent,
+            model: request.model,
+            messages: plan.messages,
+            tools: plan.tools,
+            cancellation: request.cancellation,
+            toolsDisabled: true,
+            effort: request.effort,
+            outputTokens: output,
+          ),
+          mode,
+        );
+      } on SessionModelStreamException catch (error) {
+        final tooLarge = error.kind == SessionModelErrorKind.payloadTooLarge;
+        if (tooLarge && !asText && identical(plan, full)) {
+          asText = true;
+          continue;
+        }
+        if (tooLarge || error.kind == SessionModelErrorKind.contextOverflow) {
+          if (rejections >= _shrinkShares.length) {
+            throw SessionRunFailure(error.error);
+          }
+          firstRejected ??= _requestSize(plan);
+          target = (firstRejected * _shrinkShares[rejections++]).floor();
+          asText = true;
           continue;
         }
         if (retry == null || !await retry(error)) {
@@ -336,7 +547,11 @@ final class OpenCodeSessionCompaction {
     final iterator = StreamIterator(stream(request));
     Future<void>? cleanup;
     final stop = Stream.fromFuture(cancellation.whenInterrupted).listen((_) {
-      cleanup ??= iterator.cancel();
+      // An async* transport may report the same interruption while its
+      // subscription is unwinding. Bind that cancellation error immediately.
+      cleanup ??= iterator.cancel().onError<SessionRunInterrupted>((error, _) {
+        if (error.reason != cancellation.reason) throw error;
+      });
     });
     try {
       while (await iterator.moveNext()) {
@@ -423,17 +638,16 @@ int _promptTokens(Map usage) {
 }
 
 int _anchorIndex(List<SessionCompactionEntry> history, SessionModelRef model) =>
-    history.lastIndexWhere((entry) {
-      final record = entry.record;
-      if (record.kind != SessionMessageKind.assistant ||
-          record.payload['error'] != null) {
-        return false;
-      }
-      return (record.payload['model'] as Map)['providerID'] ==
-              model.providerId &&
-          record.payload['tokens'] is Map &&
-          _promptTokens(record.payload['tokens'] as Map) > 0;
-    });
+    history.lastIndexWhere((entry) => _hasAnchor(entry, model));
+
+bool _hasAnchor(SessionCompactionEntry entry, SessionModelRef model) {
+  final record = entry.record;
+  return record.kind == SessionMessageKind.assistant &&
+      record.payload['error'] == null &&
+      (record.payload['model'] as Map)['providerID'] == model.providerId &&
+      record.payload['tokens'] is Map &&
+      _promptTokens(record.payload['tokens'] as Map) > 0;
+}
 
 int _summaryRoom(SessionCompactionSettings settings, int output) =>
     math.max(0, settings.inputWindow - math.min(_reserve, output));
@@ -513,7 +727,9 @@ _Request? _flatten(
 ) {
   final lead = [
     ...system,
-    if (previous != null)
+    if (previous?.record.payload['nativeWindow'] != null)
+      ...previous!.messages
+    else if (previous != null)
       _textMessage(
         openCodeCompactionCheckpoint(
           previous.record.payload['summary'] as String,

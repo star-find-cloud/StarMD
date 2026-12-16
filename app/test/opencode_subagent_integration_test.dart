@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
+import 'package:sqlite3/sqlite3.dart';
 import 'package:starmd/ai/file_tools/opencode_file_mutation.dart';
 import 'package:starmd/ai/file_tools/opencode_file_revert.dart';
 import 'package:starmd/ai/file_tools/opencode_file_workspace.dart';
@@ -13,6 +14,7 @@ import 'package:starmd/ai/session/session_subagent.dart';
 import 'package:starmd/ai/session/session_tool_permission.dart';
 import 'package:starmd/ai/session/session_tool_registry.dart';
 import 'package:starmd/ai/session/session_tool_runtime.dart';
+import 'package:starmd/core/errors/app_error.dart';
 import 'package:starmd/files/document_store.dart';
 
 const _parent = 'parent';
@@ -30,9 +32,11 @@ void main() {
   late SessionToolPermission permission;
   late List<Object> lifecycle;
   late Set<String> acted;
-  late List<String> parentInputs;
+  late List<String> parentInputs, childInputs, childModels;
   String? child, nextWork;
-  Completer<void>? blockedChild;
+  Completer<void>? blockedChild, childReached, letChildWork;
+  String? chosenModel;
+  bool sentFollowups = false;
   var childRequests = 0;
   var resumeChild = false, nested = false;
 
@@ -90,17 +94,37 @@ void main() {
               'description': 'Edit fixture note',
               'prompt': work,
               if (resumeChild) 'sessionID': child,
+              'model': ?chosenModel,
             });
+          } else if (childReached != null && !sentFollowups) {
+            await childReached!.future;
+            sentFollowups = true;
+            for (final work in ['middle edit', 'final edit']) {
+              yield call('delegate-$work', 'subagent', {
+                'agent': 'writer',
+                'description': 'Update the active note',
+                'prompt': work,
+                'sessionID': child,
+              });
+            }
+          } else if (letChildWork case final released?) {
+            if (!released.isCompleted) released.complete();
           }
         } else {
           child = request.sessionId;
           childRequests++;
+          childInputs.add(request.messages.map((m) => m.content).join());
+          childModels.add(request.model.id);
           if (blockedChild case final started?) {
             started.complete();
             await request.cancellation.whenInterrupted;
             return;
           }
           final job = subagents.runningJob(child!);
+          if (childReached case final reached? when !reached.isCompleted) {
+            reached.complete();
+            await letChildWork!.future;
+          }
           if (job != null && acted.add(job.id)) {
             yield call('write-${job.id}', 'write', {
               'path': _file,
@@ -126,7 +150,10 @@ void main() {
       select: (id) => runtime.select(
         SessionRunnerSelection(
           agent: subagents.runningJob(id)?.agent ?? 'parent',
-          model: const SessionModelRef(providerId: 'local', id: 'fixture'),
+          model: SessionModelRef(
+            providerId: 'local',
+            id: subagents.runningJob(id)?.model?.split('/').last ?? 'fixture',
+          ),
           system: const [],
           compaction: const SessionCompactionSettings(auto: false, keep: 0),
         ),
@@ -144,7 +171,8 @@ void main() {
       coordinator: coordinator,
       permissions: permission,
       scopeForSession: scope,
-      profiles: const {'writer': (id: 'writer', model: null)},
+      profiles: const {'writer': (id: 'writer', model: 'local/default')},
+      resolveModel: (value) => value == 'local/selected' ? value : null,
       reportFailure: (error, _) => lifecycle.add(error),
     );
     runtime = SessionToolRuntime(
@@ -171,8 +199,11 @@ void main() {
     lifecycle = [];
     acted = {};
     parentInputs = [];
-    nextWork = child = null;
-    blockedChild = null;
+    childInputs = [];
+    childModels = [];
+    nextWork = child = chosenModel = null;
+    blockedChild = childReached = letChildWork = null;
+    sentFollowups = false;
     childRequests = 0;
     resumeChild = nested = false;
     await open();
@@ -453,4 +484,175 @@ void main() {
       expect(lifecycle, isEmpty);
     },
   );
+
+  test(
+    'Two follow-ups to an active child share one background result',
+    () async {
+      childReached = Completer<void>();
+      letChildWork = Completer<void>();
+      final turn = await run('original edit')
+          .timeout(const Duration(seconds: 6));
+      expect(await note.readAsString(), 'final edit');
+      final sent = sessions
+          .messages(child!)
+          .where((message) => message.kind == SessionMessageKind.user)
+          .map((message) => message.payload['text'])
+          .toList();
+      expect(sent, [
+        'You are a subagent spawned by another session.\noriginal edit',
+        'middle edit',
+        'final edit',
+      ]);
+      final reports = sessions
+          .messages(_parent)
+          .where(
+            (message) =>
+                (message.payload['metadata'] as Map?)?['source'] == 'subagent',
+          );
+      expect(reports, hasLength(1));
+      final immediate = sessions
+          .events(_parent)
+          .where(
+            (event) =>
+                event.kind == SessionEventKind.toolSuccess &&
+                (event.data['id'] as String?)?.startsWith('delegate-') == true,
+          )
+          .toList();
+      expect(immediate, hasLength(3));
+      expect(
+        immediate.first.data.toString(),
+        contains('follow-up instructions'),
+      );
+      final restored = await OpenCodeFileRevert(
+        sessions,
+        journal,
+      ).stage(_parent, turn.id);
+      expect(restored.complete, isTrue);
+      expect(await note.readAsString(), 'initial');
+    },
+  );
+
+  test(
+    'An explicit child model persists when the same profile resumes',
+    () async {
+      chosenModel = 'local/selected';
+      await run('selected model edit');
+      expect(childModels, isNotEmpty);
+      expect(childModels, everyElement('selected'));
+      await close();
+      await open();
+      final original = child;
+      resumeChild = true;
+      chosenModel = null;
+      await run('follow-up after reopen');
+      expect(child, original);
+      expect(childModels, everyElement('selected'));
+      expect(await note.readAsString(), 'follow-up after reopen');
+    },
+  );
+
+  Future<SessionSubagentJob> admitBeforeChildClaim(String work) async {
+    await sessions.prompt(
+      sessionId: _parent,
+      resume: false,
+      prepare: (_) => {'text': 'Delegate'},
+    );
+    sessions.promote(_parent, includeQueued: true);
+    const assistant = 'startup-delegation';
+    sessions.startAssistantStep(
+      sessionId: _parent,
+      assistantMessageId: assistant,
+      agent: 'parent',
+      model: const {'providerID': 'local', 'id': 'fixture'},
+      dispatchedAt: DateTime.now(),
+    );
+    final job = sessions.enqueueSubagent(
+      parentId: _parent,
+      assistantId: assistant,
+      invocationId: 'startup-delegate',
+      maxDepth: 1,
+      agent: 'writer',
+      description: 'Recover admitted child input',
+      prompt: work,
+    );
+    expect(sessions.admitSubagent(job), isTrue);
+    expect(sessions.startExecution(job.childId), isNotNull);
+    return job;
+  }
+
+  test(
+    'A recovered child sees its original task in its first model request',
+    () async {
+      final job = await admitBeforeChildClaim('original child task');
+      await close();
+      await open();
+      subagents.resumeJobs(OpenCodeSessionRestart(sessions, coordinator));
+      await subagents.awaitIdle(job.childId);
+      await coordinator.awaitIdle(_parent);
+      expect(childInputs.first, contains('original child task'));
+      expect(childInputs.first, contains('You are a subagent spawned'));
+      expect(await note.readAsString(), 'original child task');
+    },
+  );
+
+  test('Restart exhaustion terminates the child job without another write or replay', () async {
+    final job = await admitBeforeChildClaim('must never write');
+    await close();
+    await open();
+    final fault = sqlite3.open(db.path);
+    try {
+      fault.execute("""
+        CREATE TRIGGER stop_exhaustion_receipt BEFORE INSERT ON session_event
+        WHEN NEW.session_id = 'parent' AND NEW.type = 'session.inbox.enqueued'
+          AND instr(NEW.data, '"source":"subagent"') > 0
+        BEGIN SELECT RAISE(ABORT, 'receipt not durable'); END
+      """);
+      expect(
+        () => subagents.resumeJobs(
+          OpenCodeSessionRestart(sessions, coordinator, maxAttempts: 0),
+        ),
+        throwsA(
+          isA<AppError>().having(
+            (error) => error.code,
+            'code',
+            AppErrorCode.storageFailed,
+          ),
+        ),
+      );
+      expect(sessions.executionSummary(job.childId).claimedMs, isNotNull);
+      expect(sessions.subagentLatest(job.childId)?.state, 'running');
+      expect(childRequests, 0);
+      fault.execute('DROP TRIGGER stop_exhaustion_receipt');
+    } finally {
+      fault.close();
+    }
+    subagents.resumeJobs(
+      OpenCodeSessionRestart(sessions, coordinator, maxAttempts: 0),
+    );
+    await subagents.awaitIdle(job.childId);
+    await coordinator.awaitIdle(_parent);
+    expect(childRequests, 0);
+    expect(sessions.subagentLatest(job.childId)?.state, 'failed');
+    expect(sessions.inbox(job.childId), isEmpty);
+    expect(await note.readAsString(), 'initial');
+    await close();
+    await open();
+    subagents.resumeJobs(OpenCodeSessionRestart(sessions, coordinator));
+    await subagents.awaitIdle(job.childId);
+    await coordinator.awaitIdle(_parent);
+    expect(childRequests, 0);
+    expect(await note.readAsString(), 'initial');
+    final reports = sessions
+        .messages(_parent)
+        .where(
+          (message) =>
+              (message.payload['metadata'] as Map?)?['source'] == 'subagent',
+        );
+    expect(reports, hasLength(1));
+    expect(
+      reports.single.payload['text'],
+      contains('restart budget exhausted'),
+    );
+    expect((reports.single.payload['metadata'] as Map)['state'], 'failed');
+  });
 }

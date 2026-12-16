@@ -24,14 +24,13 @@ extension on OpenCodeSessionRunner {
   ) async {
     final check = _checkRestartFiles;
     if (check == null) return;
+    // A recovered child admission can be delivered before the first resumed
+    // drain. It is a new inbox message, not the end of the interrupted run.
+    // The assistant ID still resolves to the file journal's original owner.
     final last = _store
         .messages(sessionId)
         .reversed
-        .takeWhile(
-          (message) =>
-              message.kind != SessionMessageKind.user &&
-              message.kind != SessionMessageKind.idle,
-        )
+        .takeWhile((message) => message.kind != SessionMessageKind.idle)
         .where((message) => message.kind == SessionMessageKind.assistant)
         .firstOrNull;
     if (last == null) return;

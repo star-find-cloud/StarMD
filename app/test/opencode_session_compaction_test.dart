@@ -261,7 +261,11 @@ void main() {
   );
 
   test('automatic compaction includes provider usage and rebuilds the primary step once', () async {
-    const settings = SessionCompactionSettings(contextWindow: 100000, keep: 0);
+    const settings = SessionCompactionSettings(
+      contextWindow: 100000,
+      keep: 0,
+      background: false,
+    );
     bind(
       (request) => Stream.fromIterable(
         request.toolsDisabled

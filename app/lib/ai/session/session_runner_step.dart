@@ -147,9 +147,9 @@ final class _StepAttempt {
       }
 
       // step.ts:258–271: recover before publishing a failed assistant, and
-      // only when no output has started. HTTP 413 is already normalized to
-      // contextOverflow by the transport. A dispatched local tool must never
-      // be repeated by this path.
+      // only when no output has started. A request byte cap is not proof
+      // that the context token window is full; this runner has no media-byte
+      // trim policy. A dispatched local tool must never be repeated here.
       if (!writer.outputStarted &&
           streamError is SessionModelStreamException &&
           streamError.kind == SessionModelErrorKind.contextOverflow &&

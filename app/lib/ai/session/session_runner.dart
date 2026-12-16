@@ -7,6 +7,7 @@ import 'dart:math';
 import '../../core/errors/app_error.dart';
 import 'session_compaction.dart';
 import 'session_model_protocol.dart';
+import 'session_native_compaction_codec.dart';
 import 'session_prompt_defaults.dart';
 import 'session_store.dart';
 
@@ -200,6 +201,8 @@ final class OpenCodeSessionRunner {
     double Function()? retryRandom,
     this._onLiveDelta,
     this._checkRestartFiles,
+    this._nativeCompaction,
+    this._resolveCompactionModel,
   }) : _retryRandom = retryRandom ?? Random().nextDouble;
 
   final OpenCodeSessionStore _store;
@@ -211,6 +214,9 @@ final class OpenCodeSessionRunner {
   final double Function() _retryRandom;
   final void Function(SessionRunnerLiveDelta)? _onLiveDelta;
   final SessionRestartFileCheck? _checkRestartFiles;
+  final SessionNativeCompactor? _nativeCompaction;
+  final SessionResolveCompactionModel? _resolveCompactionModel;
+  final _heldCompactions = <String, _HeldCompaction>{};
   final _liveText = <(String, String), String>{};
 
   /// Text of the open part only, separate from its durable projection.
@@ -322,6 +328,7 @@ final class OpenCodeSessionRunner {
           continue;
         }
       }
+      _precomputeSession(sessionId, selected);
       final disabled = selected.steps != null && stepNumber >= selected.steps!;
       final messages = [
         ...(selected.system ??
@@ -367,6 +374,7 @@ final class OpenCodeSessionRunner {
       );
       switch (result) {
         case _StepComplete(:final continueTurn):
+          if (!continueTurn) _precomputeSession(sessionId, selected);
           return continueTurn;
         case _StepCompacted():
           assistantId = _newMessageId();

@@ -204,20 +204,27 @@ final class SessionRunCoordinator {
   /// Start the prepared boot continuation synchronously in this coordinator.
   /// A recovery sweep has already recorded its attempt and notice. A live
   /// owner, including one from another connection, always takes precedence.
-  bool _startRecovered(String sessionId) {
+  bool _startRecovered(String sessionId, {String? childPromptId}) {
     _requireOpen();
     if (_store.executionActive(sessionId) ||
         _store._pendingFileRevert(sessionId) != null ||
         _store.stagedBoundary(sessionId) != null) {
       return false;
     }
-    _start(sessionId, SessionPromotable.input, force: true, continued: true);
+    _start(
+      sessionId,
+      SessionPromotable.input,
+      force: true,
+      continued: true,
+      recoveredChildPrompt: childPromptId,
+    );
     return true;
   }
 
   /// Acknowledge the stop now; terminal release is owned by the drain.
   /// [resume] re-wakes only pending steering work, not queued next-turn input.
   bool interrupt(String sessionId, {bool resume = false}) {
+    unawaited(_store.cancelCompactionBackground(sessionId));
     final current = _periods?[sessionId];
     final interrupted =
         current != null &&
@@ -259,6 +266,7 @@ final class SessionRunCoordinator {
   /// terminal. Call before closing the SQLite connection.
   Future<void> close() async {
     _closed = true;
+    final backgroundClosed = _store.cancelCompactionBackgrounds();
     final bindings = _bindings[_store._location];
     if (identical(bindings?[_store], this)) {
       bindings!.remove(_store);
@@ -275,6 +283,7 @@ final class SessionRunCoordinator {
       _requestStop(period, SessionInterruptionReason.shutdown);
     }
     await Future.wait([for (final period in periods) period.done.future]);
+    await backgroundClosed;
   }
 
   void _requireOpen() {
@@ -286,15 +295,25 @@ final class SessionRunCoordinator {
     SessionPromotable promotable, {
     bool force = false,
     bool continued = false,
+    String? recoveredChildPrompt,
   }) {
     final period = _RunPeriod(this, sessionId, promotable);
     _scheduled.putIfAbsent(_store._location, () => {})[sessionId] = period;
     // Next event-loop turn, even if the handler returns synchronously.
-    unawaited(Future<void>(() => _execute(period, force, continued)));
+    unawaited(
+      Future<void>(
+        () => _execute(period, force, continued, recoveredChildPrompt),
+      ),
+    );
     return period;
   }
 
-  Future<void> _execute(_RunPeriod period, bool force, bool continued) async {
+  Future<void> _execute(
+    _RunPeriod period,
+    bool force,
+    bool continued,
+    String? recoveredChildPrompt,
+  ) async {
     SessionExecution? lease;
     _RunExit? failure;
     try {
@@ -302,6 +321,13 @@ final class SessionRunCoordinator {
       lease = _store._claimExecution(period.sessionId);
       if (lease == null) throw const AppError(AppErrorCode.invalidInput);
       try {
+        if (recoveredChildPrompt != null) {
+          period.cancellation.check();
+          _store._deliverRecoveredChildPrompt(
+            period.sessionId,
+            recoveredChildPrompt,
+          );
+        }
         while (true) {
           period.cancellation.check();
           await _drain((

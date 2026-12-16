@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -342,33 +343,106 @@ void main() {
 
   for (final version in [1, 2]) {
     test('upgrades schema $version without changing stored inputs', () async {
-      final delivered = await prompt('keep delivered input');
-      store.promote(session, includeQueued: true);
-      final pending = await prompt('keep pending input');
-      if (version == 2) {
-        store.setSavedToolPermissions('workspace', 'read', [
-          'saved.md',
-        ], allow: true);
-      }
-      final previous = sqlite3.open(file.path);
+      final v1 = await File('test/support/opencode_session_v1.sql')
+          .readAsString();
+      final v2 = await File('test/support/opencode_session_v2_additions.sql')
+          .readAsString();
+      final legacy = File('${file.parent.path}/legacy.sqlite3');
+      final previous = sqlite3.open(legacy.path);
       try {
-        previous.execute('DROP TABLE session_subagent_job');
-        previous.execute('DROP TABLE session_subagent');
-        previous.execute('ALTER TABLE session DROP COLUMN resume_attempts');
+        previous.execute('PRAGMA foreign_keys = ON');
+        previous.execute(v1);
+        if (version == 2) previous.execute(v2);
         previous.execute(
-          'ALTER TABLE session_inbox DROP COLUMN wake_on_restart',
+          'INSERT INTO session (id, workspace_id) VALUES (?, ?)',
+          [session, 'workspace'],
         );
-        if (version == 1) previous.execute('DROP TABLE session_permission');
+        final events = [
+          ('session.created', {'workspaceId': 'workspace'}),
+          (
+            'session.inbox.enqueued',
+            {
+              'inboxID': 'legacy-delivered',
+              'item': {
+                'type': 'user',
+                'delivery': 'steer',
+                'payload': {'text': 'keep delivered input'},
+              },
+            },
+          ),
+          ('session.inbox.delivered', {'inboxID': 'legacy-delivered'}),
+          (
+            'session.inbox.enqueued',
+            {
+              'inboxID': 'legacy-pending',
+              'item': {
+                'type': 'user',
+                'delivery': 'queue',
+                'payload': {'text': 'keep pending input'},
+              },
+            },
+          ),
+        ];
+        for (final (sequence, (kind, data)) in events.indexed) {
+          previous.execute(
+            'INSERT INTO session_event (session_id, sequence, event_id, type, created_ms, data) '
+            'VALUES (?, ?, ?, ?, ?, ?)',
+            [
+              session,
+              sequence,
+              'evt-legacy-$sequence',
+              kind,
+              0,
+              jsonEncode(data),
+            ],
+          );
+        }
+        previous.execute(
+          'INSERT INTO session_message (id, session_id, type, sequence, created_ms, payload) '
+          'VALUES (?, ?, ?, ?, ?, ?)',
+          [
+            'legacy-delivered',
+            session,
+            'user',
+            2,
+            0,
+            '{"text":"keep delivered input"}',
+          ],
+        );
+        previous.execute(
+          'INSERT INTO session_inbox (id, session_id, type, delivery, enqueue_sequence, created_ms, payload) '
+          'VALUES (?, ?, ?, ?, ?, ?, ?)',
+          [
+            'legacy-pending',
+            session,
+            'user',
+            'queue',
+            3,
+            0,
+            '{"text":"keep pending input"}',
+          ],
+        );
+        if (version == 2) {
+          previous.execute('INSERT INTO session_permission VALUES (?, ?, ?)', [
+            'workspace',
+            'read',
+            'saved.md',
+          ]);
+        }
         previous.userVersion = version;
       } finally {
         previous.close();
       }
-      await reopen();
-      expect(store.messages(session).single.id, delivered.id);
-      expect(store.inbox(session).single.id, pending.id);
-      expect(store.subagentParent(session), isNull);
-      expect(store.restartAttempts(session), 0);
-      expect(store.savedToolPermissions('workspace'), [
+      final upgraded = await OpenCodeSessionStore.open(legacy);
+      addTearDown(upgraded.close);
+      expect(upgraded.messages(session).single.id, 'legacy-delivered');
+      expect(upgraded.inbox(session).single.id, 'legacy-pending');
+      expect(upgraded.subagentParent(session), isNull);
+      expect(upgraded.restartAttempts(session), 0);
+      expect(upgraded.promote(session, includeQueued: true), 1);
+      expect(upgraded.events(session).last.sequence, 4);
+      expect(upgraded.messages(session).last.id, 'legacy-pending');
+      expect(upgraded.savedToolPermissions('workspace'), [
         if (version == 2) ('read', 'saved.md'),
       ]);
     });

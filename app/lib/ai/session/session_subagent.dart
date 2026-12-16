@@ -45,10 +45,8 @@ final class OpenCodeSubagents {
 
   /// Only app-configured child profiles can be selected. The ordinary runner
   /// uses the active job's profile and model; the tool cannot bind transports.
-  SessionSubagentJob? runningJob(String sessionId) {
-    final job = sessions.subagentNext(sessionId);
-    return job?.state == 'running' ? job : null;
-  }
+  SessionSubagentJob? runningJob(String sessionId) =>
+      sessions.subagentLatest(sessionId, runningOnly: true);
 
   SessionToolDefinition get tool => SessionToolDefinition(
     name: 'subagent',
@@ -65,8 +63,14 @@ final class OpenCodeSubagents {
         'agent': {'type': 'string', 'minLength': 1},
         'description': {'type': 'string', 'minLength': 1},
         'prompt': {'type': 'string', 'minLength': 1},
-        'model': {'type': 'string'},
-        'sessionID': {'type': 'string'},
+        'model': {
+          'type': 'string',
+          'description': 'Set only when the user explicitly asks for a chat model or variant. Use the available provider/model identifier.',
+        },
+        'sessionID': {
+          'type': 'string',
+          'description': 'Omit for a new child. Use the returned ID to send a follow-up to an existing child.',
+        },
       },
       'required': ['agent', 'description', 'prompt'],
       'additionalProperties': false,
@@ -78,8 +82,9 @@ final class OpenCodeSubagents {
         'status': {
           'enum': ['running', 'completed', 'failed', 'cancelled'],
         },
+        'output': {'type': 'string'},
       },
-      'required': ['sessionID', 'status'],
+      'required': ['sessionID', 'status', 'output'],
     },
     execute: _execute,
   );
@@ -97,10 +102,10 @@ final class OpenCodeSubagents {
       return _failure('This is not a child of the current session.');
     }
     final requested = input['model'] as String?;
-    final model = requested == null || requested.isEmpty
-        ? agent.model
+    final override = requested == null || requested.isEmpty
+        ? null
         : resolveModel?.call(requested);
-    if (requested != null && requested.isNotEmpty && model == null) {
+    if (requested != null && requested.isNotEmpty && override == null) {
       return _failure('Choose a supported chat model or omit the override.');
     }
 
@@ -120,6 +125,11 @@ final class OpenCodeSubagents {
       );
       grant.checkBeforeDispatch();
       if (_closing) return _failure('Subagent service is closing.');
+      final previous = child == null ? null : sessions.subagentLatest(child);
+      final model =
+          override ??
+          (previous?.agent == agent.id ? previous?.model : agent.model) ??
+          previous?.model;
       final job = sessions.enqueueSubagent(
         parentId: call.sessionId,
         assistantId: call.assistantMessageId,
@@ -130,6 +140,7 @@ final class OpenCodeSubagents {
         description: input['description'] as String,
         prompt: input['prompt'] as String,
         model: model,
+        steerRunning: child != null && coordinator.draining.contains(child),
       );
       final state = switch (job.state) {
         'queued' || 'running' => 'running',
@@ -137,10 +148,23 @@ final class OpenCodeSubagents {
       };
       if (state == 'running') {
         call.progress({'sessionID': job.childId, 'status': state});
+        if (job.joined) {
+          coordinator.wake(job.childId, promotable: SessionPromotable.steer);
+        }
         _start(job.childId);
       }
+      final output = state == 'running'
+          ? 'The subagent is working in the background (sessionID: ${job.childId}). '
+                'A background result arrives when the child is idle. Do not wait, '
+                'poll, or duplicate its work. Send follow-up instructions with this sessionID.'
+          : 'Subagent session ${job.childId} is $state.';
       return SessionLocalToolResult(
-        output: (value: {'sessionID': job.childId, 'status': state}),
+        content: [
+          {'type': 'text', 'text': output},
+        ],
+        output: (
+          value: {'sessionID': job.childId, 'status': state, 'output': output},
+        ),
         metadata: {'sessionID': job.childId, 'status': state},
       );
     } on SessionToolPermissionFailure catch (failure) {
@@ -163,7 +187,7 @@ final class OpenCodeSubagents {
   /// Parent and child use the same workspace lease/restart service.
   void resumeJobs(OpenCodeSessionRestart restart) {
     final children = sessions.pendingSubagents();
-    final prepared = <String>{};
+    final prepared = <String>{}, exhausted = <String>{};
     restart.resumeSuspendedSessions(
       isJobOwned: (id) => sessions.subagentParent(id) != null,
       prepareJobs: (sweep) {
@@ -171,21 +195,35 @@ final class OpenCodeSubagents {
           final job = sessions.subagentNext(child);
           if (job == null || job.state != 'running') continue;
           final claim = sessions.executionSummary(child).claimedMs;
+          final prompting = sessions.subagentPendingPrompt(child);
           if (claim == null &&
               !coordinator.isActive(child) &&
+              prompting == null &&
               sessions.subagentPromptDelivered(job)) {
             // Deliver the already-settled result before a suspended parent
             // makes its first resumed model request.
             _completeJob(job, wake: false);
-          } else if (claim != null &&
-              sweep.prepareChild(child) == SessionRestartDisposition.prepared) {
-            prepared.add(child);
+          } else {
+            final result = sweep.prepareChild(
+              child,
+              promptId: prompting ?? job.id,
+            );
+            switch (result) {
+              case SessionRestartDisposition.prepared:
+                prepared.add(child);
+              case SessionRestartDisposition.exhausted:
+                exhausted.add(child);
+              case SessionRestartDisposition.skipped:
+                break;
+            }
           }
         }
       },
     );
     for (final child in sessions.pendingSubagents()) {
-      _start(child, resumeClaim: prepared.contains(child) ? restart : null);
+      if (!exhausted.contains(child)) {
+        _start(child, resumeClaim: prepared.contains(child) ? restart : null);
+      }
     }
   }
 
@@ -220,7 +258,9 @@ final class OpenCodeSubagents {
       final execution = sessions.executionSummary(childId);
       // A child may have settled before the parent notification was recorded.
       // Read that terminal result rather than executing its prompt anew.
-      if (!delivered || execution.claimedMs != null) {
+      if (!delivered ||
+          execution.claimedMs != null ||
+          sessions.subagentPendingPrompt(childId) != null) {
         try {
           if (resumeClaim?.resumePreparedChild(childId) == true) {
             await coordinator.awaitIdle(childId);
@@ -241,6 +281,7 @@ final class OpenCodeSubagents {
           }
         }
       }
+      await coordinator.awaitIdle(childId);
       if (_closing || sessions.executionSummary(childId).claimedMs != null) {
         return;
       }
@@ -281,8 +322,21 @@ final class OpenCodeSubagents {
     ].where((value) => value.isNotEmpty).join('\n\n');
 
     final state = succeeded ? 'completed' : 'error';
+    final terminal = succeeded
+        ? null
+        : sessions
+              .events(job.childId)
+              .where(
+                (event) =>
+                    event.kind == SessionEventKind.executionFailed ||
+                    event.kind == SessionEventKind.executionInterrupted,
+              )
+              .lastOrNull;
+    final message = (terminal?.data['error'] as Map?)?['message'];
     final body = !succeeded
-        ? 'Subagent stopped or failed.'
+        ? message is String
+              ? message
+              : 'Subagent stopped or failed.'
         : text.isEmpty
         ? 'Subagent completed without a text response.'
         : text;

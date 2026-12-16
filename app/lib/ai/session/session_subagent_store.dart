@@ -13,6 +13,7 @@ typedef SessionSubagentJob = ({
   String prompt,
   String? model,
   String state,
+  bool joined,
 });
 
 extension OpenCodeSubagentStore on OpenCodeSessionStore {
@@ -64,6 +65,7 @@ extension OpenCodeSubagentStore on OpenCodeSessionStore {
     prompt: row['prompt'] as String,
     model: row['model'] as String?,
     state: row['state'] as String,
+    joined: false,
   );
 
   SessionSubagentJob enqueueSubagent({
@@ -76,6 +78,7 @@ extension OpenCodeSubagentStore on OpenCodeSessionStore {
     required String description,
     required String prompt,
     String? model,
+    bool steerRunning = false,
   }) => _transaction(() {
     final prior = _one(
       'SELECT j.*, c.parent_session_id FROM session_subagent_job j '
@@ -98,6 +101,9 @@ extension OpenCodeSubagentStore on OpenCodeSessionStore {
     } else if (subagentParent(id) != parentId) {
       throw const AppError(AppErrorCode.invalidInput);
     }
+    final current = steerRunning ? subagentNext(id) : null;
+    final joined = current?.state == 'running' && current?.owner == owner;
+    final state = joined ? 'running' : 'queued';
     final jobId = OpenCodeSessionStore._newId('msg');
     _db.execute(
       'INSERT INTO session_subagent_job (job_id, child_session_id, '
@@ -114,10 +120,10 @@ extension OpenCodeSubagentStore on OpenCodeSessionStore {
         description,
         prompt,
         model,
-        'queued',
+        state,
       ],
     );
-    return (
+    final job = (
       id: jobId,
       childId: id,
       parentId: parentId,
@@ -126,8 +132,11 @@ extension OpenCodeSubagentStore on OpenCodeSessionStore {
       description: description,
       prompt: prompt,
       model: model,
-      state: 'queued',
+      state: state,
+      joined: joined,
     );
+    if (joined) _admitSubagentPrompt(job, SessionDelivery.steer);
+    return job;
   });
 
   List<String> pendingSubagents() => [
@@ -149,6 +158,46 @@ extension OpenCodeSubagentStore on OpenCodeSessionStore {
     return row == null ? null : _subagentJob(row);
   }
 
+  /// The currently installed settings are the latest accepted input for the
+  /// active child. Queued inputs from a later parent turn cannot retune it.
+  SessionSubagentJob? subagentLatest(
+    String childId, {
+    bool runningOnly = false,
+  }) {
+    final row = _one(
+      'SELECT j.*, c.parent_session_id FROM session_subagent_job j '
+      'JOIN session_subagent c USING (child_session_id) '
+      'WHERE child_session_id = ? '
+      "${runningOnly ? "AND state = 'running' " : ''}"
+      'ORDER BY sequence DESC LIMIT 1',
+      [childId],
+    );
+    return row == null ? null : _subagentJob(row);
+  }
+
+  bool _firstSubagentPrompt(SessionSubagentJob job) =>
+      _one(
+        'SELECT 1 FROM session_subagent_job WHERE child_session_id = ? '
+        'AND sequence < (SELECT sequence FROM session_subagent_job WHERE job_id = ?) LIMIT 1',
+        [job.childId, job.id],
+      ) ==
+      null;
+
+  void _admitSubagentPrompt(SessionSubagentJob job, SessionDelivery delivery) {
+    _publish(job.childId, SessionEventKind.inboxEnqueued, {
+      'inboxID': job.id,
+      'item': {
+        'type': SessionPromptKind.user.wire,
+        'delivery': delivery.wire,
+        'payload': {
+          'text': _firstSubagentPrompt(job)
+              ? 'You are a subagent spawned by another session.\n${job.prompt}'
+              : job.prompt,
+        },
+      },
+    });
+  }
+
   /// Atomically admits an owned prompt and records which attempt may run.
   /// On restart an admitted prompt is found, not inserted a second time.
   bool admitSubagent(SessionSubagentJob job) => _transaction(() {
@@ -158,14 +207,7 @@ extension OpenCodeSubagentStore on OpenCodeSessionStore {
       [job.id],
     );
     if (_db.updatedRows != 1) return false;
-    _publish(job.childId, SessionEventKind.inboxEnqueued, {
-      'inboxID': job.id,
-      'item': {
-        'type': SessionPromptKind.user.wire,
-        'delivery': SessionDelivery.queue.wire,
-        'payload': {'text': job.prompt},
-      },
-    });
+    _admitSubagentPrompt(job, SessionDelivery.queue);
     return true;
   });
 
@@ -176,20 +218,89 @@ extension OpenCodeSubagentStore on OpenCodeSessionStore {
       ]) !=
       null;
 
+  bool _isSubagentRestartInput(String sessionId, String promptId) {
+    final active = subagentNext(sessionId);
+    if (active?.state != 'running') return false;
+    final owner = active!.owner;
+    return _one(
+          'SELECT 1 FROM session_subagent_job WHERE child_session_id = ? AND job_id = ? '
+          "AND root_session_id = ? AND root_turn_id = ? AND state = 'running'",
+          [sessionId, promptId, owner.sessionId, owner.turnId],
+        ) !=
+        null;
+  }
+
+  String? subagentPendingPrompt(String childId) =>
+      _one(
+            'SELECT i.id FROM session_inbox i JOIN session_subagent_job j ON j.job_id = i.id '
+            "WHERE i.session_id = ? AND j.state = 'running' ORDER BY i.enqueue_sequence LIMIT 1",
+            [childId],
+          )?['id']
+          as String?;
+
+  // Called inside the same transaction which releases the exhausted claim.
+  // A crash cannot clear the count but leave a runnable child job behind.
+  void _failSubagentRestart(String childId) {
+    final job = subagentNext(childId);
+    if (job?.state != 'running') return;
+    final owned = job!;
+    _completeSubagent(
+      owned,
+      succeeded: false,
+      exhaust: true,
+      text:
+          '<background-result kind="subagent" sessionID=${jsonEncode(childId)} '
+          'state="error" description=${jsonEncode(owned.description)}>\n'
+          'Subagent restart budget exhausted. No further task or write was executed.\n'
+          '</background-result>',
+    );
+  }
+
   /// Publishes the outcome into the parent's durable inbox in the same
   /// transaction as completion. There is no separate best-effort send.
   bool completeSubagent(
     SessionSubagentJob job, {
     required bool succeeded,
     required String text,
-  }) => _transaction(() {
+  }) => _transaction(
+    () => _completeSubagent(
+      job,
+      succeeded: succeeded,
+      text: text,
+      exhaust: false,
+    ),
+  );
+
+  bool _completeSubagent(
+    SessionSubagentJob job, {
+    required bool succeeded,
+    required String text,
+    required bool exhaust,
+  }) {
     final state = succeeded ? 'completed' : 'failed';
-    _db.execute(
-      "UPDATE session_subagent_job SET state = ? "
-      "WHERE job_id = ? AND state = 'running'",
-      [state, job.id],
+    if (_one(
+          "SELECT 1 FROM session_subagent_job WHERE job_id = ? AND state = 'running'",
+          [job.id],
+        ) ==
+        null) {
+      return false;
+    }
+    final group = _db.select(
+      "SELECT job_id FROM session_subagent_job WHERE child_session_id = ? "
+      "AND root_session_id = ? AND root_turn_id = ? AND state = 'running'",
+      [job.childId, job.owner.sessionId, job.owner.turnId],
     );
-    if (_db.updatedRows != 1) return false;
+    for (final row in group) {
+      final id = row['job_id'] as String;
+      if (exhaust &&
+          _one('SELECT 1 FROM session_inbox WHERE id = ?', [id]) != null) {
+        _publish(job.childId, SessionEventKind.inboxCancelled, {'inboxID': id});
+      }
+      _db.execute(
+        'UPDATE session_subagent_job SET state = ? WHERE job_id = ?',
+        [state, id],
+      );
+    }
     _publish(job.parentId, SessionEventKind.inboxEnqueued, {
       'inboxID': OpenCodeSessionStore._newId('msg'),
       'wakeOnRestart': true,
@@ -209,7 +320,7 @@ extension OpenCodeSubagentStore on OpenCodeSessionStore {
       },
     });
     return true;
-  });
+  }
 
   /// Stop jobs by durable journal ownership and wait for their child
   /// writers, so file rewind cannot race a late delegated edit.

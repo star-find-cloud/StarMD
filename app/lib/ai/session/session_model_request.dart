@@ -6,6 +6,7 @@ import 'dart:convert';
 import '../model_tool_protocol.dart' show ModelTool;
 import '../../models/model_config.dart';
 import 'session_model_protocol.dart';
+import 'session_native_compaction_codec.dart';
 import 'session_prompt_defaults.dart';
 
 /// Encode an already prepared request; no content discovery or tool policy
@@ -73,6 +74,8 @@ Map<String, Object?> sessionModelPayload(
         request.messages,
         key,
         subscription: subscription,
+        provider: request.model.providerId,
+        nativeCompaction: supportsOpenCodeNativeCompaction(config),
       ),
       if (!subscription && output > 0) 'max_output_tokens': output,
       if (effort != null) 'reasoning': {'effort': effort},
@@ -241,10 +244,23 @@ String _inputText(Map<String, Object?> part) {
   return _text(part);
 }
 
+/// Only the identified, API-key OpenAI Responses route supports this wire.
+bool supportsOpenCodeNativeCompaction(ModelConfig config) =>
+    config.provider == ModelProvider.openai &&
+    config.protocol == ModelProtocol.responses &&
+    !config.chatGptSubscription &&
+    config.endpoint == 'https://api.openai.com/v1';
+
+Map<String, Object?> _nativeMedia(Object? value) =>
+    checkedCompactionMedia(value) ??
+    (throw _cannotEncode('Invalid native compaction media'));
+
 List<Map<String, Object?>> _responsesInput(
   List<SessionModelMessage> messages,
   String key, {
   required bool subscription,
+  required String provider,
+  required bool nativeCompaction,
 }) {
   final items = <Map<String, Object?>>[];
   final restoredHosted = <String>{};
@@ -257,7 +273,10 @@ List<Map<String, Object?>> _responsesInput(
         'role': subscription && role == 'system' ? 'developer' : role,
         'content': [
           for (final part in message.content)
-            {'type': 'input_text', 'text': _inputText(part)},
+            if (part['type'] == 'media' && role == 'user' && nativeCompaction)
+              _nativeMedia(part['wire'])
+            else
+              {'type': 'input_text', 'text': _inputText(part)},
         ],
       });
       continue;
@@ -297,6 +316,22 @@ List<Map<String, Object?>> _responsesInput(
       }
       flushText();
       switch (part['type']) {
+        case 'compaction' when role == 'assistant':
+          final encrypted = part['encrypted'];
+          if (!nativeCompaction ||
+              part['provider'] != provider ||
+              encrypted is! String ||
+              encrypted.trim().isEmpty ||
+              (part['id'] != null && part['id'] is! String)) {
+            throw _cannotEncode(
+              'Compaction state requires its originating provider and API',
+            );
+          }
+          items.add({
+            'type': 'compaction',
+            if (part['id'] case final String checkpointId) 'id': checkpointId,
+            'encrypted_content': encrypted,
+          });
         case 'reasoning' when role == 'assistant':
           if (native.isEmpty) continue;
           final encrypted = native['reasoningEncryptedContent'];

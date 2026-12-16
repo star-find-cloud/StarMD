@@ -2,6 +2,19 @@
 // core/src/session/{history,projector,runner/llm}.ts: compaction boundaries.
 part of 'session_store.dart';
 
+final _compactionBackgrounds = Expando<Map<String, Future<void> Function()>>();
+
+/// Speculative compaction belongs to the workspace, not a completed drain.
+final class SessionCompactionBackgroundScope {
+  final cancellation = SessionRunCancellation._();
+
+  void stop() {
+    if (cancellation.reason == null) {
+      cancellation._interrupt(SessionInterruptionReason.shutdown);
+    }
+  }
+}
+
 extension SessionCompactionStorage on OpenCodeSessionStore {
   /// A control, not a user turn. Like synthetic input, it does not commit or
   /// resume across a staged revert. Reusing the ID after delivery is inert.
@@ -86,16 +99,66 @@ extension SessionCompactionStorage on OpenCodeSessionStore {
     return id;
   });
 
+  bool registerCompactionBackground(
+    String sessionId,
+    Future<void> Function() cancel,
+  ) {
+    final active = _compactionBackgrounds[this] ??= {};
+    if (active.containsKey(sessionId)) return false;
+    active[sessionId] = cancel;
+    return true;
+  }
+
+  void releaseCompactionBackground(
+    String sessionId,
+    Future<void> Function() cancel,
+  ) {
+    final active = _compactionBackgrounds[this];
+    if (identical(active?[sessionId], cancel)) active!.remove(sessionId);
+  }
+
+  Future<void> cancelCompactionBackground(String sessionId) async {
+    await _compactionBackgrounds[this]?.remove(sessionId)?.call();
+  }
+
+  Future<void> cancelCompactionBackgrounds() async {
+    final active = _compactionBackgrounds[this];
+    if (active == null) return;
+    final cancels = active.values.toList();
+    active.clear();
+    await Future.wait([for (final cancel in cancels) cancel()]);
+  }
+
+  void recordBackgroundCompactionUsage(
+    String sessionId, {
+    required Map<String, Object?> model,
+    required Map<String, Object?>? usage,
+    required num cost,
+  }) {
+    if (usage == null && cost == 0) return;
+    _transaction(() {
+      _publish(sessionId, SessionEventKind.compactionUsage, {
+        'model': model,
+        'usage': ?usage,
+        'cost': cost,
+        'background': true,
+      });
+    });
+  }
+
   void completeCompaction(
     String sessionId,
     String id, {
     required String summary,
     String? keepId,
     required Map<String, Object?> model,
+    List<Map<String, Object?>>? nativeWindow,
     Map<String, Object?>? usage,
     num cost = 0,
   }) => _transaction(() {
-    if (summary.trim().isEmpty ||
+    if ((nativeWindow == null
+            ? summary.trim().isEmpty
+            : summary.isNotEmpty || nativeWindow.isEmpty || keepId != null) ||
         keepId != null &&
             _boundary(sessionId, keepId) >= _boundary(sessionId, id)) {
       throw const AppError(AppErrorCode.invalidInput);
@@ -105,6 +168,7 @@ extension SessionCompactionStorage on OpenCodeSessionStore {
       'summary': summary,
       'keepID': ?keepId,
       'model': model,
+      'nativeWindow': ?nativeWindow,
       'usage': ?usage,
       'cost': cost,
     });
@@ -192,6 +256,7 @@ extension SessionCompactionStorage on OpenCodeSessionStore {
             'summary': data['summary'],
             'keepID': ?data['keepID'],
             'model': data['model'],
+            'nativeWindow': ?data['nativeWindow'],
           } else
             'error': data['error'],
           'usage': ?data['usage'],

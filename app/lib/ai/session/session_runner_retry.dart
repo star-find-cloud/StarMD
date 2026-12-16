@@ -30,7 +30,9 @@ final class _SessionRetry {
     final retryable =
         error.retryable ||
         (started && error.kind == SessionModelErrorKind.interrupted);
-    if (!retryable || error.kind == SessionModelErrorKind.contextOverflow) {
+    if (!retryable ||
+        error.kind == SessionModelErrorKind.contextOverflow ||
+        error.kind == SessionModelErrorKind.payloadTooLarge) {
       return null;
     }
     final unreachable =

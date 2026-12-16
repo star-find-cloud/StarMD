@@ -75,6 +75,7 @@ enum SessionEventKind {
   toolFailed('session.tool.failed', true),
   compactionStarted('session.compaction.started'),
   compactionEnded('session.compaction.ended'),
+  compactionUsage('session.compaction.usage'),
   compactionFailed('session.compaction.failed'),
   revertStaged('session.revert.staged'),
   revertCleared('session.revert.cleared'),
@@ -181,7 +182,7 @@ final class OpenCodeSessionStore {
                 'ALTER TABLE session ADD COLUMN resume_attempts INTEGER NOT NULL DEFAULT 0',
               );
               connection.execute(
-                'ALTER TABLE session_inbox ADD COLUMN wake_on_restart INTEGER NOT NULL DEFAULT 0',
+                'ALTER TABLE session_inbox ADD COLUMN wake_on_restart INTEGER NOT NULL DEFAULT 0 CHECK (wake_on_restart IN (0, 1))',
               );
               for (final table in _subagentTables) {
                 connection.execute(schemas[table]!);
@@ -766,6 +767,8 @@ final class OpenCodeSessionStore {
   void _project(String sessionId, SessionEvent event) {
     final data = event.data;
     switch (event.kind) {
+      case SessionEventKind.compactionUsage:
+        break;
       case SessionEventKind.compactionStarted:
       case SessionEventKind.compactionEnded:
       case SessionEventKind.compactionFailed:

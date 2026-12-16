@@ -14,27 +14,23 @@ Iterable<SessionModelMessage> _lowerHistory(
   List<SessionMessage> history,
   SessionModelRef model,
 ) sync* {
-  yield* _priorCompactionInstructions(history);
-  for (final entry in _compactionEntries(history, model)) {
+  final entries = _compactionEntries(history, model);
+  yield* _priorCompactionInstructions(history, entries);
+  for (final entry in entries) {
     yield* entry.messages;
   }
 }
-
-int _checkpointIndex(List<SessionMessage> history) => history.lastIndexWhere(
-  (entry) =>
-      entry.kind == SessionMessageKind.compaction &&
-      entry.payload['status'] == 'completed' &&
-      entry.payload['summary'] is String,
-);
 
 // Unlike the retained conversation, previously loaded project instructions
 // remain effective in their original trusted instruction wrapper.
 Iterable<SessionModelMessage> _priorCompactionInstructions(
   List<SessionMessage> history,
+  List<SessionCompactionEntry> entries,
 ) sync* {
-  final boundary = _checkpointIndex(history);
-  if (boundary < 0) return;
-  for (final entry in history.take(boundary)) {
+  final checkpoint = entries.firstOrNull?.record;
+  if (checkpoint?.kind != SessionMessageKind.compaction) return;
+  for (final entry in history) {
+    if (entry.id == checkpoint!.id) break;
     if (isOpenCodeCompactionInstruction(entry)) {
       yield _textMessage('user', entry.payload['text'] as String);
     }
@@ -43,17 +39,49 @@ Iterable<SessionModelMessage> _priorCompactionInstructions(
 
 List<SessionCompactionEntry> _compactionEntries(
   List<SessionMessage> history,
-  SessionModelRef model,
-) {
-  final boundary = _checkpointIndex(history);
+  SessionModelRef model, {
+  bool allowNative = true,
+  bool userOnly = false,
+}) {
+  var boundary = -1;
+  SessionCompactionEntry? checkpoint;
+  for (var i = history.length - 1; i >= 0; i--) {
+    final entry = history[i];
+    if (entry.kind != SessionMessageKind.compaction ||
+        entry.payload['status'] != 'completed') {
+      continue;
+    }
+    if (entry.payload['nativeWindow'] case final Object wire) {
+      final stamp = entry.payload['model'] as Map?;
+      if (!allowNative ||
+          stamp?['providerID'] != model.providerId ||
+          stamp?['id'] != model.id) {
+        continue;
+      }
+      final window = decodeSessionNativeWindow(wire, model: model);
+      if (window == null) continue;
+      checkpoint = (record: entry, messages: window, recent: '');
+    } else if (entry.payload['summary'] is String) {
+      checkpoint = _checkpointEntry(history, i);
+    } else {
+      continue;
+    }
+    boundary = i;
+    break;
+  }
   return [
-    if (boundary >= 0) _checkpointEntry(history, boundary),
+    ?checkpoint,
     for (final entry in history.skip(boundary + 1))
       if (entry.kind != SessionMessageKind.idle &&
-          entry.kind != SessionMessageKind.compaction)
+          entry.kind != SessionMessageKind.compaction &&
+          (!userOnly || entry.kind == SessionMessageKind.user))
         (
           record: entry,
-          messages: _lowerEntry(entry, model).toList(growable: false),
+          messages: _lowerEntry(
+            entry,
+            model,
+            includeSkills: !userOnly,
+          ).toList(growable: false),
           recent: _recentCompactionText(entry),
         ),
   ];
@@ -87,8 +115,9 @@ SessionCompactionEntry _checkpointEntry(List<SessionMessage> history, int at) {
 
 Iterable<SessionModelMessage> _lowerEntry(
   SessionMessage entry,
-  SessionModelRef model,
-) sync* {
+  SessionModelRef model, {
+  bool includeSkills = true,
+}) sync* {
   switch (entry.kind) {
     case SessionMessageKind.idle:
     case SessionMessageKind.compaction:
@@ -98,9 +127,10 @@ Iterable<SessionModelMessage> _lowerEntry(
     case SessionMessageKind.user:
       final text = entry.payload['text'] as String;
       final content = [
-        for (final skill in (entry.payload['skills'] as List? ?? const []))
-          if ((skill as Map)['text'] case final String text)
-            {'type': 'text', 'text': text},
+        if (includeSkills)
+          for (final skill in (entry.payload['skills'] as List? ?? const []))
+            if ((skill as Map)['text'] case final String text)
+              {'type': 'text', 'text': text},
         if (text.isNotEmpty) {'type': 'text', 'text': text},
         ..._textAttachments(entry.payload['files'] as List? ?? const []),
       ];
@@ -153,7 +183,262 @@ Iterable<String> _recentCompactionTool(Map part) sync* {
   }
 }
 
+typedef _CompactionSelection = ({
+  SessionModelRef model,
+  SessionCompactionSettings limits,
+  String? effort,
+});
+typedef _CompactionInput = ({
+  List<SessionCompactionEntry> history,
+  List<SessionModelMessage> system,
+  SessionCompactionEstimate estimate,
+});
+typedef _HeldSummary = ({
+  String text,
+  _CompactionSelection producer,
+  _CompactionSpending spending,
+});
+
+Map<String, Object?> _compactionModelStamp(
+  SessionModelRef model,
+  String? effort,
+) => {
+  'providerID': model.providerId,
+  'id': model.id,
+  'metadataKey': model.metadataKey,
+  'variant': ?effort,
+};
+
+final class _HeldCompaction {
+  _HeldCompaction(this.first, this.anchor, this.tailLimit, this.failures);
+
+  final String first, anchor;
+  int tailLimit;
+  final int failures;
+  final scope = SessionCompactionBackgroundScope();
+  late final Future<_HeldSummary?> result;
+  late final Future<void> Function() cancel;
+  bool failed = false;
+
+  int indexIn(List<SessionCompactionEntry> history) =>
+      history.firstOrNull?.record.id != first
+      ? -1
+      : history.indexWhere((entry) => entry.record.id == anchor);
+}
+
 extension _RunnerCompaction on OpenCodeSessionRunner {
+  _CompactionInput _compactionInput(
+    List<SessionMessage> raw,
+    SessionRunnerSelection selection,
+    SessionModelRef model,
+  ) {
+    final history = _compactionEntries(raw, model);
+    final system = [
+      ...(selection.system ??
+          [
+            _textMessage(
+              'system',
+              openCodeSystemPrompt(selection.tools.map((tool) => tool.name)),
+            ),
+          ]),
+      ..._priorCompactionInstructions(raw, history),
+    ];
+    return (
+      history: history,
+      system: system,
+      estimate: OpenCodeSessionCompaction.estimate(
+        history,
+        system,
+        selection.tools,
+        model,
+      ),
+    );
+  }
+
+  Future<_CompactionSelection> _selectCompactionModel(
+    String sessionId,
+    SessionRunnerSelection selection,
+    SessionCompactionSettings settings,
+  ) async {
+    final alternate = settings.nativeMode == null
+        ? await _resolveCompactionModel?.call(sessionId, selection.model)
+        : null;
+    return alternate == null
+        ? (model: selection.model, limits: settings, effort: selection.effort)
+        : (
+            model: alternate.model,
+            limits: settings.forSummaryModel(alternate),
+            effort: alternate.effort,
+          );
+  }
+
+  Future<bool> Function(SessionModelStreamException) _retryCompaction(
+    SessionRunCancellation cancellation,
+  ) {
+    final policy = _SessionRetry(_clock, _retryRandom);
+    return (error) async {
+      final decision = policy.decide(error, started: false);
+      if (decision == null) return false;
+      await _waitForRetry(decision.delay, cancellation);
+      return true;
+    };
+  }
+
+  void _precomputeSession(String sessionId, SessionRunnerSelection selection) {
+    final settings = selection.compaction;
+    if (settings == null ||
+        !settings.auto ||
+        !settings.background ||
+        settings.nativeMode != null ||
+        settings.ceiling == null) {
+      return;
+    }
+    final raw = _store.messages(sessionId);
+    final active = _compactionInput(raw, selection, selection.model);
+    final anchorIndex = OpenCodeSessionCompaction.backgroundAnchor(
+      settings,
+      active.history,
+      selection.model,
+      active.estimate,
+    );
+    if (anchorIndex <= 0) return;
+    final anchor = active.history[anchorIndex].record.id;
+    final existing = _heldCompactions[sessionId];
+    final failures =
+        (existing?.failures ?? 0) + (existing?.failed == true ? 1 : 0);
+    Future<void>? previous;
+    if (existing != null) {
+      final oldIndex = existing.indexIn(active.history);
+      if (oldIndex >= 0 &&
+          (!existing.failed &&
+                  OpenCodeSessionCompaction.tailTokens(
+                        active.history,
+                        oldIndex,
+                      ) <=
+                      existing.tailLimit ||
+              existing.anchor == anchor ||
+              failures >= 2)) {
+        return;
+      }
+      _store.releaseCompactionBackground(sessionId, existing.cancel);
+      previous = existing.cancel();
+    }
+    if (!OpenCodeSessionCompaction.backgroundAnchorIsCached(
+      active.history[anchorIndex].record,
+      selection.model,
+      selection.effort,
+      settings.cacheTtl,
+      _clock(),
+    )) {
+      return;
+    }
+    final held = _HeldCompaction(
+      active.history.first.record.id,
+      anchor,
+      OpenCodeSessionCompaction.tailLimit(settings.cap),
+      failures,
+    );
+    held.cancel = () async {
+      held.scope.stop();
+      if (identical(_heldCompactions[sessionId], held)) {
+        _heldCompactions.remove(sessionId);
+      }
+      await held.result;
+    };
+    if (!_store.registerCompactionBackground(sessionId, held.cancel)) return;
+    _heldCompactions[sessionId] = held;
+    held.result = Future(() async {
+      final cancellation = held.scope.cancellation;
+      try {
+        await previous;
+        cancellation.check();
+        final producer = await _selectCompactionModel(
+          sessionId,
+          selection,
+          settings,
+        );
+        cancellation.check();
+        held.tailLimit = OpenCodeSessionCompaction.tailLimit(
+          producer.limits.cap,
+        );
+        final input = _compactionInput(raw, selection, producer.model);
+        final end = input.history.indexWhere(
+          (entry) => entry.record.id == anchor,
+        );
+        if (end <= 0) return null;
+        final prefix = input.history.take(end).toList(growable: false);
+        final spent = _CompactionSpending();
+        final summary = await OpenCodeSessionCompaction(_stream).summarize(
+          sessionId: sessionId,
+          checkpointId: OpenCodeSessionRunner._newMessageId(),
+          agent: selection.agent,
+          model: producer.model,
+          cancellation: cancellation,
+          history: prefix,
+          system: input.system,
+          tools: selection.tools,
+          settings: producer.limits,
+          trigger: SessionCompactionTrigger.auto,
+          estimate: OpenCodeSessionCompaction.estimate(
+            prefix,
+            input.system,
+            selection.tools,
+            producer.model,
+          ),
+          effort: producer.effort,
+          background: true,
+          retry: _retryCompaction(cancellation),
+          onUsage: (event) {
+            spent.add(event);
+            _store.recordBackgroundCompactionUsage(
+              sessionId,
+              model: _compactionModelStamp(producer.model, producer.effort),
+              usage: event.usage,
+              cost: event.cost,
+            );
+          },
+        );
+        cancellation.check();
+        return (text: summary.text, producer: producer, spending: spent);
+      } catch (_) {
+        if (cancellation.reason == null) held.failed = true;
+        return null;
+      }
+    });
+  }
+
+  Future<_HeldSummary?> _useHeldCompaction(
+    String sessionId,
+    _HeldCompaction? held,
+    List<SessionCompactionEntry> history,
+    int budget,
+    SessionRunCancellation cancellation, {
+    required bool native,
+  }) async {
+    if (held == null) return null;
+    final index = held.indexIn(history);
+    try {
+      if (native ||
+          index < 0 ||
+          OpenCodeSessionCompaction.tailTokens(history, index) >
+              OpenCodeSessionCompaction.tailLimit(budget)) {
+        await held.cancel();
+        return null;
+      }
+      final interrupted = Stream.fromFuture(cancellation.whenInterrupted)
+          .listen((_) => unawaited(held.cancel()));
+      try {
+        final result = await held.result;
+        cancellation.check();
+        return result;
+      } finally {
+        await interrupted.cancel();
+      }
+    } finally {
+      _store.releaseCompactionBackground(sessionId, held.cancel);
+    }
+  }
+
   Future<SessionCompactionOutcome> _compactSession({
     required String sessionId,
     required SessionRunnerSelection selection,
@@ -166,9 +451,8 @@ extension _RunnerCompaction on OpenCodeSessionRunner {
     if (!manual && selection.compaction == null) return skipped;
     final settings = selection.compaction ?? const SessionCompactionSettings();
     if (!manual && !settings.auto) return skipped;
-
     String? checkpoint;
-    final spent = _CompactionSpending();
+    var spent = _CompactionSpending();
     try {
       cancellation.check();
       final raw = _store.messages(sessionId);
@@ -179,78 +463,149 @@ extension _RunnerCompaction on OpenCodeSessionRunner {
           inputId: inputId,
         );
       }
-      final history = _compactionEntries(raw, selection.model);
-      final system = [
-        ...(selection.system ??
-            [
-              _textMessage(
-                'system',
-                openCodeSystemPrompt(selection.tools.map((t) => t.name)),
-              ),
-            ]),
-        ..._priorCompactionInstructions(raw),
-      ];
-      final estimate = OpenCodeSessionCompaction.estimate(
-        history,
-        system,
-        selection.tools,
-        selection.model,
-      );
+      final active = _compactionInput(raw, selection, selection.model);
       if (!OpenCodeSessionCompaction.due(
         trigger,
         settings,
-        history,
-        estimate,
+        active.history,
+        active.estimate,
       )) {
         return skipped;
       }
+      final nativeMode = settings.nativeMode;
+      final producer = await _selectCompactionModel(
+        sessionId,
+        selection,
+        settings,
+      );
+      cancellation.check();
       final id = checkpoint ??= _store.beginCompaction(
         sessionId,
         reason: trigger.name,
       );
-      final policy = _SessionRetry(_clock, _retryRandom);
-      final summary = await OpenCodeSessionCompaction(_stream).summarize(
-        sessionId: sessionId,
-        checkpointId: id,
-        agent: selection.agent,
-        model: selection.model,
-        cancellation: cancellation,
-        history: history,
-        system: system,
-        tools: selection.tools,
-        settings: settings,
-        trigger: trigger,
-        estimate: estimate,
-        effort: selection.effort,
-        retry: (error) async {
-          final decision = policy.decide(error, started: false);
-          if (decision == null) return false;
-          await _waitForRetry(decision.delay, cancellation);
-          return true;
-        },
-        onUsage: spent.add,
-        onDelta: (text) => _onLiveDelta?.call((
-          sessionId: sessionId,
-          assistantMessageId: id,
-          kind: 'compaction',
-          callId: null,
-          ordinal: 0,
-          text: text,
-        )),
-      );
-      cancellation.check();
-      _store.completeCompaction(
+      final held = _heldCompactions.remove(sessionId);
+      final swapped = await _useHeldCompaction(
         sessionId,
-        id,
-        summary: summary.text,
-        keepId: summary.keepId,
-        model: {
-          'providerID': selection.model.providerId,
-          'id': selection.model.id,
-        },
-        usage: spent.usage,
-        cost: spent.cost,
+        held,
+        active.history,
+        producer.limits.budget(trigger, active.estimate),
+        cancellation,
+        native: nativeMode != null,
       );
+      if (swapped != null) {
+        spent = swapped.spending;
+        _store.completeCompaction(
+          sessionId,
+          id,
+          summary: swapped.text,
+          keepId: held!.anchor,
+          model: _compactionModelStamp(
+            swapped.producer.model,
+            swapped.producer.effort,
+          ),
+          usage: spent.usage,
+          cost: spent.cost,
+        );
+      } else if (nativeMode != null) {
+        final native = _nativeCompaction;
+        if (native == null) {
+          throw SessionRunFailure(const {
+            'type': 'provider.unsupported-operation',
+            'message': 'The selected model transport does not support native compaction.',
+          });
+        }
+        final result = await OpenCodeSessionCompaction(_stream).compactNatively(
+          compact: native,
+          mode: nativeMode,
+          request: SessionRunnerRequest(
+            sessionId: sessionId,
+            assistantMessageId: id,
+            agent: selection.agent,
+            model: selection.model,
+            messages: [
+              ...active.system,
+              for (final entry in active.history) ...entry.messages,
+            ],
+            tools: selection.tools,
+            cancellation: cancellation,
+            effort: selection.effort,
+          ),
+          system: active.system,
+          history: active.history,
+          budget: settings.budget(trigger, active.estimate),
+          settings: settings,
+          retry: _retryCompaction(cancellation),
+        );
+        spent.addUsage(result.usage, result.cost);
+        final window = encodeSessionNativeWindow([
+          if (nativeMode == SessionNativeCompactionMode.trigger)
+            ...OpenCodeSessionCompaction.retainNativeUsers(
+              _compactionEntries(
+                raw,
+                selection.model,
+                allowNative: false,
+                userOnly: true,
+              ).where((entry) => entry.record.kind == SessionMessageKind.user),
+              settings.keep,
+            ),
+          ...result.messages,
+        ]);
+        if (decodeSessionNativeWindow(window, model: selection.model) == null) {
+          throw SessionRunFailure(const {
+            'type': 'invalid-response',
+            'message':
+                'The model returned a malformed native compaction window.',
+          });
+        }
+        cancellation.check();
+        _store.completeCompaction(
+          sessionId,
+          id,
+          summary: '',
+          nativeWindow: window,
+          model: _compactionModelStamp(selection.model, selection.effort),
+          usage: spent.usage,
+          cost: spent.cost,
+        );
+      } else {
+        final input = _compactionInput(raw, selection, producer.model);
+        final summary = await OpenCodeSessionCompaction(_stream).summarize(
+          sessionId: sessionId,
+          checkpointId: id,
+          agent: selection.agent,
+          model: producer.model,
+          cancellation: cancellation,
+          history: input.history,
+          system: input.system,
+          tools: selection.tools,
+          settings: producer.limits,
+          trigger: trigger,
+          estimate: trigger == SessionCompactionTrigger.overflow
+              ? active.estimate
+              : input.estimate,
+          effort: producer.effort,
+          retry: _retryCompaction(cancellation),
+          onUsage: spent.add,
+          onDelta: (text) => _onLiveDelta?.call((
+            sessionId: sessionId,
+            assistantMessageId: id,
+            kind: 'compaction',
+            callId: null,
+            ordinal: 0,
+            text: text,
+          )),
+        );
+        cancellation.check();
+        _store.completeCompaction(
+          sessionId,
+          id,
+          summary: summary.text,
+          keepId: summary.keepId,
+          model: _compactionModelStamp(producer.model, producer.effort),
+          usage: spent.usage,
+          cost: spent.cost,
+        );
+      }
       return (status: SessionCompactionStatus.completed, error: null);
     } catch (error, stack) {
       final reason =
@@ -309,9 +664,10 @@ final class _CompactionSpending {
           'cache': {'read': _read, 'write': _write},
         };
 
-  void add(SessionModelFinish event) {
-    cost += event.cost;
-    final amounts = event.usage;
+  void add(SessionModelFinish event) => addUsage(event.usage, event.cost);
+
+  void addUsage(Map<String, Object?>? amounts, num amount) {
+    cost += amount;
     if (amounts == null) return;
     _present = true;
     _input += _tokens(amounts['input']);

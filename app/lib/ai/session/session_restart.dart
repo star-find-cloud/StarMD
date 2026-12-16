@@ -35,7 +35,7 @@ final class OpenCodeSessionRestart {
   final OpenCodeSessionStore _store;
   final SessionRunCoordinator _coordinator;
   final int maxAttempts;
-  final _preparedChildren = <String>{};
+  final _preparedChildren = <String, String?>{};
   static final _sweeping = <String>{};
 
   /// Account for direct suspended sessions, then job-owned children through
@@ -78,10 +78,13 @@ final class OpenCodeSessionRestart {
 
   /// The job owner verified the durable generation and the parent/child
   /// relationship. A running job may have crashed before claiming execution.
-  SessionRestartDisposition prepareChild(String sessionId) {
+  /// [promptId] binds the continuation to the accepted job's exact input.
+  SessionRestartDisposition prepareChild(String sessionId, {String? promptId}) {
     _coordinator._requireOpen();
-    if (_preparedChildren.contains(sessionId)) {
-      return SessionRestartDisposition.prepared;
+    if (_preparedChildren.containsKey(sessionId)) {
+      return _preparedChildren[sessionId] == promptId
+          ? SessionRestartDisposition.prepared
+          : SessionRestartDisposition.skipped;
     }
     final result = _store._prepareRestart(
       sessionId,
@@ -89,7 +92,7 @@ final class OpenCodeSessionRestart {
       jobOwnsChild: true,
     );
     if (result == SessionRestartDisposition.prepared) {
-      _preparedChildren.add(sessionId);
+      _preparedChildren[sessionId] = promptId;
     }
     return result;
   }
@@ -100,8 +103,11 @@ final class OpenCodeSessionRestart {
     if (_sweeping.contains(_store._location)) {
       throw StateError('Start recovered children after restart accounting');
     }
-    return _preparedChildren.remove(sessionId) &&
-        _coordinator._startRecovered(sessionId);
+    if (!_preparedChildren.containsKey(sessionId)) return false;
+    return _coordinator._startRecovered(
+      sessionId,
+      childPromptId: _preparedChildren.remove(sessionId),
+    );
   }
 }
 
@@ -109,6 +115,40 @@ extension SessionRestartStorage on OpenCodeSessionStore {
   /// Per-turn restart count; released and reset atomically with its terminal.
   int restartAttempts(String sessionId) =>
       _requireSession(sessionId)['resume_attempts'] as int;
+
+  /// The job input may still be parked when its predecessor died after
+  /// claiming execution but before delivering input. The recovered owner
+  /// admits that one job input, not other queued work, after claiming.
+  void _deliverRecoveredChildPrompt(String sessionId, String promptId) {
+    _transaction(() {
+      if (!_isSubagentRestartInput(sessionId, promptId)) {
+        throw SessionRunFailure(const {
+          'type': 'aborted',
+          'message': 'The delegated input no longer belongs to this execution.',
+        });
+      }
+      if (_one(
+            'SELECT 1 FROM session_message WHERE session_id = ? AND id = ? AND type = ?',
+            [sessionId, promptId, SessionMessageKind.user.wire],
+          ) !=
+          null) {
+        return;
+      }
+      if (_one(
+            'SELECT 1 FROM session_inbox WHERE session_id = ? AND id = ? AND type = ?',
+            [sessionId, promptId, SessionPromptKind.user.wire],
+          ) ==
+          null) {
+        throw SessionRunFailure(const {
+          'type': 'aborted',
+          'message': 'The accepted delegated input is unavailable.',
+        });
+      }
+      _publish(sessionId, SessionEventKind.inboxDelivered, {
+        'inboxID': promptId,
+      });
+    });
+  }
 
   SessionRestartDisposition _prepareRestart(
     String sessionId, {
@@ -133,6 +173,7 @@ extension SessionRestartStorage on OpenCodeSessionStore {
           {'error': _resumeExhausted},
           commit: (event) => _releaseExecutionClaim(sessionId, event.sequence),
         );
+        if (jobOwnsChild) _failSubagentRestart(sessionId);
         return SessionRestartDisposition.exhausted;
       }
       _publish(

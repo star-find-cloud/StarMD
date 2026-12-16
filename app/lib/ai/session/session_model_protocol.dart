@@ -6,6 +6,20 @@ typedef SessionModelStream = Stream<SessionStreamEvent> Function(
   SessionRunnerRequest request,
 );
 
+/// Native windows are provider operations, not text summaries.
+enum SessionNativeCompactionMode { endpoint, trigger }
+
+typedef SessionNativeCompactionResult = ({
+  List<SessionModelMessage> messages,
+  Map<String, Object?>? usage,
+  num cost,
+});
+
+typedef SessionNativeCompactor = Future<SessionNativeCompactionResult> Function(
+  SessionRunnerRequest request,
+  SessionNativeCompactionMode mode,
+);
+
 final class SessionModelRef {
   const SessionModelRef({
     required this.providerId,
@@ -217,6 +231,7 @@ enum SessionModelErrorKind {
   malformed('invalid-response'),
   transport('provider.transport'),
   provider('provider.invalid-request'),
+  payloadTooLarge('payload-too-large'),
   contextOverflow('context-overflow'),
   invalidReasoning('invalid-reasoning');
 

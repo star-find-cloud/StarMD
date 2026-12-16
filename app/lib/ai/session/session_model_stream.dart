@@ -26,11 +26,76 @@ SessionModelStreamException _malformed(String message) =>
       message: message,
     );
 
-SessionModelStreamException _providerFailure(String? wire) {
-  final code = switch (wire) {
-    'context_length_exceeded' ||
-    'input_too_long' ||
-    'token_limit_exceeded' => 'context_length_exceeded',
+// OpenCode packages/ai/src/provider-error.ts:61–105,259–285.
+// Byte-cap evidence takes precedence over a generic context code. No raw
+// provider error text enters the transcript or the user-facing error.
+final _payloadLimit = RegExp(
+  r'request entity too large|payload too large|request too large|'
+  r'\bdecoded body exceeds \d+ bytes\b|'
+  r'\brequest bodies must be at most \d+(?:\.\d+)?\s*(?:b|bytes|kb|kib|mb|mib|gb|gib)\b|'
+  r'\bmessage size \(\d+ bytes\) exceeds [\d.]+\s*mb limit\b|'
+  r'\brequest body(?: is)? too large\b|\brequest size exceeds the limit of\b|'
+  r'\bexceeds the body size limit\b|\brequest exceeds the maximum (?:size|number of bytes)\b|'
+  r'\buse a smaller request size\b',
+  caseSensitive: false,
+);
+final _tokenLimit = RegExp(
+  r'prompt (?:is )?too long|input is too long for (?:the )?(?:requested|selected) model|'
+  r'too large for the model.?s configured input limit|'
+  r'input tokens exceeds? the model.?s? context limit|'
+  r'exceeded this model context window limit|exceeds the context window|'
+  r'exceeds (?:the )?(?:model.?s )?maximum context length|'
+  r'input token count.*exceeds the maximum|number of input tokens exceeds maximum length|'
+  r'tokens in request more than max tokens allowed|maximum prompt length is \d+|'
+  r'reduce the length of the messages|requested input length \d+ exceeds maximum input length|'
+  r'maximum context length is \d+ tokens|exceeds (?:the )?maximum allowed input length of [\d,]+ tokens?|'
+  r'is longer than the model.?s context length|exceeds the available context size|'
+  r'greater than the context length|context window (?:exceeds limit|exceeded)|'
+  r'exceeded model token limit|context[_ ]length[_ ]exceeded|context length is only \d+ tokens|'
+  r'input length.*exceeds.*context length|prompt (?:exceeds max length|超长)|'
+  r'too large for model with \d+ maximum context length|'
+  r'prompt has [\d,]+ tokens?, but the configured context size is [\d,]+ tokens?|'
+  r'model_context_window_exceeded|range of input length should be|too many tokens|token limit exceeded',
+  caseSensitive: false,
+);
+final _notContextLimit = RegExp(
+  r'(?:^|\n)(?:throttling error|service unavailable):|rate limit|too many requests|'
+  r'max[_ ]tokens must be less than|too many tokens(?: per day)?, please wait',
+  caseSensitive: false,
+);
+
+SessionModelStreamException _providerFailure(
+  String? wire, {
+  String? category,
+  String? evidence,
+  int? status,
+}) {
+  final rawCode = wire?.toLowerCase();
+  final rawCategory = category?.toLowerCase();
+  final signals = {rawCode, rawCategory};
+  final text = evidence ?? '';
+  final explicitBytes =
+      status != 429 &&
+      !signals.contains('throttlingexception') &&
+      (signals.contains('request_too_large') ||
+          signals.contains('payload_too_large') ||
+          signals.contains('user_request_timeout') ||
+          _payloadLimit.hasMatch(text));
+  final explicitTokens =
+      (status == null || status >= 400 && status < 500) &&
+      !explicitBytes &&
+      (signals.contains('context_length_exceeded') ||
+          signals.contains('model_context_window_exceeded') ||
+          signals.contains('input_too_long') ||
+          signals.contains('token_limit_exceeded') ||
+          status != 429 &&
+              !signals.contains('throttlingexception') &&
+              !_notContextLimit.hasMatch(text) &&
+              _tokenLimit.hasMatch(text));
+  final code = switch (rawCode) {
+    _ when explicitBytes || status == 413 && !explicitTokens =>
+      'request_too_large',
+    _ when explicitTokens => 'context_length_exceeded',
     'invalid_reasoning_signature' ||
     'invalid_thinking_signature' ||
     'invalid_encrypted_content' => 'invalid_reasoning_signature',
@@ -48,6 +113,7 @@ SessionModelStreamException _providerFailure(String? wire) {
   };
   final kind = switch (code) {
     'context_length_exceeded' => SessionModelErrorKind.contextOverflow,
+    'request_too_large' => SessionModelErrorKind.payloadTooLarge,
     'invalid_reasoning_signature' => SessionModelErrorKind.invalidReasoning,
     _ => SessionModelErrorKind.provider,
   };
@@ -58,6 +124,8 @@ SessionModelStreamException _providerFailure(String? wire) {
     message: switch (kind) {
       SessionModelErrorKind.contextOverflow =>
         'The provider context limit was exceeded',
+      SessionModelErrorKind.payloadTooLarge =>
+        'The encoded request exceeds the provider request size limit',
       SessionModelErrorKind.invalidReasoning =>
         'The provider rejected prior reasoning state',
       _ => 'The provider failed the model request ($code)',
@@ -376,7 +444,11 @@ final class _ChatParser extends _ModelParser {
     final data = _object(jsonDecode(frame), 'Chat frame');
     if (data['error'] != null) {
       final error = _map(data['error']);
-      throw _providerFailure(_string(error['code']) ?? _string(error['type']));
+      throw _providerFailure(
+        _string(error['code']) ?? _string(error['type']),
+        category: _string(error['type']),
+        evidence: frame,
+      );
     }
     final choices = data['choices'];
     if (choices != null && choices is! List) {
@@ -660,7 +732,12 @@ final class _ResponsesParser extends _ModelParser {
             ? const <String, Object?>{}
             : _object(event['response'], 'Responses terminal');
         if (response['status'] == 'failed') {
-          throw _providerFailure(_string(_map(response['error'])['code']));
+          final error = _map(response['error']);
+          throw _providerFailure(
+            _string(error['code']) ?? _string(error['type']),
+            category: _string(error['type']),
+            evidence: frame,
+          );
         }
         final status = response['status'];
         if (status != null &&
@@ -721,6 +798,8 @@ final class _ResponsesParser extends _ModelParser {
           _string(event['code']) ??
               _string(nested['code']) ??
               _string(nested['type']),
+          category: _string(nested['type']),
+          evidence: frame,
         );
       case 'response.cancelled':
         throw const SessionModelStreamException(
