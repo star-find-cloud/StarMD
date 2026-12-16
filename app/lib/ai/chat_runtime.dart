@@ -66,7 +66,8 @@ final class ChatRuntime {
   final bool Function() isCurrent, hasUnsavedDocuments;
   final OpenCodeCheckout checkout;
   final Future<void> Function(Set<String>) onChanges;
-  final Future<void> Function(ChatRequest, ChatPathChange)? onPathChange;
+  final Future<void> Function(ChatRequest, ChatPathChange, bool restoring)?
+  onPathChange;
   final void Function(Object, StackTrace) reportFailure;
   final WikiWorkspace? wiki;
   final ModelHttpTransport http;
@@ -339,7 +340,7 @@ final class ChatRuntime {
     if (owner == null || callback == null || !isCurrent()) return;
     // The synchronous prefix updates the live grant before the generic index
     // refresh. Finish visual synchronization before publishing later refreshes.
-    final pending = Future.sync(() => callback(owner.request, change))
+    final pending = Future.sync(() => callback(owner.request, change, false))
         .catchError(reportFailure);
     _refreshes = _refreshes.then((_) => pending);
   }
@@ -510,6 +511,14 @@ final class ChatRuntime {
     );
   }
 
+  // The native partition includes only its own user and assistant messages.
+  // Carry authorized conversation text from other partitions on every
+  // request, not just the first request after an attachment version changes.
+  List<ChatMessage> _visibleLeadIn(ChatRequest request, String sessionId) => [
+    for (final msg in request.history)
+      if (msg.nativeTurnId?.startsWith('$sessionId:') != true) msg,
+  ];
+
   Future<void> recover(Iterable<ChatSession> chats) async {
     await open();
     final candidates = <(ChatSession, ChatTurn, String, String, _ChatRun)>[];
@@ -554,6 +563,7 @@ final class ChatRuntime {
         null,
         null,
       );
+      run.visibleLeadIn = _visibleLeadIn(request, id);
       run.business = _business(run);
       await run.business.prepare();
       _byModel[model.fingerprint] = model;
@@ -657,14 +667,7 @@ final class ChatRuntime {
         .toString();
     id = '$id-$scopeKey';
     sessions.create(sessionId: id, workspaceId: _root);
-    run.visibleLeadIn = sessions.messages(id).isEmpty
-        ? request.history
-              .where(
-                (message) =>
-                    message.role == ChatRole.user || message.versions.isEmpty,
-              )
-              .toList()
-        : const [];
+    run.visibleLeadIn = _visibleLeadIn(request, id);
     _byModel[request.model.fingerprint] = request.model;
     run.business = _business(run);
     await run.business.prepare();
@@ -758,7 +761,11 @@ final class ChatRuntime {
     return text.join('\n\n');
   }
 
-  Future<OpencodeTurnFileReport> recall(String id, String message) async {
+  Future<OpencodeTurnFileReport> recall(
+    String id,
+    String message, {
+    Future<void> Function(OpencodeTurnFileReport)? beforeRefresh,
+  }) async {
     await open();
     final separator = message.indexOf(':');
     if (separator > 0) {
@@ -773,7 +780,20 @@ final class ChatRuntime {
     // Commit each successful UI recall. The next recall can extend to the
     // previous user turn without losing its independently stored file origin.
     if (result.complete) fileRevert.commit(id);
-    if (result.restored.isNotEmpty) await onChanges(result.restored.toSet());
+    // The rewind has already settled. A late presentation failure must not
+    // leave the visible chat pretending the native turn still exists.
+    try {
+      await beforeRefresh?.call(result);
+    } catch (error, stack) {
+      reportFailure(error, stack);
+    }
+    if (result.restored.isNotEmpty) {
+      try {
+        await onChanges(result.restored.toSet());
+      } catch (error, stack) {
+        reportFailure(error, stack);
+      }
+    }
     return result;
   }
 

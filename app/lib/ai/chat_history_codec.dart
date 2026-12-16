@@ -119,6 +119,7 @@ Map<String, Object?> _encodeTurn(ChatTurn turn) {
           reply?.headingChoices == null &&
           request.historyIdentity != null &&
           (request.paths.isEmpty ||
+              turn.messageId != null ||
               versions.isNotEmpty ||
               ConversationNote.from(request) != null) &&
           versions.values.every(_validVersion.hasMatch));
@@ -126,6 +127,15 @@ Map<String, Object?> _encodeTurn(ChatTurn turn) {
     'prompt': request.prompt,
     'messageId': ?turn.messageId,
     if (turn.appliedPaths.isNotEmpty) 'appliedPaths': turn.appliedPaths,
+    if (turn._moves.isNotEmpty)
+      'moves': [
+        for (final move in turn._moves)
+          {
+            'from': move.source,
+            'to': move.destination,
+            'directory': move.directory,
+          },
+      ],
     'response': turn.response,
     'state': _states[turn.state],
     if (turn.filesChanged) 'filesChanged': true,
@@ -230,6 +240,27 @@ ChatSession _decodeSession(
 AiEditProposalState _binaryState(bool applied) =>
     applied ? AiEditProposalState.applied : AiEditProposalState.pending;
 
+ChatPathChange _decodeMove(Object? value) {
+  if (value is! Map ||
+      value['from'] is! String ||
+      value['to'] is! String ||
+      value['directory'] is! bool) {
+    throw const FormatException('Invalid conversation path move');
+  }
+  final source = value['from'] as String;
+  final target = value['to'] as String;
+  if (!DocumentStore.validRelativePath(source) ||
+      !DocumentStore.validRelativePath(target) ||
+      source == target) {
+    throw const FormatException('Invalid conversation path move');
+  }
+  return (
+    source: source,
+    destination: target,
+    directory: value['directory'] as bool,
+  );
+}
+
 ChatTurn _decodeTurn(String workspace, Map<String, dynamic> data, int version) {
   final state = _states.entries
       .where((s) => s.value == data['state'])
@@ -289,6 +320,7 @@ ChatTurn _decodeTurn(String workspace, Map<String, dynamic> data, int version) {
     )
     .._messageId = data['messageId'] as String?
     .._paths.addAll((data['appliedPaths'] as List? ?? const []).cast<String>())
+    .._moves.addAll((data['moves'] as List? ?? const []).map(_decodeMove))
     .._usage = switch (data['usage']) {
       final List items =>
         items.map(TokenUsage.restore).whereType<TokenUsage>().toList(),

@@ -71,11 +71,12 @@ extension _AiActions on _HomeState {
   Future<void> refreshAiPathChange(
     ChatRequest request,
     ChatPathChange change,
+    bool restoring,
   ) async {
     final workspace = activeStore;
     if (!mounted || request.workspace != workspace.root.absolute.path) return;
     for (final chat in rootChats) {
-      chat.applyAgentPathChange(request, change);
+      chat.applyAgentPathChange(request, change, restoring: restoring);
     }
     bool affected(String path) =>
         path == sessionPath(change.source) ||

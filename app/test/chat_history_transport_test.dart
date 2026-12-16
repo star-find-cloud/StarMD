@@ -127,7 +127,9 @@ void main() {
       // The new runner asks read on demand, rather than preloading a file.
       expect(changed, contains(path));
       expect(changed, isNot(contains('RAW_SOURCE_BLUE')));
-      expect(changed, isNot(contains(answer)));
+      // An authorized user still expects the visible prior reply as
+      // conversation context. Neither version of the raw source is replayed.
+      expect(changed, contains(answer));
       expect(changed, isNot(contains(original)));
       await restored.authorize(
         config,

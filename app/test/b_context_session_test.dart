@@ -4,6 +4,8 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:starmd/ai/chat_session.dart';
 import 'package:starmd/ai/model_http_transport.dart';
+import 'package:starmd/editor/live_document_controller.dart';
+import 'package:starmd/editor/source_text_controller.dart';
 import 'package:starmd/models/model_config.dart';
 import 'package:starmd/models/model_registry.dart';
 import 'package:starmd/models/preferences_store.dart';
@@ -20,10 +22,14 @@ void main() {
     'reattach',
     'reopen after reattach',
     'external replacement',
+    'replacement then reopen',
+    'replacement after heading lookup',
   ]) {
     test(
       'native history never resumes stale confidential scope after $mode',
       () async {
+        final replacement = mode.contains('replacement');
+        final headingLookup = mode.contains('heading');
         final prior = HttpOverrides.current;
         HttpOverrides.global = _LocalHttp();
         addTearDown(() => HttpOverrides.global = prior);
@@ -51,12 +57,19 @@ void main() {
         const first = 'original-only-marker';
         const updated = 'replaced-only-marker';
         const suggestion = 'Suggestion: make the introduction shorter.';
-        await store.import(path, utf8.encode(first));
+        await store.import(path, utf8.encode('# Introduction\n$first'));
         final file = await store.resolve(path);
+        final source = SourceTextController(await store.open(path));
+        final editor = await LiveDocumentController.create(source);
+        addTearDown(() {
+          editor.dispose();
+          source.dispose();
+          source.session.dispose();
+        });
         final service = fixtureChatService(
           models: models,
           currentStore: () => store,
-          document: (_) => throw StateError('No editor open'),
+          document: (_) async => editor,
           transport: ModelHttpTransport(clientFactory: server.client),
         );
         final original = ChatSession(store.root.absolute.path)
@@ -67,7 +80,13 @@ void main() {
           startModelSse(request.response);
           final i = server.bodies.length;
           if (i == 1 || i == 3) {
-            writeChatTool(request.response, i, 'read', {'path': path});
+            final locate = i == 1 && headingLookup;
+            writeChatTool(
+              request.response,
+              i,
+              locate ? 'locate_heading' : 'read',
+              {'path': path, if (locate) 'title': 'Introduction'},
+            );
             finishChatSse(request.response, tools: true);
           } else {
             writeChatDelta(request.response, i == 2 ? suggestion : 'Ready');
@@ -77,12 +96,16 @@ void main() {
         original.draft.text = 'Read source content';
         await original.send(model, service);
         expect(original.turns.single.response, suggestion);
-        expect(jsonEncode(server.bodies[1]), contains(first));
+        if (headingLookup) {
+          expect(original.turns.single.reply!.versions, contains(path));
+        } else {
+          expect(jsonEncode(server.bodies[1]), contains(first));
+        }
 
         var chat = original;
-        if (mode == 'external replacement') {
+        if (replacement) {
           expect(first.length, updated.length);
-          await file.writeAsString(updated, flush: true);
+          await file.writeAsString('# Introduction\n$updated', flush: true);
           await file.setLastModified(
             DateTime.now().add(const Duration(seconds: 1)),
           );
@@ -103,9 +126,7 @@ void main() {
         expect(followUp, isNot(contains(first)));
         expect(
           followUp,
-          mode == 'external replacement'
-              ? contains(suggestion)
-              : isNot(contains(suggestion)),
+          replacement ? contains(suggestion) : isNot(contains(suggestion)),
         );
         expect(
           chat.turns.last.messageId!.split(':').first,
@@ -113,8 +134,28 @@ void main() {
         );
         expect(
           jsonEncode(server.bodies[3]),
-          contains(mode == 'external replacement' ? updated : first),
+          contains(replacement ? updated : first),
         );
+        if (mode == 'replacement then reopen') {
+          final reopened = ChatSession.fromHistoryJson(chat.toHistoryJson())
+            ..updateIndex([path]);
+          addTearDown(reopened.dispose);
+          chat = reopened;
+        }
+        chat.draft.text = 'Explain the suggestion once more';
+        await chat.send(model, service);
+        final third = jsonEncode(server.bodies[4]);
+        if (replacement) {
+          expect(
+            RegExp(RegExp.escape(suggestion)).allMatches(third),
+            hasLength(1),
+          );
+          expect(RegExp('Read source content').allMatches(third), hasLength(1));
+        } else {
+          expect(third, isNot(contains(suggestion)));
+        }
+        expect(RegExp('Read latest content').allMatches(third), hasLength(1));
+        if (replacement) expect(third, isNot(contains(first)));
       },
     );
   }

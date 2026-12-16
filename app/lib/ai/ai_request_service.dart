@@ -1,3 +1,4 @@
+import 'dart:io';
 import 'dart:math';
 
 import '../core/errors/app_error.dart';
@@ -51,7 +52,8 @@ class AiRequestService
   final bool Function() hasUnsavedDocuments;
   final OpenCodeCheckout checkout;
   final Future<void> Function(Set<String>) onChanges;
-  final Future<void> Function(ChatRequest, ChatPathChange)? onPathChange;
+  final Future<void> Function(ChatRequest, ChatPathChange, bool restoring)?
+  onPathChange;
   final void Function(Object, StackTrace) reportFailure;
   final WikiWorkspace Function(DocumentStore)? wikiWorkspace;
   final AuditCheckpointStore? auditCheckpoints;
@@ -198,7 +200,100 @@ class AiRequestService
   Future<OpencodeTurnFileReport> recall(ChatSession chat, ChatTurn turn) async {
     final message = turn.messageId;
     if (message == null) throw const AppError(AppErrorCode.aiContextChanged);
-    return (await _runtime(chat.workspace)).recall(chat.historyId, message);
+    final runtime = await _runtime(chat.workspace);
+    return runtime.recall(
+      chat.historyId,
+      message,
+      beforeRefresh: (report) async {
+        final callback = onPathChange;
+        if (_closed ||
+            callback == null ||
+            !identical(runtime.store, currentStore())) {
+          return;
+        }
+        for (final change in await _restoredMoves(
+          runtime.store,
+          turn,
+          report,
+        )) {
+          if (_closed || !identical(runtime.store, currentStore())) return;
+          await callback(turn.request, change, true);
+        }
+      },
+    );
+  }
+
+  // This mediates presentation only; the private file journal is the
+  // authority for what was restored. Incomplete move pairs never rebind.
+  Future<List<ChatPathChange>> _restoredMoves(
+    DocumentStore store,
+    ChatTurn turn,
+    OpencodeTurnFileReport report,
+  ) async {
+    final moves = turn.pathMoves;
+    if (moves.isEmpty) return const [];
+    String map(String path, String from, String to, bool directory) =>
+        path == from || directory && path.startsWith('$from/')
+        ? '$to${path.substring(from.length)}'
+        : path;
+    String normalized(String path) =>
+        Platform.isWindows ? path.toLowerCase() : path;
+    final confirmed = {
+      ...report.restored,
+      ...report.unchanged,
+    }.map(normalized).toSet();
+    final failures = report.failures.keys.map(normalized).toList();
+    final result = <ChatPathChange>{};
+    for (var i = 0; i < moves.length; i++) {
+      final move = moves[i];
+      var before = move.source, after = move.destination!;
+      for (var j = i - 1; j >= 0; j--) {
+        final earlier = moves[j];
+        before = map(
+          before,
+          earlier.destination!,
+          earlier.source,
+          earlier.directory,
+        );
+      }
+      for (var j = i + 1; j < moves.length; j++) {
+        final later = moves[j];
+        after = map(after, later.source, later.destination!, later.directory);
+      }
+      if (before == after) continue;
+      final source = normalized(after), target = normalized(before);
+      if (!confirmed.contains(source) ||
+          !confirmed.contains(target) ||
+          failures.any(
+            (path) =>
+                path == source ||
+                path == target ||
+                move.directory &&
+                    (path.startsWith('$source/') ||
+                        path.startsWith('$target/')),
+          )) {
+        continue;
+      }
+      final original = await store.inspectWorkspacePath(before);
+      if (original !=
+          (move.directory
+              ? FileSystemEntityType.directory
+              : FileSystemEntityType.file)) {
+        continue;
+      }
+      if (source != target &&
+          await store.inspectWorkspacePath(after) !=
+              FileSystemEntityType.notFound) {
+        continue;
+      }
+      result.add((
+        source: after,
+        destination: before,
+        directory: move.directory,
+      ));
+    }
+    return result.toList()
+      ..sort((a, b) => b.source.length.compareTo(a.source.length));
   }
 
   Future<void> close() async {

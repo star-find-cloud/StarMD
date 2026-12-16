@@ -32,7 +32,15 @@ enum ChatRole { user, assistant }
 typedef ChatPathChange = ({String source, String? destination, bool directory});
 
 class ChatMessage {
-  const ChatMessage(this.role, this.text, {this.versions = const {}});
+  const ChatMessage(
+    this.role,
+    this.text, {
+    this.versions = const {},
+    this.nativeTurnId,
+  });
+
+  /// Associates display text with its own native transcript, if available.
+  final String? nativeTurnId;
 
   /// Local source fingerprints only. Never included in wire payloads.
   final Map<String, String> versions;
@@ -264,6 +272,11 @@ class ChatTurn {
   /// One-based attempt within this user submission.
   final int attempt;
   final DateTime? startedAt;
+  final _moves = <ChatPathChange>[];
+
+  /// Physical moves owned by this exact attempt, in the order they landed.
+  List<ChatPathChange> get pathMoves => List.unmodifiable(_moves);
+
   List<TokenUsage>? _usage;
   List<TokenUsage> get usage =>
       _usage == null ? const [] : List.unmodifiable(_usage!);
@@ -546,10 +559,24 @@ class ChatSession extends ChangeNotifier {
 
   /// Synchronize callbacks for acknowledged writes before index refresh can
   /// mistake the originating request's own change for an external revocation.
-  void applyAgentPathChange(ChatRequest request, ChatPathChange change) {
+  void applyAgentPathChange(
+    ChatRequest request,
+    ChatPathChange change, {
+    bool restoring = false,
+  }) {
     if (_disposed) return;
     final owner = request.chatId == historyId ? request : null;
     if (change.destination case final target?) {
+      if (owner != null && !restoring) {
+        _turns
+            .where(
+              (turn) =>
+                  identical(turn.request.submissionId, owner.submissionId),
+            )
+            .lastOrNull
+            ?._moves
+            .add(change);
+      }
       if (folder == null ||
           inside(target, folder) ||
           (change.directory && inside(folder!, change.source))) {
@@ -894,40 +921,50 @@ class ChatSession extends ChangeNotifier {
       authorizationEpoch: epoch,
       historyIdentity: historyIdentity,
       scopeRevision: _scopeRevision,
-      // Do not carry content to another model or resurrect detached references.
-      history: audit != null
-          ? const []
-          : [
-              for (final turn in _turns.where(
-                (t) =>
-                    t.state == ChatTurnState.complete &&
-                    t.request.audit == null &&
-                    t.reply?.reselectHeading != true &&
-                    !t.request._submission.revoked &&
-                    (t.restored
-                        ? _canReplayRestored(t, model, historyIdentity)
-                        : t.request.authorizationEpoch == epoch &&
-                              t.request.modelOrNull?.fingerprint ==
-                                  model?.fingerprint) &&
-                    _allowsContext(t.request),
-              )) ...[
-                ChatMessage(ChatRole.user, turn.request.prompt),
-                ChatMessage(
-                  ChatRole.assistant,
-                  turn.response,
-                  versions: {
-                    for (final entry
-                        in (turn._stored?.versions ??
-                                turn.reply?.versions ??
-                                const <String, String>{})
-                            .entries)
-                      turn.request._submission.current(entry.key): entry.value,
-                  },
-                ),
-              ],
-            ],
+      history: audit == null
+          ? _eligibleHistory(model, epoch, historyIdentity)
+          : const [],
     );
   }
+
+  // Do not carry content to another model or resurrect detached references.
+  List<ChatMessage> _eligibleHistory(
+    ModelConfig? model,
+    int? epoch,
+    String? historyIdentity,
+  ) => [
+    for (final turn in _turns.where(
+      (t) =>
+          t.state == ChatTurnState.complete &&
+          t.request.audit == null &&
+          t.reply?.reselectHeading != true &&
+          !t.request._submission.revoked &&
+          (t.restored
+              ? _canReplayRestored(t, model, historyIdentity)
+              : t.request.authorizationEpoch == epoch &&
+                    t.request.modelOrNull?.fingerprint == model?.fingerprint) &&
+          _allowsContext(t.request),
+    )) ...[
+      ChatMessage(
+        ChatRole.user,
+        turn.request.prompt,
+        nativeTurnId: turn.messageId,
+      ),
+      ChatMessage(
+        ChatRole.assistant,
+        turn.response,
+        nativeTurnId: turn.messageId,
+        versions: {
+          for (final entry
+              in (turn._stored?.versions ??
+                      turn.reply?.versions ??
+                      const <String, String>{})
+                  .entries)
+            turn.request._submission.current(entry.key): entry.value,
+        },
+      ),
+    ],
+  ];
 
   /// Inaccessible ancestors defer permanent revocation only. Dispatch, review,
   /// history inclusion and pending requests always require positive membership.
@@ -1244,6 +1281,7 @@ class ChatSession extends ChangeNotifier {
       historyIdentity: identity,
       authorizationEpoch: epoch,
       scopeRevision: _scopeRevision,
+      history: _eligibleHistory(model, epoch, identity),
     ).._submission = source._submission;
   }
 

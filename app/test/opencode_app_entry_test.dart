@@ -109,13 +109,13 @@ void runOpenCodeAppEntryTests() {
               'content': 'Generated without review.\n',
             });
             finishChatSse(request.response, tools: true);
-          } else if (server.bodies.length == 8) {
+          } else if ({8, 10}.contains(server.bodies.length)) {
             writeChatTool(request.response, 0, 'rename_file', {
               'path': 'note.md',
               'new_name': 'renamed.md',
             });
             finishChatSse(request.response, tools: true);
-          } else if (server.bodies.length == 10) {
+          } else if (server.bodies.length == 12) {
             writeChatTool(request.response, 0, 'delete_file', {
               'path': 'renamed.md',
             });
@@ -124,8 +124,8 @@ void runOpenCodeAppEntryTests() {
             writeChatDelta(request.response, switch (server.bodies.length) {
               2 => 'Saved two changes.',
               4 => 'Read restored file.',
-              9 => 'Renamed the document.',
-              11 => 'Deleted the document.',
+              9 || 11 => 'Renamed the document.',
+              13 => 'Deleted the document.',
               _ => 'Created folder and document.',
             });
             finishChatSse(request.response);
@@ -319,6 +319,13 @@ void runOpenCodeAppEntryTests() {
       );
       expect(page.session.references, contains('renamed.md'));
       expect(page.session.references, isNot(contains('note.md')));
+      final persistedMove = ChatSession.fromHistoryJson(
+        page.session.toHistoryJson(),
+      );
+      addTearDown(persistedMove.dispose);
+      expect(persistedMove.turns.last.pathMoves, [
+        (source: 'note.md', destination: 'renamed.md', directory: false),
+      ]);
       expect(await tester.runAsync(disk.exists), isFalse);
       expect(await tester.runAsync(renamed.readAsString), 'Before\n');
       if (find.text('MD').evaluate().isEmpty) {
@@ -345,6 +352,22 @@ void runOpenCodeAppEntryTests() {
       }
       await tap(find.text('AI'));
       await until(() => chatPage.evaluate().isNotEmpty);
+      expect(
+        await tester.runAsync(
+          () => page.session.recallTurn(page.session.turns.last),
+        ),
+        isTrue,
+      );
+      expect(await tester.runAsync(renamed.exists), isFalse);
+      expect(await tester.runAsync(disk.readAsString), 'Before\n');
+      expect(page.session.references, contains('note.md'));
+      expect(page.session.references, isNot(contains('renamed.md')));
+      await tester.runAsync(() async {
+        page.session.draft.text = 'Rename the restored note';
+        await page.session.send(model, page.responder);
+      });
+      expect(page.session.turns.last.state, ChatTurnState.complete);
+      expect(page.session.references, contains('renamed.md'));
       await tester.runAsync(() async {
         page.session.draft.text = 'Delete the renamed note';
         await page.session.send(model, page.responder);
