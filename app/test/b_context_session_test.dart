@@ -50,6 +50,7 @@ void main() {
         const path = 'source.md';
         const first = 'original-only-marker';
         const updated = 'replaced-only-marker';
+        const suggestion = 'Suggestion: make the introduction shorter.';
         await store.import(path, utf8.encode(first));
         final file = await store.resolve(path);
         final service = fixtureChatService(
@@ -69,16 +70,13 @@ void main() {
             writeChatTool(request.response, i, 'read', {'path': path});
             finishChatSse(request.response, tools: true);
           } else {
-            writeChatDelta(
-              request.response,
-              i == 2 ? 'Answer: $first' : 'Ready',
-            );
+            writeChatDelta(request.response, i == 2 ? suggestion : 'Ready');
             finishChatSse(request.response);
           }
         };
         original.draft.text = 'Read source content';
         await original.send(model, service);
-        expect(original.turns.single.response, 'Answer: $first');
+        expect(original.turns.single.response, suggestion);
         expect(jsonEncode(server.bodies[1]), contains(first));
 
         var chat = original;
@@ -101,7 +99,14 @@ void main() {
         chat.draft.text = 'Read latest content';
         await chat.send(model, service);
         expect(chat.turns.last.response, 'Ready');
-        expect(jsonEncode(server.bodies[2]), isNot(contains(first)));
+        final followUp = jsonEncode(server.bodies[2]);
+        expect(followUp, isNot(contains(first)));
+        expect(
+          followUp,
+          mode == 'external replacement'
+              ? contains(suggestion)
+              : isNot(contains(suggestion)),
+        );
         expect(
           chat.turns.last.messageId!.split(':').first,
           isNot(original.turns.first.messageId!.split(':').first),

@@ -147,6 +147,7 @@ Map<String, Object?> _encodeTurn(ChatTurn turn) {
             : _historyDigest(request.historyIdentity!)),
     'folderDigest': turn._folderDigest,
     'replay': replay && !request._submission.revoked,
+    if (request.accessRevoked) 'accessRevoked': true,
     'versions': {
       for (final v in versions.entries)
         if (_validVersion.hasMatch(v.value))
@@ -268,7 +269,9 @@ ChatTurn _decodeTurn(String workspace, Map<String, dynamic> data, int version) {
     paths: [for (final p in data['paths'] as List) _pathField(p)!],
   );
   final attempt = data['attempt'] as int;
-  request._submission.attempts = attempt;
+  request._submission
+    ..attempts = attempt
+    ..revoked = data['accessRevoked'] == true;
   return ChatTurn._restore(
       request,
       attempt,

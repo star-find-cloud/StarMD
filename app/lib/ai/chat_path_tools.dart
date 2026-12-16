@@ -7,6 +7,7 @@ import 'package:path/path.dart' as p;
 
 import '../core/errors/app_error.dart';
 import '../files/document_store.dart';
+import 'chat_session.dart';
 import 'file_tools/opencode_file_mutation.dart';
 import 'file_tools/opencode_file_workspace.dart';
 import 'file_tools/opencode_turn_file_backup.dart';
@@ -15,12 +16,19 @@ import 'session/session_store.dart';
 import 'session/session_tool_registry.dart';
 
 final class ChatPathTools {
-  ChatPathTools(this.workspace, this.sessions, this.journal, this.locks);
+  ChatPathTools(
+    this.workspace,
+    this.sessions,
+    this.journal,
+    this.locks, {
+    required this.onPathChange,
+  });
 
   final OpenCodeFileWorkspace workspace;
   final OpenCodeSessionStore sessions;
   final OpencodeTurnFileBackup journal;
   final OpenCodeFileLocks locks;
+  final void Function(SessionToolInvocation, ChatPathChange) onPathChange;
 
   List<SessionToolDefinition> get definitions => [
     for (final directory in [true, false])
@@ -235,18 +243,24 @@ final class ChatPathTools {
                 check: verify,
                 beforeWrite: dispatch,
                 applied: () async {
-                  for (final entry in destination.entries) {
-                    final origin = workspace.relative(entry.key);
-                    final moved = workspace.relative(entry.value);
-                    applied.add(moved);
-                    await change.recordMoved(origin, moved);
+                  onPathChange(call, (
+                    source: source,
+                    destination: next,
+                    directory: true,
+                  ));
+                  final movedPaths = {
+                    for (final entry in destination.entries)
+                      workspace.relative(entry.key): workspace.relative(
+                        entry.value,
+                      ),
+                  };
+                  for (final entry in movedPaths.entries) {
+                    applied.add(entry.value);
                     if (!p.equals(entry.key, entry.value)) {
-                      await record(
-                        origin,
-                        const OpencodeTurnFileResult.missing(),
-                      );
+                      applied.add(entry.key);
                     }
                   }
+                  await change.recordMoves(movedPaths);
                 },
               );
             } else {
@@ -259,12 +273,17 @@ final class ChatPathTools {
                   allowCaseOnly: true,
                   check: verify,
                   beforeWrite: dispatch,
+                  applied: () async {
+                    onPathChange(call, (
+                      source: source,
+                      destination: next,
+                      directory: false,
+                    ));
+                    applied.add(next);
+                    if (!p.equals(from, to)) applied.add(source);
+                    await change.recordMoves({source: next});
+                  },
                 );
-                applied.add(next);
-                await change.recordMoved(source, next);
-                if (!p.equals(from, to)) {
-                  await record(source, const OpencodeTurnFileResult.missing());
-                }
               } finally {
                 document.dispose();
               }
@@ -275,8 +294,15 @@ final class ChatPathTools {
             for (final entry in entries) {
               final relative = workspace.relative(entry.key);
               Future<void> verifyOne() => change.checkBeforeWrite(relative);
-              Future<void> removed() =>
-                  record(relative, const OpencodeTurnFileResult.missing());
+              Future<void> removed() async {
+                onPathChange(call, (
+                  source: relative,
+                  destination: null,
+                  directory: entry.value == FileSystemEntityType.directory,
+                ));
+                await record(relative, const OpencodeTurnFileResult.missing());
+              }
+
               if (entry.value == FileSystemEntityType.directory) {
                 await workspace.documents.removeWorkspaceDirectory(
                   relative,

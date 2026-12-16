@@ -51,6 +51,7 @@ final class ChatRuntime {
     required this.hasUnsavedDocuments,
     required this.checkout,
     required this.onChanges,
+    this.onPathChange,
     required this.reportFailure,
     required this.wiki,
     required this.http,
@@ -65,6 +66,7 @@ final class ChatRuntime {
   final bool Function() isCurrent, hasUnsavedDocuments;
   final OpenCodeCheckout checkout;
   final Future<void> Function(Set<String>) onChanges;
+  final Future<void> Function(ChatRequest, ChatPathChange)? onPathChange;
   final void Function(Object, StackTrace) reportFailure;
   final WikiWorkspace? wiki;
   final ModelHttpTransport http;
@@ -104,12 +106,17 @@ final class ChatRuntime {
     files = OpenCodeFileWorkspace(
       documents: store,
       permissions: permissions,
-      scopeFor: (call) => _scope(
-        call.sessionId,
-        call.assistantMessageId,
-        call.call.recordInput['path'] as String?,
-        call.call.name,
-      ),
+      scopeFor: (call) {
+        SessionToolScope authority(String? path) => _scope(
+          call.sessionId,
+          call.assistantMessageId,
+          path,
+          call.call.name,
+        );
+        return call.call.name == 'patch'
+            ? SessionToolScope.targets(authority)
+            : authority(call.call.recordInput['path'] as String?);
+      },
       editorFor: (absolute) =>
           document(files.relative(absolute))?.source.session,
     );
@@ -143,6 +150,11 @@ final class ChatRuntime {
       sessions: sessions,
       backup: journal,
       locks: _locks,
+      onPathChange: (call, source, target) => _pathLanded(call, (
+        source: source,
+        destination: target,
+        directory: false,
+      )),
     );
     fileRevert = OpenCodeFileRevert(sessions, journal);
     transport = OpenCodeModelTransport(
@@ -206,7 +218,7 @@ final class ChatRuntime {
 
   void _check(_ChatRun run) {
     run.cancel?.check();
-    if (_closed || !isCurrent()) {
+    if (_closed || !isCurrent() || run.request.accessRevoked) {
       throw const AppError(AppErrorCode.aiContextChanged);
     }
     final model = run.request.model;
@@ -240,10 +252,8 @@ final class ChatRuntime {
     if (run == null) return SessionToolScope.workspace(canAccess: (_) => false);
     final request = run.request;
     bool allowed(String absolute) {
-      if (_closed || !isCurrent() || run.cancel?.cancelled == true) {
-        return false;
-      }
       try {
+        _check(run);
         final relative = files.relative(absolute);
         return canAccess(relative) &&
             (request.folder != null
@@ -323,6 +333,17 @@ final class ChatRuntime {
     );
   }
 
+  void _pathLanded(SessionToolInvocation call, ChatPathChange change) {
+    final owner = _for(call.sessionId, call.assistantMessageId);
+    final callback = onPathChange;
+    if (owner == null || callback == null || !isCurrent()) return;
+    // The synchronous prefix updates the live grant before the generic index
+    // refresh. Finish visual synchronization before publishing later refreshes.
+    final pending = Future.sync(() => callback(owner.request, change))
+        .catchError(reportFailure);
+    _refreshes = _refreshes.then((_) => pending);
+  }
+
   Future<SessionRunnerSelection> _select(String session) async {
     final run = _for(session);
     if (run == null) throw const AppError(AppErrorCode.aiContextChanged);
@@ -356,7 +377,13 @@ final class ChatRuntime {
       if (allowFiles) ...openCodeFileQueries(files, sessions: sessions),
       if (allowFiles) ...mutations.tools,
       if (allowFiles && request.folder != null && request.selections.isEmpty)
-        ...ChatPathTools(files, sessions, journal, _locks).definitions,
+        ...ChatPathTools(
+          files,
+          sessions,
+          journal,
+          _locks,
+          onPathChange: _pathLanded,
+        ).definitions,
       if (allowFiles && request.folder == '' && request.selections.isEmpty)
         ...git.tools,
       if (allowFiles && request.selections.isEmpty) subagents.tool,
@@ -634,8 +661,7 @@ final class ChatRuntime {
         ? request.history
               .where(
                 (message) =>
-                    message.role == ChatRole.user ||
-                    (!message.workspaceDerived && message.versions.isEmpty),
+                    message.role == ChatRole.user || message.versions.isEmpty,
               )
               .toList()
         : const [];

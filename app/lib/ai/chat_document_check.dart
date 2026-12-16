@@ -45,10 +45,19 @@ Future<ChatReply> runDocumentCheck({
   }
   final model = request.model;
   final epoch = models.authorizationEpoch(model.id);
+  // The official DeepSeek catalog can omit the known context window.
+  // A user declaration and the provider catalog still take precedence.
+  final knownWindow =
+      model.officialDeepSeekChat &&
+          const {'deepseek-flash', 'deepseek-v4-pro'}.contains(model.model)
+      ? 1000000
+      : null;
   final limits =
       auditBudget ??
       ContextBudget.forModel(
-        model.contextTokens ?? models.metadata(model).contextTokens,
+        model.contextTokens ??
+            models.metadata(model).contextTokens ??
+            knownWindow,
       );
   var key = '';
   cancel.onProgress?.call(AgentProgress.reading);
@@ -143,6 +152,9 @@ Future<ChatReply> runDocumentCheck({
         return answer;
       }, dispatched: () => dispatched);
     } on AppError catch (error) {
+      if (dispatched && error.code == AppErrorCode.modelAuthenticationFailed) {
+        models.recordResult(model, key, success: false, epoch: epoch);
+      }
       if (audit.autoContinue &&
           SemanticAudit.transientRetryCodes.contains(error.code) &&
           task.canContinue) {

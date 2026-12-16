@@ -28,16 +28,11 @@ enum AgentProgress { reading, usingTool, continuing }
 
 enum ChatRole { user, assistant }
 
-class ChatMessage {
-  const ChatMessage(
-    this.role,
-    this.text, {
-    this.versions = const {},
-    this.workspaceDerived = false,
-  });
+/// A verified filesystem effect. A null destination denotes deletion.
+typedef ChatPathChange = ({String source, String? destination, bool directory});
 
-  /// A scoped answer is not carried into a different native tool transcript.
-  final bool workspaceDerived;
+class ChatMessage {
+  const ChatMessage(this.role, this.text, {this.versions = const {}});
 
   /// Local source fingerprints only. Never included in wire payloads.
   final Map<String, String> versions;
@@ -162,6 +157,9 @@ class ChatRequest {
 
   /// In-memory identity shared by retries. Never serialized to a provider.
   Object get submissionId => _submission;
+
+  /// The originating chat can revoke this grant after the visible turn ends.
+  bool get accessRevoked => _submission.revoked;
 
   ChatRequest withEffort(String? value, {bool retainHistory = true}) =>
       _copy(value, retainHistory ? history : const []);
@@ -532,12 +530,47 @@ class ChatSession extends ChangeNotifier {
       retireDeletedPaths(request, (file) => file.startsWith('$path/'));
 
   void retireDeletedPaths(ChatRequest request, bool Function(String) affected) {
-    if (!ownsRequest(request)) return;
+    if (request.chatId != historyId ||
+        !_turns.any(
+          (turn) => identical(turn.request.submissionId, request.submissionId),
+        )) {
+      return;
+    }
     request._submission.deletedPaths.addAll(
-      request.folderPaths.where(
-        (p) => affected(request._submission.current(p)),
-      ),
+      {
+        ...request.paths,
+        ...request.folderPaths,
+      }.where((p) => affected(request._submission.current(p))),
     );
+  }
+
+  /// Synchronize callbacks for acknowledged writes before index refresh can
+  /// mistake the originating request's own change for an external revocation.
+  void applyAgentPathChange(ChatRequest request, ChatPathChange change) {
+    if (_disposed) return;
+    final owner = request.chatId == historyId ? request : null;
+    if (change.destination case final target?) {
+      if (folder == null ||
+          inside(target, folder) ||
+          (change.directory && inside(folder!, change.source))) {
+        _remap(
+          change.source,
+          target,
+          owner: owner,
+          directory: change.directory,
+        );
+        return;
+      }
+    }
+    bool affected(String path) =>
+        path == change.source ||
+        (change.directory && path.startsWith('${change.source}/'));
+    if (owner != null) retireDeletedPaths(owner, affected);
+    _references.removeWhere(affected);
+    _expiredSelections.removeWhere(affected);
+    _selections.removeWhere((path, _) => affected(path));
+    _index = _index.where((path) => !affected(path)).toList();
+    _scopeChanged();
   }
 
   DateTime? get lastMessageAt => _turns.lastOrNull?.startedAt;
@@ -674,7 +707,8 @@ class ChatSession extends ChangeNotifier {
       for (final turn in _turns) {
         final request = turn.request;
         final grant = request._submission;
-        if (grant.revoked && !identical(request, owner) ||
+        if (grant.revoked &&
+                !identical(request.submissionId, owner?.submissionId) ||
             request.folder != scope ||
             request.audit != null ||
             !updated.add(grant)) {
@@ -692,7 +726,7 @@ class ChatSession extends ChangeNotifier {
                 for (final receipt in turn._stored!.proposals)
                   if (receipt.path != null) receipt.path!,
               }
-            : request.folderPaths;
+            : {...request.paths, ...request.folderPaths};
         var changed = false;
         for (final original in originals) {
           if (grant.deletedPaths.contains(original)) continue;
@@ -708,7 +742,8 @@ class ChatSession extends ChangeNotifier {
             jsonEncode(request.folderPaths.map(grant.current).toList()..sort()),
           );
         }
-        if (identical(turn, _pending) && !identical(request, owner)) {
+        if (identical(turn, _pending) &&
+            !identical(request.submissionId, owner?.submissionId)) {
           cancel();
         }
       }
@@ -880,10 +915,6 @@ class ChatSession extends ChangeNotifier {
                 ChatMessage(
                   ChatRole.assistant,
                   turn.response,
-                  workspaceDerived:
-                      (turn.request.paths.isNotEmpty ||
-                          turn.request.folder != null) &&
-                      ConversationNote.from(turn.request) == null,
                   versions: {
                     for (final entry
                         in (turn._stored?.versions ??
@@ -1188,6 +1219,7 @@ class ChatSession extends ChangeNotifier {
     final source = turn.request;
     final stored = turn._stored;
     if (turn.state != ChatTurnState.interrupted ||
+        source.accessRevoked ||
         turn.messageId == null ||
         stored == null ||
         identity == null ||
@@ -1211,7 +1243,8 @@ class ChatSession extends ChangeNotifier {
       folderPaths: source.folder == null ? const [] : index,
       historyIdentity: identity,
       authorizationEpoch: epoch,
-    );
+      scopeRevision: _scopeRevision,
+    ).._submission = source._submission;
   }
 
   void recoveredTurn(
@@ -1315,6 +1348,7 @@ class ChatSession extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    _revokeWhere((_) => true);
     _active?.cancel();
     draft.removeListener(_notify);
     draft.dispose();

@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:sqlite3/sqlite3.dart';
 import 'package:starmd/ai/ai_request_service.dart';
 import 'package:starmd/ai/chat_session.dart';
 import 'package:starmd/ai/model_http_transport.dart';
@@ -185,6 +186,7 @@ void main() {
       arrived.complete();
       await release.future;
     };
+    restored.attach('a.md');
     restored.draft.text = 'Continue this after app reopen';
     final interrupted = restored.send(model, responder);
     await arrived.future.timeout(const Duration(seconds: 5));
@@ -201,6 +203,25 @@ void main() {
     )..updateIndex(['a.md']);
     addTearDown(reopened.dispose);
     expect(reopened.turns.single.state, ChatTurnState.interrupted);
+    final revoked = ChatSession.fromHistoryJson(savedPending)
+      ..updateIndex(['a.md'])
+      ..detach('a.md')
+      ..attach('a.md');
+    // Store and reload the narrower grant after it has been re-attached.
+    final reopenedRevoked = ChatSession.fromHistoryJson(revoked.toHistoryJson())
+      ..updateIndex(['a.md']);
+    addTearDown(revoked.dispose);
+    addTearDown(reopenedRevoked.dispose);
+    expect(reopenedRevoked.turns.single.request.accessRevoked, isTrue);
+    expect(
+      reopenedRevoked.recoveryRequest(
+        reopenedRevoked.turns.single,
+        model,
+        models.historyIdentityFor(model),
+        models.authorizationEpoch(model.id),
+      ),
+      isNull,
+    );
     server.handler = (request) async {
       startModelSse(request.response);
       writeChatDelta(request.response, 'Recovered by the same turn.');
@@ -268,5 +289,76 @@ void main() {
       isTrue,
     );
     expect(await f.readAsString(), baseline);
+
+    // The visible parent may finish while a child is waiting for its reply.
+    // Revoking the owner's attachment must also revoke that child's access.
+    final childStarted = Completer<void>();
+    final releaseChild = Completer<void>();
+    addTearDown(() {
+      if (!releaseChild.isCompleted) releaseChild.complete();
+    });
+    var delegatedLate = false;
+    server.handler = (request) async {
+      final response = request.response;
+      final body = server.bodies.last.toString();
+      startModelSse(response);
+      if (body.contains('You are a subagent spawned')) {
+        if (!childStarted.isCompleted) {
+          childStarted.complete();
+          await releaseChild.future;
+          writeChatTool(response, 0, 'write', {
+            'path': 'a.md',
+            'content': 'Late synthetic edit',
+          });
+          finishChatSse(response, tools: true);
+        } else {
+          writeChatDelta(response, 'Synthetic child finished.');
+          finishChatSse(response);
+        }
+      } else if (!delegatedLate) {
+        delegatedLate = true;
+        writeChatTool(response, 0, 'subagent', {
+          'agent': 'general',
+          'description': 'Edit attachment after a delay',
+          'prompt': 'Edit a.md once.',
+        });
+        finishChatSse(response, tools: true);
+      } else {
+        writeChatDelta(response, 'Delegated while authorized.');
+        finishChatSse(response);
+      }
+    };
+    reopened
+      ..chooseFolder(null)
+      ..attach('a.md')
+      ..draft.text = 'Delegate an edit of the attachment';
+    await reopened.send(model, responder).timeout(const Duration(seconds: 5));
+    await childStarted.future.timeout(const Duration(seconds: 5));
+    final lateParent = reopened.turns.last;
+    expect(lateParent.state, ChatTurnState.complete);
+    reopened.detach('a.md');
+    releaseChild.complete();
+
+    final db = sqlite3.open(
+      '${backups.private.path}/chat.sqlite3',
+      mode: OpenMode.readOnly,
+    );
+    addTearDown(db.close);
+    final deadline = DateTime.now().add(const Duration(seconds: 5));
+    String? childState;
+    while (DateTime.now().isBefore(deadline)) {
+      final rows = db.select(
+        'SELECT state FROM session_subagent_job WHERE root_turn_id = ?',
+        [lateParent.messageId!.split(':').last],
+      );
+      childState = rows.firstOrNull?['state'] as String?;
+      if (childState != null && !{'queued', 'running'}.contains(childState))
+        break;
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+    }
+    expect(childState, isNotNull);
+    expect(childState, isNot(anyOf('queued', 'running')));
+    expect(await f.readAsString(), baseline);
+    expect(lateParent.filesChanged, isFalse);
   });
 }

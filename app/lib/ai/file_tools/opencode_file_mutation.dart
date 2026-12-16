@@ -73,12 +73,14 @@ final class OpenCodeFileMutations {
     required this.sessions,
     required this.backup,
     required this.locks,
+    this.onPathChange,
   });
 
   final OpenCodeFileWorkspace workspace;
   final OpenCodeSessionStore sessions;
   final OpencodeTurnFileBackup backup;
   final OpenCodeFileLocks locks;
+  final void Function(SessionToolInvocation, String, String?)? onPathChange;
 
   /// Read-only journal facts for the interrupted step. Ask is not treated
   /// as allow here: startup must not expose a path or open a permission prompt.
@@ -235,8 +237,9 @@ final class OpenCodeFileMutations {
     String path,
     _Bytes? expected,
     _Bytes? output,
-    void Function() checkGrant,
-  ) async {
+    void Function() checkGrant, {
+    void Function()? onLanded,
+  }) async {
     if (listEquals(expected, output) && output == null) return;
     final relative = workspace.relative(path);
     final mutation = await _begin(call, [path]);
@@ -252,12 +255,15 @@ final class OpenCodeFileMutations {
       checkGrant();
     }
 
-    Future<void> applied() => mutation.recordApplied(
-      relative,
-      expected: output == null
-          ? const OpencodeTurnFileResult.missing()
-          : OpencodeTurnFileResult.bytes(output),
-    );
+    Future<void> applied() async {
+      onLanded?.call();
+      await mutation.recordApplied(
+        relative,
+        expected: output == null
+            ? const OpencodeTurnFileResult.missing()
+            : OpencodeTurnFileResult.bytes(output),
+      );
+    }
 
     try {
       if (output == null) {
@@ -302,13 +308,16 @@ final class OpenCodeFileMutations {
           call.cancellation.check();
           checkGrant();
         },
-        applied: () => mutation.recordApplied(
-          after,
-          expected: OpencodeTurnFileResult.bytes(
-            output,
-            basename: p.basename(to),
-          ),
-        ),
+        applied: () async {
+          onPathChange?.call(call, before, after);
+          await mutation.recordApplied(
+            after,
+            expected: OpencodeTurnFileResult.bytes(
+              output,
+              basename: p.basename(to),
+            ),
+          );
+        },
       );
     } finally {
       await mutation.finish();
@@ -503,28 +512,34 @@ final class OpenCodeFileMutations {
     };
     return locks.run(paths, () async {
       final batch = paths.toList();
-      final selectionOnly = workspace.selectionOnly(call);
-      final selected = selectionOnly ? workspace.selectionFor(call) : null;
-      final selectionEditor = selected == null
-          ? null
-          : workspace.editorFor?.call(selected.path);
-      if (selectionOnly &&
-          (selected == null ||
-              hunks.any(
-                (item) =>
-                    !p.equals(item.source, selected.path) ||
-                    item.destination != null ||
-                    item.hunk.kind != OpenCodePatchKind.update,
-              ))) {
-        throw const AppError(AppErrorCode.aiContextChanged);
+      final selections = <String, SessionToolSelection>{};
+      for (final path in batch) {
+        if (!workspace.selectionOnly(call, path)) continue;
+        final selected = workspace.selectionFor(call, path);
+        if (selected == null ||
+            hunks.any(
+              (item) =>
+                  (p.equals(item.source, path) &&
+                      (item.destination != null ||
+                          item.hunk.kind != OpenCodePatchKind.update)) ||
+                  (item.destination != null &&
+                      p.equals(item.destination!, path)),
+            )) {
+          throw const AppError(AppErrorCode.aiContextChanged);
+        }
+        selections[path] = selected;
       }
+      final selectionEditors = {
+        for (final entry in selections.entries)
+          entry.key: workspace.editorFor?.call(entry.value.path),
+      };
       final targets = [
         for (final path in batch)
           SessionToolFileTarget(
             path,
-            start: selected?.start,
-            end: selected?.end,
-            revision: selected?.revision,
+            start: selections[path]?.start,
+            end: selections[path]?.end,
+            revision: selections[path]?.revision,
           ),
       ];
       final grant = await workspace.authorize(
@@ -536,15 +551,15 @@ final class OpenCodeFileMutations {
       void checkDispatch() {
         grant.checkBeforeDispatch();
         workspace.assertCurrentScope(call, 'edit', batch, targets: targets);
-        if (selected != null &&
-            (selectionEditor == null ||
-                !identical(
-                  workspace.editorFor?.call(selected.path),
-                  selectionEditor,
-                ) ||
-                selectionEditor.revision != selected.revision ||
-                selectionEditor.dirty)) {
-          throw const AppError(AppErrorCode.aiContextChanged);
+        for (final entry in selections.entries) {
+          final selected = entry.value;
+          final editor = selectionEditors[entry.key];
+          if (editor == null ||
+              !identical(workspace.editorFor?.call(selected.path), editor) ||
+              editor.revision != selected.revision ||
+              editor.dirty) {
+            throw const AppError(AppErrorCode.aiContextChanged);
+          }
         }
       }
 
@@ -574,6 +589,8 @@ final class OpenCodeFileMutations {
 
       for (final item in hunks) {
         final source = item.source;
+        final selected = selections[source];
+        final selectionEditor = selectionEditors[source];
         final target = item.destination ?? source;
         final move = target != source;
         final before = await current(source);
@@ -645,9 +662,12 @@ final class OpenCodeFileMutations {
               );
             }
         }
-        final original = selected == null || prepared.isEmpty
+        final previousStep = selected == null
+            ? -1
+            : prepared.lastIndexWhere((step) => p.equals(step.source, source));
+        final original = previousStep < 0
             ? null
-            : prepared.removeLast();
+            : prepared.removeAt(previousStep);
         prepared.add((
           source: source,
           target: target,
@@ -670,6 +690,13 @@ final class OpenCodeFileMutations {
             step.caseAlias ? step.beforeSource : step.beforeTarget,
             step.after,
             checkDispatch,
+            onLanded: step.after == null
+                ? () => onPathChange?.call(
+                    call,
+                    workspace.relative(step.source),
+                    null,
+                  )
+                : null,
           );
           landed.add({
             'path': workspace.relative(
@@ -701,6 +728,11 @@ final class OpenCodeFileMutations {
                 step.beforeSource,
                 null,
                 checkDispatch,
+                onLanded: () => onPathChange?.call(
+                  call,
+                  workspace.relative(step.source),
+                  workspace.relative(step.target),
+                ),
               );
               landed.add({
                 'path': workspace.relative(step.source),

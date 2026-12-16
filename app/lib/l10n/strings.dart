@@ -287,7 +287,8 @@ class Strings {
     'chatHistory': 'Conversation history',
     'chatDrafts': 'Unsent messages',
     'chatHistoryInterrupted': 'Interrupted. Any text shown is a partial reply. Review the scope before sending again.',
-    'chatHistoryPending': 'Pending at exit. This historical request was not applied.',
+    'chatHistoryPending':
+        'Pending at exit. This historical request was not applied.',
     'chatHistoryDelete': 'Delete conversation',
     'chatHistoryDeletePrompt':
         'Delete this conversation and its unsent message from local history?',
@@ -306,7 +307,8 @@ class Strings {
     'chatAdd': 'Add',
     'chatContextLabel': 'Choose a workspace or document',
     'chatFolder': 'Choose workspace folder',
-    'chatFolderAccessHint': 'StarMD · Choose a parent folder to let the AI manage its subfolders.',
+    'chatFolderAccessHint':
+        'StarMD · Choose a parent folder to let the AI manage its subfolders.',
     'chatExpandFolder': 'Expand {folder}',
     'chatExpandAccessTitle': 'Allow access to the parent folder?',
     'chatEntireWorkspace': 'Entire workspace (root folder)',
@@ -331,7 +333,8 @@ class Strings {
     'error_modelRedirectRejected': 'The model endpoint redirected the request. Review and configure the final HTTPS address; credentials and content were not forwarded.',
     'error_modelRateLimited':
         'The provider rate limit was reached. Try again later.',
-    'error_modelTimeout': 'The request timed out. Check the results before retrying.',
+    'error_modelTimeout':
+        'The request timed out. Check the results before retrying.',
     'error_modelContextTooLarge': 'The selected context exceeds the local request limit. Choose fewer files or a smaller selection.',
     'error_modelOutputLimit': 'The model reached its output limit. Try one file or a shorter section at a time.',
     'error_modelStreamInterrupted': 'The response stream ended early. Check the last part received before continuing.',
@@ -997,7 +1000,8 @@ class Strings {
     'chatExpandFolder': '展开 {folder}',
     'chatExpandAccessTitle': '允许访问上一级目录？',
     'chatEntireWorkspace': '整个工作区（根目录）',
-    'chatExpandAccessPermissions': 'AI 可在上一级目录及其所有子目录中读写 Markdown 文件，新建、移动、重命名或删除文件和目录。修改直接生效。',
+    'chatExpandAccessPermissions':
+        'AI 可在上一级目录及其所有子目录中读写 Markdown 文件，新建、移动、重命名或删除文件和目录。修改直接生效。',
     'chatExpandAccessNext': '从本会话的下一条消息起使用新范围，不会自动发送消息。',
     'chatConfirmExpandAccess': '同意',
     'chatDenyExpandAccess': '拒绝',

@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:starmd/ai/ai_scope.dart';
 import 'package:starmd/ai/chat_session.dart';
 import 'package:starmd/ai/model_http_transport.dart';
 import 'package:starmd/credentials/credential_vault.dart';
@@ -135,4 +136,83 @@ void main() {
       },
     );
   }
+
+  test('native patch gives a scoped excerpt and a full attachment independent ranges', () async {
+    final prior = HttpOverrides.current;
+    HttpOverrides.global = _LocalHttp();
+    addTearDown(() => HttpOverrides.global = prior);
+    final fixture = await IsolatedWorkspace.create();
+    addTearDown(fixture.dispose);
+    final server = await ModelServer.create();
+    addTearDown(server.close);
+    final store = fixture.store;
+    final models = ModelRegistry(
+      PreferencesStore(File('${fixture.container.path}/settings.json')),
+    );
+    addTearDown(models.dispose);
+    await models.load();
+    final model = ModelConfig(
+      id: ModelConfig.newId(),
+      provider: ModelProvider.custom,
+      name: 'Patch fixture',
+      model: 'gpt-5',
+      endpoint: server.endpoint,
+      protocol: ModelProtocol.chatCompletions,
+    );
+    await models.put(model);
+    await models.authorize(model, 'local', remember: false);
+    const selected = 'excerpt.md', full = 'whole.md';
+    const sourceText = 'Keep before.\nChosen.\nKeep after.\n';
+    final root = store.root.path;
+    final excerptFile = await File('$root/$selected').writeAsString(sourceText);
+    final wholeFile = await File('$root/$full').writeAsString('Entire old.\n');
+    final controller = SourceTextController(await store.open(selected));
+    final editor = await LiveDocumentController.create(controller);
+    addTearDown(() {
+      editor.dispose();
+      controller.dispose();
+      controller.session.dispose();
+    });
+    final service = fixtureChatService(
+      models: models,
+      currentStore: () => store,
+      document: (_) async => editor,
+      editorFor: (path) => path == selected ? editor : null,
+      transport: ModelHttpTransport(clientFactory: server.client),
+    );
+    final chat = ChatSession(store.root.absolute.path)
+      ..updateIndex([selected, full])
+      ..attachSelection(
+        selected,
+        AiSelection(13, 21, controller.session.revision, sourceText),
+      )
+      ..attach(full);
+    addTearDown(chat.dispose);
+    server.handler = (request) async {
+      final response = request.response;
+      startModelSse(response);
+      if (server.bodies.length == 1) {
+        writeChatTool(response, 0, 'patch', {
+          'patchText':
+              '*** Begin Patch\n'
+              '*** Update File: $full\n@@\n-Entire old.\n+Entire new.\n'
+              '*** Update File: $selected\n@@\n-Chosen.\n+Selected new.\n'
+              '*** End Patch',
+        });
+        finishChatSse(response, tools: true);
+      } else {
+        writeChatDelta(response, 'Applied both authorized changes.');
+        finishChatSse(response);
+      }
+    };
+    chat.draft.text = 'Update both authorized attachments';
+    await chat.send(model, service);
+    expect(chat.turns.single.state, ChatTurnState.complete);
+    expect(chat.turns.single.appliedPaths.toSet(), {full, selected});
+    expect(await wholeFile.readAsString(), 'Entire new.\n');
+    expect(
+      await excerptFile.readAsString(),
+      'Keep before.\nSelected new.\nKeep after.\n',
+    );
+  });
 }

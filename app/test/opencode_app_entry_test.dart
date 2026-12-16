@@ -63,6 +63,7 @@ void runOpenCodeAppEntryTests() {
       );
       final disk = File('${fixture.store.root.path}/note.md');
       final other = File('${fixture.store.root.path}/second.md');
+      final renamed = File('${fixture.store.root.path}/renamed.md');
       final child = File('${fixture.store.root.path}/New folder/generated.md');
       await tester.runAsync(() async {
         await disk.writeAsString('Before\n');
@@ -108,10 +109,23 @@ void runOpenCodeAppEntryTests() {
               'content': 'Generated without review.\n',
             });
             finishChatSse(request.response, tools: true);
+          } else if (server.bodies.length == 8) {
+            writeChatTool(request.response, 0, 'rename_file', {
+              'path': 'note.md',
+              'new_name': 'renamed.md',
+            });
+            finishChatSse(request.response, tools: true);
+          } else if (server.bodies.length == 10) {
+            writeChatTool(request.response, 0, 'delete_file', {
+              'path': 'renamed.md',
+            });
+            finishChatSse(request.response, tools: true);
           } else {
             writeChatDelta(request.response, switch (server.bodies.length) {
               2 => 'Saved two changes.',
               4 => 'Read restored file.',
+              9 => 'Renamed the document.',
+              11 => 'Deleted the document.',
               _ => 'Created folder and document.',
             });
             finishChatSse(request.response);
@@ -286,6 +300,66 @@ void runOpenCodeAppEntryTests() {
       }
       await until(() => find.text('note.md').evaluate().isNotEmpty);
       expect(find.text('New folder'), findsNothing);
+      await tap(find.text('note.md'));
+      await until(() => editor.evaluate().isNotEmpty);
+      if (find.text('AI').evaluate().isEmpty) {
+        await tap(find.widgetWithIcon(IconButton, Icons.arrow_back));
+      }
+      await tap(find.text('AI'));
+      await until(() => chatPage.evaluate().isNotEmpty);
+      await tester.runAsync(() async {
+        page.session.attach('note.md');
+        page.session.draft.text = 'Rename the open note';
+        await page.session.send(model, page.responder);
+      });
+      expect(
+        page.session.turns.last.state,
+        ChatTurnState.complete,
+        reason: 'rename: ${page.session.turns.last.error}',
+      );
+      expect(page.session.references, contains('renamed.md'));
+      expect(page.session.references, isNot(contains('note.md')));
+      expect(await tester.runAsync(disk.exists), isFalse);
+      expect(await tester.runAsync(renamed.readAsString), 'Before\n');
+      if (find.text('MD').evaluate().isEmpty) {
+        await tap(find.widgetWithIcon(IconButton, Icons.arrow_back));
+      }
+      await tap(find.text('MD'));
+      if (editor.evaluate().isNotEmpty) {
+        expect(
+          tester
+              .widget<LiveDocumentEditor>(editor)
+              .controller
+              .source
+              .session
+              .path,
+          'renamed.md',
+          reason: 'the existing editor follows the physical move',
+        );
+      } else {
+        await tap(find.text('renamed.md'));
+        await until(() => editor.evaluate().isNotEmpty);
+      }
+      if (find.text('AI').evaluate().isEmpty) {
+        await tap(find.widgetWithIcon(IconButton, Icons.arrow_back));
+      }
+      await tap(find.text('AI'));
+      await until(() => chatPage.evaluate().isNotEmpty);
+      await tester.runAsync(() async {
+        page.session.draft.text = 'Delete the renamed note';
+        await page.session.send(model, page.responder);
+      });
+      expect(
+        page.session.turns.last.state,
+        ChatTurnState.complete,
+        reason: 'delete: ${page.session.turns.last.error}',
+      );
+      expect(page.session.references, isNot(contains('renamed.md')));
+      expect(await tester.runAsync(renamed.exists), isFalse);
+      await tester.runAsync(
+        () => page.session.recallTurn(page.session.turns.last),
+      );
+      expect(await tester.runAsync(renamed.readAsString), 'Before\n');
       await tester.runAsync(() => tester.binding.handleRequestAppExit());
       await tester.pumpWidget(const SizedBox.shrink());
       await history.settleWrites(tester);

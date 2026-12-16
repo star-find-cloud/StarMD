@@ -20,6 +20,7 @@ import 'package:starmd/editor/source_text_controller.dart';
 import 'package:starmd/models/model_catalog.dart';
 import 'package:starmd/models/model_config.dart';
 import 'package:starmd/models/model_registry.dart';
+import 'package:starmd/models/preferences_store.dart';
 import 'package:starmd/oauth/chatgpt_evidence.dart';
 
 import 'support/isolated_workspace.dart';
@@ -105,6 +106,72 @@ ModelConfig _model() => ModelConfig(
 );
 
 void main() {
+  for (final official in [true, false]) {
+    test(
+      'explicit audit retains the model budget and records denied credentials (official=$official)',
+      () async {
+        final workspace = await IsolatedWorkspace.create();
+        addTearDown(workspace.dispose);
+        await workspace.store.import(
+          'doc.md',
+          utf8.encode('# Note\nKnown text'),
+        );
+        final source = SourceTextController(
+          await workspace.store.open('doc.md'),
+        );
+        final doc = await LiveDocumentController.create(source);
+        addTearDown(() {
+          doc.dispose();
+          source.dispose();
+          source.session.dispose();
+        });
+        final registry = ModelRegistry(
+          PreferencesStore(File('${workspace.container.path}/prefs.json')),
+        );
+        addTearDown(registry.dispose);
+        final model = ModelConfig(
+          id: ModelConfig.newId(),
+          provider: ModelProvider.deepseek,
+          name: 'Audit fixture',
+          model: 'deepseek-flash',
+          endpoint: official
+              ? 'https://api.deepseek.com/'
+              : 'https://fixture.invalid/v1',
+          protocol: ModelProtocol.chatCompletions,
+        );
+        await registry.load();
+        await registry.put(model);
+        await registry.authorize(model, 'fixture', remember: false);
+        registry.recordResult(model, 'fixture', success: true);
+        expect(registry.connection(model), ModelConnection.ready);
+        final transport = _ScriptedTransport(
+          (_, _) async =>
+              throw const AppError(AppErrorCode.modelAuthenticationFailed),
+        );
+        final service = fixtureChatService(
+          models: registry,
+          currentStore: () => workspace.store,
+          document: (_) async => doc,
+          transport: transport,
+        );
+        final chat = ChatSession(workspace.store.root.absolute.path)
+          ..updateIndex(['doc.md'])
+          ..attach('doc.md')
+          ..draft.text = 'Review this document';
+        addTearDown(chat.dispose);
+        final audit = DocumentAudit(local: false);
+        await chat.send(model, service, audit: audit);
+        expect(chat.turns.single.error, AppErrorCode.modelAuthenticationFailed);
+        expect(registry.connection(model), ModelConnection.failed);
+        expect(transport.packets, hasLength(1));
+        expect(
+          audit.semantic!.inputLimit,
+          ContextBudget.forModel(official ? 1000000 : null).inputTokens,
+        );
+      },
+    );
+  }
+
   test('AG08 unknown totalTokens charges estimated output instead of full 4096 reserve', () async {
     final audit = SemanticAudit(
       'alpha\nbeta',

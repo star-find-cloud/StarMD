@@ -35,6 +35,7 @@ class AiRequestService
     required this.checkout,
     required this.onChanges,
     required this.reportFailure,
+    this.onPathChange,
     this.wikiWorkspace,
     this.auditCheckpoints,
     this.auditBudget,
@@ -50,6 +51,7 @@ class AiRequestService
   final bool Function() hasUnsavedDocuments;
   final OpenCodeCheckout checkout;
   final Future<void> Function(Set<String>) onChanges;
+  final Future<void> Function(ChatRequest, ChatPathChange)? onPathChange;
   final void Function(Object, StackTrace) reportFailure;
   final WikiWorkspace Function(DocumentStore)? wikiWorkspace;
   final AuditCheckpointStore? auditCheckpoints;
@@ -85,6 +87,7 @@ class AiRequestService
       onChanges: (paths) async {
         if (identical(store, currentStore())) await onChanges(paths);
       },
+      onPathChange: onPathChange,
       reportFailure: reportFailure,
       wiki: wikiWorkspace?.call(store),
       http: transport,

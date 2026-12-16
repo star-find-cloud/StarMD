@@ -68,6 +68,66 @@ extension _AiActions on _HomeState {
     }
   }
 
+  Future<void> refreshAiPathChange(
+    ChatRequest request,
+    ChatPathChange change,
+  ) async {
+    final workspace = activeStore;
+    if (!mounted || request.workspace != workspace.root.absolute.path) return;
+    for (final chat in rootChats) {
+      chat.applyAgentPathChange(request, change);
+    }
+    bool affected(String path) =>
+        path == sessionPath(change.source) ||
+        (change.directory && path.startsWith('${change.source}/'));
+    final open = sessions.entries
+        .where(
+          (entry) =>
+              !linkedDocuments.containsKey(entry.key) && affected(entry.key),
+        )
+        .toList();
+    final navigation = navigationRevision;
+    for (final entry in open) {
+      final previous = entry.value;
+      final revision = previous.revision;
+      bool current() =>
+          mounted &&
+          identical(activeStore, workspace) &&
+          identical(sessions[entry.key], previous) &&
+          previous.revision == revision &&
+          !previous.dirty &&
+          !composing(previous);
+      if (!current()) continue;
+      final target = change.destination;
+      if (target == null) {
+        rebuild(() => releaseDocument(entry.key));
+        continue;
+      }
+      final next = '$target${entry.key.substring(change.source.length)}';
+      if (sessions.containsKey(next) && next != entry.key) continue;
+      final disk = await diskVersion(next);
+      if (disk == null || !current()) {
+        disk?.dispose();
+        continue;
+      }
+      try {
+        await installSession(
+          disk,
+          workspace,
+          navigation,
+          expected: previous,
+          expectedRevision: revision,
+          stillCurrent: current,
+          verifyDisk: true,
+        );
+      } on AppError catch (error) {
+        if (error.code != AppErrorCode.editorChanged &&
+            error.code != AppErrorCode.fileChangedExternally)
+          rethrow;
+      }
+    }
+  }
+
   Future<void> refreshAiChanges(Set<String> paths) async {
     final workspace = activeStore;
     final navigation = navigationRevision;

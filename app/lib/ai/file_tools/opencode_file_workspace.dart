@@ -60,11 +60,20 @@ final class OpenCodeFileWorkspace {
   Future<FileSystemEntityType> inspect(String canonical) =>
       documents.inspectWorkspacePath(relative(canonical));
 
-  bool selectionOnly(SessionToolInvocation invocation) =>
-      scopeFor(invocation).selectionOnly;
+  bool selectionOnly(SessionToolInvocation invocation, [String? path]) =>
+      (path == null
+              ? scopeFor(invocation)
+              : scopeFor(invocation).forTarget(path))
+          .selectionOnly;
 
-  SessionToolSelection? selectionFor(SessionToolInvocation invocation) =>
-      scopeFor(invocation).selection;
+  SessionToolSelection? selectionFor(
+    SessionToolInvocation invocation, [
+    String? path,
+  ]) =>
+      (path == null
+              ? scopeFor(invocation)
+              : scopeFor(invocation).forTarget(path))
+          .selection;
 
   /// Search/list entries require live scope independently of the search root.
   bool visible(

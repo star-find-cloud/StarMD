@@ -59,17 +59,26 @@ final class SessionToolSelection {
 /// OS capability or widen a selection. This boundary never touches disk.
 final class SessionToolScope {
   const SessionToolScope.workspace({required bool Function(String) canAccess})
-    : this._(canAccess, null);
+    : this._(canAccess, null, null);
 
   const SessionToolScope.selection({
     required bool Function(String) canAccess,
     required SessionToolSelection? Function() current,
-  }) : this._(canAccess, current);
+  }) : this._(canAccess, current, null);
 
-  const SessionToolScope._(this.canAccess, this._current);
+  /// Multi-path file tools decide the existing app grant for each target.
+  const SessionToolScope.targets(SessionToolScope Function(String) resolve)
+    : this._(_targetAccess, null, resolve);
+
+  static bool _targetAccess(String _) => false;
+
+  const SessionToolScope._(this.canAccess, this._current, this._resolveTarget);
 
   final bool Function(String path) canAccess;
   final SessionToolSelection? Function()? _current;
+  final SessionToolScope Function(String)? _resolveTarget;
+
+  SessionToolScope forTarget(String path) => _resolveTarget?.call(path) ?? this;
 
   /// The current selection-only capability, if this is a selection scope.
   SessionToolSelection? get selection => _current?.call();
@@ -79,6 +88,12 @@ final class SessionToolScope {
 
   bool _contains(List<SessionToolFileTarget> targets) {
     if (targets.isEmpty) return true;
+    final resolveTarget = _resolveTarget;
+    if (resolveTarget != null) {
+      return targets.every(
+        (target) => resolveTarget(target.path).allowsTarget(target),
+      );
+    }
     final readSelection = _current;
     final selection = readSelection?.call();
     if (readSelection != null && selection == null) return false;

@@ -195,7 +195,9 @@ void main() {
         oldTurn['proposals'] = [
           {'kind': 'markdown', 'path': _source, 'state': 'pending'},
         ];
-        await ChatHistoryStore(private).save(records);
+        final receiptStore = ChatHistoryStore(private);
+        await receiptStore.load();
+        await receiptStore.save(records);
         expect(offline.calls, 3);
         await File(p.join(evidence.path, 'ready.json')).writeAsString(
           jsonEncode({

@@ -641,6 +641,7 @@ class _HomeState extends State<Home> {
           sessions.values.any((session) => session.dirty),
       checkout: checkoutAiBranch,
       onChanges: refreshAiChanges,
+      onPathChange: refreshAiPathChange,
       reportFailure: (error, stack) =>
           widget.diagnostics?.record(DiagnosticStage.action, error, stack),
       transport: widget.modelTransport,

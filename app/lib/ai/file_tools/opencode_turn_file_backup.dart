@@ -80,22 +80,40 @@ final class OpencodeTurnFileMutation {
   /// Synchronous final check after async validation of a multi-path move.
   void checkAuthority(String path) => _owner._checkAuthority(_path(path));
 
-  /// A native rename preserves the entry identity, content and permissions,
-  /// but the filesystem may update change times. Verify the destination
-  /// against the source captured for this attempt, even after earlier edits
-  /// to that path in this turn. Record the missing source separately.
-  Future<void> recordMoved(String from, String to) async {
-    final source = _owner._row(_session, _turn, _path(from));
-    if (source?['attempt_id'] != _id) throw _conflict;
-    final before = source!['attempt_version'] as String;
-    final after = await _owner._capture(_path(to), checkAuthority: false);
-    if (before == _missing ||
-        after.version == _missing ||
-        _entry(before) != _entry(after.version) ||
-        (after.name != null && p.posix.basename(to) != after.name)) {
-      throw _conflict;
+  /// Journal both sides of a physical rename together. A directory rename
+  /// changes every listed entry in the same native operation.
+  Future<void> recordMoves(Map<String, String> moves) async {
+    final actual = <String, _FileImage>{};
+    for (final entry in moves.entries) {
+      final from = entry.key, to = entry.value;
+      final source = _owner._row(_session, _turn, _path(from));
+      if (source?['attempt_id'] != _id) throw _conflict;
+      final before = source!['attempt_version'] as String;
+      final after = await _owner._capture(_path(to), checkAuthority: false);
+      if (before == _missing ||
+          after.version == _missing ||
+          _entry(before) != _entry(after.version) ||
+          (after.name != null && p.posix.basename(to) != after.name)) {
+        throw _conflict;
+      }
+      actual[to] = after;
+      if (_key(from) != _key(to)) {
+        final removed = await _owner._capture(
+          _path(from),
+          checkAuthority: false,
+        );
+        if (removed.version != _missing) throw _conflict;
+        actual[from] = removed;
+      }
     }
-    _record(to, after);
+    _owner._transaction(() {
+      for (final entry in actual.entries) {
+        _record(entry.key, entry.value, notify: false);
+      }
+    });
+    for (final path in actual.keys) {
+      _owner._onApplied?.call(_session, _turn, path);
+    }
   }
 
   static String _entry(String version) {
@@ -125,7 +143,7 @@ final class OpencodeTurnFileMutation {
     _record(path, actual);
   }
 
-  void _record(String path, _FileImage actual) {
+  void _record(String path, _FileImage actual, {bool notify = true}) {
     _owner._write(
       'UPDATE turn_file_backup SET after_version = ?, attempt_version = NULL, '
       'attempt_id = NULL WHERE session_id = ? AND turn_id = ? AND path_key = ? '
@@ -133,7 +151,7 @@ final class OpencodeTurnFileMutation {
       [actual.version, _session, _turn, _key(path), _id],
     );
     if (_owner._db.updatedRows != 1) throw _conflict;
-    _owner._onApplied?.call(_session, _turn, path);
+    if (notify) _owner._onApplied?.call(_session, _turn, path);
   }
 
   /// Retire only untouched attempts. An uncertain effect remains visible to

@@ -35,3 +35,12 @@
 | `ai_request_service_test`、`ai_scope_validation_test`：旧 AgentRun、隐式全文补读、Git 预检以及审批断言 | 新正式服务验证只发所需行、会话笔记无文件工具、未越工作区、工作树与索引不同也可普通读取；显式全文检查继续由 `b_reference_audit_test` 和 `b_semantic_audit_test` 覆盖；原生 Git 的局部 Diff、暂存和分支由 `opencode_git_tools_integration_test` 覆盖 |
 | `b_retry_boundary_test`、`b_context_session_test`、`chat_content_consistency_test`：旧待审编辑与缓存 | 新原生路径验证只重试一次、切换凭据不能重发、草稿不变；权限撤销后重新附加不会复用旧工具输出；实际版本变化后重新读取；撤回不覆盖手工或外部更新 |
 | `directory_tools_test`、`ai_directory_ui_test`、`ai_file_ui_test`、`independent_ai_directory*_test`：旧禁止写入、删除审批及已移除的工具接口 | 保留目录 API 的应用元数据隔离、旧未保存内容迁移；新测试验证授权根及路径约束、局部成功与后续操作、连续撤回二进制内容、UI 文件树与打开文档一致。原 Windows 目录入口跑正式场景 |
+
+
+## Windows 首轮验收后的修订候选
+
+- 正式响应器在父轮结束后仍逐次核对后台子 Agent 的原授权。撤销附件、再附加或重启不会恢复已撤销的任务授权。
+- 文件修改后，仍然有效的聊天授权保留用户与助手的对话文本，不重放旧文件工具输出；选区和整份附件同轮按各自授权范围校验补丁。
+- 原生改名、移动和删除按实际成功的路径更新引用与打开的编辑器；在索引刷新前同步，已生效的操作不应因此被错误标记成取消。原生改名在文件日志中成批记录两端；编辑器仍保护另行产生的新编辑。
+- 显式语义核查恢复认证失败状态与 DeepSeek 官方已知型号的缺省上下文；用户配置和服务目录的值仍优先。普通聊天执行链不变。
+- 历史重启测试用已加载的存储实例写旧收据。主机专项重跑见本次回执，Windows Debug 与三方复验仍待同版独立确认。
