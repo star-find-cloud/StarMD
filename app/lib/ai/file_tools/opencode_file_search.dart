@@ -102,6 +102,7 @@ typedef _IgnoreContext = ({bool git, List<_Ignore> rules});
 const _IgnoreContext _noIgnoreContext = (git: false, rules: []);
 
 /// Caller supplies canonical native paths and a live hard-scope check.
+/// [canReadLocalIgnore] checks content access separately from path visibility.
 /// Never follows symlinks or invokes a shell; incrementally emits matching
 /// eligible files in native enumeration order, with one extra for truncation.
 Future<SessionLocalToolResult> globOpenCodeFiles({
@@ -109,6 +110,7 @@ Future<SessionLocalToolResult> globOpenCodeFiles({
   required String workspaceRoot,
   required String pattern,
   required FutureOr<bool> Function(String absolutePath) canAccess,
+  bool Function(String absolutePath)? canReadLocalIgnore,
   FutureOr<bool> Function(String absolutePath)? canReadAncestorIgnore,
   FutureOr<bool> Function(String absoluteFolder)? canInspectAncestorGitFolder,
   bool hidden = false,
@@ -125,6 +127,7 @@ Future<SessionLocalToolResult> globOpenCodeFiles({
     canReadAncestorIgnore,
     canInspectAncestorGitFolder,
     check,
+    canReadLocalIgnore: canReadLocalIgnore,
   );
   final _Glob? match;
   try {
@@ -279,10 +282,12 @@ final class _HostSearch {
     this.canAccess,
     this.canReadAncestorIgnore,
     this.canInspectAncestorGitFolder,
-    this.check,
-  );
+    this.check, {
+    this.canReadLocalIgnore,
+  });
   final String workspace, target;
   final FutureOr<bool> Function(String) canAccess;
+  final bool Function(String)? canReadLocalIgnore;
   final FutureOr<bool> Function(String)? canReadAncestorIgnore;
   final FutureOr<bool> Function(String)? canInspectAncestorGitFolder;
   final void Function()? check;
@@ -488,6 +493,11 @@ final class _HostSearch {
       checkSearch();
       if (await FileSystemEntity.type(file.path, followLinks: false) !=
           FileSystemEntityType.file) {
+        continue;
+      }
+      // glob may enumerate a name it cannot read. Do not let denied
+      // ignore-file contents affect other names, and don't ask for a grant.
+      if (ancestor == null && canReadLocalIgnore?.call(file.path) == false) {
         continue;
       }
       final List<int> bytes;

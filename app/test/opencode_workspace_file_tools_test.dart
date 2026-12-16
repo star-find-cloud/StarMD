@@ -897,6 +897,56 @@ void main() {
       );
     },
   );
+  for (final (ignoreName, deniedPattern) in [
+    ('.gitignore', 'a.md'),
+    ('.gitignore', 'b.md'),
+    ('.ignore', 'a.md'),
+    ('.rgignore', 'b.md'),
+  ]) {
+    test(
+      'glob lists filenames without using a read-denied $ignoreName ($deniedPattern)',
+      () async {
+        final target = await Directory(p.join(root.path, 'nested')).create();
+        await Directory(p.join(root.path, '.git')).create();
+        final ignore = await File(p.join(target.path, ignoreName))
+            .writeAsString('$deniedPattern\n');
+        for (final name in ['a.md', 'b.md', 'control.md']) {
+          await File(p.join(target.path, name)).writeAsString('needle\n');
+        }
+        final controlIgnore = ignoreName == '.ignore' ? '.rgignore' : '.ignore';
+        await File(p.join(target.path, controlIgnore))
+            .writeAsString('control.md\n');
+        permissions.setSessionRules(_session, [
+          SessionPermissionRule(
+            'read',
+            ignore.path,
+            SessionPermissionEffect.deny,
+          ),
+          SessionPermissionRule(
+            'read',
+            p.join(target.path, 'a.md'),
+            SessionPermissionEffect.deny,
+          ),
+        ]);
+        bind((step) async* {
+          if (step == 1) {
+            yield tool('denied-rule-glob', 'glob', {
+              'path': 'nested',
+              'pattern': '',
+            });
+          }
+          yield _finish;
+        });
+        await admit();
+        await coordinator.run(_session);
+        final result = records(SessionEventKind.toolSuccess).single.data
+            .toString();
+        expect(result, allOf(contains('a.md'), contains('b.md')));
+        expect(result, isNot(contains('control.md')));
+        expect(permissions.pending(_session), isEmpty);
+      },
+    );
+  }
   test(
     'ordinary workspace does not lose search matches to a standalone gitignore',
     () async {

@@ -365,6 +365,10 @@ Future<SessionLocalToolResult> _search(
     hidden: input['hidden'] as bool? ?? false,
     limit: input['limit'] as int?,
     canAccess: canAccess,
+    canReadLocalIgnore: (candidate) {
+      check();
+      return workspace.visibleFor(call, 'read', candidate);
+    },
     canReadAncestorIgnore: canReadAncestorIgnore,
     canInspectAncestorGitFolder: canInspectAncestorGitFolder,
     check: check,
