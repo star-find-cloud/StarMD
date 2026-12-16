@@ -4,6 +4,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' show Random;
 
 import '../../credentials/credential_vault.dart';
 import '../../models/model_config.dart';
@@ -156,10 +157,10 @@ final class OpenCodeModelTransport {
     } on TimeoutException {
       cancellation.check();
       throw _timedOut();
-    } on SocketException {
+    } on SocketException catch (error) {
       cancellation.check();
       if (timedOut) throw _timedOut();
-      throw _brokenConnection(reading);
+      throw _brokenConnection(reading, _socketCode(error));
     } on HandshakeException {
       cancellation.check();
       throw const SessionModelStreamException(
@@ -257,15 +258,55 @@ final class OpenCodeModelTransport {
         retryable: true,
       );
 
-  static SessionModelStreamException _brokenConnection(bool reading) =>
-      SessionModelStreamException(
-        kind: reading
-            ? SessionModelErrorKind.interrupted
-            : SessionModelErrorKind.transport,
-        code: reading ? 'read_failed' : 'connection_failed',
-        message: 'The model connection closed unexpectedly',
-        retryable: true,
-      );
+  // Dart exposes the platform numeric code, while ModelRetry uses stable
+  // causes. Socket refusals and unknown failures stay in the ordinary budget.
+  static String? _socketCode(SocketException error) {
+    final code = error.osError?.errorCode;
+    return switch (Platform.operatingSystem) {
+      'windows' => switch (code) {
+        11001 => 'ENOTFOUND',
+        11002 => 'EAI_AGAIN',
+        10050 => 'ENETDOWN',
+        10051 => 'ENETUNREACH',
+        10065 => 'EHOSTUNREACH',
+        10061 => 'ECONNREFUSED',
+        _ => null,
+      },
+      'macos' || 'ios' => switch (code) {
+        8 when error.address == null => 'ENOTFOUND',
+        2 when error.address == null => 'EAI_AGAIN',
+        50 => 'ENETDOWN',
+        51 => 'ENETUNREACH',
+        65 => 'EHOSTUNREACH',
+        61 => 'ECONNREFUSED',
+        _ => null,
+      },
+      'linux' || 'android' => switch (code) {
+        -2 when Platform.isLinux => 'ENOTFOUND',
+        -3 when Platform.isLinux => 'EAI_AGAIN',
+        8 when Platform.isAndroid && error.address == null => 'ENOTFOUND',
+        2 when Platform.isAndroid && error.address == null => 'EAI_AGAIN',
+        100 => 'ENETDOWN',
+        101 => 'ENETUNREACH',
+        113 => 'EHOSTUNREACH',
+        111 => 'ECONNREFUSED',
+        _ => null,
+      },
+      _ => null,
+    };
+  }
+
+  static SessionModelStreamException _brokenConnection(
+    bool reading, [
+    String? socketCode,
+  ]) => SessionModelStreamException(
+    kind: reading && socketCode == null
+        ? SessionModelErrorKind.interrupted
+        : SessionModelErrorKind.transport,
+    code: socketCode ?? (reading ? 'read_failed' : 'connection_failed'),
+    message: 'The model connection closed unexpectedly',
+    retryable: true,
+  );
 
   /// SSE dispatches only blank-line-terminated events, including multi-line
   /// data. A partial terminal at physical EOF is not a completed response.

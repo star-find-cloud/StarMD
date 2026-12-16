@@ -6,6 +6,8 @@ part of 'session_model_transport.dart';
 Map<String, Object?> _map(Object? value) =>
     value is Map<String, Object?> ? value : const {};
 String? _string(Object? value) => value is String ? value : null;
+String? _nonEmptyString(Object? value) =>
+    value is String && value.isNotEmpty ? value : null;
 
 Map<String, Object?> _object(Object? value, String context) {
   if (value is Map<String, Object?>) return value;
@@ -231,7 +233,9 @@ abstract class _ModelParser {
     hasCall = true; // Invalid final input is reported as a failed tool attempt.
     Object? decoded;
     try {
-      decoded = jsonDecode(raw);
+      // Upstream parseToolInput treats a confirmed call without input
+      // deltas as a no-argument call. Non-empty malformed JSON is never repaired.
+      decoded = jsonDecode(raw.isEmpty ? '{}' : raw);
     } on FormatException {
       // Invalid completed local arguments are a tool-input error, not a call.
     }
@@ -281,7 +285,8 @@ abstract class _ModelParser {
       rawUsage[responses ? 'output_tokens' : 'completion_tokens'],
     );
     final reasoning = _tokens(
-      outputDetails['reasoning_tokens'] ?? rawUsage['reasoning_tokens'],
+      outputDetails['reasoning_tokens'] ??
+          (responses ? null : rawUsage['reasoning_tokens']),
     );
     final total = _tokens(rawUsage['total_tokens']);
     final output =
@@ -294,13 +299,15 @@ abstract class _ModelParser {
         : completion;
     final cacheRead = _tokens(
       inputDetails['cached_tokens'] ??
-          rawUsage['prompt_cache_hit_tokens'] ??
-          rawUsage['cached_tokens'] ??
-          rawUsage['cache_read_input_tokens'],
+          (responses
+              ? null
+              : rawUsage['prompt_cache_hit_tokens'] ??
+                    rawUsage['cached_tokens'] ??
+                    rawUsage['cache_read_input_tokens']),
     );
     final cacheWrite = _tokens(
       inputDetails['cache_write_tokens'] ??
-          rawUsage['cache_created_input_tokens'],
+          (responses ? null : rawUsage['cache_created_input_tokens']),
     );
     return SessionModelFinish(
       reason: reason,
@@ -309,8 +316,14 @@ abstract class _ModelParser {
       usage: rawUsage.isEmpty
           ? null
           : {
-              'input': input ?? 0,
-              'output': output ?? 0,
+              // SessionUsage.tokens stores exclusive billed groups, rather
+              // than adding overlapping attribution to provider totals.
+              'input': (input ?? 0) > (cacheRead ?? 0) + (cacheWrite ?? 0)
+                  ? input! - (cacheRead ?? 0) - (cacheWrite ?? 0)
+                  : 0,
+              'output': (output ?? 0) > (reasoning ?? 0)
+                  ? output! - (reasoning ?? 0)
+                  : 0,
               'reasoning': reasoning ?? 0,
               'cache': {'read': cacheRead ?? 0, 'write': cacheWrite ?? 0},
             },
@@ -489,6 +502,9 @@ final class _ResponsesParser extends _ModelParser {
   final _phases = <String, String>{};
   final _tools = <String, _ToolFragment>{};
   final _closedItems = <String>{};
+  final _itemByCall = <String, String>{};
+  final _closedCalls = <String>{};
+  final _random = Random.secure();
 
   static const _hosted = {
     'web_search_call': 'web_search',
@@ -497,13 +513,53 @@ final class _ResponsesParser extends _ModelParser {
     'mcp_call': 'mcp',
   };
 
-  String? _id(
-    Map<String, Object?> event, [
-    Map<String, Object?> item = const {},
-  ]) =>
-      _items[_tokens(event['output_index'])] ??
-      _string(item['id']) ??
-      _string(event['item_id']);
+  String? _id(Map<String, Object?> event) =>
+      _items[_tokens(event['output_index'])] ?? _string(event['item_id']);
+
+  // The provider's output slot takes precedence over a changed item ID.
+  // A local fallback names the stream item only; call IDs are provider data.
+  String _resolveItem(Map<String, Object?> item, int? index) {
+    final type = item['type'];
+    final callId = type == 'function_call'
+        ? _nonEmptyString(item['call_id'])
+        : null;
+    final id =
+        _items[index] ??
+        (callId == null ? null : _itemByCall[callId]) ??
+        _string(item['id']) ??
+        _newItemId(type);
+    if (callId != null) _itemByCall.putIfAbsent(callId, () => id);
+    return id;
+  }
+
+  String _newItemId(Object? type) {
+    final prefix = switch (type) {
+      'message' => 'msg',
+      'reasoning' => 'rs',
+      'function_call' => 'fc',
+      'custom_tool_call' => 'ctc',
+      'compaction' => 'cmp',
+      _ => 'item',
+    };
+    final hex = List.generate(
+      16,
+      (_) => _random.nextInt(256).toRadixString(16).padLeft(2, '0'),
+    ).join();
+    return [prefix, hex].join('_');
+  }
+
+  static bool _explicitlyIncomplete(Object? status) =>
+      status == 'incomplete' ||
+      status == 'failed' ||
+      status == 'cancelled' ||
+      status == 'canceled';
+
+  void _abandonTool(String id, String? callId) {
+    final tracked = _tools.remove(id);
+    _closedItems.add(id);
+    final actual = tracked?.id ?? callId;
+    if (actual != null) _closedCalls.add(actual);
+  }
 
   Map<String, Object?> _itemNative(String id) => {
     'itemId': id,
@@ -563,10 +619,9 @@ final class _ResponsesParser extends _ModelParser {
       // The item may still supply encrypted reasoning after text.done.
       case 'response.output_item.added':
         final item = _object(event['item'], 'Responses output item');
-        final id = _required(_id(event, item), 'output item ID');
-        if (_tokens(event['output_index']) case final int index) {
-          _items[index] = id;
-        }
+        final index = _tokens(event['output_index']);
+        final id = _resolveItem(item, index);
+        if (index != null) _items[index] = id;
         if (_string(item['phase']) case final phase?) _phases[id] = phase;
         switch (item['type']) {
           case 'message':
@@ -578,8 +633,14 @@ final class _ResponsesParser extends _ModelParser {
           case 'reasoning':
             openBlock(out, '$id:0', true, metadata: {'itemId': id});
           case 'function_call':
-            if (!_closedItems.contains(id) && !_tools.containsKey(id)) {
-              final tool = _tools[id] = _function(id, item);
+            final callId = _nonEmptyString(item['call_id']);
+            if (_explicitlyIncomplete(item['status'])) {
+              _abandonTool(id, callId);
+            } else if (callId != null &&
+                !_closedItems.contains(id) &&
+                !_closedCalls.contains(callId) &&
+                !_tools.containsKey(id)) {
+              final tool = _tools[id] = _function(id, callId, item);
               toolInput(out, tool, _string(item['arguments']) ?? '');
             }
         }
@@ -608,10 +669,15 @@ final class _ResponsesParser extends _ModelParser {
         }
       case 'response.output_item.done':
         final item = _object(event['item'], 'Responses output item');
-        _finishItem(out, _required(_id(event, item), 'output item ID'), item);
+        final index = _tokens(event['output_index']);
+        final id = _resolveItem(item, index);
+        if (index != null) _items[index] = id;
+        _finishItem(out, id, item);
       case 'response.completed':
       case 'response.incomplete':
-        final response = _object(event['response'], 'Responses terminal');
+        final response = event['response'] == null
+            ? const <String, Object?>{}
+            : _object(event['response'], 'Responses terminal');
         if (response['status'] == 'failed') {
           throw _providerFailure(_string(_map(response['error'])['code']));
         }
@@ -628,24 +694,32 @@ final class _ResponsesParser extends _ModelParser {
         if (output is List) {
           for (var index = 0; index < output.length; index++) {
             final item = _object(output[index], 'Responses terminal item');
-            final id = _items[index] ?? _string(item['id']);
+            // Terminal output uses the array position as its output slot.
+            final id = _resolveItem(item, index);
             if (item['type'] == 'message') {
-              final displayId =
-                  id ??
-                  (_blocks.values
-                          .where((block) => !block.reasoning)
-                          .lastOrNull
-                          ?.id ??
-                      'text-$index');
-              _finishItem(out, displayId, item);
+              _finishItem(out, id, item);
             } else if (item['type'] == 'function_call' &&
                 type == 'response.completed' &&
-                item['status'] == 'completed' &&
-                id != null &&
                 _tools.containsKey(id)) {
-              // Compatibility for streams missing item.done, but only when the
-              // terminal wrapper explicitly confirms this tracked item.
               _finishItem(out, id, item);
+            }
+          }
+        }
+        if (type == 'response.completed') {
+          // Some streams never send item.done or terminal output. A proper
+          // response.completed confirms still-open calls, except items the
+          // provider previously marked incomplete. Malformed inputs still
+          // produce input errors rather than executable calls.
+          for (final entry in _tools.entries.toList()) {
+            final id = entry.key;
+            final tool = entry.value;
+            final callId = tool.id;
+            _tools.remove(id);
+            if (callId != null &&
+                tool.name != null &&
+                _closedItems.add(id) &&
+                _closedCalls.add(callId)) {
+              finishTool(out, tool);
             }
           }
         }
@@ -690,35 +764,58 @@ final class _ResponsesParser extends _ModelParser {
     return out;
   }
 
-  _ToolFragment _function(String id, Map<String, Object?> item) =>
-      _ToolFragment()
-        ..id = _required(item['call_id'], 'call ID')
-        ..name = _required(item['name'], 'tool name')
-        ..namespace = _string(item['namespace'])
-        ..native = {'itemId': id, 'namespace': ?_string(item['namespace'])};
+  _ToolFragment _function(
+    String id,
+    String callId,
+    Map<String, Object?> item,
+  ) => _ToolFragment()
+    ..id = callId
+    ..name = _nonEmptyString(item['name'])
+    ..namespace = _string(item['namespace'])
+    ..native = {'itemId': id, 'namespace': ?_string(item['namespace'])};
+
+  void _finishFunction(
+    List<SessionStreamEvent> out,
+    String id,
+    Map<String, Object?> item,
+  ) {
+    final callId = _nonEmptyString(item['call_id']);
+    final status = item['status'];
+    if (status != null && status != 'completed') {
+      _abandonTool(id, callId);
+      return;
+    }
+    final name = _nonEmptyString(item['name']);
+    // A terminal item lacking call identity cannot create a call. If its
+    // stream item already has a complete identity, finishAll may settle it.
+    if (callId == null || name == null || _closedCalls.contains(callId)) return;
+    if (!_closedItems.add(id)) return;
+    final tool = _tools.remove(id) ?? _function(id, callId, item);
+    if (tool.id != callId || (tool.name != null && tool.name != name)) {
+      throw _malformed('Responses tool call identity changed');
+    }
+    tool.name ??= name;
+    final arguments = item['arguments'];
+    if (arguments != null && arguments is! String) {
+      throw _malformed('Invalid Responses tool arguments');
+    }
+    _closedCalls.add(callId);
+    finishTool(out, tool, finalRaw: _string(arguments));
+  }
 
   void _finishItem(
     List<SessionStreamEvent> out,
     String id,
     Map<String, Object?> item,
   ) {
-    if (!_closedItems.add(id)) return;
     final type = item['type'];
+    if (type == 'function_call') {
+      _finishFunction(out, id, item);
+      return;
+    }
+    if (!_closedItems.add(id)) return;
     if (_string(item['phase']) case final phase?) _phases[id] = phase;
     switch (type) {
-      case 'function_call':
-        final tool = _tools.remove(id);
-        if (item['status'] != null && item['status'] != 'completed') return;
-        final complete = tool ?? _function(id, item);
-        if (item['call_id'] != null && item['call_id'] != complete.id ||
-            item['name'] != null && item['name'] != complete.name) {
-          throw _malformed('Responses tool call identity changed');
-        }
-        final arguments = item['arguments'];
-        if (arguments != null && arguments is! String) {
-          throw _malformed('Invalid Responses tool arguments');
-        }
-        finishTool(out, complete, finalRaw: _string(arguments));
       case 'message':
         final content = item['content'];
         if (content != null && content is! List) {

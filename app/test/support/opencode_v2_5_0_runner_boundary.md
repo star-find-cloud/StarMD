@@ -2,6 +2,16 @@
 
 上游固定为 `anomalyco/opencode` 的 `e6b216fd824d02493c7696e0dd012ddead3e6135`，许可见 `app/assets/opencode_session/LICENSE.opencode`。本节点从三方通过的会话版本 `f673dac6fc4fd4c3db324ce74f07cbc9525ad0ed` 开始；这里验证模块与真实协议边界，不切换 StarMD 的生产聊天入口。
 
+## 第一轮复验后的整改
+
+初版 `628cf44952500623aa36ede822fb4399004874b9` 的 112 项交付测试在 Windows 通过，独立补充复现仍发现五类差异，第三节点没有通过。下面的改动只回应这些问题，不改变纯文本长度续写的逻辑步数，也不把可返回给模型的普通工具异常改成停止整轮。
+
+- **Responses 终态恢复。** `packages/ai/src/protocols/open-responses.ts` 中的 `resolveItem`、`onResponseFinish` 和 `utils/tool-stream.ts` 的 `finishAll`。相同输出索引关联 item 及已缓冲参数；输出没有 item ID 时可用本地 item 身份，模型的 call ID 不伪造。正常 `response.completed` 可补齐已跟踪调用，无须强制每个 item 附 status 或最终响应附 output。明确未完成、错误 JSON、未确认的断流均不触发调用；相同调用不会执行两次。
+- **用量分账。** `packages/ai/src/protocols/{openai-chat,open-responses}.ts` 和 `packages/core/src/session/usage.ts:8–19`。缓存和推理从规范化后的总输入/总输出中拆出，不重复计入净输入和可见输出；原提供方字段仍以原生元数据保留。回归用输入 14、缓存 5、输出 7、推理 2，断言分别记录 9、5、5、2，另覆盖 Chat 单列推理的计数格式。
+- **机器不可达和连接拒绝。** `packages/core/src/model-retry.ts:38–88` 单独预算 DNS 失败、断网和无路由。Dart 在传输边界把系统错误码映射成相同的机器可读原因；不读取异常文案。源头分别为 Linux libc `netdb.h` 和 `asm-generic/errno.h`、[Winsock 系统错误码](https://learn.microsoft.com/en-us/windows/win32/winsock/windows-sockets-error-codes-2)、[Darwin errno](https://github.com/apple/darwin-xnu/blob/main/bsd/sys/errno.h) 与 [netdb.h](https://raw.githubusercontent.com/apple-oss-distributions/Libinfo/main/lookup.subproj/netdb.h)、[Android bionic netdb.h](https://raw.githubusercontent.com/aosp-mirror/platform_bionic/master/libc/include/netdb.h)。注入 socket 层错误和测试时钟，真实运行传输映射、主循环及持久事件，验证不可达继续到一小时窗口、单次间隔不超过 30 秒；服务器拒绝仍然只发起 11 次，二者预算互不消耗。不实测设备或真实断网。
+- **Steer 与择轮。** `packages/core/src/session/runner/llm.ts:201–245` 和 `packages/core/test/session-runner.test.ts:5165–5185`。上下文准备中取消追加输入 S，不会让待下一轮的 B 在当前请求提前下发。对照原测试检查三次请求里的用户消息顺序。
+- **停止与终态。** `packages/core/src/session/runner/step.ts:119–128,449–505`。允许协作停止的工具等至多五秒再触发适配器关闭；未等待停止信号的工具、会话关停以及同批明确中断可直接强制关闭。只有适配器确认其 I/O 与副作用确实结束，或原操作已完成，才释放运行权。验证同批停止、已停止工具的迟到结果不回填、超时关闭及无适配器时不提前释放。Dart 不能强杀任意 Future：不提供可确认关闭路径、又拒不结束的代码仍会占用运行权；不把五秒超时当作文件写入已经停止。
+
 ## 对照范围
 
 | 范围 | 固定源码 | 关键边界 |
@@ -30,6 +40,6 @@ flutter test --no-pub --reporter expanded test/opencode_session*test.dart \
   test/stream_recovery_transport_test.dart
 ```
 
-Dot Linux：上面 112 项全部通过（含 10 项主循环、10 项新模型传输、真实本机 HTTPS 联测及已有会话/传输回归）。依赖锁、格式、定向静态分析和 Git 空白检查通过。Linux 主机沿用第二节点测试中的系统 SQLite 动态库；不改变生产加载。
+整改版 Dot Linux：上面 127 项全部通过（含 16 项主循环、15 项模型传输、4 项真实重试逻辑的 socket 结果注入用例、HTTPS/SQLite 联测及已有会话与传输回归）。依赖锁、格式、定向静态分析和 Git 空白检查通过。Linux 主机沿用第二节点测试中的系统 SQLite 动态库；不改变生产加载。
 
 此阶段只启用 StarMD 现有 Chat Completions 与 Responses 的 HTTPS 路径。未实现上游会话 WebSocket 续传、媒体附件或原生压缩窗口。不调用真实模型账号、未验实际文件恢复、移动端、生产入口或上游 Bun。Windows Debug 由原监督会话独立验收。

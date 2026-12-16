@@ -200,8 +200,8 @@ void main() {
       expect(finish.rawFinish, 'tool_calls');
       expect(finish.cost, 0.12);
       expect(finish.usage, {
-        'input': 14,
-        'output': 7,
+        'input': 9,
+        'output': 5,
         'reasoning': 2,
         'cache': {'read': 5, 'write': 0},
       });
@@ -385,6 +385,207 @@ void main() {
       expect(server.paths, ['/v1/responses']);
     },
   );
+
+  test('Responses recovers tracked output without item ID or status and does not rerun a done call', () async {
+    server.handler = (request) async {
+      final reply = request.response;
+      startModelSse(reply);
+      const tracked = {
+        'type': 'function_call',
+        'call_id': 'call-tracked',
+        'name': 'read_note',
+      };
+      const doneOnly = {
+        'type': 'function_call',
+        'call_id': 'call-done-only',
+        'name': 'read_note',
+        'arguments': '{"path":"early.md"}',
+      };
+      frame(reply, {
+        'type': 'response.output_item.added',
+        'output_index': 0,
+        'item': {...tracked, 'status': 'in_progress'},
+      });
+      frame(reply, {
+        'type': 'response.function_call_arguments.delta',
+        'output_index': 0,
+        'item_id': 'fc_compat_alias',
+        'delta': '{"path":"provisional.md"}',
+      });
+      // Done-only frames with no item.id still have a real call_id.
+      frame(reply, {'type': 'response.output_item.done', 'item': doneOnly});
+      frame(reply, {'type': 'response.output_item.done', 'item': doneOnly});
+      frame(reply, {
+        'type': 'response.completed',
+        'response': {
+          'output': [
+            {...tracked, 'arguments': '{"path":"authoritative.md"}'},
+            doneOnly,
+          ],
+        },
+      });
+    };
+    final got = await read(protocol: ModelProtocol.responses).done;
+    expect(got.error, isNull);
+    final calls = got.events.whereType<SessionToolCall>().toList();
+    expect(calls.map((call) => call.id), ['call-done-only', 'call-tracked']);
+    expect(calls.map((call) => call.input['path']), [
+      'early.md',
+      'authoritative.md',
+    ]);
+    final trackedStart = got.events.whereType<SessionToolInputStart>().first;
+    final itemId = (trackedStart.native!['fixture'] as Map)['itemId'];
+    expect(itemId, matches(RegExp(r'^fc_[0-9a-f]{32}$')));
+    expect((calls.last.native!['fixture'] as Map)['itemId'], itemId);
+    expect(
+      got.events.whereType<SessionModelFinish>().single.reason,
+      'tool-calls',
+    );
+  });
+
+  test('Responses completed without output settles only valid open argument buffers', () async {
+    server.handler = (request) async {
+      final reply = request.response;
+      startModelSse(reply);
+      Map<String, Object?> item(String id, [String? arguments]) => {
+        'id': id,
+        'type': 'function_call',
+        'call_id': 'call-$id',
+        'name': 'read_note',
+        'arguments': ?arguments,
+      };
+      for (final pending in [
+        item('good', '{"path":"a.md"}'),
+        item('bad', '{"path":'),
+        item('unfinished', '{"path":"do-not-run.md"}'),
+        item('zero'),
+      ]) {
+        frame(reply, {'type': 'response.output_item.added', 'item': pending});
+      }
+      frame(reply, {
+        'type': 'response.output_item.done',
+        'item': {
+          ...item('unfinished', '{"path":"do-not-run.md"}'),
+          'status': 'incomplete',
+        },
+      });
+      frame(reply, {
+        'type': 'response.output_item.done',
+        'item': {
+          ...item('unfinished', '{"path":"do-not-run.md"}'),
+          'status': 'completed',
+        },
+      });
+      frame(reply, {
+        'type': 'response.output_item.added',
+        'item': {
+          'id': 'missing-call-id',
+          'type': 'function_call',
+          'name': 'read_note',
+          'arguments': '{}',
+        },
+      });
+      frame(reply, {
+        'type': 'response.completed',
+        'response': {'status': 'completed'},
+      });
+    };
+    final got = await read(protocol: ModelProtocol.responses).done;
+    expect(got.error, isNull);
+    final calls = got.events.whereType<SessionToolCall>().toList();
+    expect(calls.map((call) => call.id), ['call-good', 'call-zero']);
+    expect(calls.last.input, isEmpty);
+    final bad = got.events.whereType<SessionToolInputError>().single;
+    expect(bad.id, 'call-bad');
+    expect(bad.raw, '{"path":');
+    expect(
+      got.events.whereType<SessionModelFinish>().single.reason,
+      'tool-calls',
+    );
+  });
+
+  test('a Responses incomplete terminal never confirms parseable pending arguments', () async {
+    server.handler = (request) async {
+      final reply = request.response;
+      startModelSse(reply);
+      const item = {
+        'id': 'fc_open',
+        'type': 'function_call',
+        'call_id': 'call-open',
+        'name': 'read_note',
+        'arguments': '{"path":"do-not-run.md"}',
+      };
+      frame(reply, {'type': 'response.output_item.added', 'item': item});
+      frame(reply, {
+        'type': 'response.function_call_arguments.done',
+        'item_id': 'fc_open',
+        'arguments': item['arguments'],
+      });
+      frame(reply, {
+        'type': 'response.incomplete',
+        'response': {
+          'status': 'incomplete',
+          'incomplete_details': {'reason': 'max_output_tokens'},
+          'output': [item],
+        },
+      });
+    };
+    final got = await read(protocol: ModelProtocol.responses).done;
+    expect(got.error, isNull);
+    expect(got.events.whereType<SessionToolCall>(), isEmpty);
+    expect(got.events.whereType<SessionModelFinish>().single.reason, 'length');
+  });
+
+  for (final protocol in ModelProtocol.values) {
+    test('exclusive token groups and raw usage for $protocol', () async {
+      final chat = protocol == ModelProtocol.chatCompletions;
+      const responsesUsage = {
+        'input_tokens': 14,
+        'output_tokens': 7,
+        'input_tokens_details': {'cached_tokens': 5, 'cache_write_tokens': 1},
+        'output_tokens_details': {'reasoning_tokens': 2},
+        'total_tokens': 21,
+      };
+      // Some Chat-compatible providers report completion outside reasoning.
+      const chatUsage = {
+        'prompt_tokens': 14,
+        'completion_tokens': 7,
+        'prompt_cache_hit_tokens': 5,
+        'cache_created_input_tokens': 1,
+        'reasoning_tokens': 2,
+        'total_tokens': 23,
+      };
+      final rawUsage = chat ? chatUsage : responsesUsage;
+      server.handler = (request) async {
+        final reply = request.response;
+        startModelSse(reply);
+        if (chat) {
+          frame(reply, {
+            'choices': [
+              {'finish_reason': 'stop', 'delta': {}},
+            ],
+            'usage': rawUsage,
+          });
+          endChat(reply);
+        } else {
+          frame(reply, {
+            'type': 'response.completed',
+            'response': {'status': 'completed', 'usage': rawUsage},
+          });
+        }
+      };
+      final got = await read(protocol: protocol).done;
+      expect(got.error, isNull);
+      final finish = got.events.whereType<SessionModelFinish>().single;
+      expect(finish.usage, {
+        'input': 8,
+        'output': chat ? 7 : 5,
+        'reasoning': 2,
+        'cache': {'read': 5, 'write': 1},
+      });
+      expect((finish.native!['fixture'] as Map)['usage'], rawUsage);
+    });
+  }
 
   test('Chat accepts an orderly HTTP halt after finish_reason', () async {
     server.handler = (request) async {

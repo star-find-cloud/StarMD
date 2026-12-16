@@ -35,20 +35,70 @@ final class SessionRunnerSelection {
   final String? effort;
 }
 
+/// Stop signal and optional verified hard-close path for one local call.
 final class SessionToolCancellation {
   SessionToolCancellation._();
   final _cancelled = Completer<void>();
+  final _quiescent = Completer<void>();
+  FutureOr<void> Function()? _hardCancel;
+  Timer? _grace;
+  bool _cooperative = false;
+  bool _forceRequested = false;
 
   bool get cancelled => _cancelled.isCompleted;
-  Future<void> get whenCancelled => _cancelled.future;
+
+  /// Obtain this signal to participate in graceful user stop. This does not
+  /// extend the grace window for teardown or an interrupted sibling.
+  Future<void> get whenCancelled {
+    _cooperative = true;
+    return _cancelled.future;
+  }
 
   void check() {
     if (cancelled) throw const _LocalToolCancelled();
   }
 
-  void _cancel() {
-    if (!cancelled) _cancelled.complete();
+  /// Install before starting I/O. Completion must prove all owned effects
+  /// have ceased and the original handler cannot start any more, even if its
+  /// Future has not completed. Returning early from a close request is not
+  /// proof. If this throws or is absent, only handler completion can settle.
+  void registerHardCancel(FutureOr<void> Function() closeAndWait) {
+    if (_hardCancel != null) {
+      throw StateError('A hard-close handler is already registered');
+    }
+    _hardCancel = closeAndWait;
+    if (_forceRequested) unawaited(_confirmQuiescence(closeAndWait));
   }
+
+  void _cancel({required bool graceful}) {
+    if (!cancelled) _cancelled.complete();
+    if (_forceRequested) return;
+    if (!graceful || !_cooperative) {
+      _force();
+    } else {
+      // OpenCode step.ts COOPERATIVE_STOP, not the model-retry delay.
+      _grace ??= Timer(const Duration(seconds: 5), _force);
+    }
+  }
+
+  void _force() {
+    if (_forceRequested) return;
+    _forceRequested = true;
+    _grace?.cancel();
+    if (_hardCancel case final close?) unawaited(_confirmQuiescence(close));
+  }
+
+  Future<void> _confirmQuiescence(FutureOr<void> Function() close) async {
+    try {
+      await close();
+    } catch (_) {
+      // A failed close does not prove quiescence. Still await the handler.
+      return;
+    }
+    _quiescent.complete();
+  }
+
+  void _finish() => _grace?.cancel();
 }
 
 final class _LocalToolCancelled implements Exception {
@@ -56,7 +106,8 @@ final class _LocalToolCancelled implements Exception {
 }
 
 /// Scoped to one local tool invocation, not the whole provider response.
-/// An executor must finish its own I/O cleanup before returning.
+/// Returning certifies all owned I/O has ended. See
+/// [SessionToolCancellation.registerHardCancel] for an independent close path.
 typedef SessionToolInvocation = ({
   String sessionId,
   String assistantMessageId,
@@ -127,20 +178,38 @@ final class OpenCodeSessionRunner {
     _settleOrphanedCalls(id);
     var continuing = context.continued;
     var forced = context.force;
+    var entering = true;
     var stepNumber = 1;
     while (true) {
       cancellation.check();
-      if (!continuing && !forced && !_eligible(id, mayQueue)) return;
+      final pending = _store.inbox(id);
+      final steered = pending.any(
+        (entry) => entry.delivery == SessionDelivery.steer,
+      );
+      if (!continuing &&
+          !forced &&
+          !steered &&
+          (!mayQueue || pending.isEmpty)) {
+        return;
+      }
+      if (!continuing && !steered) {
+        entering = true;
+        stepNumber = 1;
+      }
+      // The branch chosen before preparation owns the reach for this step.
+      // Re-plan delivery after preparation, but a cancelled steer must not
+      // turn this in-progress boundary into a fresh queued turn (llm.ts).
       final selection = await _select(id);
       cancellation.check();
       final promoted = _store.promote(
         id,
-        includeQueued: mayQueue && !continuing,
+        includeQueued: mayQueue && entering && !continuing,
       );
       if (promoted > 0) stepNumber = 1;
       continuing = await _runStep(context, selection, stepNumber);
-      stepNumber = continuing ? stepNumber + 1 : 1;
+      stepNumber++;
       forced = false;
+      entering = false;
     }
   }
 

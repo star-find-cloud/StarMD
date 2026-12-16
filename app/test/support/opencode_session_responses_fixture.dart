@@ -121,7 +121,13 @@ void finishOpenCodeResponse(HttpResponse response, String text) {
       'model': 'synthetic',
       'status': 'completed',
       'output': [item],
-      'usage': {'input_tokens': 12, 'output_tokens': 3, 'total_tokens': 15},
+      'usage': {
+        'input_tokens': 14,
+        'output_tokens': 7,
+        'total_tokens': 21,
+        'input_tokens_details': {'cached_tokens': 5},
+        'output_tokens_details': {'reasoning_tokens': 2},
+      },
     },
   });
 }

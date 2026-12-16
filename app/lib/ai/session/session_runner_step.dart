@@ -54,7 +54,8 @@ final class _StepAttempt {
   final SessionRunnerRequest request;
   final _StepWriter writer;
   final _locals = <_LocalRun>[];
-  final _fatalTool = Completer<void>();
+  bool _toolAborted = false;
+  bool _localPublicationFailed = false;
 
   Future<_StepResult> run(_SessionRetry policy) async {
     final cancellation = request.cancellation;
@@ -62,10 +63,11 @@ final class _StepAttempt {
     Future<void>? providerCleanup;
     Object? streamError;
     ({Object error, StackTrace stack})? publicationFailure;
-    final stop = Stream.fromFuture(cancellation.whenInterrupted).listen((_) {
-      _stopTools();
-      if (stream != null) providerCleanup ??= stream.cancel();
-    });
+    final stop = Stream.fromFuture(cancellation.whenInterrupted)
+        .listen((reason) {
+          _stopTools(graceful: reason == SessionInterruptionReason.user);
+          if (stream != null) providerCleanup ??= stream.cancel();
+        });
     try {
       try {
         cancellation.check();
@@ -75,7 +77,10 @@ final class _StepAttempt {
           if (writer.providerFailed) continue;
           final event = stream.current;
           writer.publish(event);
-          if (event is SessionToolCall && !event.providerExecuted) {
+          if (event is SessionToolCall &&
+              !event.providerExecuted &&
+              !_toolAborted &&
+              !_localPublicationFailed) {
             // Called is already committed. Each call owns its own Future,
             // and provider input continues while these execute.
             final local = _LocalRun(event);
@@ -104,20 +109,10 @@ final class _StepAttempt {
           _stopTools();
         }
       }
-      var stoppedSiblings = false;
-      if (_locals.isNotEmpty) {
-        final all = Future.wait<void>([
-          for (final local in _locals) local.settled,
-        ]);
-        await Future.any<void>([all.then((_) {}), _fatalTool.future]);
-        if (_fatalTool.isCompleted && _locals.any((local) => !local.finished)) {
-          stoppedSiblings = true;
-          _stopTools();
-        }
-        // Dropped provider connections do not undo a running local call.
-        // Always wait for its real side effects and cleanup before retrying.
-        await all;
-      }
+      // A dropped provider does not undo a local call. The sole exception
+      // to waiting for its result is a hard-close acknowledgement that proves
+      // the adapter can no longer perform any effects.
+      await Future.wait<void>([for (final local in _locals) local.settled]);
       publicationFailure ??= _locals
           .map((local) => local.publicationFailure)
           .whereType<({Object error, StackTrace stack})>()
@@ -161,12 +156,15 @@ final class _StepAttempt {
       final retry = writer.providerFailed || providerError == null
           ? null
           : policy.decide(providerError, started: writer.outputStarted);
-      if (retry != null && !writer.outputStarted && error != null) {
+      if (retry != null &&
+          !_toolAborted &&
+          !writer.outputStarted &&
+          error != null) {
         writer.start();
         return _StepRetry(retry, error, freshAssistant: false);
       }
       if (error != null) writer.failAssistant(error);
-      if (stoppedSiblings) {
+      if (_toolAborted) {
         writer.failUnsettled(_toolInterrupted);
         writer.failAssistant(_stepInterrupted);
       } else if (writer.providerFailed) {
@@ -184,7 +182,7 @@ final class _StepAttempt {
       }
       writer.settle();
 
-      if (retry != null && error != null && !stoppedSiblings) {
+      if (retry != null && error != null && !_toolAborted) {
         return _StepRetry(retry, error, freshAssistant: true);
       }
       if (writer.failure case final failure?) throw SessionRunFailure(failure);
@@ -197,9 +195,19 @@ final class _StepAttempt {
     }
   }
 
-  void _stopTools() {
+  void _stopTools({bool graceful = false, _LocalRun? except}) {
     for (final local in _locals) {
-      if (!local.finished) local.cancellation._cancel();
+      if (local != except && !local.finished) {
+        local.cancellation._cancel(graceful: graceful);
+      }
+    }
+  }
+
+  void _interruptTool(_LocalRun local) {
+    writer.failTool(local.call.id, _toolInterrupted);
+    if (!_toolAborted && request.cancellation.reason == null) {
+      _toolAborted = true;
+      _stopTools(except: local);
     }
   }
 
@@ -213,34 +221,55 @@ final class _StepAttempt {
         });
         return;
       }
-      final SessionLocalToolResult result;
+      final cancellation = local.cancellation;
+      final SessionLocalToolResult? result;
       try {
-        result = await runner._executeTool((
-          sessionId: request.sessionId,
-          assistantMessageId: request.assistantMessageId,
-          call: call,
-          cancellation: local.cancellation,
-          progress: (metadata) => writer.progress(call.id, metadata),
-        ));
+        final running = Future<SessionLocalToolResult>.sync(
+          () => runner._executeTool((
+            sessionId: request.sessionId,
+            assistantMessageId: request.assistantMessageId,
+            call: call,
+            cancellation: cancellation,
+            progress: (metadata) {
+              if (!local.finished && !cancellation._forceRequested) {
+                writer.progress(call.id, metadata);
+              }
+            },
+          )),
+        );
+        result = await Future.any<SessionLocalToolResult?>([
+          running,
+          cancellation._quiescent.future.then((_) => null),
+        ]);
       } on _LocalToolCancelled {
-        writer.failTool(call.id, _toolInterrupted);
+        _interruptTool(local);
         return;
       } on SessionRunInterrupted {
-        writer.failTool(call.id, _toolInterrupted);
+        _interruptTool(local);
         return;
       } catch (_) {
-        if (!_fatalTool.isCompleted) _fatalTool.complete();
-        writer.failTool(call.id, _unexpectedTool);
+        if (cancellation._forceRequested) {
+          _interruptTool(local);
+        } else {
+          // Ordinary tool errors settle as tool results, not failed fibers.
+          writer.failTool(call.id, _unexpectedTool);
+        }
         return;
       }
-      writer.completeLocal(call.id, result);
+      if (result == null || cancellation._forceRequested) {
+        _interruptTool(local);
+      } else {
+        writer.completeLocal(call.id, result);
+      }
     } catch (error, stack) {
       // A projector write failure is not a successful/failed tool result.
       // Wait owned peers out, then report the actual publication failure.
       local.publicationFailure = (error: error, stack: stack);
-      if (!_fatalTool.isCompleted) _fatalTool.complete();
+      _localPublicationFailed = true;
+      _stopTools(except: local);
     } finally {
       local.finished = true;
+      local.cancellation._finish();
     }
   }
 }

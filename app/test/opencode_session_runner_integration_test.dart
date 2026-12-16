@@ -199,6 +199,12 @@ void main() {
         .messages(session)
         .where((message) => message.kind == SessionMessageKind.assistant);
     expect(assistants.last.payload['finish'], 'stop');
+    expect(assistants.last.payload['tokens'], {
+      'input': 9,
+      'output': 5,
+      'reasoning': 2,
+      'cache': {'read': 5, 'write': 0},
+    });
     expect(
       assistants.last.payload['content'].toString(),
       contains('Both documents were accepted.'),

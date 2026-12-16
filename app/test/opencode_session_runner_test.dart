@@ -57,6 +57,7 @@ void main() {
   void bind(
     Stream<SessionStreamEvent> Function(int) stream, {
     SessionToolExecutor? execute,
+    FutureOr<void> Function()? prepareSelection,
     int? steps,
     void Function(SessionRunnerLiveDelta)? onDelta,
   }) {
@@ -66,13 +67,16 @@ void main() {
         requests.add(request);
         return stream(requests.length);
       },
-      select: (_) => SessionRunnerSelection(
-        agent: 'build',
-        model: model,
-        tools: const [tool],
-        system: const [],
-        steps: steps,
-      ),
+      select: (_) async {
+        await prepareSelection?.call();
+        return SessionRunnerSelection(
+          agent: 'build',
+          model: model,
+          tools: const [tool],
+          system: const [],
+          steps: steps,
+        );
+      },
       executeTool: execute ?? (_) => throw StateError('Unexpected local call'),
       clock: () => DateTime.fromMillisecondsSinceEpoch(now, isUtc: true),
       retryRandom: () => .5,
@@ -431,6 +435,300 @@ void main() {
     );
   });
 
+  // session-runner.test.ts:5165–5185.
+  test(
+    'a steer cancelled during preparation cannot promote the queued turn',
+    () async {
+      final providerStarted = gate();
+      final selectingSteer = gate();
+      final releaseSelection = gate();
+      final provider = StreamController<SessionStreamEvent>(
+        onListen: providerStarted.complete,
+      );
+      var selections = 0;
+      bind(
+        (n) => n == 1 ? provider.stream : Stream.fromIterable(text),
+        prepareSelection: () async {
+          if (++selections == 2) {
+            selectingSteer.complete();
+            await releaseSelection.future;
+          }
+        },
+      );
+      await admit('A');
+      final run = coordinator.run(session);
+      await providerStarted.future;
+      final queued = await store.prompt(
+        sessionId: session,
+        resume: false,
+        delivery: SessionDelivery.queue,
+        prepare: (_) => {'text': 'B'},
+      );
+      final steer = await admit('S');
+      provider.add(const SessionModelFinish(reason: 'stop'));
+      await provider.close();
+      await selectingSteer.future;
+      expect(store.inbox(session).map((entry) => entry.id), [
+        queued.id,
+        steer.id,
+      ]);
+      store.cancelInbox(session, steer.id);
+      releaseSelection.complete();
+      await run;
+
+      expect(
+        requests.map(
+          (request) => request.messages
+              .where((message) => message.role == 'user')
+              .expand((message) => message.content)
+              .map((part) => part['text']),
+        ),
+        [
+          ['A'],
+          ['A'],
+          ['A', 'B'],
+        ],
+      );
+      expect(
+        store.messages(session).map((message) => message.id),
+        isNot(contains(steer.id)),
+      );
+      expect(store.inbox(session), isEmpty);
+    },
+  );
+
+  // step.ts:200–230,350–419 and session-runner.test.ts:6283–6315.
+  test('a local interruption stops peers and publishes an aborted step without continuation', () async {
+    final interrupt = gate();
+    final peerStarted = gate();
+    final peerClosed = gate();
+    final peerReturned = gate();
+    final releaseClose = gate();
+    final neverResult = gate();
+    bind(
+      (_) => Stream.fromIterable(const [
+        SessionToolCall(id: 'interrupted', name: 'echo', input: {}),
+        SessionToolCall(id: 'peer', name: 'echo', input: {}),
+        SessionModelFinish(reason: 'tool-calls'),
+      ]),
+      execute: (invocation) async {
+        if (invocation.call.id == 'interrupted') {
+          await interrupt.future;
+          throw const SessionRunInterrupted(SessionInterruptionReason.user);
+        }
+        invocation.cancellation.registerHardCancel(() async {
+          peerClosed.complete();
+          await releaseClose.future;
+        });
+        peerStarted.complete();
+        await neverResult.future;
+        invocation.progress({'late': true});
+        peerReturned.complete();
+        return const SessionLocalToolResult();
+      },
+    );
+    await admit('Ask two tools');
+    final run = expectLater(
+      coordinator.run(session),
+      throwsA(
+        isA<SessionRunFailure>().having(
+          (error) => error.error['type'],
+          'type',
+          'aborted',
+        ),
+      ),
+    );
+    await peerStarted.future;
+    interrupt.complete();
+    await peerClosed.future;
+    expect(store.claimedSessions(), [session]);
+    releaseClose.complete();
+    await run;
+
+    final events = store.events(session);
+    final failures = events.where(
+      (event) => event.kind == SessionEventKind.toolFailed,
+    );
+    expect(failures.map((event) => event.data['id']), ['interrupted', 'peer']);
+    expect(failures.map((event) => (event.data['error'] as Map)['type']), [
+      'aborted',
+      'aborted',
+    ]);
+    expect(
+      events
+          .singleWhere((event) => event.kind == SessionEventKind.stepFailed)
+          .sequence,
+      greaterThan(failures.last.sequence),
+    );
+    expect(
+      events.where((event) => event.kind == SessionEventKind.stepEnded),
+      isEmpty,
+    );
+    expect(requests, hasLength(1));
+    expect(store.claimedSessions(), isEmpty);
+    neverResult.complete();
+    await peerReturned.future;
+    await Future<void>.delayed(Duration.zero);
+    expect(
+      store.events(session).map((event) => event.sequence),
+      events.map((event) => event.sequence),
+    );
+  });
+
+  // session-runner.test.ts:6021–6046; a recoverable tool exception is not a peer stop.
+  test('an ordinary local exception remains recoverable while another call is active', () async {
+    final provider = StreamController<SessionStreamEvent>();
+    final siblingStarted = gate();
+    final release = gate();
+    bind(
+      (n) => n == 1 ? provider.stream : Stream.fromIterable(text),
+      execute: (invocation) async {
+        if (invocation.call.id == 'error') {
+          throw StateError('ordinary exception');
+        }
+        siblingStarted.complete();
+        await release.future;
+        expect(invocation.cancellation.cancelled, isFalse);
+        return const SessionLocalToolResult(
+          content: [
+            {'type': 'text', 'text': 'sibling finished'},
+          ],
+        );
+      },
+    );
+    await admit('Call two tools');
+    final run = coordinator.run(session);
+    provider.add(const SessionToolCall(id: 'error', name: 'echo', input: {}));
+    provider.add(const SessionToolCall(id: 'sibling', name: 'echo', input: {}));
+    provider.add(const SessionModelFinish(reason: 'tool-calls'));
+    await siblingStarted.future;
+    await provider.close();
+    release.complete();
+    await run;
+
+    expect(requests, hasLength(2));
+    expect(
+      sentParts(1)
+          .where((part) => part['type'] == 'tool-result')
+          .map((part) => part['id']),
+      ['error', 'sibling'],
+    );
+    expect(
+      store
+          .events(session)
+          .where((event) => event.kind == SessionEventKind.toolFailed)
+          .single
+          .data['id'],
+      'error',
+    );
+    expect(
+      store
+          .events(session)
+          .where((event) => event.kind == SessionEventKind.stepFailed),
+      isEmpty,
+    );
+  });
+
+  // step.ts:119–128,474–503: virtual advance over the exact upstream grace.
+  for (final closeOutcome in ['confirmed', 'failed', 'unavailable']) {
+    test(
+      'user stop waits the bounded cooperative window (hard close: $closeOutcome)',
+      () async {
+        final toolStarted = gate();
+        final cleaning = gate();
+        final originalResult = gate();
+        final originalReturned = gate();
+        final forceEntered = gate();
+        final closeFinished = gate();
+        final timer = Completer<_ManualStopTimer>();
+        bind(
+          (_) => Stream.fromIterable(const [
+            SessionToolCall(id: 'blocked', name: 'echo', input: {}),
+            SessionModelFinish(reason: 'tool-calls'),
+          ]),
+          execute: (invocation) async {
+            if (closeOutcome != 'unavailable') {
+              invocation.cancellation.registerHardCancel(() async {
+                forceEntered.complete();
+                await closeFinished.future;
+                if (closeOutcome == 'failed') throw StateError('not closed');
+              });
+            }
+            toolStarted.complete();
+            await invocation.cancellation.whenCancelled;
+            cleaning.complete();
+            await originalResult.future;
+            originalReturned.complete();
+            return const SessionLocalToolResult();
+          },
+        );
+
+        await runZoned(
+          () async {
+            await admit('Call a cancellable tool');
+            final run = expectLater(
+              coordinator.run(session),
+              throwsA(isA<SessionRunInterrupted>()),
+            );
+            await toolStarted.future;
+            expect(coordinator.interrupt(session), isTrue);
+            await cleaning.future;
+            final grace = await timer.future;
+            expect(forceEntered.isCompleted, isFalse);
+            expect(store.claimedSessions(), [session]);
+
+            grace.fire();
+            if (closeOutcome != 'unavailable') {
+              await forceEntered.future;
+              expect(originalResult.isCompleted, isFalse);
+              expect(store.claimedSessions(), [session]);
+              closeFinished.complete();
+            }
+            if (closeOutcome != 'confirmed') {
+              await Future<void>.delayed(Duration.zero);
+              expect(forceEntered.isCompleted, closeOutcome == 'failed');
+              expect(store.claimedSessions(), [session]);
+              expect(
+                store
+                    .events(session)
+                    .any((event) => event.kind == SessionEventKind.stepFailed),
+                isFalse,
+              );
+              originalResult.complete();
+            }
+            await run;
+            expect(store.claimedSessions(), isEmpty);
+            final events = store.events(session);
+            expect(
+              events.where(
+                (event) => event.kind == SessionEventKind.toolFailed,
+              ),
+              hasLength(1),
+            );
+            expect(events.last.kind, SessionEventKind.executionInterrupted);
+            if (!originalResult.isCompleted) originalResult.complete();
+            await originalReturned.future;
+            await Future<void>.delayed(Duration.zero);
+            expect(
+              store.events(session).map((event) => event.sequence),
+              events.map((event) => event.sequence),
+            );
+          },
+          zoneSpecification: ZoneSpecification(
+            createTimer: (self, parent, zone, duration, callback) {
+              if (duration == const Duration(seconds: 5)) {
+                final grace = _ManualStopTimer(callback);
+                timer.complete(grace);
+                return grace;
+              }
+              return parent.createTimer(zone, duration, callback);
+            },
+          ),
+        );
+      },
+    );
+  }
+
   // session-runner.test.ts:7285–7330.
   for (final hosted in [false, true]) {
     test(
@@ -559,4 +857,27 @@ void main() {
       );
     },
   );
+}
+
+final class _ManualStopTimer implements Timer {
+  _ManualStopTimer(this._callback);
+  final void Function() _callback;
+  bool _active = true;
+  int _tick = 0;
+
+  @override
+  bool get isActive => _active;
+
+  @override
+  int get tick => _tick;
+
+  @override
+  void cancel() => _active = false;
+
+  void fire() {
+    expect(_active, isTrue);
+    _active = false;
+    _tick++;
+    _callback();
+  }
 }
