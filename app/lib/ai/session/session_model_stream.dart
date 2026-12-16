@@ -655,9 +655,8 @@ final class _ResponsesParser extends _ModelParser {
         }
       case 'response.output_item.done':
         final item = _object(event['item'], 'Responses output item');
-        final index = _tokens(event['output_index']);
-        final id = _resolveItem(item, index);
-        if (index != null) _items[index] = id;
+        // Use an existing slot, but only item.added can register one.
+        final id = _resolveItem(item, _tokens(event['output_index']));
         _finishItem(out, id, item);
       case 'response.completed':
       case 'response.incomplete':

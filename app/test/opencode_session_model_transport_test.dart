@@ -529,12 +529,21 @@ void main() {
         expect(got.error, isNull);
         final starts = got.events.whereType<SessionToolInputStart>().toList();
         expect(starts.map((event) => event.id), ['repeat-call', 'repeat-call']);
-        final itemIds = starts.map(
-          (event) => (event.native!['fixture'] as Map)['itemId'],
+        // open-responses.ts:995–1013,1509–1537. Only added claims a slot;
+        // done-only items resolve their explicit or generated ID independently.
+        final itemIds = starts
+            .map((event) => (event.native!['fixture'] as Map)['itemId'])
+            .toList();
+        final generatedId = matches(RegExp(r'^fc_[0-9a-f]{32}$'));
+        expect(itemIds, [firstId ?? generatedId, secondId ?? generatedId]);
+        if (firstId == null && secondId == null) {
+          expect(itemIds.last, isNot(itemIds.first));
+        }
+        final calls = got.events.whereType<SessionToolCall>();
+        expect(
+          calls.map((event) => (event.native!['fixture'] as Map)['itemId']),
+          itemIds,
         );
-        expect(itemIds.first, firstId ?? matches(RegExp(r'^fc_[0-9a-f]{32}$')));
-        expect(itemIds.last, itemIds.first);
-        expect(got.events.whereType<SessionToolCall>(), hasLength(2));
         expect(
           got.events.whereType<SessionModelFinish>().single.reason,
           'tool-calls',

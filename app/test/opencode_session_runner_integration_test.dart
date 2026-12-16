@@ -265,6 +265,101 @@ void main() {
     });
   }
 
+  // open-responses.ts normalize/step: only item.added registers an output
+  // slot. An independent done-only item resolves its own item identity.
+  for (final (variant, firstSlot, secondSlot, secondWireId) in [
+    ('same output slot', 0, 0, 'fc_b'),
+    ('same output slot without a second item ID', 0, 0, null),
+    ('distinct output slots', 0, 1, 'fc_b'),
+    ('no output slot', null, null, 'fc_b'),
+  ]) {
+    test('Responses preserves done-only identities with $variant', () async {
+      final fixture = await _responsesFixture();
+      fixture.server.handler = (request) async {
+        final response = request.response;
+        startModelSse(response);
+        if (fixture.server.bodies.length > 1) {
+          startOpenCodeResponse(response, 'resp_after_distinct_tools');
+          finishOpenCodeResponse(response, 'both documents acknowledged');
+          return;
+        }
+        startOpenCodeResponse(response, 'resp_distinct_tools');
+        const base = {
+          'type': 'function_call',
+          'name': 'fixture_document',
+          'status': 'completed',
+        };
+        final first = {
+          ...base,
+          'id': 'fc_a',
+          'call_id': 'call_a',
+          'arguments': '{"name":"a.md"}',
+        };
+        final second = {
+          ...base,
+          'id': ?secondWireId,
+          'call_id': 'call_b',
+          'arguments': '{"name":"b.md"}',
+        };
+        for (final (slot, item) in [(firstSlot, first), (secondSlot, second)]) {
+          writeOpenCodeResponseFrame(response, {
+            'type': 'response.output_item.done',
+            'output_index': ?slot,
+            'item': item,
+          });
+        }
+        writeOpenCodeResponseFrame(response, {
+          'type': 'response.completed',
+          'response': {
+            'id': 'resp_distinct_tools',
+            'status': 'completed',
+            'output': [first, second],
+          },
+        });
+      };
+      await fixture.send();
+      final reopened = await fixture.reopen();
+      expect(fixture.calls, unorderedEquals(['a.md', 'b.md']));
+      expect(fixture.server.paths, ['/v1/responses', '/v1/responses']);
+      expect(
+        reopened.executionSummary(_responsesFixtureSession).outcome,
+        SessionExecutionOutcome.succeeded,
+      );
+
+      final events = reopened.events(_responsesFixtureSession);
+      final durableIds = {
+        for (final event in events.where(
+          (event) => event.kind == SessionEventKind.toolCalled,
+        ))
+          event.data['id']: (event.data['native'] as Map)['itemId'],
+      };
+      expect(
+        events
+            .where((event) => event.kind == SessionEventKind.toolSuccess)
+            .map((event) => event.data['id']),
+        unorderedEquals(['call_a', 'call_b']),
+      );
+      final replay = (fixture.server.bodies.last['input'] as List)
+          .whereType<Map>();
+      final replayedCalls = replay.where(
+        (item) => item['type'] == 'function_call',
+      );
+      expect(replayedCalls, hasLength(2));
+      final replayedIds = {
+        for (final item in replayedCalls) item['call_id']: item['id'],
+      };
+      expect(
+        replay
+            .where((item) => item['type'] == 'function_call_output')
+            .map((item) => item['call_id']),
+        unorderedEquals(['call_a', 'call_b']),
+      );
+      final secondId = secondWireId ?? matches(RegExp(r'^fc_[0-9a-f]{32}$'));
+      expect(replayedIds, durableIds);
+      expect(durableIds, {'call_a': 'fc_a', 'call_b': secondId});
+    });
+  }
+
   // Upstream core/test/session-runner.test.ts:5004,5054,6488,7524.
   test('Responses executes completed calls concurrently and replays settled '
       'results after a dropped stream without running them again', () async {

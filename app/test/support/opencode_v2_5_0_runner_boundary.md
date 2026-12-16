@@ -22,6 +22,10 @@
 - **空字符串存在，不等于没有正文。** `packages/ai/src/protocols/open-responses.ts:1261–1283`、`utils/lifecycle.ts:68–101` 和 `packages/ai/test/provider/open-responses-finals.test.ts:21–88`。当已流出 Draft，显式 done 的有效空 text 或 refusal 将其更新为空字符串。没有有效正文仍保留 Draft；没有流式正文且最终为空时不创建空文本块。HTTPS 连到实际运行器，重开 SQLite 核对存储值。
 - **独立的两次 done 不等于终态重复列出。** `packages/ai/src/protocols/open-responses.ts:1286–1336,1379–1398`、`utils/tool-stream.ts:212–219`。已结算的 pending item 已被移除，第二次独立 done 仍送往发布器，由重复输入规则写入失败终态。最终数组只恢复仍为 pending 的调用，不重新派发已经完成的调用。对照相同 item ID、缺 ID 或同 output slot 更换 ID 的三组重复事件，以及一次 done 后仅在终态数组列出的正向样本。前者都只有一次工具执行、无额外模型请求；后者继续正常会话。两种空字符串和三种重复 done 在父提交 `483724ea` 实跑为失败。
 
+## 第四轮补交：只有 added 登记输出位置
+
+- **完成事件不占用输出位置。** `packages/ai/src/protocols/open-responses.ts:981–1013,1286–1336,1514–1537`。已有 `output_item.added` 登记时，沿用该位置的 item ID；没有登记时，每次独立 `output_item.done` 保留自己的 wire item ID，缺 ID 时分别生成。回放核对工具输入的 call ID、重开 SQLite 后的 item ID，以及下一次 HTTPS 请求中的 `function_call.id`，防止身份串线。不同 item 的相同 call ID 仍由已有发布器拒绝，最终响应数组不重复执行已结算工具。
+
 ## 对照范围
 
 | 范围 | 固定源码 | 关键边界 |
@@ -50,6 +54,6 @@ flutter test --no-pub --reporter expanded test/opencode_session*test.dart \
   test/stream_recovery_transport_test.dart
 ```
 
-第三轮补交 Dot Linux：上面 154 项全部通过（含 16 项主循环、29 项模型传输、4 项 socket 结果注入与真实重试用例、14 项 HTTPS/SQLite 联测及已有会话与传输回归）。依赖锁、格式、定向静态分析和 Git 空白检查通过。Linux 主机沿用第二节点测试中的系统 SQLite 动态库；不改变生产加载。
+第四轮补交 Dot Linux：上面 158 项全部通过（含 16 项主循环、29 项模型传输、4 项 socket 结果注入与真实重试用例、18 项 HTTPS/SQLite 联测及已有会话与传输回归）。在父提交 `b06f07c7` 上，两个同槽联测确实误用第一条 ID，异槽和无槽对照通过；修复后四项均通过。依赖锁、格式、定向静态分析和 Git 空白检查通过。Linux 主机沿用第二节点测试中的系统 SQLite 动态库；不改变生产加载。
 
 此阶段只启用 StarMD 现有 Chat Completions 与 Responses 的 HTTPS 路径。未实现上游会话 WebSocket 续传、媒体附件或原生压缩窗口。不调用真实模型账号、未验实际文件恢复、移动端、生产入口或上游 Bun。Windows Debug 由原监督会话独立验收。
