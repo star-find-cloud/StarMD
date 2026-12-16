@@ -14,6 +14,9 @@ import '../../core/errors/app_error.dart';
 part 'session_execution.dart';
 part 'session_assistant.dart';
 part 'session_run_coordinator.dart';
+part 'session_subagent_store.dart';
+part 'session_restart.dart';
+part 'session_compaction_store.dart';
 
 enum SessionDelivery {
   steer('steer'),
@@ -25,7 +28,8 @@ enum SessionDelivery {
 
 enum SessionPromptKind {
   user('user'),
-  synthetic('synthetic');
+  synthetic('synthetic'),
+  compaction('compaction');
 
   const SessionPromptKind(this.wire);
   final String wire;
@@ -35,7 +39,8 @@ enum SessionMessageKind {
   user('user'),
   synthetic('synthetic'),
   assistant('assistant'),
-  idle('idle');
+  idle('idle'),
+  compaction('compaction');
 
   const SessionMessageKind(this.wire);
   final String wire;
@@ -68,6 +73,9 @@ enum SessionEventKind {
   toolDurable('session.tool.durable', true),
   toolSuccess('session.tool.success', true),
   toolFailed('session.tool.failed', true),
+  compactionStarted('session.compaction.started'),
+  compactionEnded('session.compaction.ended'),
+  compactionFailed('session.compaction.failed'),
   revertStaged('session.revert.staged'),
   revertCleared('session.revert.cleared'),
   revertCommitted('session.revert.committed');
@@ -114,7 +122,8 @@ final class OpenCodeSessionStore {
   final String _location;
   final DateTime Function() _clock;
 
-  static const _version = 2;
+  static const _version = 3;
+  static const _subagentTables = ['session_subagent', 'session_subagent_job'];
   static const _permissionTable = 'session_permission';
   static const _tables = [
     'session',
@@ -123,6 +132,7 @@ final class OpenCodeSessionStore {
     'session_message',
     'session_part',
     _permissionTable,
+    ..._subagentTables,
   ];
 
   /// Open the app-private file; the owner must call [close].
@@ -163,7 +173,19 @@ final class OpenCodeSessionStore {
                 connection.execute(sql);
               }
             case 1:
-              connection.execute(schemas[_permissionTable]!);
+            case 2:
+              if (connection.userVersion == 1) {
+                connection.execute(schemas[_permissionTable]!);
+              }
+              connection.execute(
+                'ALTER TABLE session ADD COLUMN resume_attempts INTEGER NOT NULL DEFAULT 0',
+              );
+              connection.execute(
+                'ALTER TABLE session_inbox ADD COLUMN wake_on_restart INTEGER NOT NULL DEFAULT 0',
+              );
+              for (final table in _subagentTables) {
+                connection.execute(schemas[table]!);
+              }
             default:
               throw const AppError(AppErrorCode.storageFailed);
           }
@@ -257,7 +279,10 @@ final class OpenCodeSessionStore {
       delivery,
     );
     if (existing != null) {
-      if (resume) _wakeExecution(sessionId);
+      if (resume) {
+        _markRestartWake(sessionId, id);
+        _wakeExecution(sessionId);
+      }
       return existing;
     }
 
@@ -282,6 +307,7 @@ final class OpenCodeSessionStore {
       SessionPromptKind.user,
       delivery,
       payload,
+      wakeOnRestart: resume,
     );
     if (resume) _wakeExecution(sessionId);
     return admitted;
@@ -304,8 +330,10 @@ final class OpenCodeSessionStore {
       SessionPromptKind.synthetic,
       delivery,
       {'text': text, 'description': ?description, 'metadata': ?metadata},
+      wakeOnRestart: resume,
     );
     if (resume && stagedBoundary(sessionId) == null) {
+      _markRestartWake(sessionId, admitted.id);
       _wakeExecution(sessionId);
     }
     return admitted;
@@ -354,8 +382,12 @@ final class OpenCodeSessionStore {
   // interrupt-continuation boundary can reach only pending steering prompts.
   bool _hasPendingSteer(String sessionId) =>
       _one(
-        'SELECT 1 FROM session_inbox WHERE session_id = ? AND delivery = ? LIMIT 1',
-        [sessionId, SessionDelivery.steer.wire],
+        'SELECT 1 FROM session_inbox WHERE session_id = ? AND delivery = ? AND type <> ? LIMIT 1',
+        [
+          sessionId,
+          SessionDelivery.steer.wire,
+          SessionPromptKind.compaction.wire,
+        ],
       ) !=
       null;
 
@@ -364,13 +396,15 @@ final class OpenCodeSessionStore {
     String id,
     SessionPromptKind kind,
     SessionDelivery delivery,
-    Map<String, Object?> payload,
-  ) => _transaction(() {
+    Map<String, Object?> payload, {
+    bool wakeOnRestart = false,
+  }) => _transaction(() {
     _requireSession(sessionId);
     final existing = _reconcile(sessionId, id, kind, delivery);
     if (existing != null) return existing;
     final event = _publish(sessionId, SessionEventKind.inboxEnqueued, {
       'inboxID': id,
+      if (wakeOnRestart) 'wakeOnRestart': true,
       'item': {
         'type': kind.wire,
         'delivery': delivery.wire,
@@ -409,8 +443,8 @@ final class OpenCodeSessionStore {
   );
 
   List<Row> _inboxRows(String sessionId) => _db.select(
-    'SELECT * FROM session_inbox WHERE session_id = ? ORDER BY enqueue_sequence',
-    [sessionId],
+    'SELECT * FROM session_inbox WHERE session_id = ? AND type <> ? ORDER BY enqueue_sequence',
+    [sessionId, SessionPromptKind.compaction.wire],
   );
 
   /// Promote steers together, or one queued prompt at an input boundary with
@@ -470,7 +504,10 @@ final class OpenCodeSessionStore {
         'delivery': delivery.wire,
       });
     });
-    if (delivery == SessionDelivery.steer) _wakeExecution(sessionId);
+    if (delivery == SessionDelivery.steer) {
+      _markRestartWake(sessionId, id);
+      _wakeExecution(sessionId);
+    }
   }
 
   String? stagedBoundary(String sessionId) =>
@@ -729,6 +766,10 @@ final class OpenCodeSessionStore {
   void _project(String sessionId, SessionEvent event) {
     final data = event.data;
     switch (event.kind) {
+      case SessionEventKind.compactionStarted:
+      case SessionEventKind.compactionEnded:
+      case SessionEventKind.compactionFailed:
+        _projectCompaction(sessionId, event);
       case SessionEventKind.created:
         _db.execute('INSERT INTO session (id, workspace_id) VALUES (?, ?)', [
           sessionId,
@@ -737,8 +778,8 @@ final class OpenCodeSessionStore {
       case SessionEventKind.inboxEnqueued:
         final item = data['item'] as Map<String, Object?>;
         _db.execute(
-          'INSERT INTO session_inbox (id, session_id, type, delivery, enqueue_sequence, created_ms, payload) '
-          'VALUES (?, ?, ?, ?, ?, ?, ?)',
+          'INSERT INTO session_inbox (id, session_id, type, delivery, enqueue_sequence, created_ms, payload, wake_on_restart) '
+          'VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
           [
             data['inboxID'],
             sessionId,
@@ -747,6 +788,7 @@ final class OpenCodeSessionStore {
             event.sequence,
             event.createdMs,
             jsonEncode(item['payload']),
+            data['wakeOnRestart'] == true ? 1 : 0,
           ],
         );
       case SessionEventKind.inboxDelivered:

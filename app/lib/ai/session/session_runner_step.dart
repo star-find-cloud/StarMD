@@ -30,6 +30,10 @@ final class _StepLength extends _StepResult {
   final bool continueTurn;
 }
 
+final class _StepCompacted extends _StepResult {
+  const _StepCompacted();
+}
+
 final class _StepRetry extends _StepResult {
   const _StepRetry(this.decision, this.error, {required this.freshAssistant});
   final _RetryDecision decision;
@@ -63,7 +67,10 @@ final class _StepAttempt {
   bool _joiningTools = false;
   bool _localPublicationFailed = false;
 
-  Future<_StepResult> run(_SessionRetry policy) async {
+  Future<_StepResult> run(
+    _SessionRetry policy, {
+    Future<bool> Function()? recoverOverflow,
+  }) async {
     final cancellation = request.cancellation;
     StreamIterator<SessionStreamEvent>? stream;
     Future<void>? providerCleanup;
@@ -137,6 +144,19 @@ final class _StepAttempt {
         writer.failAssistant(_stepInterrupted);
         writer.settle();
         cancellation.check();
+      }
+
+      // step.ts:258–271: recover before publishing a failed assistant, and
+      // only when no output has started. HTTP 413 is already normalized to
+      // contextOverflow by the transport. A dispatched local tool must never
+      // be repeated by this path.
+      if (!writer.outputStarted &&
+          streamError is SessionModelStreamException &&
+          streamError.kind == SessionModelErrorKind.contextOverflow &&
+          recoverOverflow != null &&
+          await recoverOverflow()) {
+        cancellation.check();
+        return const _StepCompacted();
       }
 
       final providerError = switch (streamError) {

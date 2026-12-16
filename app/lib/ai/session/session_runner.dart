@@ -5,14 +5,17 @@ import 'dart:convert';
 import 'dart:math';
 
 import '../../core/errors/app_error.dart';
+import 'session_compaction.dart';
 import 'session_model_protocol.dart';
 import 'session_prompt_defaults.dart';
 import 'session_store.dart';
 
+export 'session_compaction.dart';
 export 'session_model_protocol.dart';
 
 part 'session_runner_context.dart';
 part 'session_runner_publisher.dart';
+part 'session_runner_restart.dart';
 part 'session_runner_retry.dart';
 part 'session_runner_step.dart';
 
@@ -26,6 +29,7 @@ final class SessionRunnerSelection {
     this.steps,
     this.effort,
     this.outputTokens,
+    this.compaction,
   });
 
   final String agent;
@@ -37,6 +41,7 @@ final class SessionRunnerSelection {
   final List<SessionModelMessage>? system;
   final int? steps, outputTokens;
   final String? effort;
+  final SessionCompactionSettings? compaction;
 }
 
 /// Stop signal and optional verified hard-close path for one local call.
@@ -194,6 +199,7 @@ final class OpenCodeSessionRunner {
     this._clock = DateTime.now,
     double Function()? retryRandom,
     this._onLiveDelta,
+    this._checkRestartFiles,
   }) : _retryRandom = retryRandom ?? Random().nextDouble;
 
   final OpenCodeSessionStore _store;
@@ -204,6 +210,7 @@ final class OpenCodeSessionRunner {
   final DateTime Function() _clock;
   final double Function() _retryRandom;
   final void Function(SessionRunnerLiveDelta)? _onLiveDelta;
+  final SessionRestartFileCheck? _checkRestartFiles;
   final _liveText = <(String, String), String>{};
 
   /// Text of the open part only, separate from its durable projection.
@@ -214,10 +221,17 @@ final class OpenCodeSessionRunner {
     final id = context.execution.sessionId;
     final cancellation = context.cancellation;
     final mayQueue = context.promotable == SessionPromotable.input;
-    if (!context.continued && !context.force && !_eligible(id, mayQueue)) {
+    if (!context.continued &&
+        !context.force &&
+        !_eligible(id, mayQueue) &&
+        _store.pendingCompaction(id, includeQueued: true) == null) {
       return;
     }
+    _store.settleInterruptedCompactions(id);
     _settleOrphanedCalls(id);
+    if (context.continued && _store.restartAttempts(id) > 0) {
+      await _reportRestartFiles(id, cancellation);
+    }
     var continuing = context.continued;
     var forced = context.force;
     var entering = true;
@@ -228,9 +242,14 @@ final class OpenCodeSessionRunner {
       final steered = pending.any(
         (entry) => entry.delivery == SessionDelivery.steer,
       );
+      final queuedControlAllowed = !continuing || entering;
+      final hadControl =
+          _store.pendingCompaction(id, includeQueued: queuedControlAllowed) !=
+          null;
       if (!continuing &&
           !forced &&
           !steered &&
+          !hadControl &&
           (!mayQueue || pending.isEmpty)) {
         return;
       }
@@ -243,6 +262,21 @@ final class OpenCodeSessionRunner {
       // turn this in-progress boundary into a fresh queued turn (llm.ts).
       final selection = await _select(id);
       cancellation.check();
+      if (_store.pendingCompaction(id, includeQueued: queuedControlAllowed)
+          case final inputId?) {
+        await _compactSession(
+          sessionId: id,
+          selection: selection,
+          cancellation: cancellation,
+          trigger: SessionCompactionTrigger.manual,
+          inputId: inputId,
+        );
+        if (!continuing) forced = false;
+        continue;
+      }
+      if (hadControl && !continuing && !forced && !_eligible(id, mayQueue)) {
+        return;
+      }
       final promoted = _store.promote(
         id,
         includeQueued: mayQueue && entering && !continuing,
@@ -269,8 +303,25 @@ final class OpenCodeSessionRunner {
     var assistantId = _newMessageId();
     final retry = _SessionRetry(_clock, _retryRandom);
     var selected = first;
+    var triedOverflow = false;
     while (true) {
       cancellation.check();
+      if (selected.compaction != null) {
+        final auto = await _compactSession(
+          sessionId: sessionId,
+          selection: selected,
+          cancellation: cancellation,
+          trigger: SessionCompactionTrigger.auto,
+        );
+        if (auto.status == SessionCompactionStatus.failed) {
+          throw SessionRunFailure(auto.error!);
+        }
+        if (auto.status == SessionCompactionStatus.completed) {
+          assistantId = _newMessageId();
+          selected = await _select(sessionId);
+          continue;
+        }
+      }
       final disabled = selected.steps != null && stepNumber >= selected.steps!;
       final messages = [
         ...(selected.system ??
@@ -299,10 +350,26 @@ final class OpenCodeSessionRunner {
           outputTokens: selected.outputTokens,
         ),
       );
-      final result = await attempt.run(retry);
+      final result = await attempt.run(
+        retry,
+        recoverOverflow: triedOverflow || selected.compaction == null
+            ? null
+            : () async {
+                triedOverflow = true;
+                final compacted = await _compactSession(
+                  sessionId: sessionId,
+                  selection: selected,
+                  cancellation: cancellation,
+                  trigger: SessionCompactionTrigger.overflow,
+                );
+                return compacted.status == SessionCompactionStatus.completed;
+              },
+      );
       switch (result) {
         case _StepComplete(:final continueTurn):
           return continueTurn;
+        case _StepCompacted():
+          assistantId = _newMessageId();
         case _StepLength(:final continueTurn):
           final recent = _store
               .messages(sessionId)

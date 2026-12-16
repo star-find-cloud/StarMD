@@ -147,10 +147,9 @@ extension SessionExecutionLifecycle on OpenCodeSessionStore {
         kind,
         data,
         commit: releaseClaim
-            ? (_) => _db.execute(
-                'UPDATE session SET time_suspended = NULL WHERE id = ?',
-                [id],
-              )
+            // A fresh inbox admission during this period can survive a crash
+            // between terminal commit and its successor's claim.
+            ? (_) => _releaseExecutionClaim(id, execution.startedSequence)
             : null,
       );
       return true;
@@ -159,6 +158,14 @@ extension SessionExecutionLifecycle on OpenCodeSessionStore {
     // the previous transaction still owns the claim and has no terminal.
     _forgetExecution(execution);
     return settled;
+  }
+
+  void _releaseExecutionClaim(String sessionId, int wakeThroughSequence) {
+    _retireRestartWakes(sessionId, throughSequence: wakeThroughSequence);
+    _db.execute(
+      'UPDATE session SET time_suspended = NULL, resume_attempts = 0 WHERE id = ?',
+      [sessionId],
+    );
   }
 
   /// Loses only live ownership. An unsettled durable claim remains available

@@ -322,7 +322,7 @@ void main() {
     final pending = await prompt('preserve me');
     final newer = sqlite3.open(file.path);
     addTearDown(newer.close);
-    newer.userVersion = 3;
+    newer.userVersion = 4;
     await expectLater(
       OpenCodeSessionStore.open(file),
       throwsA(
@@ -333,32 +333,46 @@ void main() {
         ),
       ),
     );
-    expect(newer.userVersion, 3);
+    expect(newer.userVersion, 4);
     expect(
       newer.select('SELECT id FROM session_inbox').single['id'],
       pending.id,
     );
   });
 
-  test(
-    'upgrades schema 1 without changing admitted inputs or messages',
-    () async {
+  for (final version in [1, 2]) {
+    test('upgrades schema $version without changing stored inputs', () async {
       final delivered = await prompt('keep delivered input');
       store.promote(session, includeQueued: true);
       final pending = await prompt('keep pending input');
-      final versionOne = sqlite3.open(file.path);
+      if (version == 2) {
+        store.setSavedToolPermissions('workspace', 'read', [
+          'saved.md',
+        ], allow: true);
+      }
+      final previous = sqlite3.open(file.path);
       try {
-        versionOne.execute('DROP TABLE session_permission');
-        versionOne.userVersion = 1;
+        previous.execute('DROP TABLE session_subagent_job');
+        previous.execute('DROP TABLE session_subagent');
+        previous.execute('ALTER TABLE session DROP COLUMN resume_attempts');
+        previous.execute(
+          'ALTER TABLE session_inbox DROP COLUMN wake_on_restart',
+        );
+        if (version == 1) previous.execute('DROP TABLE session_permission');
+        previous.userVersion = version;
       } finally {
-        versionOne.close();
+        previous.close();
       }
       await reopen();
       expect(store.messages(session).single.id, delivered.id);
       expect(store.inbox(session).single.id, pending.id);
-      expect(store.savedToolPermissions('workspace'), isEmpty);
-    },
-  );
+      expect(store.subagentParent(session), isNull);
+      expect(store.restartAttempts(session), 0);
+      expect(store.savedToolPermissions('workspace'), [
+        if (version == 2) ('read', 'saved.md'),
+      ]);
+    });
+  }
 
   test(
     'saved permissions are workspace-specific, atomic and revocable',

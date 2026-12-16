@@ -37,9 +37,11 @@ final class OpenCodeFileRevert {
             messageId,
             fileRevertIntent: intent,
             beforeStage: () async {
+              final turns = sessions.fileRevertTurns(sessionId, messageId);
+              await sessions.stopSubagentsForTurns(sessionId, turns);
               report = await backup.stage(
                 sessionId: sessionId,
-                turnIds: sessions.fileRevertTurns(sessionId, messageId),
+                turnIds: turns,
                 intentId: intent,
               );
               if (!report.complete) throw const _Partial();

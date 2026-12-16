@@ -276,6 +276,58 @@ final class OpencodeTurnFileBackup {
     return OpencodeTurnFileMutation._(this, sessionId, turnId, id, canonical);
   }
 
+  /// Reads existing journal evidence only. A matching fingerprint confirms
+  /// a recorded after-state, never an interrupted call's overall success.
+  Future<
+    ({List<String> confirmed, List<String> unchanged, List<String> ambiguous})
+  >
+  assessRestart({
+    required String sessionId,
+    required String turnId,
+    bool Function(String relative)? allowed,
+  }) async {
+    final confirmed = <String>[],
+        unchanged = <String>[],
+        ambiguous = <String>[];
+    final paths = _rows(sessionId, turnId)
+        .map((row) => row['path'] as String)
+        .where((path) => allowed?.call(path) ?? true)
+        .toList();
+    Future<void> assess() async {
+      for (final path in paths) {
+        if (allowed?.call(path) == false) continue;
+        final row = _row(sessionId, turnId, path);
+        if (row == null) continue;
+        try {
+          final version = (await _capture(path)).version;
+          if (allowed?.call(path) == false) continue;
+          if (row['attempt_id'] == null && version == row['after_version']) {
+            confirmed.add(path);
+          } else if (version ==
+              (row['attempt_version'] ?? row['before_version'])) {
+            unchanged.add(path);
+          } else {
+            ambiguous.add(path);
+          }
+        } on AppError {
+          if (allowed?.call(path) != false) ambiguous.add(path);
+        } on FileSystemException {
+          if (allowed?.call(path) != false) ambiguous.add(path);
+        }
+      }
+    }
+
+    final lock = _withPaths;
+    await (lock == null ? assess() : lock(paths, assess));
+    List<String> visible(List<String> paths) =>
+        paths.where((path) => allowed?.call(path) ?? true).toList();
+    return (
+      confirmed: visible(confirmed),
+      unchanged: visible(unchanged),
+      ambiguous: visible(ambiguous),
+    );
+  }
+
   /// Take the full turn suffix in oldest-first message order, not just
   /// the newly added turn. A narrower stage restores paths no longer in it.
   Future<OpencodeTurnFileReport> stage({

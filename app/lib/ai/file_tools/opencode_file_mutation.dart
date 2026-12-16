@@ -80,6 +80,43 @@ final class OpenCodeFileMutations {
   final OpencodeTurnFileBackup backup;
   final OpenCodeFileLocks locks;
 
+  /// Read-only journal facts for the interrupted step. Ask is not treated
+  /// as allow here: startup must not expose a path or open a permission prompt.
+  Future<
+    ({List<String> confirmed, List<String> unchanged, List<String> ambiguous})?
+  >
+  restartEvidence(
+    String sessionId,
+    String assistantId, {
+    required SessionToolScope Function(String sessionId) scopeForSession,
+  }) async {
+    final owner = sessions.fileMutationOwner(sessionId, assistantId);
+    if (owner == null) return null;
+    return backup.assessRestart(
+      sessionId: owner.sessionId,
+      turnId: owner.turnId,
+      allowed: (relative) {
+        try {
+          final path = workspace.canonical(relative);
+          final access = workspace.permissions.evaluate(
+            SessionToolPermissionRequest(
+              sessionId: sessionId,
+              messageId: assistantId,
+              callId: 'restart-evidence',
+              action: 'read',
+              scope: scopeForSession(sessionId),
+              resources: [path],
+              targets: [SessionToolFileTarget(path)],
+            ),
+          );
+          return access == SessionPermissionEffect.allow;
+        } on AppError {
+          return false;
+        }
+      },
+    );
+  }
+
   List<SessionToolDefinition> get tools => [
     SessionToolDefinition(
       name: 'write',
@@ -181,14 +218,14 @@ final class OpenCodeFileMutations {
     SessionToolInvocation call,
     Iterable<String> paths,
   ) {
-    final turn = sessions.fileMutationTurn(
+    final owner = sessions.fileMutationOwner(
       call.sessionId,
       call.assistantMessageId,
     );
-    if (turn == null) throw const AppError(AppErrorCode.invalidInput);
+    if (owner == null) throw const AppError(AppErrorCode.invalidInput);
     return backup.begin(
-      sessionId: call.sessionId,
-      turnId: turn,
+      sessionId: owner.sessionId,
+      turnId: owner.turnId,
       paths: paths.map(workspace.relative),
     );
   }

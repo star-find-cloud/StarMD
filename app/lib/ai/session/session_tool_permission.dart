@@ -188,6 +188,29 @@ final class SessionToolPermission {
   final _saved = <(String, String)>{};
   final _pending = <String, _Pending>{};
   SessionToolPermissionFailure? _closure;
+  String? Function(String sessionId)? _parentSession;
+  SessionToolScope Function(String sessionId)? _liveSessionScope;
+
+  /// Installs the trusted workspace's child relationship and live scope.
+  /// A child ruleset can restrict, but never countermand its ancestors.
+  void bindSubagentTree({
+    required String? Function(String sessionId) parentOf,
+    required SessionToolScope Function(String sessionId) scopeOf,
+  }) {
+    if (_parentSession != null) {
+      throw StateError('This workspace already has a subagent permission tree');
+    }
+    _parentSession = parentOf;
+    _liveSessionScope = scopeOf;
+  }
+
+  Iterable<String> _ancestry(String sessionId) sync* {
+    String? current = sessionId;
+    while (current != null) {
+      yield current;
+      current = _parentSession?.call(current);
+    }
+  }
 
   static const _pathActions = {
     'read',
@@ -216,7 +239,7 @@ final class SessionToolPermission {
   void scopeChanged(String sessionId) {
     for (final item in _pending.values.toList()) {
       final request = item.prompt.request;
-      if (request.sessionId != sessionId) continue;
+      if (!_ancestry(request.sessionId).contains(sessionId)) continue;
       if (!_isLive(item)) continue;
       if (!_inScope(request) ||
           _evaluateRules(request) == SessionPermissionEffect.deny) {
@@ -241,7 +264,7 @@ final class SessionToolPermission {
     _sessionRules.remove(sessionId);
     _sessionGenerations[sessionId] = _generation(sessionId) + 1;
     for (final item in _pending.values.toList()) {
-      if (item.prompt.request.sessionId == sessionId) {
+      if (_ancestry(item.prompt.request.sessionId).contains(sessionId)) {
         _settle(item, failure: _sessionClosed);
       }
     }
@@ -263,6 +286,10 @@ final class SessionToolPermission {
   /// it visible. Saved fallback grants never override a configured deny.
   bool actionDisabled(String sessionId, String action) {
     if (_closure != null) return true;
+    return _ancestry(sessionId).any((id) => _actionDisabledHere(id, action));
+  }
+
+  bool _actionDisabledHere(String sessionId, String action) {
     var allDenied = false;
     for (final rule in _configured(sessionId)) {
       if (!_matchesAction(action, rule.action, rule.effect)) continue;
@@ -292,12 +319,14 @@ final class SessionToolPermission {
   }) async {
     check();
     if (_closure case final failure?) throw failure;
-    final generation = _generation(request.sessionId);
+    final generations = {
+      for (final id in _ancestry(request.sessionId)) id: _generation(id),
+    };
     switch (evaluate(request)) {
       case SessionPermissionEffect.deny:
         throw _blocked(request);
       case SessionPermissionEffect.allow:
-        return _grant(request, generation, check);
+        return _grant(request, generations, check);
       case SessionPermissionEffect.ask:
         break;
     }
@@ -330,7 +359,7 @@ final class SessionToolPermission {
       check();
       if (settlement == null) throw _cancelled;
       if (settlement.failure case final failure?) throw failure;
-      final grant = _grant(request, generation, check, once: settlement.once);
+      final grant = _grant(request, generations, check, once: settlement.once);
       grant.checkBeforeDispatch();
       return grant;
     } finally {
@@ -415,13 +444,17 @@ final class SessionToolPermission {
 
   SessionToolPermissionGrant _grant(
     SessionToolPermissionRequest request,
-    int generation,
+    Map<String, int> generations,
     void Function() check, {
     bool once = false,
   }) => SessionToolPermissionGrant._(() {
     check();
     if (_closure case final failure?) throw failure;
-    if (_generation(request.sessionId) != generation) throw _sessionClosed;
+    if (generations.entries.any(
+      (entry) => _generation(entry.key) != entry.value,
+    )) {
+      throw _sessionClosed;
+    }
     assertScope(request);
     final current = _evaluateRules(request, useSaved: !once);
     if (current == SessionPermissionEffect.deny ||
@@ -433,7 +466,13 @@ final class SessionToolPermission {
   bool _inScope(SessionToolPermissionRequest request) =>
       (!_pathActions.contains(request.action) || request.targets.isNotEmpty) &&
       (request.targets.isEmpty || request.resources.isNotEmpty) &&
-      request.scope._contains(request.targets);
+      request.scope._contains(request.targets) &&
+      (_liveSessionScope == null ||
+          _ancestry(request.sessionId)
+              .skip(1)
+              .every(
+                (id) => _liveSessionScope!(id)._contains(request.targets),
+              ));
 
   List<SessionPermissionRule> _configured(String sessionId) => [
     ..._rules,
@@ -448,8 +487,22 @@ final class SessionToolPermission {
     SessionToolPermissionRequest request, {
     bool useSaved = true,
   }) {
+    var result = SessionPermissionEffect.allow;
+    for (final id in _ancestry(request.sessionId)) {
+      final local = _evaluateLocal(request, id, useSaved);
+      if (local == SessionPermissionEffect.deny) return local;
+      if (local == SessionPermissionEffect.ask) result = local;
+    }
+    return result;
+  }
+
+  SessionPermissionEffect _evaluateLocal(
+    SessionToolPermissionRequest request,
+    String sessionId,
+    bool useSaved,
+  ) {
     final action = request.action;
-    final rules = _configured(request.sessionId);
+    final rules = _configured(sessionId);
     final asks = <String>[];
     for (final resource in request.resources) {
       var effect = SessionPermissionEffect.ask;

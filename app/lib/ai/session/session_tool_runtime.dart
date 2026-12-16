@@ -49,6 +49,7 @@ final class SessionToolRuntime {
       steps: selection.steps,
       effort: selection.effort,
       outputTokens: selection.outputTokens,
+      compaction: selection.compaction,
       tools: snapshot.definitions,
       executeTool: snapshot.execute,
     );

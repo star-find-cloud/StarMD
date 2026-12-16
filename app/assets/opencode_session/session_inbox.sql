@@ -9,5 +9,6 @@ CREATE TABLE session_inbox (
   enqueue_sequence INTEGER NOT NULL,
   created_ms INTEGER NOT NULL,
   payload TEXT NOT NULL,
+  wake_on_restart INTEGER NOT NULL DEFAULT 0 CHECK (wake_on_restart IN (0, 1)),
   UNIQUE (session_id, enqueue_sequence)
 );

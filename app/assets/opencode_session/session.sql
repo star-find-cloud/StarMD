@@ -10,5 +10,6 @@ CREATE TABLE session (
   time_busy INTEGER,
   time_idle INTEGER,
   time_suspended INTEGER,
+  resume_attempts INTEGER NOT NULL DEFAULT 0,
   idle_outcome TEXT
 );

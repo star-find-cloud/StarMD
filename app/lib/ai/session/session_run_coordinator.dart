@@ -201,6 +201,20 @@ final class SessionRunCoordinator {
     }
   }
 
+  /// Start the prepared boot continuation synchronously in this coordinator.
+  /// A recovery sweep has already recorded its attempt and notice. A live
+  /// owner, including one from another connection, always takes precedence.
+  bool _startRecovered(String sessionId) {
+    _requireOpen();
+    if (_store.executionActive(sessionId) ||
+        _store._pendingFileRevert(sessionId) != null ||
+        _store.stagedBoundary(sessionId) != null) {
+      return false;
+    }
+    _start(sessionId, SessionPromotable.input, force: true, continued: true);
+    return true;
+  }
+
   /// Acknowledge the stop now; terminal release is owned by the drain.
   /// [resume] re-wakes only pending steering work, not queued next-turn input.
   bool interrupt(String sessionId, {bool resume = false}) {
@@ -208,7 +222,9 @@ final class SessionRunCoordinator {
     final interrupted =
         current != null &&
         _requestStop(current, SessionInterruptionReason.user);
-    if (resume && _store._hasPendingSteer(sessionId)) {
+    if (resume &&
+        (_store._hasPendingSteer(sessionId) ||
+            _store.pendingCompaction(sessionId, includeQueued: true) != null)) {
       wake(sessionId, promotable: SessionPromotable.steer);
     }
     return interrupted;
@@ -218,7 +234,13 @@ final class SessionRunCoordinator {
     if (period.cancellation.reason != null) return false;
     // A user stop retires preceding wakes. Scope teardown is not a stop
     // request for the other connections sharing this location.
-    if (reason == SessionInterruptionReason.user) period.pending.clear();
+    if (reason == SessionInterruptionReason.user) {
+      // Retire accepted doorbells before interrupting, so a cold boot cannot
+      // turn a stopped queued prompt into a fresh execution.
+      final store = period.owner._store;
+      store._transaction(() => store._retireRestartWakes(period.sessionId));
+      period.pending.clear();
+    }
     if (period.settling) return false;
     period.cancellation._interrupt(reason);
     return true;
