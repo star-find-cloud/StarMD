@@ -198,20 +198,19 @@ final class _StepAttempt {
       }
       writer.settle();
 
-      if (_toolDeclined) {
-        throw const SessionRunInterrupted(SessionInterruptionReason.user);
-      }
-      if (_workspaceReloaded &&
-          streamError == null &&
-          providerError == null &&
-          !writer.providerFailed) {
-        // step.ts:412–416 and llm.ts:105–112. With the old step settled,
-        // the normal next-step loop selects the successor on this same lease.
-        return const _StepComplete(true);
+      // step.ts:408–424 checks the stream's actual exit, not the error
+      // projected from a normal finish frame. On a clean stream exit a
+      // workspace handoff takes priority over a recorded in-step decline.
+      if (streamError == null) {
+        if (_workspaceReloaded) return const _StepComplete(true);
+        if (_toolDeclined) {
+          throw const SessionRunInterrupted(SessionInterruptionReason.user);
+        }
       }
       if (retry != null &&
           error != null &&
           !_toolAborted &&
+          !_toolDeclined &&
           !_workspaceReloaded) {
         return _StepRetry(retry, error, freshAssistant: true);
       }

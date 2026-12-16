@@ -765,6 +765,304 @@ void main() {
     expect(reopened.executionSummary(_session).claimedMs, isNull);
   });
 
+  // step.ts:408–424. Approval lets one old waiter reach its live grant
+  // check; the other carries the recorded decline. A reload beats that
+  // internal decline on a clean provider exit, but not an actual stream
+  // failure or a coordinator stop.
+  for (final (approvedIndex, exit) in [
+    (0, 'clean'),
+    (1, 'clean'),
+    (0, 'eof'),
+    (0, 'interrupted'),
+  ]) {
+    test(
+      'mixed permission reload keeps exit priority (approve $approvedIndex, $exit)',
+      () async {
+        final fixture = await _fixture();
+        final providerDone = Completer<void>();
+        addTearDown(() {
+          if (!providerDone.isCompleted) providerDone.complete();
+        });
+        fixture.server.handler = (request) async {
+          final response = request.response;
+          startModelSse(response);
+          startOpenCodeResponse(response, 'mixed-reload');
+          if (fixture.server.bodies.length > 1) {
+            finishOpenCodeResponse(
+              response,
+              'Continued after replacing workspace',
+            );
+            return;
+          }
+          for (var i = 0; i < 2; i++) {
+            writeOpenCodeResponseCall(
+              response,
+              index: i,
+              name: 'read',
+              arguments: _valid,
+              completed: true,
+            );
+          }
+          await providerDone.future;
+          if (exit == 'clean') {
+            writeOpenCodeResponseFrame(response, {
+              'type': 'response.completed',
+            });
+          }
+        };
+
+        final run = fixture.send();
+        final prompts = await fixture.prompts(2);
+        final approved = prompts.singleWhere(
+          (prompt) => prompt.request.callId == 'call_$approvedIndex',
+        );
+        final declined = prompts.singleWhere(
+          (prompt) => prompt.request.callId == 'call_${1 - approvedIndex}',
+        );
+        final old = fixture.permissions;
+        // No await between the two decisions and the replacement: the approved
+        // old handler cannot dispatch before its permission service closes.
+        expect(old.reply(approved.id, SessionPermissionReply.once), isTrue);
+        expect(old.reply(declined.id, SessionPermissionReply.reject), isTrue);
+        _installToolSuccessor(fixture);
+        old.close(reloading: true);
+        if (exit == 'interrupted') {
+          expect(fixture.coordinator.interrupt(_session), isTrue);
+        }
+        await Future<void>.delayed(Duration.zero);
+        providerDone.complete();
+        await run;
+
+        final reopened = await fixture.reopen();
+        expect(fixture.reads, isEmpty);
+        expect(old.pending(_session), isEmpty);
+        final first = _firstStepSettlements(reopened);
+        expect(_settlementOrder(first), [
+          (SessionEventKind.stepStreamed, null),
+          (SessionEventKind.toolFailed, 'call_0'),
+          (SessionEventKind.toolFailed, 'call_1'),
+          (SessionEventKind.stepFailed, null),
+        ]);
+        if (exit == 'clean') {
+          for (final (index, message) in [
+            (approvedIndex, 'Workspace permission service reloaded'),
+            (1 - approvedIndex, 'The user declined this tool call'),
+          ]) {
+            expect(first[index + 1].data['error'], {
+              'type': 'aborted',
+              'message': message,
+            });
+          }
+          expect(fixture.server.bodies, hasLength(2));
+          final next = fixture.server.bodies[1];
+          expect(
+            (next['tools'] as List).whereType<Map>().single['name'],
+            'after_reload',
+          );
+          final outputs = _toolOutputs(next);
+          expect(outputs.keys, unorderedEquals(['call_0', 'call_1']));
+          for (final id in outputs.keys) {
+            expect(
+              jsonDecode(outputs[id]! as String),
+              containsPair('type', 'aborted'),
+            );
+          }
+          _expectOnlyExecution(reopened, SessionExecutionOutcome.succeeded);
+        } else {
+          expect(fixture.server.bodies, hasLength(1));
+          if (exit == 'eof') {
+            expect(
+              first.last.data['error'],
+              containsPair('code', 'missing_terminal'),
+            );
+            _expectOnlyExecution(reopened, SessionExecutionOutcome.failed);
+          } else {
+            final interrupted = reopened
+                .events(_session)
+                .singleWhere(
+                  (event) =>
+                      event.kind == SessionEventKind.executionInterrupted,
+                );
+            expect(interrupted.data['reason'], 'user');
+            _expectOnlyExecution(reopened, SessionExecutionOutcome.interrupted);
+          }
+        }
+      },
+    );
+  }
+
+  for (final chat in [false, true]) {
+    test(
+      'reload survives a clean protocol exit with a provider error (Chat: $chat)',
+      () async {
+        const clippedText =
+            'synthetic trailing text after the last confirmed call';
+        const unknown = 'synthetic_unknown_finish';
+        final providerDone = Completer<void>();
+        addTearDown(() {
+          if (!providerDone.isCompleted) providerDone.complete();
+        });
+        var effects = 0;
+        final fixture = await _fixture(
+          protocol: chat
+              ? ModelProtocol.chatCompletions
+              : ModelProtocol.responses,
+          peer: (_) {
+            effects++;
+            return const SessionLocalToolResult(
+              content: [
+                {'type': 'text', 'text': 'Settled before replacement'},
+              ],
+            );
+          },
+        );
+        final priorId = chat ? 'call-grep-0' : 'prior_effect';
+        final staleId = chat ? 'call-read-1' : 'stale_read';
+        fixture.server.handler = (request) async {
+          final response = request.response;
+          startModelSse(response);
+          if (fixture.server.bodies.length > 1) {
+            if (chat) {
+              writeChatDelta(response, 'Continued');
+              finishChatSse(response);
+            } else {
+              startOpenCodeResponse(response, 'continued');
+              finishOpenCodeResponse(response, 'Continued');
+            }
+            return;
+          }
+          if (chat) {
+            writeChatTool(response, 0, 'grep', {});
+            writeChatTool(response, 1, 'read', {
+              'path': 'note.md',
+              'start': 7,
+              'end': 11,
+            });
+            // Send a valid choice finish frame, then an orderly HTTP EOF. Do
+            // not use [DONE] so EOF, not a sentinel, is the parser's halt.
+            writeOpenCodeResponseFrame(response, {
+              'choices': [
+                {'index': 0, 'delta': {}, 'finish_reason': unknown},
+              ],
+            });
+            return;
+          }
+
+          startOpenCodeResponse(response, 'filtered');
+          writeOpenCodeResponseCall(
+            response,
+            index: 0,
+            callId: priorId,
+            name: 'grep',
+            arguments: '{}',
+            completed: true,
+          );
+          writeOpenCodeResponseCall(
+            response,
+            index: 1,
+            callId: staleId,
+            name: 'read',
+            arguments: _valid,
+            completed: true,
+          );
+          await providerDone.future;
+          writeOpenCodeResponseFrame(response, {
+            'type': 'response.output_item.done',
+            'output_index': 2,
+            'item': {
+              'type': 'message',
+              'id': 'msg_filtered_tail',
+              'role': 'assistant',
+              'status': 'completed',
+              'content': [
+                {'type': 'output_text', 'text': clippedText},
+              ],
+            },
+          });
+          writeOpenCodeResponseFrame(response, {
+            'type': 'response.incomplete',
+            'response': {
+              'status': 'incomplete',
+              'incomplete_details': {'reason': 'content_filter'},
+            },
+          });
+        };
+
+        final run = fixture.send();
+        final stale = await fixture.pending();
+        expect(stale.request.callId, staleId);
+        await _until(
+          () => fixture.store
+              .events(_session)
+              .any(
+                (event) =>
+                    event.kind == SessionEventKind.toolSuccess &&
+                    event.data['id'] == priorId,
+              ),
+        );
+        _installToolSuccessor(fixture);
+        fixture.permissions.close(reloading: true);
+        expect(
+          fixture.permissions.reply(stale.id, SessionPermissionReply.once),
+          isFalse,
+        );
+        await Future<void>.delayed(Duration.zero);
+        providerDone.complete();
+        await run;
+
+        final reopened = await fixture.reopen();
+        final first = _firstStepSettlements(reopened);
+        expect(first.last.kind, SessionEventKind.stepFailed);
+        expect(
+          first.last.data['error'],
+          containsPair(
+            'type',
+            chat ? 'incomplete-stream' : 'provider.content-filter',
+          ),
+        );
+        expect(first.last.data['rawFinish'], chat ? unknown : 'content_filter');
+        expect(
+          first
+              .singleWhere((event) => event.kind == SessionEventKind.toolFailed)
+              .data,
+          containsPair('id', staleId),
+        );
+        expect(fixture.server.bodies, hasLength(2));
+        final next = fixture.server.bodies[1];
+        final outputs = chat
+            ? {
+                for (final message
+                    in (next['messages'] as List).whereType<Map>())
+                  if (message['role'] == 'tool')
+                    message['tool_call_id']: message['content'],
+              }
+            : _toolOutputs(next);
+        expect(outputs.keys, unorderedEquals([priorId, staleId]));
+        expect(outputs[priorId], 'Settled before replacement');
+        expect(
+          jsonDecode(outputs[staleId]! as String),
+          containsPair('type', 'aborted'),
+        );
+        if (!chat) {
+          final oldAssistant = reopened
+              .messages(_session)
+              .firstWhere(
+                (message) =>
+                    message.id == first.last.data['assistantMessageID'],
+              );
+          expect(
+            oldAssistant.payload['content'],
+            contains(containsPair('text', clippedText)),
+          );
+          expect(jsonEncode(next), isNot(contains(clippedText)));
+        }
+        expect(effects, 1);
+        expect(fixture.reads, isEmpty);
+        _expectOnlyExecution(reopened, SessionExecutionOutcome.succeeded);
+      },
+    );
+  }
+
   // step.ts:172–174,186–230,361–370. Tool.Error settles in its own
   // fiber. A defect waits for the provider boundary and all sibling exits.
   for (final (defect, afterEof) in [
@@ -1085,6 +1383,56 @@ void main() {
   });
 }
 
+void _installToolSuccessor(_Fixture fixture) {
+  final permissions = _permissions(fixture.store);
+  addTearDown(permissions.close);
+  fixture.runtime = SessionToolRuntime(
+    registry: SessionToolRegistry([
+      SessionToolDefinition(
+        name: 'after_reload',
+        description: 'Replacement workspace tool',
+        parameters: const {'type': 'object'},
+        execute: (_) => fail('This fixture expects a text-only continuation'),
+      ),
+    ]),
+    permissions: permissions,
+    accessFor: (_, _) => fail('Unscoped fixture must not ask'),
+  );
+}
+
+void _expectOnlyExecution(
+  OpenCodeSessionStore store,
+  SessionExecutionOutcome outcome,
+) {
+  final events = store.events(_session);
+  expect(
+    events.where((event) => event.kind == SessionEventKind.inboxEnqueued),
+    hasLength(1),
+  );
+  const lifecycle = {
+    SessionEventKind.executionStarted,
+    SessionEventKind.executionSucceeded,
+    SessionEventKind.executionFailed,
+    SessionEventKind.executionInterrupted,
+  };
+  expect(
+    events
+        .where((event) => lifecycle.contains(event.kind))
+        .map((event) => event.kind),
+    [
+      SessionEventKind.executionStarted,
+      switch (outcome) {
+        SessionExecutionOutcome.succeeded =>
+          SessionEventKind.executionSucceeded,
+        SessionExecutionOutcome.failed => SessionEventKind.executionFailed,
+        SessionExecutionOutcome.interrupted =>
+          SessionEventKind.executionInterrupted,
+      },
+    ],
+  );
+  expect(store.executionSummary(_session).outcome, outcome);
+}
+
 SessionToolPermission _permissions(
   OpenCodeSessionStore store, {
   List<SessionPermissionRule> rules = const [],
@@ -1104,6 +1452,7 @@ Future<_Fixture> _fixture({
   bool? windows,
   bool Function(String)? canAccess,
   List<SessionToolDefinition> extra = const [],
+  ModelProtocol protocol = ModelProtocol.responses,
 }) async {
   final previous = HttpOverrides.current;
   HttpOverrides.global = _LoopbackHttp();
@@ -1122,7 +1471,7 @@ Future<_Fixture> _fixture({
     name: 'loopback',
     model: 'synthetic',
     endpoint: server.endpoint,
-    protocol: ModelProtocol.responses,
+    protocol: protocol,
   );
   final transport = OpenCodeModelTransport(
     clientFactory: server.client,
