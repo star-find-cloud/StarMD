@@ -1,6 +1,6 @@
 // Derived from OpenCode v2.5.0; see app/assets/opencode_session/LICENSE.opencode.
 // packages/core/src/tool/{plugin/glob,plugin/grep,search}.ts and ripgrep.ts.
-// Scoped host search; matching follows an explicit subset of ripgrep syntax.
+// Scoped host search; matching and ignore rules run entirely in Dart.
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -11,7 +11,10 @@ import 'package:path/path.dart' as p;
 
 import '../session/session_runner.dart';
 
+part 'opencode_file_search_glob.dart';
 part 'opencode_file_search_pattern.dart';
+part 'opencode_search_regex_classes.dart';
+part 'opencode_search_regex_unicode.dart';
 
 const _defaultLimit = 100;
 const _timeout = Duration(seconds: 30);
@@ -35,8 +38,8 @@ const openCodeGlobDescription =
     'Search file paths with a glob, for example **/*.md or src/**/*.{ts,tsx}. '
     'Uses this host workspace’s local ignore rules; hidden entries are optional.';
 const openCodeGrepDescription =
-    'Search file contents using literal text or single-line regular expressions '
-    'with groups, alternation, quantifiers, anchors and common Unicode classes. '
+    'Search file contents using literal text or ripgrep-style regular expressions. '
+    'Returns matching paths, line numbers and previews. '
     'Narrow with path or a filename glob.';
 
 const Map<String, Object?> openCodeGlobInput = {
@@ -115,12 +118,6 @@ Future<SessionLocalToolResult> globOpenCodeFiles({
   if (limit != null && limit <= 0) {
     return _failed('Limit must be a positive integer');
   }
-  final _Glob? match;
-  try {
-    match = pattern.isEmpty ? null : _Glob(pattern);
-  } on FormatException catch (error) {
-    return _failed('Invalid glob in pattern: ${error.message}');
-  }
   final search = _HostSearch(
     workspaceRoot,
     absolutePath,
@@ -129,6 +126,14 @@ Future<SessionLocalToolResult> globOpenCodeFiles({
     canInspectAncestorGitFolder,
     check,
   );
+  final _Glob? match;
+  try {
+    match = _Glob.parse(pattern, check: search.checkSearch);
+  } on _SearchFailure catch (error) {
+    return _failed(error.message, type: error.type);
+  } on FormatException catch (error) {
+    return _failed('Invalid glob in pattern: ${error.message}');
+  }
   try {
     final type = await search.rootType();
     if (type != FileSystemEntityType.directory) {
@@ -211,7 +216,11 @@ Future<SessionLocalToolResult> grepOpenCodeFiles({
   }
   final _Glob? filter;
   try {
-    filter = include == null || include.isEmpty ? null : _Glob(include);
+    filter = include == null
+        ? null
+        : _Glob.parse(include, check: search.checkSearch);
+  } on _SearchFailure catch (error) {
+    return _failed(error.message, type: error.type);
   } on FormatException catch (error) {
     return _failed('Invalid glob in include: ${error.message}');
   }
@@ -329,19 +338,11 @@ final class _HostSearch {
       final name = p.basename(child.path);
       if (name == '.git' || !hidden && name.startsWith('.')) continue;
       final inside = p.split(p.relative(child.path, from: target)).join('/');
-      bool ignored = false;
-      var priority = -1;
-      for (final rule in context.rules) {
-        if (rule.priority < priority) continue;
-        final result = rule.matches(child.path, child is Directory);
-        if (result != null) {
-          ignored = result;
-          priority = rule.priority;
-        }
-      }
+      final directory = child is Directory;
+      final override = filter?.overrideIgnored(inside, directory);
+      if (override ?? _ignored(child.path, directory, context.rules)) continue;
       if (child is Directory) {
-        if (!ignored &&
-            await _visible(child.path) &&
+        if (await _visible(child.path) &&
             await FileSystemEntity.type(child.path, followLinks: false) ==
                 FileSystemEntityType.directory) {
           yield* files(
@@ -354,15 +355,26 @@ final class _HostSearch {
         continue;
       }
 
-      final included = filter?.matches(inside);
-      final overridesIgnore = included == true && filter?.negative == false;
-      if (included == false || (ignored && !overridesIgnore)) continue;
       if (await _visible(child.path) &&
           await FileSystemEntity.type(child.path, followLinks: false) ==
               FileSystemEntityType.file) {
         yield child.path;
       }
     }
+  }
+
+  bool _ignored(String path, bool directory, List<_Ignore> rules) {
+    var ignored = false;
+    var priority = -1;
+    for (final rule in rules) {
+      if (rule.priority < priority) continue;
+      final result = rule.matches(path, directory);
+      if (result != null) {
+        ignored = result;
+        priority = rule.priority;
+      }
+    }
+    return ignored;
   }
 
   /// Inspect ancestors only within the selected workspace. Authority to
@@ -407,20 +419,21 @@ final class _HostSearch {
     bool ancestor = false,
   }) async {
     // ripgrep v16.0.0 crates/ignore/src/dir.rs:369–381,578–611,656–677.
-    // Default require-git uses an on-disk .git marker, not git CLI state.
-    // A regular gitdir file delimits linked worktrees without opening its
-    // referent (which often lies outside the selected workspace). Product
-    // scope deliberately does not follow a link used as a marker.
-    final marker = probeGit
-        ? await FileSystemEntity.type(
-            p.join(folder, '.git'),
-            followLinks: false,
-          )
-        : FileSystemEntityType.notFound;
-    checkSearch();
+    // A regular .git pointer delimits a linked worktree without opening
+    // its referent. .jj activates the same ignore rules in Jujutsu trees.
+    // Neither marker can cause a symlink to be probed outside the scope.
+    Future<bool> hasMarker(String name) async {
+      final type = await FileSystemEntity.type(
+        p.join(folder, name),
+        followLinks: false,
+      );
+      checkSearch();
+      return type == FileSystemEntityType.file ||
+          type == FileSystemEntityType.directory;
+    }
+
     final startsGit =
-        marker == FileSystemEntityType.file ||
-        marker == FileSystemEntityType.directory;
+        probeGit && (await hasMarker('.git') || await hasMarker('.jj'));
     // An unreadable ancestor may introduce a new repository, but it cannot
     // make a descendant of a confirmed repository cease to be in one.
     final git = startsGit || inherited.git;
@@ -477,27 +490,40 @@ final class _HostSearch {
           FileSystemEntityType.file) {
         continue;
       }
-      final String text;
+      final List<int> bytes;
       try {
-        text = await file.readAsString();
-      } on FormatException {
-        // Like the pinned ignore reader, unreadable text rules do not
-        // invalidate an otherwise searchable workspace.
-        continue;
+        bytes = await file.readAsBytes();
       } on FileSystemException {
         continue;
       }
       checkSearch();
-      for (var line in const LineSplitter().convert(text)) {
-        // Unescaped trailing blanks are not part of a Git-style ignore rule.
-        while (line.endsWith(' ') && !line.endsWith(r'\ ')) {
-          line = line.substring(0, line.length - 1);
-        }
-        if (line.isEmpty || line.startsWith('#')) continue;
+      var start = 0;
+      for (var end = 0; end <= bytes.length; end++) {
+        if ((end & 0x3fff) == 0) checkSearch();
+        if (end != bytes.length && bytes[end] != 10) continue;
+        final begin = start;
+        start = end + 1;
+        if (begin == end) continue;
         try {
-          result.add(_Ignore(folder, _Glob(line), priority));
+          final crlf = end < bytes.length && bytes[end - 1] == 13;
+          var line = utf8.decode(bytes.sublist(begin, crlf ? end - 1 : end));
+          if (begin == 0) {
+            while (line.startsWith('\uFEFF')) {
+              line = line.substring(1);
+            }
+          } else if (end - begin >= 3 &&
+              bytes[begin] == 0xef &&
+              bytes[begin + 1] == 0xbb &&
+              bytes[begin + 2] == 0xbf) {
+            // Dart's UTF-8 decoder strips a leading BOM from each slice;
+            // upstream strips it only at the beginning of the ignore file.
+            line = '\uFEFF$line';
+          }
+          final glob = _Glob.parse(line, check: checkSearch, ignoreFile: true);
+          if (glob != null) result.add(_Ignore(folder, glob, priority));
         } on FormatException {
-          // Keep the other usable rules in a partly malformed ignore file.
+          // A malformed rule (including invalid UTF-8) cannot discard the
+          // usable lines that follow it.
           continue;
         }
       }
@@ -526,20 +552,26 @@ final class _HostSearch {
       final input = _SearchLine(
         bytes,
         firstLine: lineNumber == 1,
+        terminated: terminated,
         check: checkSearch,
       );
-      final items = <_Json>[];
-      var first = 0;
-      for (final match
-          in pattern.matches(input, checkSearch).take(_maxSubmatches)) {
-        if (items.isEmpty) first = input.unitsBefore(match.start);
-        items.add({
-          'text': input.text(match.start, match.end),
-          'start': input.offsets[match.start],
-          'end': input.offsets[match.end],
-        });
-      }
-      if (items.isNotEmpty) {
+      final spans = pattern.spansForLine(
+        input,
+        check: checkSearch,
+        limit: _maxSubmatches,
+      );
+      if (spans != null) {
+        final first = spans.isEmpty
+            ? 0
+            : input.unitsBeforeByte(spans.first.start);
+        final items = [
+          for (final match in spans)
+            <String, Object?>{
+              'text': input.textBytes(match.start, match.end),
+              'start': match.start,
+              'end': match.end,
+            },
+        ];
         final text = input.text(0, input.runes.length);
         final shown = _preview(terminated ? '$text\n' : text, first);
         result.add({
@@ -556,10 +588,10 @@ final class _HostSearch {
 
     await for (final chunk in _searchByteChunks(File(path).openRead())) {
       checkSearch();
-      // The default rg walker skips files containing NUL, but an explicit
-      // file can be searched as binary. BOM-decoded streams use LF in place
-      // of NUL as their line boundary; regular raw explicit files retain it.
-      if (!explicit && chunk.bytes.contains(0)) return const [];
+      // Searcher/Glue's line-buffer Quit mode discards the chunk that first
+      // reveals NUL, not matches already emitted from earlier chunks. Explicit
+      // decoded streams convert NUL into LF; raw explicit files keep NUL.
+      if (!explicit && chunk.bytes.contains(0)) return result;
       var start = 0;
       for (var i = 0; i < chunk.bytes.length; i++) {
         final byte = chunk.bytes[i];
@@ -687,91 +719,8 @@ final class _Ignore {
   final int priority;
 
   bool? matches(String path, bool directory) {
-    if (pattern.directoryOnly && !directory) return null;
     final relative = p.split(p.relative(path, from: root)).join('/');
-    if (!pattern.rawMatch(relative)) return null;
-    return !pattern.negative;
-  }
-}
-
-/// Globset-like matching for *, **, ?, bracket classes and brace alternatives.
-/// Plain basename patterns match anywhere; slash patterns stay rooted.
-final class _Glob {
-  _Glob(String pattern)
-    : negative = pattern.startsWith('!'),
-      directoryOnly = pattern.endsWith('/'),
-      _matcher = _compile(pattern);
-
-  final bool negative, directoryOnly;
-  final RegExp _matcher;
-
-  bool rawMatch(String path) => _matcher.hasMatch(path);
-  bool matches(String path) =>
-      directoryOnly ? negative : negative != rawMatch(path);
-
-  static RegExp _compile(String pattern) {
-    final negative = pattern.startsWith('!');
-    var body = negative ? pattern.substring(1) : pattern;
-    final anchored = body.startsWith('/');
-    if (anchored) body = body.substring(1);
-    if (body.endsWith('/')) body = body.substring(0, body.length - 1);
-    final re = StringBuffer('^');
-    if (!anchored && !body.contains('/')) re.write('(?:.*/)?');
-    var braces = 0;
-    for (var i = 0; i < body.length; i++) {
-      final ch = body[i];
-      switch (ch) {
-        case r'\':
-          if (++i == body.length) {
-            throw const FormatException('Trailing escape');
-          }
-          re.write(RegExp.escape(body[i]));
-        case '*':
-          if (i + 1 < body.length && body[i + 1] == '*') {
-            i++;
-            if (i + 1 < body.length && body[i + 1] == '/') {
-              i++;
-              re.write('(?:.*/)?');
-            } else {
-              re.write('.*');
-            }
-          } else {
-            re.write('[^/]*');
-          }
-        case '?':
-          re.write('[^/]');
-        case '[':
-          final end = body.indexOf(']', i + 1);
-          if (end <= i + 1) {
-            throw const FormatException('Unclosed or empty character class');
-          }
-          final group = body.substring(i + 1, end);
-          final content = group.startsWith('!')
-              ? '^${group.substring(1)}'
-              : group;
-          if (content.isEmpty ||
-              content == '^' ||
-              content.contains('[:') ||
-              content.contains(r'\')) {
-            throw const FormatException('Unsupported character class');
-          }
-          re.write('(?=[^/])[$content]');
-          i = end;
-        case '{':
-          re.write('(?:');
-          braces++;
-        case ',' when braces > 0:
-          re.write('|');
-        case '}':
-          if (braces == 0) throw const FormatException('Unexpected }');
-          re.write(')');
-          braces--;
-        default:
-          re.write(RegExp.escape(ch));
-      }
-    }
-    if (braces != 0) throw const FormatException('Unclosed brace alternative');
-    return RegExp('${re.toString()}\$');
+    return pattern.rawMatch(relative, directory) ? !pattern.negative : null;
   }
 }
 

@@ -1,13 +1,16 @@
-// Host single-line matching subset for the pinned ripgrep tool boundary.
-// RegExp is used only for isolated Unicode character predicates, never to
-// interpret the model's expression with a different syntax or backtracking.
+// Ordered Thompson matcher for the pinned ripgrep single-line boundary.
+// Compiled Rust-syntax classes use Unicode 16 scalars or raw scoped bytes.
 part of 'opencode_file_search.dart';
 
 typedef _Span = ({int start, int end});
 typedef _RuneTest = bool Function(int rune);
-typedef _PositionTest = bool Function(_SearchLine line, int position);
+typedef _PositionTest = bool Function(
+  _SearchLine line,
+  int position,
+  bool reporting,
+);
 typedef _Build = int Function(_PatternProgram program, int next);
-typedef _Thread = ({int instruction, int start});
+typedef _Thread = ({int instruction, int start, int pending});
 
 // rg's default compiled-program cap (observed: 104857600 bytes). The VM
 // estimates 64 B per Dart instruction including list storage. This is an
@@ -27,9 +30,10 @@ sealed class _Instruction {}
 final class _Accept extends _Instruction {}
 
 final class _Consume extends _Instruction {
-  _Consume(this.matches, this.next);
+  _Consume(this.matches, this.next, {required this.unicode});
   final _RuneTest matches;
   final int next;
+  final bool unicode;
 }
 
 final class _Assert extends _Instruction {
@@ -85,17 +89,24 @@ _Build _alternatives(List<_Build> alternatives) {
   };
 }
 
-_Build _consume(_RuneTest test) =>
-    (program, next) => program.emit(_Consume(test, next));
+_Build _consume(_RuneTest test, {bool unicode = true}) =>
+    (program, next) => program.emit(_Consume(test, next, unicode: unicode));
 
 _Build _assert(_PositionTest test) =>
     (program, next) => program.emit(_Assert(test, next));
 
 _Build _repeat(_Build atom, int min, int? max, bool greedy) {
   if (atom == _empty || max == 0) return _empty;
-  return (program, next) {
+  return (program, end) {
+    _Split choice(int consume, int exit) =>
+        greedy ? _Split(consume, exit) : _Split(exit, consume);
+    var next = end;
+    var prefix = min;
     if (max == null) {
-      final fork = _Split(next, next);
+      // Match the pinned Thompson compiler's c_at_least. Reuse the last
+      // mandatory atom when looping. For * the equivalent (x+)? shape also
+      // preserves leftmost priority when the atom can match without input.
+      final fork = choice(end, end);
       final loop = program.emit(fork);
       final more = atom(program, loop);
       if (greedy) {
@@ -103,14 +114,15 @@ _Build _repeat(_Build atom, int min, int? max, bool greedy) {
       } else {
         fork.second = more;
       }
-      next = loop;
+      next = min == 0 ? program.emit(choice(more, end)) : more;
+      if (prefix > 0) prefix--;
     } else {
       for (var i = min; i < max; i++) {
         final more = atom(program, next);
-        next = program.emit(greedy ? _Split(more, next) : _Split(next, more));
+        next = program.emit(choice(more, end));
       }
     }
-    for (var i = 0; i < min; i++) {
+    for (var i = 0; i < prefix; i++) {
       next = atom(program, next);
     }
     return next;
@@ -126,22 +138,21 @@ final class _SearchPattern {
   }) {
     check();
     final runes = pattern.runes.toList();
-    if (runes.contains(10)) {
+    if (literal && runes.any((rune) => rune == 0 || rune == 10)) {
       throw const _PatternError(
-        'multi-line patterns are not supported',
-        unsupported: true,
+        'literal pattern contains a NUL or line terminator',
       );
     }
-    final expression = literal
-        ? _sequence([
-            for (final rune in runes)
-              _consume(_literalRune(rune, caseSensitive)),
-          ])
-        : _SearchParser(
-            runes,
-            caseSensitive: caseSensitive,
-            check: check,
-          ).parse();
+    final parser = literal
+        ? null
+        : _SearchParser(runes, caseSensitive: caseSensitive, check: check);
+    final expression =
+        parser?.parse() ??
+        _sequence([
+          for (final rune in runes) _consume(_literalRune(rune, caseSensitive)),
+        ]);
+    _absoluteStart = parser?.absoluteStart ?? false;
+    _crlfLook = parser?.crlfLook ?? false;
     final program = _PatternProgram(check);
     _start = expression(program, 0);
     _ops = program.ops;
@@ -150,54 +161,122 @@ final class _SearchPattern {
 
   late final List<_Instruction> _ops;
   late final int _start;
+  late final bool _absoluteStart;
+  late final bool _crlfLook;
 
-  Iterable<_Span> matches(_SearchLine line, void Function() check) sync* {
+  /// A line may be selected even when no spans can be reported for it.
+  /// Ripgrep's printer re-evaluates with preceding bytes still in context,
+  /// unlike line-candidate matching. It caps the context at the row's end
+  /// with the terminator trimmed; offsets at the untrimmed row end are omitted.
+  List<_Span>? spansForLine(
+    _SearchLine line, {
+    required void Function() check,
+    required int limit,
+  }) {
+    // ripgrep 16.0.0 crates/printer/src/{json.rs:626–657,util.rs:511–535}.
+    final after = line.lengthBytes + (line.terminated ? 1 : 0);
+    final hasPrefix = _absoluteStart && !line.firstLine;
+    final clipsCrlf = _crlfLook && line.hasTrailingCrlf;
+    final candidates = _matches(line, check, reporting: false);
+    if (hasPrefix || clipsCrlf) {
+      if (candidates.isEmpty) return null;
+      return _matches(
+        line,
+        check,
+        reporting: true,
+      ).takeWhile((span) => span.start < after).take(limit).toList();
+    }
+    final iterator = candidates.iterator;
+    if (!iterator.moveNext()) return null;
+    final spans = <_Span>[];
+    do {
+      if (iterator.current.start >= after) break;
+      spans.add(iterator.current);
+    } while (spans.length < limit && iterator.moveNext());
+    return spans;
+  }
+
+  Iterable<_Span> _matches(
+    _SearchLine line,
+    void Function() check, {
+    required bool reporting,
+  }) sync* {
     var from = 0;
     int? previousEnd;
-    while (from <= line.runes.length) {
-      final result = _find(line, from, check);
+    while (from <= line.lengthBytes) {
+      final result = _find(line, from, check, reporting: reporting);
       if (result == null) break;
       final empty = result.start == result.end;
       from = empty ? result.end + 1 : result.end;
-      // Rust's iterator skips empty matches immediately after a prior match.
+      // Rust's byte iterator skips empty matches right after a prior match.
       if (empty && result.end == previousEnd) continue;
       previousEnd = result.end;
       yield result;
     }
   }
 
-  _Span? _find(_SearchLine line, int from, void Function() check) {
+  _Span? _find(
+    _SearchLine line,
+    int from,
+    void Function() check, {
+    required bool reporting,
+  }) {
     var active = <_Thread>[];
     var seen = <int>{};
     var next = <_Thread>[];
     var nextSeen = <int>{};
+    var runeIndex = line._atOrAfter(from);
     _Span? best;
     void accept(int start, int end) => best = (start: start, end: end);
 
-    for (var pos = from; pos <= line.runes.length; pos++) {
+    for (var pos = from; pos <= line.lengthBytes; pos++) {
       if ((pos & 255) == 0) check();
       // Earlier starts and alternatives have priority. After an accept only
       // still-live higher priority threads may replace its result.
       if (best == null) {
-        _enqueue(active, seen, _start, pos, pos, line, accept);
+        _enqueue(active, seen, _start, pos, pos, line, reporting, accept);
       }
-      if (pos == line.runes.length) return best;
+      if (pos == line.lengthBytes) return best;
       next.clear();
       nextSeen.clear();
-      final rune = line.runes[pos];
+      while (line.offsets[runeIndex] < pos) {
+        runeIndex++;
+      }
+      final startsRune = line.offsets[runeIndex] == pos;
+      final rune = startsRune ? line.runes[runeIndex] : -1;
+      final byte = line.byteAt(pos);
       for (final thread in active) {
-        final op = _ops[thread.instruction] as _Consume;
-        if (rune >= 0 &&
-            op.matches(rune) &&
-            _enqueue(
-              next,
-              nextSeen,
-              op.next,
-              thread.start,
-              pos + 1,
-              line,
-              accept,
-            )) {
+        var nextInstruction = thread.instruction;
+        var remaining = thread.pending;
+        if (remaining == 0) {
+          final op = _ops[thread.instruction] as _Consume;
+          final value = op.unicode ? rune : byte;
+          if (value < 0 || !op.matches(value)) continue;
+          nextInstruction = op.next;
+          remaining = op.unicode ? line.offsets[runeIndex + 1] - pos : 1;
+        }
+        // A successfully matched scalar takes 1–4 ordered byte transitions.
+        // The pending state competes with raw-byte alternatives at the same
+        // priority, rather than letting faster byte branches win incorrectly.
+        if (remaining > 1) {
+          final pending = remaining - 1;
+          if (nextSeen.add((nextInstruction << 2) | pending)) {
+            next.add((
+              instruction: nextInstruction,
+              start: thread.start,
+              pending: pending,
+            ));
+          }
+        } else if (_enqueue(
+          next,
+          nextSeen,
+          nextInstruction,
+          thread.start,
+          pos + 1,
+          line,
+          reporting,
+          accept,
+        )) {
           break;
         }
       }
@@ -219,26 +298,27 @@ final class _SearchPattern {
     int start,
     int position,
     _SearchLine line,
+    bool reporting,
     void Function(int, int) accept,
   ) {
     if (_ops[instruction] is _Consume) {
-      if (seen.add(instruction)) {
-        threads.add((instruction: instruction, start: start));
+      if (seen.add(instruction << 2)) {
+        threads.add((instruction: instruction, start: start, pending: 0));
       }
       return false;
     }
     final pending = [instruction];
     while (pending.isNotEmpty) {
       final ip = pending.removeLast();
-      if (!seen.add(ip)) continue;
+      if (!seen.add(ip << 2)) continue;
       switch (_ops[ip]) {
         case _Accept():
           accept(start, position);
           return true;
         case _Consume():
-          threads.add((instruction: ip, start: start));
+          threads.add((instruction: ip, start: start, pending: 0));
         case _Assert(:final matches, :final next):
-          if (matches(line, position)) pending.add(next);
+          if (matches(line, position, reporting)) pending.add(next);
         case _Split(:final first, :final second):
           pending
             ..add(second)
@@ -250,22 +330,38 @@ final class _SearchPattern {
 }
 
 const _ignoreCase = 1;
-const _dotAll = 2;
+const _lineAnchors = 2;
 const _ungreedy = 4;
 const _crlf = 8;
+const _extended = 16;
+const _unicodeMode = 32;
+const _dotAll = 64;
+
+enum _Boundary { word, notWord, start, end, startHalf, endHalf }
+
+typedef _LiteralAtom = ({int rune, bool rawByte});
 
 final class _SearchParser {
   _SearchParser(this.source, {required bool caseSensitive, required this.check})
-    : flags = caseSensitive ? 0 : _ignoreCase;
+    : flags = _unicodeMode | _lineAnchors | (caseSensitive ? 0 : _ignoreCase);
 
   final List<int> source;
   final void Function() check;
   int position = 0;
   int flags;
   int depth = 0;
+  bool _commentAteEnd = false;
+  bool absoluteStart = false;
+  bool crlfLook = false;
   final _captureNames = <String>{};
   bool get sensitive => flags & _ignoreCase == 0;
-  int get peek => position < source.length ? source[position] : -1;
+  bool get unicode => flags & _unicodeMode != 0;
+  int get _raw => position < source.length ? source[position] : -1;
+
+  int get peek {
+    if (flags & _extended != 0) _skipTrivia();
+    return _raw;
+  }
 
   int _next() {
     final char = source[position++];
@@ -273,18 +369,39 @@ final class _SearchParser {
     return char;
   }
 
-  bool eat(int char) {
-    if (peek != char) return false;
+  void _skipTrivia() {
+    while (_raw >= 0) {
+      if (_unicodeSpace.contains(_raw)) {
+        _next();
+      } else if (_raw == 0x23) {
+        while (_raw >= 0 && _raw != 10) {
+          _next();
+        }
+        if (_raw < 0) _commentAteEnd = true;
+      } else {
+        return;
+      }
+    }
+  }
+
+  bool _eatRaw(int char) {
+    if (_raw != char) return false;
     _next();
     return true;
   }
 
+  bool eat(int char) {
+    if (peek != char) return false;
+    return _eatRaw(char);
+  }
+
   Never invalid(String message) => throw _PatternError(message);
-  Never unavailable(String message) =>
-      throw _PatternError(message, unsupported: true);
 
   _Build parse() {
     final result = _choice();
+    if (_commentAteEnd) {
+      invalid('extended-mode comment leaves the enclosing group unclosed');
+    }
     if (position != source.length) invalid('unexpected closing parenthesis');
     return result;
   }
@@ -306,41 +423,40 @@ final class _SearchParser {
     final char = _next();
     return switch (char) {
       0x28 => _group(),
-      0x5b => _consume(_class()),
+      0x5b => _consume(_topClass().contains, unicode: unicode),
       0x5c => _escape(),
-      0x2e => _consume(
-        flags & _dotAll == 0 ? (rune) => rune != 10 : (_) => true,
-      ),
-      0x5e => _assert((_, pos) => pos == 0),
-      0x24 => _assert(_endOfLine(flags & _crlf != 0)),
+      0x2e => _dot(),
+      0x5e => _startOfLine(),
+      0x24 => _endOfLine(),
       0x2a ||
       0x2b ||
       0x3f ||
       0x7b => invalid('repetition has no preceding expression'),
-      _ => _consume(_literalRune(char, sensitive)),
+      _ => _literal((rune: char, rawByte: false)),
     };
   }
 
   _Build? _group() {
     final savedFlags = flags;
-    if (eat(0x3f) && !eat(0x3a)) {
-      if (peek == 0x3d ||
-          peek == 0x21 ||
-          peek == 0x3c &&
+    if (eat(0x3f) && !_eatRaw(0x3a)) {
+      if (_raw == 0x3d ||
+          _raw == 0x21 ||
+          _raw == 0x3c &&
               position + 1 < source.length &&
               (source[position + 1] == 0x3d || source[position + 1] == 0x21)) {
         invalid('lookaround is not supported by Rust regular expressions');
       }
-      if (eat(0x50)) {
-        if (!eat(0x3c)) invalid('invalid capture group');
+      if (_eatRaw(0x50)) {
+        if (!_eatRaw(0x3c)) invalid('invalid capture group');
         _captureName();
-      } else if (eat(0x3c)) {
+      } else if (_eatRaw(0x3c)) {
         _captureName();
       } else {
-        bool turnedOff = false;
+        var nextFlags = flags;
+        var turnedOff = false;
         var offFlag = false;
         final used = <int>{};
-        while (peek != 0x3a && peek != 0x29 && peek >= 0) {
+        while (_raw != 0x3a && _raw != 0x29 && _raw >= 0) {
           final flag = _next();
           if (flag == 0x2d) {
             if (turnedOff) invalid('repeated flag negation');
@@ -354,18 +470,21 @@ final class _SearchParser {
             0x73 => _dotAll,
             0x55 => _ungreedy,
             0x52 => _crlf,
-            0x6d => 0, // Input is already split on LF.
-            0x75 when !turnedOff => 0,
-            0x75 => unavailable('byte-mode expressions (Unicode disabled)'),
-            0x78 => unavailable('extended whitespace and comment mode'),
+            0x6d => _lineAnchors,
+            0x75 => _unicodeMode,
+            0x78 => _extended,
             _ => invalid('unrecognized regex flag'),
           };
-          flags = turnedOff ? flags & ~bit : flags | bit;
+          nextFlags = turnedOff ? nextFlags & ~bit : nextFlags | bit;
         }
         if (used.isEmpty) invalid('empty regex flags');
         if (turnedOff && !offFlag) invalid('dangling flag negation');
-        if (eat(0x29)) return null;
-        if (!eat(0x3a)) invalid('unclosed regex flag group');
+        if (_eatRaw(0x29)) {
+          flags = nextFlags;
+          return null;
+        }
+        if (!_eatRaw(0x3a)) invalid('unclosed regex flag group');
+        flags = nextFlags;
       }
     }
 
@@ -379,31 +498,38 @@ final class _SearchParser {
 
   void _captureName() {
     final start = position;
-    if (peek != 0x5f && !_alphabetic(peek)) {
+    if (_raw != 0x5f && !_alphabetic(_raw)) {
       invalid('invalid capture group character');
     }
     _next();
-    while (peek >= 0 && peek != 0x3e) {
-      if (!_alphabetic(peek) &&
-          !_numberCharacter(peek) &&
-          ![0x5f, 0x2e, 0x5b, 0x5d].contains(peek)) {
+    while (_raw >= 0 && _raw != 0x3e) {
+      if (!_alphabetic(_raw) &&
+          !_numberCharacter(_raw) &&
+          ![0x5f, 0x2e, 0x5b, 0x5d].contains(_raw)) {
         invalid('invalid capture group character');
       }
       _next();
     }
     final name = String.fromCharCodes(source.getRange(start, position));
-    if (!eat(0x3e)) invalid('unclosed capture group name');
+    if (!_eatRaw(0x3e)) invalid('unclosed capture group name');
     if (!_captureNames.add(name)) invalid('duplicate capture group name');
   }
 
   int? _number() {
+    while (_unicodeSpace.contains(_raw)) {
+      _next();
+    }
     var value = 0;
-    final start = position;
+    var digits = 0;
     while (peek >= 0x30 && peek <= 0x39) {
       value = value * 10 + _next() - 0x30;
       if (value > 0xffffffff) invalid('decimal literal invalid');
+      digits++;
     }
-    return position == start ? null : value;
+    while (_unicodeSpace.contains(_raw)) {
+      _next();
+    }
+    return digits == 0 ? null : value;
   }
 
   _Build _quantifiers(_Build atom) {
@@ -434,75 +560,251 @@ final class _SearchParser {
   }
 
   _Build _escape() {
-    final code = peek;
-    if (code == 0x41 || code == 0x7a || code == 0x62 || code == 0x42) {
+    final code = _raw;
+    if (code < 0) invalid('trailing escape');
+    if (code == 0x41 || code == 0x7a) {
       _next();
-      if ((code == 0x62 || code == 0x42) && peek == 0x7b) {
-        unavailable('specialized word boundaries');
-      }
-      return _assert(switch (code) {
-        0x41 => (_, pos) => pos == 0,
-        0x7a => (line, pos) => pos == line.runes.length,
-        _ => (line, pos) => _boundary(line, pos) == (code == 0x62),
-      });
+      return code == 0x41
+          ? _absoluteStartAssert()
+          : _assert((line, pos, _) => pos == line.lengthBytes);
     }
-    return _consume(_escapedRune().test);
+    if (code == 0x62 || code == 0x42 || code == 0x3c || code == 0x3e) {
+      _next();
+      var kind = switch (code) {
+        0x62 => _Boundary.word,
+        0x42 => _Boundary.notWord,
+        0x3c => _Boundary.start,
+        _ => _Boundary.end,
+      };
+      final opening = position;
+      if (code == 0x62 && _eatRaw(0x7b)) {
+        while (_unicodeSpace.contains(_raw)) {
+          _next();
+        }
+        // A decimal brace following \\b is a repetition, not a name.
+        if (_raw >= 0x30 && _raw <= 0x39) {
+          position = opening;
+          return _assert(_boundary(kind, unicode));
+        }
+        final name = <int>[];
+        while (peek >= 0 && peek != 0x7d) {
+          name.add(_next());
+        }
+        if (!eat(0x7d)) invalid('unclosed word boundary');
+        kind = switch (String.fromCharCodes(name)) {
+          'start' => _Boundary.start,
+          'end' => _Boundary.end,
+          'start-half' => _Boundary.startHalf,
+          'end-half' => _Boundary.endHalf,
+          _ => invalid('unrecognized word boundary'),
+        };
+      }
+      return _assert(_boundary(kind, unicode));
+    }
+    final term = _escapedTerm();
+    return term.literal != null
+        ? _literal(term.literal!)
+        : _consume(term.set!.contains, unicode: unicode);
   }
 
-  _RuneTest _class() {
+  _Build _dot() {
+    final excludesCr = flags & _crlf != 0 && flags & _dotAll == 0;
+    return _consume(
+      excludesCr ? (rune) => rune != 10 && rune != 13 : (rune) => rune != 10,
+      unicode: unicode,
+    );
+  }
+
+  _Build _startOfLine() {
+    if (flags & _lineAnchors == 0) return _absoluteStartAssert();
+    if (flags & _crlf == 0) return _assert((_, pos, _) => pos == 0);
+    crlfLook = true;
+    return _assert(
+      (line, pos, reporting) =>
+          pos == 0 ||
+          (reporting || pos != line.lengthBytes || !line.hasTrailingCrlf) &&
+              line.byteAt(pos - 1) == 13,
+    );
+  }
+
+  _Build _endOfLine() {
+    if (flags & (_lineAnchors | _crlf) != (_lineAnchors | _crlf)) {
+      return _assert((line, pos, _) => pos == line.lengthBytes);
+    }
+    crlfLook = true;
+    return _assert(
+      (line, pos, reporting) => pos == line.lengthBytes
+          ? reporting || !line.hasTrailingCrlf
+          : line.byteAt(pos) == 13,
+    );
+  }
+
+  _Build _absoluteStartAssert() {
+    absoluteStart = true;
+    return _assert(
+      (line, pos, reporting) => pos == 0 && (!reporting || line.firstLine),
+    );
+  }
+
+  _RuneSet _topClass() {
+    final set = _class();
+    // The Rust HIR simplifies a singleton class to a literal. The line
+    // search builder rejects a literal LF/NUL but permits multi-member sets
+    // containing them (LF cannot be consumed by this line scanner).
+    if (set.bounds.length == 2 &&
+        set.bounds.last == set.bounds.first + 1 &&
+        (set.bounds.first == 0 || set.bounds.first == 10)) {
+      invalid('regex contains a NUL or line terminator');
+    }
+    return set;
+  }
+
+  _Build _literal(_LiteralAtom value) {
+    final rune = value.rune;
+    if (rune == 10 || rune == 0) {
+      invalid('regex contains a NUL or line terminator');
+    }
+    if (unicode || value.rawByte || rune <= 0x7f) {
+      return _consume(
+        _literalRune(rune, sensitive, unicode: unicode),
+        unicode: unicode,
+      );
+    }
+    // In -u a verbatim or Unicode escape still denotes its UTF-8 sequence;
+    // only the fixed two-digit x escape is a raw byte.
+    return _sequence([
+      for (final byte in utf8.encode(String.fromCharCode(rune)))
+        _consume(_literalRune(byte, true, unicode: false), unicode: false),
+    ]);
+  }
+
+  _RuneSet _fold(_RuneSet set) =>
+      sensitive ? set : set.folded(unicode: unicode);
+
+  _RuneSet _class() {
+    if (++depth > _maxNesting) {
+      invalid('character-class nesting limit exceeded');
+    }
     final negate = eat(0x5e);
-    final tests = <_RuneTest>[];
-    var closed = false;
-    while (peek >= 0) {
-      if (tests.isNotEmpty && eat(0x5d)) {
-        closed = true;
-        break;
+    var group = _emptySet;
+    var precededByDash = false;
+    while (eat(0x2d)) {
+      group = _RuneSet.range(0x2d, 0x2d);
+      precededByDash = true;
+    }
+    if (!precededByDash && eat(0x5d)) group = _RuneSet.range(0x5d, 0x5d);
+    var left = _emptySet;
+    var operation = _ClassOp.union;
+    while (peek >= 0 && peek != 0x5d) {
+      if (position + 1 < source.length && peek == source[position + 1]) {
+        final next = switch (peek) {
+          0x26 => _ClassOp.intersection,
+          0x2d => _ClassOp.difference,
+          0x7e => _ClassOp.symmetricDifference,
+          _ => null,
+        };
+        if (next != null) {
+          _next();
+          _next();
+          left = left.combine(_fold(group), operation);
+          operation = next;
+          group = _emptySet;
+          continue;
+        }
       }
-      if (peek == 0x5b) unavailable('nested or POSIX character classes');
-      if (position + 1 < source.length &&
-          peek == source[position + 1] &&
-          [0x26, 0x2d, 0x7e].contains(peek)) {
-        unavailable('character-class set operators');
+      if (eat(0x5b)) {
+        group = group.union(_maybePosix() ?? _class());
+        continue;
       }
       final start = _classTerm();
-      if (peek == 0x2d &&
-          position + 1 < source.length &&
-          source[position + 1] != 0x5d) {
-        if (source[position + 1] == 0x2d) {
-          unavailable('character-class subtraction');
-        }
+      if (peek == 0x2d) {
+        final dash = position;
         _next();
-        final end = _classTerm();
-        if (start.rune == null || end.rune == null || start.rune! > end.rune!) {
-          invalid('invalid character-class range');
+        if (peek == 0x5d || peek == 0x2d || peek < 0) {
+          position = dash;
+        } else {
+          final end = _classTerm();
+          final first = start.literal;
+          final last = end.literal;
+          if (first == null || last == null || first.rune > last.rune) {
+            invalid('invalid character-class range');
+          }
+          final low = _classRune(first);
+          final high = _classRune(last);
+          if (!unicode && low > high) invalid('invalid byte class range');
+          group = group.union(_RuneSet.range(low, high));
+          continue;
         }
-        tests.add(_rangeRune(start.rune!, end.rune!, sensitive));
+      }
+      if (start.literal case final literal?) {
+        final code = _classRune(literal);
+        group = group.union(_RuneSet.range(code, code));
       } else {
-        tests.add(start.test);
+        group = group.union(start.set!);
       }
     }
-    if (!closed) invalid('unclosed character class');
-    return (rune) => tests.any((test) => test(rune)) != negate;
+    if (!eat(0x5d)) invalid('unclosed character class');
+    depth--;
+    final settled = left.combine(_fold(group), operation);
+    return negate ? settled.negate(unicode: unicode) : settled;
   }
 
-  ({int? rune, _RuneTest test}) _classTerm() {
-    if (eat(0x5c)) return _escapedRune(inClass: true);
-    final code = _next();
-    return (rune: code, test: _literalRune(code, sensitive));
+  int _classRune(_LiteralAtom term) {
+    if (!unicode && !term.rawByte && term.rune > 0x7f) {
+      invalid('Unicode scalar not allowed in byte-mode character class');
+    }
+    return term.rune;
   }
 
-  ({int? rune, _RuneTest test}) _escapedRune({bool inClass = false}) {
-    if (peek < 0) invalid('trailing escape');
+  _RuneSet? _maybePosix() {
+    final opening = position;
+    if (!_eatRaw(0x3a)) return null;
+    final negate = _eatRaw(0x5e);
+    final start = position;
+    while (_raw >= 0x61 && _raw <= 0x7a) {
+      _next();
+    }
+    final set =
+        _asciiClasses[String.fromCharCodes(source.getRange(start, position))];
+    if (set == null || !_eatRaw(0x3a) || !_eatRaw(0x5d)) {
+      // Rust treats an unknown ASCII class as ordinary nested class syntax.
+      position = opening;
+      return null;
+    }
+    final folded = _fold(set);
+    return negate ? folded.negate(unicode: unicode) : folded;
+  }
+
+  ({_LiteralAtom? literal, _RuneSet? set}) _classTerm() {
+    if (eat(0x5c)) return _escapedTerm(inClass: true);
+    if (peek < 0) invalid('unclosed character class');
+    return (literal: (rune: _next(), rawByte: false), set: null);
+  }
+
+  ({_LiteralAtom? literal, _RuneSet? set}) _escapedTerm({
+    bool inClass = false,
+  }) {
+    if (_raw < 0) invalid('trailing escape');
     final code = _next();
-    final _RuneTest? shared = switch (code) {
-      0x64 || 0x44 => _digit,
-      0x73 || 0x53 => _space,
-      0x77 || 0x57 => _word,
-      0x70 || 0x50 => _unicodeProperty(),
+    if (code == 0x70 || code == 0x50) {
+      if (!unicode) invalid('Unicode property used with Unicode mode disabled');
+      return (literal: null, set: _unicodeClass(code == 0x50));
+    }
+    final shortcuts = switch (code) {
+      0x64 || 0x44 => unicode ? _unicodeDigit : _asciiDigit,
+      0x73 || 0x53 => unicode ? _unicodeSpace : _asciiSpace,
+      0x77 || 0x57 => unicode ? _unicodeWord : _asciiWord,
       _ => null,
     };
-    if (shared != null) {
-      return (rune: null, test: (rune) => shared(rune) == (code >= 0x61));
+    if (shortcuts != null) {
+      final set = _fold(shortcuts);
+      return (
+        literal: null,
+        set: code < 0x61 ? set.negate(unicode: unicode) : set,
+      );
+    }
+    if (code == 0x78 || code == 0x75 || code == 0x55) {
+      return (literal: _hexRune(code), set: null);
     }
     final literal = switch (code) {
       0x61 => 7,
@@ -510,22 +812,29 @@ final class _SearchParser {
       0x74 => 9,
       0x76 => 11,
       0x72 => 13,
-      0x6e => unavailable('matching a line terminator needs multi-line search'),
-      0x78 || 0x75 || 0x55 => _hexRune(code),
+      0x6e => 10,
       >= 0x30 && <= 0x39 => invalid(
         'backreferences and octal escapes are not supported by Rust regex',
       ),
-      _ when r'\.^$*+?()[]{}|-#&~ '.runes.contains(code) => code,
+      // regex-syntax::is_escapeable_character: ASCII punctuation and
+      // whitespace are escapable, except the special boundaries below.
+      _
+          when code < 0x80 &&
+              !(code >= 0x41 && code <= 0x5a) &&
+              !(code >= 0x61 && code <= 0x7a) &&
+              code != 0x3c &&
+              code != 0x3e =>
+        code,
       _ => invalid(
         inClass
             ? 'invalid character-class escape'
             : 'unrecognized escape sequence',
       ),
     };
-    return (rune: literal, test: _literalRune(literal, sensitive));
+    return (literal: (rune: literal, rawByte: false), set: null);
   }
 
-  int _hexRune(int code) {
+  _LiteralAtom _hexRune(int code) {
     final braced = eat(0x7b);
     final width = switch (code) {
       0x78 => 2,
@@ -550,122 +859,100 @@ final class _SearchParser {
         rune >= 0xd800 && rune <= 0xdfff) {
       invalid('invalid Unicode scalar');
     }
-    if (rune == 10) {
-      unavailable('matching a line terminator needs multi-line search');
-    }
-    return rune;
+    return (rune: rune, rawByte: !braced && code == 0x78);
   }
 
-  _RuneTest _unicodeProperty() {
-    final name = <int>[];
+  _RuneSet _unicodeClass(bool negated) {
+    final chars = <int>[];
     if (eat(0x7b)) {
       while (peek >= 0 && peek != 0x7d) {
-        name.add(_next());
+        chars.add(_next());
       }
-      if (!eat(0x7d) || name.isEmpty) invalid('invalid Unicode property');
+      if (!eat(0x7d) || chars.isEmpty) invalid('invalid Unicode property');
     } else {
       if (peek < 0) invalid('missing Unicode property');
-      name.add(_next());
+      chars.add(_next());
     }
-    final raw = String.fromCharCodes(name);
-    final safe = switch (raw) {
-      'L' ||
-      'Letter' ||
-      'N' ||
-      'Number' ||
-      'Nd' ||
-      'Decimal_Number' ||
-      'Lu' ||
-      'Uppercase_Letter' ||
-      'Ll' ||
-      'Lowercase_Letter' ||
-      'M' ||
-      'Mark' ||
-      'Pc' ||
-      'Connector_Punctuation' ||
-      'Alphabetic' ||
-      'White_Space' ||
-      'Script=Greek' => raw,
-      'Greek' => 'Script=Greek',
-      _ => unavailable('Unicode property "$raw"'),
-    };
-    return _oneUnicode('\\p{$safe}', sensitive: sensitive);
+    final raw = String.fromCharCodes(chars);
+    final int split;
+    final int width;
+    if (raw.contains('!=')) {
+      split = raw.indexOf('!=');
+      width = 2;
+      negated = !negated;
+    } else if (raw.contains(':')) {
+      split = raw.indexOf(':');
+      width = 1;
+    } else {
+      split = raw.indexOf('=');
+      width = 1;
+    }
+    final set = split < 0
+        ? _unicodePropertySet(raw, null)
+        : _unicodePropertySet(
+            raw.substring(0, split),
+            raw.substring(split + width),
+          );
+    if (set == null) invalid('unknown Unicode property or value "$raw"');
+    final folded = _fold(set);
+    return negated ? folded.negate(unicode: true) : folded;
   }
 }
 
-_PositionTest _endOfLine(bool crlf) =>
-    (line, index) =>
-        index == line.runes.length ||
-        crlf && index + 1 == line.runes.length && line.runes[index] == 13;
-
-bool _boundary(_SearchLine line, int index) =>
-    (index > 0 && _word(line.runes[index - 1])) !=
-    (index < line.runes.length && _word(line.runes[index]));
-
-_RuneTest _oneUnicode(String source, {bool sensitive = true}) {
-  final regex = RegExp(
-    '^(?:$source)\$',
-    unicode: true,
-    caseSensitive: sensitive,
-  );
-  return (rune) => rune >= 0 && regex.hasMatch(String.fromCharCode(rune));
-}
-
-final _alphabetic = _oneUnicode(r'\p{Alphabetic}');
-final _numberCharacter = _oneUnicode(r'\p{N}');
-final _nonAsciiDigit = _oneUnicode(r'\p{Nd}');
-bool _digit(int rune) =>
-    rune >= 0x30 && rune <= 0x39 || rune > 0x7f && _nonAsciiDigit(rune);
-
-final _nonAsciiWord = _oneUnicode(
-  r'[\p{Alphabetic}\p{M}\p{Nd}\p{Pc}\u200c\u200d]',
-);
-bool _word(int rune) =>
-    _digit(rune) ||
-    rune == 0x5f ||
-    rune >= 0x41 && rune <= 0x5a ||
-    rune >= 0x61 && rune <= 0x7a ||
-    rune > 0x7f && _nonAsciiWord(rune);
-
-bool _space(int rune) =>
-    rune >= 9 && rune <= 13 ||
-    rune == 0x20 ||
-    rune == 0x85 ||
-    rune == 0xa0 ||
-    rune == 0x1680 ||
-    rune >= 0x2000 && rune <= 0x200a ||
-    rune == 0x2028 ||
-    rune == 0x2029 ||
-    rune == 0x202f ||
-    rune == 0x205f ||
-    rune == 0x3000;
-
-_RuneTest _literalRune(int rune, bool sensitive) => sensitive
-    ? (candidate) => candidate == rune
-    : _oneUnicode(RegExp.escape(String.fromCharCode(rune)), sensitive: false);
-
-_RuneTest _rangeRune(int first, int last, bool sensitive) {
-  if (sensitive) return (candidate) => candidate >= first && candidate <= last;
-  final lo = first.toRadixString(16);
-  final hi = last.toRadixString(16);
-  return _oneUnicode('[\\u{$lo}-\\u{$hi}]', sensitive: false);
-}
+_PositionTest _boundary(_Boundary kind, bool unicode) => (line, index, _) {
+  final bool before;
+  final bool after;
+  if (unicode) {
+    final next = line._atOrAfter(index);
+    final boundary = line.offsets[next] == index;
+    before =
+        boundary && next > 0 && _unicodeWord.contains(line.runes[next - 1]);
+    after =
+        boundary &&
+        next < line.runes.length &&
+        _unicodeWord.contains(line.runes[next]);
+    // Unicode negative/half boundaries cannot match inside a valid UTF-8
+    // scalar or beside a malformed required side of the assertion.
+    if ((kind == _Boundary.notWord || kind == _Boundary.startHalf) &&
+        (!boundary || next > 0 && line.runes[next - 1] < 0)) {
+      return false;
+    }
+    if ((kind == _Boundary.notWord || kind == _Boundary.endHalf) &&
+        (!boundary || next < line.runes.length && line.runes[next] < 0)) {
+      return false;
+    }
+  } else {
+    before = index > 0 && _asciiWord.contains(line.byteAt(index - 1));
+    after = index < line.lengthBytes && _asciiWord.contains(line.byteAt(index));
+  }
+  return switch (kind) {
+    _Boundary.word => before != after,
+    _Boundary.notWord => before == after,
+    _Boundary.start => !before && after,
+    _Boundary.end => before && !after,
+    _Boundary.startHalf => !before,
+    _Boundary.endHalf => !after,
+  };
+};
 
 /// Keep original byte boundaries on malformed UTF-8, displaying a maximal
 /// invalid prefix as U+FFFD but never matching it as that actual character.
 final class _SearchLine {
   _SearchLine(
-    Uint8List bytes, {
-    required bool firstLine,
+    this._bytes, {
+    required this.firstLine,
+    required this.terminated,
     required void Function() check,
   }) {
+    final bytes = _bytes;
     final initialBom =
         firstLine &&
         bytes.length >= 3 &&
         bytes[0] == 0xef &&
         bytes[1] == 0xbb &&
         bytes[2] == 0xbf;
-    final prefix = initialBom ? 3 : 0;
+    _prefix = initialBom ? 3 : 0;
+    final prefix = _prefix;
     var i = prefix;
     while (i < bytes.length) {
       if ((runes.length & 0xff) == 0) check();
@@ -708,17 +995,55 @@ final class _SearchLine {
     offsets.add(i - prefix);
   }
 
+  final Uint8List _bytes;
+  final bool firstLine, terminated;
+  late final int _prefix;
   final runes = <int>[];
   final offsets = <int>[];
   int get lengthBytes => offsets.last;
+  bool get hasTrailingCrlf =>
+      terminated && lengthBytes > 0 && byteAt(lengthBytes - 1) == 13;
+
+  int byteAt(int index) => _bytes[_prefix + index];
+
+  int _atOrAfter(int byte) {
+    var lo = 0;
+    var hi = offsets.length - 1;
+    while (lo < hi) {
+      final mid = (lo + hi) >>> 1;
+      if (offsets[mid] < byte) {
+        lo = mid + 1;
+      } else {
+        hi = mid;
+      }
+    }
+    return lo;
+  }
 
   String text(int start, int end) => String.fromCharCodes(
     runes.getRange(start, end).map((value) => value < 0 ? 0xfffd : value),
   );
 
-  int unitsBefore(int index) {
+  String textBytes(int start, int end) {
+    final bytes = Uint8List.sublistView(_bytes, _prefix + start, _prefix + end);
+    final shown = utf8.decode(bytes, allowMalformed: true);
+    // Dart strips a BOM from each separate decode; rg only strips the
+    // physical stream BOM, not an ordinary matched U+FEFF.
+    return bytes.length >= 3 &&
+            bytes[0] == 0xef &&
+            bytes[1] == 0xbb &&
+            bytes[2] == 0xbf
+        ? '\uFEFF$shown'
+        : shown;
+  }
+
+  int unitsBeforeByte(int byte) {
+    final cut = _atOrAfter(byte);
+    // For a split valid scalar, the upstream Unicode preview begins before
+    // that scalar. Raw byte coordinates still point into its actual middle.
+    final end = offsets[cut] == byte ? cut : cut - 1;
     var units = 0;
-    for (var i = 0; i < index; i++) {
+    for (var i = 0; i < end; i++) {
       units += runes[i] > 0xffff ? 2 : 1;
     }
     return units;

@@ -523,6 +523,46 @@ void main() {
   });
 
   test(
+    'directory grep keeps rows emitted before a late binary chunk',
+    () async {
+      final bytes = <int>[
+        ...utf8.encode('needle\n'),
+        for (var i = 0; i < 90000; i++) ...[120, 10],
+        ...utf8.encode('near needle\u0000\nneedle\n'),
+      ];
+      await File(path('late-nul.txt')).writeAsBytes(bytes);
+      final directory = _hits(await grep('needle'));
+      expect(directory.map((hit) => (hit['line'], hit['offset'])), [(1, 0)]);
+      final explicit = _hits(await grep('needle', target: 'late-nul.txt'));
+      expect(explicit.map((hit) => (hit['line'], hit['offset'])), [
+        (1, 0),
+        (90002, 180007),
+        (90003, 180020),
+      ]);
+    },
+  );
+
+  test('ignore files parse valid rules across BOM and damaged lines', () async {
+    await File(path('.ignore')).writeAsBytes([
+      ...utf8.encode('\uFEFFfirst.md\n'),
+      0xff,
+      10,
+      ...utf8.encode('last.md\r\n\uFEFFbom.md\n[unclosed.md\n'),
+    ]);
+    for (final name in [
+      'first.md',
+      'last.md',
+      'bom.md',
+      '\uFEFFbom.md',
+      '[unclosed.md',
+    ]) {
+      await put(name, 'needle');
+    }
+    expect(_paths(_hits(await grep('needle'))), {'bom.md'});
+    expect(_hits(await glob('')).map((entry) => entry['path']), ['bom.md']);
+  });
+
+  test(
     'grep accepts large counted repetitions within the compiled size budget',
     () async {
       final run = List.filled(1300, 'a').join();
@@ -548,6 +588,80 @@ void main() {
       ]);
     },
   );
+
+  test('nullable repeats retain leftmost branch priority', () async {
+    await put('ordered.txt', 'aaaa\n');
+    for (final repeat in ['+', '*', '{1,4}', '{2,}']) {
+      final match = _hits(
+        await grep(
+          r'^(?:\b{start-half}|(?u:.))'
+          '$repeat'
+          'a',
+        ),
+      ).single;
+      expect(match['submatches'], [
+        {'text': 'a', 'start': 0, 'end': 1},
+      ], reason: repeat);
+    }
+  });
+
+  test('CRLF mode and absolute anchors preserve upstream row and span distinctions', () async {
+    await put('anchors.txt', 'a\rb\r\nword\nword');
+    Future<List<List<Object?>>> grepSpans(String expression) async => [
+      for (final hit in _hits(await grep(expression, target: 'anchors.txt')))
+        [
+          hit['line'],
+          [
+            for (final span in (hit['submatches']! as List).cast<_Map>())
+              (span['start'], span['end']),
+          ],
+        ],
+    ];
+
+    expect(await grepSpans(r'(?R)^.*$'), [
+      [
+        1,
+        [(0, 1), (2, 3), (4, 4)],
+      ],
+      [
+        2,
+        [(0, 4)],
+      ],
+      [
+        3,
+        [(0, 4)],
+      ],
+    ]);
+    expect(await grepSpans(r'\Aword\z'), [
+      [2, []],
+      [3, []],
+    ]);
+    expect(await grepSpans(r'(?-m)^word$'), await grepSpans(r'\Aword\z'));
+    expect(await grepSpans(r'\z'), [
+      [
+        1,
+        [(4, 4)],
+      ],
+      [
+        2,
+        [(4, 4)],
+      ],
+      [3, []],
+    ]);
+    expect(await grepSpans(r'[a\n]'), [
+      [
+        1,
+        [(0, 1)],
+      ],
+    ]);
+    expect(await grepSpans(r'[^\n]'), [
+      for (var line = 1; line <= 3; line++)
+        [
+          line,
+          [(0, 1), (1, 2), (2, 3), (3, 4)],
+        ],
+    ]);
+  });
 
   test(
     'grep preserves leftmost alternation, greed, lazy repeats and byte classes',
@@ -576,10 +690,7 @@ void main() {
         'start': 8,
         'end': 13,
       });
-      expect(
-        (await grep(r'(?-u:\xFF)')).error?['message'],
-        contains('byte-mode'),
-      );
+      expect(_hits(await grep(r'(?-u:\xFF)')), isEmpty);
     },
   );
 
@@ -977,12 +1088,16 @@ void main() {
     final unrestricted = await grep('needle', access: visible);
     expect(_paths(_hits(unrestricted)), {'show.txt'});
     final narrowed = await grep('needle', include: '*', access: visible);
-    expect(_paths(_hits(narrowed)), {'ignored.md', 'show.txt'});
+    expect(_paths(_hits(narrowed)), {
+      'ignored.md',
+      'skip/deep.txt',
+      'show.txt',
+    });
     expect(visited, isNot(contains('private/deep.txt')));
 
     expect(
       _hits(await glob('*', access: visible)).map((hit) => hit['path']),
-      unorderedEquals(['ignored.md', 'show.txt']),
+      unorderedEquals(['ignored.md', 'skip/deep.txt', 'show.txt']),
     );
     final denied = await grep('needle', access: (_) => false);
     expect(denied.error?['type'], 'permission.rejected');
@@ -992,6 +1107,70 @@ void main() {
     );
     expect(noIgnoreRead.error?['message'], contains('cannot read'));
   });
+
+  test(
+    'glob overrides distinguish matched directories from unmatched ones',
+    () async {
+      await put('.ignore', 'ignored/\nnested/a.md\n');
+      await put('ignored/deep.md', 'needle');
+      await put('nested/a.md', 'needle');
+      await put('nested/deep.md', 'needle');
+      await put('show.md', 'needle');
+      Set<Object?> paths(SessionLocalToolResult result) =>
+          _hits(result).map((entry) => entry['path']).toSet();
+
+      expect(paths(await glob('*.md')), {
+        'nested/a.md',
+        'nested/deep.md',
+        'show.md',
+      });
+      expect(paths(await glob('ignored')), isEmpty);
+      expect(paths(await glob('ignored/**')), isEmpty);
+      expect(paths(await glob('*')), contains('ignored/deep.md'));
+      expect(paths(await glob('!nested/')), {'show.md'});
+      expect(_paths(_hits(await grep('needle', include: '!nested/'))), {
+        'show.md',
+      });
+    },
+  );
+
+  test('filename globs use globset byte and recursion semantics', () async {
+    await put('one/a.md', '');
+    await put('one/b.md', '');
+    await put('one/deep/a.md', '');
+    await put('one/中.md', '');
+    await put('one/😀.md', '');
+    await put('one/ab.md', '');
+    await put('one/deep/ab.md', '');
+    Set<Object?> paths(SessionLocalToolResult result) =>
+        _hits(result).map((entry) => entry['path']).toSet();
+
+    expect(paths(await glob('one/?.md')), {'one/a.md', 'one/b.md'});
+    expect(paths(await glob('one/???.md')), {'one/中.md'});
+    expect(paths(await glob('one/????.md')), {'one/😀.md'});
+    expect(paths(await glob('one/a**.md')), {'one/a.md', 'one/ab.md'});
+    expect(paths(await glob('one/{,a}b.md')), {'one/ab.md'});
+    expect(paths(await glob('one/**/a.md')), {'one/a.md', 'one/deep/a.md'});
+    expect(paths(await glob('one/**/**/a.md')), {'one/a.md', 'one/deep/a.md'});
+    expect(paths(await glob('one/**/**')), paths(await glob('one/**')));
+    expect(paths(await glob('# comment')), paths(await glob('')));
+  });
+
+  test(
+    'an authorized .jj marker makes nested local Git ignores effective',
+    () async {
+      await put('.git/reference', '');
+      await put('.gitignore', 'outer.md\n');
+      await put('nested/.jj/repo', '');
+      await put('nested/.gitignore', 'inside.md\n');
+      await put('nested/inside.md', 'needle');
+      await put('nested/outer.md', 'needle');
+      expect(_paths(_hits(await grep('needle'))), {'nested/outer.md'});
+      expect(_hits(await glob('')).map((entry) => entry['path']), [
+        'nested/outer.md',
+      ]);
+    },
+  );
 
   test(
     'search skips and read rejects symlinks, even when the scope allows their names',
