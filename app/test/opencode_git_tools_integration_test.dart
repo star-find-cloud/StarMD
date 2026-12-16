@@ -216,6 +216,29 @@ void main() {
       .events(_session)
       .where((event) => event.kind == SessionEventKind.toolFailed);
 
+  Future<SessionToolPermissionPrompt> expectPermission(
+    String call,
+    String action,
+    List<String> expected,
+  ) async {
+    final waiting = Stopwatch()..start();
+    while (permissions.pending(_session).isEmpty &&
+        waiting.elapsed < const Duration(seconds: 5)) {
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+    }
+    final pending = permissions.pending(_session);
+    expect(pending, hasLength(1), reason: '$call: $action');
+    final prompt = pending.single;
+    expect(prompt.request.callId, call);
+    expect(prompt.request.action, action);
+    expect(prompt.request.resources, unorderedEquals(expected));
+    expect(
+      prompt.request.targets.map((target) => target.path),
+      unorderedEquals(expected),
+    );
+    return prompt;
+  }
+
   String contentsAt(String name, {required bool index}) {
     final repo = Repository.open(root.path);
     try {
@@ -348,6 +371,183 @@ void main() {
       expect(await file('private.md').readAsString(), 'hidden payload\n');
     },
   );
+
+  test(
+    'Status asks once for the root and eligible paths before returning names',
+    () async {
+      const staged = 'index.md';
+      const both = 'both.md';
+      const working = 'worktree.md';
+      const denied = 'denied.md';
+      await seed({
+        for (final path in [staged, both, working, denied]) path: 'base\n',
+      });
+      for (final path in [staged, both, denied]) {
+        await file(path).writeAsString('staged\n');
+        await repository.execute(RepositoryCommand.stage, path: path);
+      }
+      for (final path in [both, working, denied]) {
+        await file(path).writeAsString('worktree\n');
+      }
+      permissions.setSessionRules(_session, [
+        SessionPermissionRule(
+          'git_status',
+          file(both).path,
+          SessionPermissionEffect.ask,
+        ),
+        SessionPermissionRule(
+          'git_status',
+          file(denied).path,
+          SessionPermissionEffect.deny,
+        ),
+      ]);
+      bind((step) async* {
+        if (step == 1) yield _call('approve-status', 'git_status');
+        if (step == 2) yield _call('decline-status', 'git_status');
+        yield _finish;
+      });
+
+      final running = run();
+      final paths = [
+        root.path,
+        ...[staged, both, working].map((path) => file(path).path),
+      ];
+      final approval = await expectPermission(
+        'approve-status',
+        'git_status',
+        paths,
+      );
+      Iterable<Object?> successes() => sessions
+          .events(_session)
+          .where((event) => event.kind == SessionEventKind.toolSuccess)
+          .map((event) => event.data['id']);
+      expect(successes(), isEmpty);
+      expect(
+        permissions.reply(approval.id, SessionPermissionReply.once),
+        isTrue,
+      );
+
+      // A one-time decision does not authorize a later status call.
+      final decline = await expectPermission(
+        'decline-status',
+        'git_status',
+        paths,
+      );
+      expect(successes(), ['approve-status']);
+      const feedback = 'Keep the Git status private.';
+      expect(
+        permissions.reply(
+          decline.id,
+          SessionPermissionReply.reject,
+          feedback: feedback,
+        ),
+        isTrue,
+      );
+      await running.timeout(const Duration(seconds: 5));
+      final status = result('approve-status');
+      expect(status['staged'], unorderedEquals([staged, both]));
+      expect(status['unstaged'], unorderedEquals([both, working]));
+      expect(successes(), ['approve-status']);
+      final failure = failures().single.data;
+      expect(failure['id'], 'decline-status');
+      expect(failure['error'], containsPair('type', 'permission.rejected'));
+      expect(failure['error'], containsPair('message', feedback));
+      expect(permissions.pending(_session), isEmpty);
+    },
+  );
+
+  test('Split diff asks only for its own Git and read paths; full diff asks for both', () async {
+    const staged = 'index-only.md';
+    const working = 'worktree-only.md';
+    const deniedGit = 'hidden-index.md';
+    const deniedRead = 'hidden-worktree.md';
+    await seed({
+      for (final path in [staged, working, deniedGit, deniedRead])
+        path: 'base\n',
+    });
+    await file(staged).writeAsString('visible index\n');
+    await file(deniedGit).writeAsString('private index\n');
+    for (final path in [staged, deniedGit]) {
+      await repository.execute(RepositoryCommand.stage, path: path);
+    }
+    await file(working).writeAsString('visible worktree\n');
+    await file(deniedRead).writeAsString('private worktree\n');
+    permissions.setSessionRules(_session, [
+      for (final action in ['git_diff', 'read'])
+        for (final path in [staged, working])
+          SessionPermissionRule(
+            action,
+            file(path).path,
+            SessionPermissionEffect.ask,
+          ),
+      SessionPermissionRule(
+        'git_diff',
+        file(deniedGit).path,
+        SessionPermissionEffect.deny,
+      ),
+      SessionPermissionRule(
+        'read',
+        file(deniedRead).path,
+        SessionPermissionEffect.deny,
+      ),
+    ]);
+    bind((step) async* {
+      if (step == 1) {
+        yield _call('index-only', 'git_diff', {'section': 'index'});
+      }
+      if (step == 2) {
+        yield _call('worktree-only', 'git_diff', {'section': 'worktree'});
+      }
+      if (step == 3) yield _call('full', 'git_diff');
+      yield _finish;
+    });
+
+    final running = run();
+    for (final (call, names) in [
+      ('index-only', [staged]),
+      ('worktree-only', [working]),
+      ('full', [staged, working]),
+    ]) {
+      final paths = [for (final name in names) file(name).path];
+      for (final action in ['git_diff', 'read']) {
+        final prompt = await expectPermission(call, action, [
+          if (action == 'git_diff') root.path,
+          ...paths,
+        ]);
+        expect(
+          permissions.reply(prompt.id, SessionPermissionReply.once),
+          isTrue,
+        );
+      }
+    }
+    await running.timeout(const Duration(seconds: 5));
+    expect(failures(), isEmpty);
+    expect(permissions.pending(_session), isEmpty);
+    expect(result('index-only').keys, ['index']);
+    expect(result('worktree-only').keys, ['worktree']);
+    expect(
+      (result('index-only')['index'] as Map)['text'],
+      contains('+visible index'),
+    );
+    expect(
+      (result('worktree-only')['worktree'] as Map)['text'],
+      contains('+visible worktree'),
+    );
+    final full = result('full');
+    final index = (full['index'] as Map)['text'] as String;
+    final worktree = (full['worktree'] as Map)['text'] as String;
+    expect(index, contains('+visible index'));
+    expect(worktree, contains('+visible worktree'));
+    for (final name in [
+      deniedGit,
+      deniedRead,
+      'private index',
+      'private worktree',
+    ]) {
+      expect(index, isNot(contains(name)));
+      expect(worktree, isNot(contains(name)));
+    }
+  });
 
   test('Checkout obeys editor guard and retains staged, unstaged and untracked work', () async {
     await seed({'mixed.md': 'baseline\n'});

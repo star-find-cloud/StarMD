@@ -221,20 +221,26 @@ final class OpenCodeGitTools {
   }
 
   Future<SessionLocalToolResult> _status(SessionToolInvocation call) async {
-    final check = await _authorize(call, [_root]);
-    final status = await _snapshot(check);
+    final status = await _snapshot(() => _preflight(call));
+    final staged = [
+      for (final path in status.staged)
+        if (_visible(call, 'git_status', path)) path,
+    ];
+    final unstaged = [
+      for (final path in status.unstaged)
+        if (_visible(call, 'git_status', path)) path,
+    ];
+    final check = await _authorize(call, [
+      _root,
+      ...staged.map(workspace.canonical),
+      ...unstaged.map(workspace.canonical),
+    ]);
     check();
     return _success({
       'branch': status.branch,
       'head': status.headOid,
-      'staged': [
-        for (final path in status.staged)
-          if (_visible(call, 'git_status', path)) path,
-      ],
-      'unstaged': [
-        for (final path in status.unstaged)
-          if (_visible(call, 'git_status', path)) path,
-      ],
+      'staged': staged,
+      'unstaged': unstaged,
     });
   }
 
@@ -252,10 +258,13 @@ final class OpenCodeGitTools {
     final before = await _snapshot(
       () => _requireAccess(call, 'git_diff', requested ?? _root),
     );
-    final changed = {...before.staged, ...before.unstaged};
+    final changed = {
+      if (section != 'worktree') ...before.staged,
+      if (section != 'index') ...before.unstaged,
+    };
     final selected = requested == null
         ? null
-        : _nativePath(before, workspace.relative(requested));
+        : _nativePath(before, workspace.relative(requested), changed);
     final paths = selected == null
         ? {
             for (final path in changed)
@@ -263,7 +272,7 @@ final class OpenCodeGitTools {
                   _visible(call, 'read', path))
                 path,
           }
-        : {selected};
+        : {if (changed.contains(selected)) selected};
     final absolute = paths.map(workspace.canonical).toList();
     final checkDiff = await _authorize(call, [
       if (requested == null) _root else requested,
@@ -341,9 +350,13 @@ final class OpenCodeGitTools {
 
   // Prefer Git's spelling. Do not treat distinct case-colliding paths as
   // aliases, and never fold the set used by the native diff authorization.
-  String _nativePath(RepositorySnapshot status, String requested) {
+  String _nativePath(
+    RepositorySnapshot status,
+    String requested, [
+    Set<String>? candidates,
+  ]) {
     if (!status.ignoreCase) return requested;
-    final changed = {...status.staged, ...status.unstaged};
+    final changed = candidates ?? {...status.staged, ...status.unstaged};
     if (changed.contains(requested)) return requested;
     final aliases = changed.where(
       (path) => path.toLowerCase() == requested.toLowerCase(),

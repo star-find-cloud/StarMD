@@ -14,6 +14,11 @@
 - 不区分大小写的 Index 优先采用 Git 记录中的原始拼写，按实际路径核对授权；补丁筛选仍精确比较原始路径，不合并仅大小写不同的多个候选。
 - 对明确断言 LF 字节的测试仓库固定 `core.autocrlf=false`，不改变生产仓库配置。
 
+### 第二轮验收整改
+
+- 状态只向模型返回已获普通 `git_status` 授权的变更路径；明确拒绝的路径省略，须询问的路径与工作区合并提交一次普通权限请求。
+- 指定 `index` 或 `worktree` 的 Diff 只为该侧的变更路径申请读取；未指定侧时才核对两侧。已通过的原生索引、大小写及换行修复不变。
+
 ## 复跑
 
-在 `app/` 用现有 Flutter SDK 跑 `test/opencode_git_tools_integration_test.dart`、`test/opencode_native_repository_service_test.dart` 与 `test/opencode_native_branch_plan_test.dart`。夹具用同一套 libgit2 创建一次性仓库，并独立核对磁盘、Git 对象、Index、引用和 stash；对话采用真实注册器、权限、运行器、SQLite 及文件恢复，不连真实模型和远端。还在子测试进程无法使用 Git CLI 的环境中重复跑了七项会话测试：测试预检能确认 `git --version` 不可用，除此以外无 Git CLI 调用。Flutter 自身启动的 SDK 检查不属于应用运行路径。原 Git 状态与 OpenCode 流式／文件撤回测试可联合回归。本阶段未接管正式聊天界面，独立 Git 页的交互不改；Windows Debug、三方独立会审由监督会话验收，Android 实机未验证。
+在 `app/` 用现有 Flutter SDK 跑 `test/opencode_git_tools_integration_test.dart`、`test/opencode_native_repository_service_test.dart` 与 `test/opencode_native_branch_plan_test.dart`。夹具用同一套 libgit2 创建一次性仓库，并独立核对磁盘、Git 对象、Index、引用和 stash；对话采用真实注册器、权限、运行器、SQLite 及文件恢复，不连真实模型和远端。还在子测试进程无法使用 Git CLI 的环境中重复跑了会话集成测试：测试预检能确认 `git --version` 不可用，除此以外无 Git CLI 调用。Flutter 自身启动的 SDK 检查不属于应用运行路径。原 Git 状态与 OpenCode 流式／文件撤回测试可联合回归。本阶段未接管正式聊天界面，独立 Git 页的交互不改；Windows Debug、三方独立会审由监督会话验收，Android 实机未验证。
