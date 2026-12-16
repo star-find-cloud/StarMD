@@ -233,6 +233,74 @@ void main() {
     },
   );
 
+  test(
+    'enforces both signed safe integer boundaries before dispatch',
+    () async {
+      final handled = <String, int>{};
+      final registry = SessionToolRegistry([
+        SessionToolDefinition(
+          name: 'positions',
+          description: 'Fixture',
+          parameters: const {
+            ..._object,
+            'properties': {'offset': _integer},
+            'required': ['offset'],
+          },
+          execute: (invocation) {
+            handled[invocation.call.id] =
+                invocation.call.recordInput['offset']! as int;
+            return const SessionLocalToolResult();
+          },
+        ),
+      ]);
+      const cases = <String, Object>{
+        'negative_inside': -9007199254740990,
+        'negative_endpoint': -9007199254740991,
+        'negative_outside': -9007199254740992,
+        'positive_inside': 9007199254740990,
+        'positive_endpoint': 9007199254740991,
+        'positive_outside': 9007199254740992,
+        'native_min': -9223372036854775807 - 1,
+        'native_min_neighbor': -9223372036854775807,
+        'native_min_string': '-9223372036854775808',
+        'safe_exponent_string': '-9.007199254740991e15',
+      };
+      final result = await _run(registry.snapshot(), [
+        for (final entry in cases.entries)
+          SessionToolCall(
+            id: entry.key,
+            name: 'positions',
+            input: {'offset': entry.value},
+          ),
+        const SessionToolCall(
+          id: 'native_min_json',
+          name: 'positions',
+          input: '{"offset":-9223372036854775808}',
+        ),
+      ]);
+      expect(handled, {
+        'negative_inside': -9007199254740990,
+        'negative_endpoint': -9007199254740991,
+        'positive_inside': 9007199254740990,
+        'positive_endpoint': 9007199254740991,
+        'safe_exponent_string': -9007199254740991,
+      });
+      expect(
+        result.events
+            .where((event) => event.kind == SessionEventKind.toolFailed)
+            .map((event) => event.data['id']),
+        unorderedEquals([
+          'negative_outside',
+          'positive_outside',
+          'native_min',
+          'native_min_neighbor',
+          'native_min_string',
+          'native_min_json',
+        ]),
+      );
+    },
+  );
+
   // plugin/tool-input-repair-integration.test.ts:19–51 and tool-input-repair.test.ts:319–430.
   test('repairs before decoding or asking, preserves identity, and forwards ordinary results', () async {
     const arguments =

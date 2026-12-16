@@ -97,7 +97,7 @@ final class SessionToolRuntime {
   ) => switch (failure.kind) {
     SessionPermissionFailureKind.declined => throw const SessionToolDeclined(),
     SessionPermissionFailureKind.cancelled =>
-      throw const SessionToolBatchCancelled(),
+      throw const SessionToolPermissionCancelled(),
     SessionPermissionFailureKind.closed => throw SessionToolPermissionClosed(
       failure.message,
     ),

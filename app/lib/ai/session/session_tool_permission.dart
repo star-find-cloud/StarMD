@@ -301,6 +301,15 @@ final class SessionToolPermission {
         item.reply.future,
         whenCancelled().then<_PermissionSettlement?>((_) => null),
       ]);
+      // A bare reply has already declined this pending invocation. The
+      // runner may now stop the rest of the batch before this waiter resumes.
+      final published =
+          settlement ??
+          (item.reply.isCompleted ? await item.reply.future : null);
+      if (published?.failure case final failure?
+          when failure.kind == SessionPermissionFailureKind.declined) {
+        throw failure;
+      }
       check();
       if (settlement == null) throw _cancelled;
       if (settlement.failure case final failure?) throw failure;
@@ -323,16 +332,16 @@ final class SessionToolPermission {
               SessionPermissionFailureKind.corrected,
               feedback,
             );
+      final failure = correction ?? _declined;
+      _settle(selected, failure: failure);
       for (final item in _pending.values.toList()) {
         final other = item.prompt.request;
-        if (other.sessionId == request.sessionId &&
-            other.messageId == request.messageId) {
-          _settle(
-            item,
-            failure:
-                correction ?? (item.prompt.id == id ? _declined : _cancelled),
-          );
+        if (other.sessionId != request.sessionId ||
+            other.messageId != request.messageId) {
+          continue;
         }
+        if (correction == null && !_isLive(item)) continue;
+        _settle(item, failure: failure);
       }
       return true;
     }

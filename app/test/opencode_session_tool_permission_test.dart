@@ -153,33 +153,39 @@ void main() {
     expect(service.evaluate(request), SessionPermissionEffect.deny);
   });
 
-  test(
-    'bare rejection names one call and cancels rather than declines its peer',
-    () async {
-      final service = SessionToolPermission();
-      final operation = _ToolStop();
-      final first = operation(service, _read('notes/a.md', call: 'origin'));
-      final second = operation(service, _read('notes/b.md', call: 'peer'));
-      final observed = Future.wait([
-        expectLater(
-          first,
-          throwsA(_failure(SessionPermissionFailureKind.declined)),
-        ),
-        expectLater(
-          second,
-          throwsA(_failure(SessionPermissionFailureKind.cancelled)),
-        ),
-      ]);
-      expect(
-        service.reply(
-          service.pending('session').first.id,
-          SessionPermissionReply.reject,
-        ),
-        isTrue,
-      );
-      await observed;
-    },
-  );
+  test('published bare decline survives a subsequent stop before either waiter resumes', () async {
+    final service = SessionToolPermission();
+    final firstStop = _ToolStop();
+    final secondStop = _ToolStop();
+    final first = firstStop(service, _read('notes/a.md', call: 'origin'));
+    final second = secondStop(service, _read('notes/b.md', call: 'peer'));
+    final completed = <String>[];
+    final observed = Future.wait([
+      expectLater(
+        first,
+        throwsA(_failure(SessionPermissionFailureKind.declined)),
+      ).then((_) => completed.add('origin')),
+      expectLater(
+        second,
+        throwsA(_failure(SessionPermissionFailureKind.declined)),
+      ).then((_) => completed.add('peer')),
+    ]);
+    expect(
+      service.reply(
+        service
+            .pending('session')
+            .singleWhere((prompt) => prompt.request.callId == 'peer')
+            .id,
+        SessionPermissionReply.reject,
+      ),
+      isTrue,
+    );
+    firstStop.stop();
+    secondStop.stop();
+    await observed;
+    expect(completed, ['peer', 'origin']);
+    expect(service.pending('session'), isEmpty);
+  });
 
   for (final reopenSession in [false, true]) {
     test(
@@ -745,17 +751,7 @@ void main() {
             : SessionPermissionFailureKind.corrected;
         final rejections = [
           expectLater(calls[0], throwsA(_failure(reason, feedback))),
-          expectLater(
-            calls[1],
-            throwsA(
-              _failure(
-                feedback == null
-                    ? SessionPermissionFailureKind.cancelled
-                    : reason,
-                feedback,
-              ),
-            ),
-          ),
+          expectLater(calls[1], throwsA(_failure(reason, feedback))),
         ];
         final first = service.pending('session').first;
         expect(

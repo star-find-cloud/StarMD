@@ -429,7 +429,7 @@ void main() {
   );
 
   test(
-    'the selected second decline is not attributed to its sibling',
+    'rejecting the second prompt declines both still-pending calls',
     () async {
       final fixture = await _fixture();
       fixture.respond([('read', _valid), ('read', _valid)]);
@@ -446,13 +446,21 @@ void main() {
       expect(fixture.reads, isEmpty);
       expect(
         fixture.toolErrors['call_0']?['message'],
-        'Tool execution interrupted',
+        'The user declined this tool call',
       );
       expect(
         fixture.toolErrors['call_1']?['message'],
         'The user declined this tool call',
       );
+      expect(
+        fixture.store
+            .events(_session)
+            .where((event) => event.kind == SessionEventKind.toolFailed)
+            .map((event) => event.data['id']),
+        ['call_1', 'call_0'],
+      );
       expect(fixture.server.bodies, hasLength(1));
+      expect(fixture.permissions.pending(_session), isEmpty);
       expect(
         fixture.store.executionSummary(_session).outcome,
         SessionExecutionOutcome.interrupted,
@@ -506,6 +514,7 @@ void main() {
       () async {
         final active = Completer<void>(), stop = Completer<void>();
         final deliver = Completer<void>();
+        final releaseResult = Completer<void>();
         var effects = 0;
         final fixture = await _fixture(
           peer: (invocation) async {
@@ -536,6 +545,7 @@ void main() {
               parameters: const {'type': 'object'},
               execute: (_) async {
                 await active.future;
+                await releaseResult.future;
                 return defect
                     ? const SessionLocalToolResult(output: (value: 1))
                     : const SessionLocalToolResult(
@@ -550,10 +560,17 @@ void main() {
         );
         addTearDown(() {
           if (!deliver.isCompleted) deliver.complete();
+          if (!releaseResult.isCompleted) releaseResult.complete();
         });
         fixture.respond([('grep', '{}'), ('bad_result', '{}')]);
         final run = fixture.send();
         await active.future.timeout(const Duration(seconds: 4));
+        await _until(
+          () => fixture.store
+              .events(_session)
+              .any((event) => event.kind == SessionEventKind.stepStreamed),
+        );
+        releaseResult.complete();
         if (defect) {
           await stop.future.timeout(const Duration(seconds: 4));
           await run;
@@ -573,6 +590,158 @@ void main() {
       },
     );
   }
+
+  for (final normalFirst in [false, true]) {
+    test(
+      'an open provider stream keeps parallel tools live (normal first: $normalFirst)',
+      () async {
+        final normalStarted = Completer<void>(), halted = Completer<void>();
+        final finishNormal = Completer<void>(),
+            closeProvider = Completer<void>();
+        var effects = 0;
+        final fixture = await _fixture(
+          peer: (invocation) async {
+            final resource = await ServerSocket.bind(
+              InternetAddress.loopbackIPv4,
+              0,
+            );
+            invocation.cancellation.registerHardCancel(() async {
+              await resource.close();
+              halted.complete();
+            });
+            normalStarted.complete();
+            await finishNormal.future;
+            invocation.cancellation.check();
+            await resource.close();
+            invocation.cancellation.check();
+            effects++;
+            return const SessionLocalToolResult(
+              content: [
+                {'type': 'text', 'text': 'normal before EOF'},
+              ],
+            );
+          },
+          extra: [
+            SessionToolDefinition(
+              name: 'bad_result',
+              description: 'Test contract failure during streaming',
+              parameters: const {'type': 'object'},
+              execute: (_) => const SessionLocalToolResult(output: (value: 1)),
+            ),
+          ],
+        );
+        addTearDown(() {
+          if (!finishNormal.isCompleted) finishNormal.complete();
+          if (!closeProvider.isCompleted) closeProvider.complete();
+        });
+        final normalIndex = normalFirst ? 0 : 1;
+        final defectIndex = 1 - normalIndex;
+        fixture.server.handler = (request) async {
+          final response = request.response;
+          startModelSse(response);
+          startOpenCodeResponse(response, 'defect-open');
+          if (fixture.server.bodies.length > 1) {
+            finishOpenCodeResponse(response, 'Recovered');
+            return;
+          }
+          void sendNormal() => writeOpenCodeResponseCall(
+            response,
+            index: normalIndex,
+            name: 'grep',
+            arguments: '{}',
+            completed: true,
+          );
+          if (normalFirst) {
+            sendNormal();
+            await normalStarted.future;
+          }
+          writeOpenCodeResponseCall(
+            response,
+            index: defectIndex,
+            name: 'bad_result',
+            arguments: '{}',
+            completed: true,
+          );
+          if (!normalFirst) {
+            await _until(
+              () => fixture.toolErrors.containsKey('call_$defectIndex'),
+            );
+            sendNormal();
+          }
+          await closeProvider.future;
+          writeOpenCodeResponseFrame(response, {'type': 'response.completed'});
+        };
+        final run = fixture.send();
+        await normalStarted.future.timeout(const Duration(seconds: 4));
+        await _until(() => fixture.toolErrors.containsKey('call_$defectIndex'));
+        finishNormal.complete();
+        try {
+          await _until(
+            () =>
+                halted.isCompleted ||
+                fixture.store
+                    .events(_session)
+                    .any(
+                      (event) =>
+                          event.kind == SessionEventKind.toolSuccess &&
+                          event.data['id'] == 'call_$normalIndex',
+                    ),
+          );
+          expect(halted.isCompleted, isFalse);
+          expect(effects, 1);
+          expect(fixture.server.bodies, hasLength(1));
+        } finally {
+          closeProvider.complete();
+        }
+        await run;
+        expect(fixture.server.bodies, hasLength(2));
+        expect(fixture.toolErrors['call_$defectIndex']?['type'], 'unknown');
+        final reopened = await fixture.reopen();
+        expect(
+          reopened.executionSummary(_session).outcome,
+          SessionExecutionOutcome.succeeded,
+        );
+      },
+    );
+  }
+
+  test('the Dart minimum integer does not reach a tool over HTTPS', () async {
+    final received = <int>[];
+    final fixture = await _fixture(
+      extra: [
+        SessionToolDefinition(
+          name: 'number_probe',
+          description: 'Synthetic integer decode',
+          parameters: const {
+            'type': 'object',
+            'required': ['value'],
+            'properties': {
+              'value': {'type': 'integer'},
+            },
+          },
+          execute: (invocation) {
+            received.add(invocation.call.recordInput['value'] as int);
+            return const SessionLocalToolResult(
+              content: [
+                {'type': 'text', 'text': 'accepted'},
+              ],
+            );
+          },
+        ),
+      ],
+    );
+    fixture.respond([
+      ('number_probe', '{"value":-9223372036854775808}'),
+      ('number_probe', '{"value":-9007199254740991}'),
+      ('number_probe', '{"value":9007199254740991}'),
+    ]);
+    await fixture.send();
+    expect(received, [-9007199254740991, 9007199254740991]);
+    expect(
+      fixture.toolErrors['call_0']?['message'],
+      contains('Expected integer'),
+    );
+  });
 }
 
 SessionToolPermission _permissions(

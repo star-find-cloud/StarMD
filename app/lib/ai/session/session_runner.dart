@@ -118,9 +118,9 @@ final class SessionToolDeclined implements Exception {
   const SessionToolDeclined();
 }
 
-/// Another call's explicit decline cancelled this question in the same batch.
-final class SessionToolBatchCancelled implements Exception {
-  const SessionToolBatchCancelled();
+/// A permission wait received a stop signal before an answer was settled.
+final class SessionToolPermissionCancelled implements Exception {
+  const SessionToolPermissionCancelled();
 }
 
 /// The authorization scope closed, not a user's reply to this question.

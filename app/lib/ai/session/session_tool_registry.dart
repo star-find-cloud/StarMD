@@ -271,6 +271,7 @@ Object? _freeze(Object? value) => switch (value) {
 
 const _maxRepairDepth = 6;
 const _maxSafeInteger = 9007199254740991;
+const _minSafeInteger = -_maxSafeInteger;
 const _compositions = ['allOf', 'anyOf', 'oneOf'];
 final _definitionRef = RegExp(r'^#/(\$defs|definitions)/([^/]+)$');
 
@@ -307,7 +308,8 @@ bool _matchesType(Object? value, Object? type) => switch (type) {
   'integer' =>
     value is num &&
         value.isFinite &&
-        value.abs() <= _maxSafeInteger &&
+        value >= _minSafeInteger &&
+        value <= _maxSafeInteger &&
         value.remainder(1) == 0,
   'object' => value is Map && value.keys.every((key) => key is String),
   'array' => value is List<Object?>,
@@ -330,7 +332,9 @@ num? _parseNumber(String raw, {required bool integer}) {
       ? double.tryParse(text)
       : BigInt.tryParse(text.substring(2), radix: radix)?.toDouble();
   if (parsed == null || !parsed.isFinite) return null;
-  if (parsed.remainder(1) != 0 || parsed.abs() > _maxSafeInteger) {
+  if (parsed.remainder(1) != 0 ||
+      parsed < _minSafeInteger ||
+      parsed > _maxSafeInteger) {
     return integer ? null : parsed;
   }
   return parsed.toInt();

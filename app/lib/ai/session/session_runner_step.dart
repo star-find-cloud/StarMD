@@ -58,6 +58,7 @@ final class _StepAttempt {
   bool _toolAborted = false;
   bool _toolDeclined = false;
   bool _adapterDefect = false;
+  bool _joiningTools = false;
   bool _localPublicationFailed = false;
 
   Future<_StepResult> run(_SessionRetry policy) async {
@@ -112,9 +113,10 @@ final class _StepAttempt {
           _stopTools();
         }
       }
-      // Stop any siblings that started after an adapter defect while the
-      // provider was still emitting calls. Settled siblings are unaffected.
-      if (_adapterDefect) _stopTools();
+      // Upstream drains the provider before joining this tool batch. Either
+      // exit may have happened during streaming, or arise while joining.
+      _joiningTools = true;
+      if (_adapterDefect || _toolDeclined) _stopTools();
       // A dropped provider does not undo a local call. The sole exception
       // to waiting for its result is a hard-close acknowledgement that proves
       // the adapter can no longer perform any effects.
@@ -164,13 +166,14 @@ final class _StepAttempt {
           : policy.decide(providerError, started: writer.outputStarted);
       if (retry != null &&
           !_toolAborted &&
+          !_toolDeclined &&
           !writer.outputStarted &&
           error != null) {
         writer.start();
         return _StepRetry(retry, error, freshAssistant: false);
       }
       if (error != null) writer.failAssistant(error);
-      if (_toolAborted) {
+      if (_toolAborted || _toolDeclined) {
         writer.failUnsettled(_toolInterrupted);
         writer.failAssistant(_stepInterrupted);
       } else if (writer.providerFailed) {
@@ -262,16 +265,14 @@ final class _StepAttempt {
         ]);
       } on SessionToolDeclined {
         _toolDeclined = true;
-        _interruptTool(
-          local,
-          error: const {
-            'type': 'aborted',
-            'message': 'The user declined this tool call',
-          },
-        );
+        writer.failTool(call.id, const {
+          'type': 'aborted',
+          'message': 'The user declined this tool call',
+        });
+        if (_joiningTools) _stopTools(except: local);
         return;
-      } on SessionToolBatchCancelled {
-        writer.failTool(call.id, _toolInterrupted);
+      } on SessionToolPermissionCancelled {
+        _interruptTool(local);
         return;
       } on SessionToolPermissionClosed catch (closed) {
         _interruptTool(
@@ -282,7 +283,7 @@ final class _StepAttempt {
       } on SessionToolAdapterDefect {
         writer.failTool(call.id, _unexpectedTool);
         _adapterDefect = true;
-        _stopTools(except: local);
+        if (_joiningTools) _stopTools(except: local);
         return;
       } on _LocalToolCancelled {
         _interruptTool(local);
