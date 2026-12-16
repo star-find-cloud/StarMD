@@ -313,11 +313,39 @@ final class OpenCodeSessionStore {
 
   /// Publishes a runner notice directly to the transcript without admitting
   /// or waking an inbox item, as for output-limit continuation.
-  SessionEvent recordSynthetic(String sessionId, String text) =>
-      _transaction(() {
-        _requireSession(sessionId);
-        return _publish(sessionId, SessionEventKind.synthetic, {'text': text});
-      });
+  SessionEvent recordSynthetic(
+    String sessionId,
+    String text, {
+    String? description,
+    Map<String, Object?>? metadata,
+  }) => _transaction(() {
+    _requireSession(sessionId);
+    return _publish(sessionId, SessionEventKind.synthetic, {
+      'text': text,
+      'description': ?description,
+      'metadata': ?metadata,
+    });
+  });
+
+  /// Active durable instructions prevent duplicate loads across reopen.
+  /// The staged-away suffix is not active model history.
+  Iterable<String> injectedFileInstructionPaths(String sessionId) sync* {
+    final to = stagedBoundary(sessionId);
+    final cutoff = to == null ? null : _boundary(sessionId, to);
+    final rows = _db.select(
+      'SELECT payload FROM session_message WHERE session_id = ? AND type = ? '
+      '${cutoff == null ? '' : 'AND sequence < ? '}ORDER BY sequence',
+      [sessionId, SessionMessageKind.synthetic.wire, ?cutoff],
+    );
+    for (final row in rows) {
+      final payload = _jsonMap(row['payload'] as String);
+      if (payload['metadata'] case {
+        'instruction': {'paths': final List paths},
+      }) {
+        yield* paths.whereType<String>();
+      }
+    }
+  }
 
   void _wakeExecution(String sessionId) =>
       SessionRunCoordinator._forSubmission(this, sessionId)?.wake(sessionId);

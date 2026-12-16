@@ -8,46 +8,53 @@ import 'package:path/path.dart' as p;
 
 import '../../core/errors/app_error.dart';
 import '../session/session_runner.dart';
+import '../session/session_store.dart';
 import '../session/session_tool_permission.dart';
 import '../session/session_tool_registry.dart';
+import 'opencode_file_instructions.dart';
 import 'opencode_file_read.dart';
 import 'opencode_file_read_names.dart';
 import 'opencode_file_search.dart';
 import 'opencode_file_workspace.dart';
 
 List<SessionToolDefinition> openCodeFileQueries(
-  OpenCodeFileWorkspace workspace,
-) => [
-  SessionToolDefinition(
-    name: 'read',
-    permission: 'read',
-    handlesPermission: true,
-    description: openCodeReadDescription,
-    parameters: openCodeReadInput,
-    outputSchema: openCodeReadOutput,
-    execute: (call) => _query(workspace, call, () => _read(workspace, call)),
-  ),
-  SessionToolDefinition(
-    name: 'glob',
-    permission: 'glob',
-    handlesPermission: true,
-    description: openCodeGlobDescription,
-    parameters: openCodeGlobInput,
-    outputSchema: openCodeGlobOutput,
-    execute: (call) =>
-        _query(workspace, call, () => _search(workspace, call, grep: false)),
-  ),
-  SessionToolDefinition(
-    name: 'grep',
-    permission: 'grep',
-    handlesPermission: true,
-    description: openCodeGrepDescription,
-    parameters: openCodeGrepInput,
-    outputSchema: openCodeGrepOutput,
-    execute: (call) =>
-        _query(workspace, call, () => _search(workspace, call, grep: true)),
-  ),
-];
+  OpenCodeFileWorkspace workspace, {
+  required OpenCodeSessionStore sessions,
+}) {
+  final instructions = OpenCodeFileInstructions(workspace, sessions);
+  return [
+    SessionToolDefinition(
+      name: 'read',
+      permission: 'read',
+      handlesPermission: true,
+      description: openCodeReadDescription,
+      parameters: openCodeReadInput,
+      outputSchema: openCodeReadOutput,
+      execute: (call) =>
+          _query(workspace, call, () => _read(workspace, call, instructions)),
+    ),
+    SessionToolDefinition(
+      name: 'glob',
+      permission: 'glob',
+      handlesPermission: true,
+      description: openCodeGlobDescription,
+      parameters: openCodeGlobInput,
+      outputSchema: openCodeGlobOutput,
+      execute: (call) =>
+          _query(workspace, call, () => _search(workspace, call, grep: false)),
+    ),
+    SessionToolDefinition(
+      name: 'grep',
+      permission: 'grep',
+      handlesPermission: true,
+      description: openCodeGrepDescription,
+      parameters: openCodeGrepInput,
+      outputSchema: openCodeGrepOutput,
+      execute: (call) =>
+          _query(workspace, call, () => _search(workspace, call, grep: true)),
+    ),
+  ];
+}
 
 Future<SessionLocalToolResult> _query(
   OpenCodeFileWorkspace workspace,
@@ -69,6 +76,7 @@ Future<SessionLocalToolResult> _query(
 Future<SessionLocalToolResult> _read(
   OpenCodeFileWorkspace workspace,
   SessionToolInvocation call,
+  OpenCodeFileInstructions instructions,
 ) async {
   final input = call.call.recordInput;
   final given = input['path'] as String;
@@ -147,9 +155,21 @@ Future<SessionLocalToolResult> _read(
               workspace.alreadyAllowed(call, 'read', candidate))
             displayPath(candidate),
       ];
-      if (suggestions.isNotEmpty) {
+      final nearest = alternatives.nearestFolder;
+      final missing = alternatives.missingFolder;
+      final diagnoseFolder =
+          nearest != null &&
+          missing != null &&
+          workspace.alreadyAllowed(call, 'read', nearest);
+      if (diagnoseFolder || suggestions.isNotEmpty) {
         return workspace.failureResult(
-          'File not found: $given\n\nDid you mean one of these?\n${suggestions.join('\n')}',
+          [
+            'File not found: $given',
+            if (diagnoseFolder)
+              'The folder ${displayPath(missing)} does not exist. The nearest folder that does is ${displayPath(nearest)}.',
+            if (suggestions.isNotEmpty)
+              'Did you mean one of these?\n${suggestions.join('\n')}',
+          ].join('\n\n'),
         );
       }
     }
@@ -163,7 +183,7 @@ Future<SessionLocalToolResult> _read(
     ], targets: selectedTargets);
   }
 
-  return readOpenCodeFile(
+  final result = await readOpenCodeFile(
     absolutePath: resolved,
     resource: display,
     offset: offset,
@@ -175,6 +195,18 @@ Future<SessionLocalToolResult> _read(
     },
     check: verifyRead,
   );
+  if (result.error == null) {
+    await instructions.discover(
+      call,
+      resolved,
+      directory: switch (result.output?.value) {
+        {'type': 'directory'} => true,
+        _ => false,
+      },
+      verifyRead: verifyRead,
+    );
+  }
+  return result;
 }
 
 SessionLocalToolResult _selectedPage(
@@ -250,6 +282,9 @@ Future<SessionLocalToolResult> _search(
       : inputPath ?? '.';
   final root = workspace.canonical(given);
   final pattern = input['pattern'] as String;
+  if (grep && pattern.isEmpty) {
+    return workspace.failureResult('Pattern must not be empty');
+  }
   final action = call.call.name;
   final grant = await workspace.authorize(
     call,
@@ -275,6 +310,23 @@ Future<SessionLocalToolResult> _search(
         (!grep || workspace.visibleFor(call, 'read', candidate));
   }
 
+  Future<bool> canReadAncestorIgnore(String candidate) async {
+    bool authorized() =>
+        workspace.alreadyAllowed(call, 'read', p.dirname(candidate)) &&
+        workspace.alreadyAllowed(call, 'read', candidate);
+    check();
+    if (!authorized()) return false;
+    try {
+      if (await workspace.inspect(candidate) != FileSystemEntityType.file) {
+        return false;
+      }
+      check();
+      return authorized();
+    } on AppError {
+      return false;
+    }
+  }
+
   if (grep) {
     return grepOpenCodeFiles(
       absolutePath: root,
@@ -285,6 +337,7 @@ Future<SessionLocalToolResult> _search(
       caseSensitive: input['caseSensitive'] as bool? ?? true,
       limit: input['limit'] as int?,
       canAccess: canAccess,
+      canReadAncestorIgnore: canReadAncestorIgnore,
       check: check,
     );
   }
@@ -295,6 +348,7 @@ Future<SessionLocalToolResult> _search(
     hidden: input['hidden'] as bool? ?? false,
     limit: input['limit'] as int?,
     canAccess: canAccess,
+    canReadAncestorIgnore: canReadAncestorIgnore,
     check: check,
   );
 }

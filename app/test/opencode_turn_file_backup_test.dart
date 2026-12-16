@@ -1,8 +1,10 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
+import 'package:sqlite3/sqlite3.dart';
 import 'package:starmd/ai/file_tools/opencode_turn_file_backup.dart';
 import 'package:starmd/core/errors/app_error.dart';
 import 'package:starmd/files/document_store.dart';
@@ -10,6 +12,30 @@ import 'package:starmd/files/workspace_file_mode.dart';
 import 'package:starmd/git/repository_service.dart';
 
 const _session = 's1';
+
+// Exact v1 table from 1397768, created only on a SQLite that supports it.
+const _previousJournalSql = '''
+CREATE TABLE turn_file_backup (
+  session_id TEXT NOT NULL,
+  turn_id TEXT NOT NULL,
+  path_key TEXT NOT NULL,
+  path TEXT NOT NULL,
+  before_version TEXT NOT NULL,
+  before_bytes BLOB,
+  before_mode INTEGER CHECK (before_mode BETWEEN 0 AND 511),
+  before_name TEXT,
+  after_version TEXT,
+  attempt_version TEXT,
+  attempt_id TEXT,
+  stage_intent TEXT,
+  PRIMARY KEY (session_id, turn_id, path_key),
+  CHECK ((before_bytes IS NULL) = (before_version = 'missing')),
+  CHECK (before_bytes IS NOT NULL OR (before_mode IS NULL AND before_name IS NULL)),
+  CHECK ((attempt_id IS NULL) = (attempt_version IS NULL)),
+  CHECK (turn_id = '' OR stage_intent IS NULL)
+) STRICT;
+CREATE INDEX turn_file_backup_path_key ON turn_file_backup(path_key);
+''';
 
 class _Fixture {
   _Fixture(this.temp, this.workspace, this.privateDirectory);
@@ -27,6 +53,9 @@ class _Fixture {
   final denied = <String>{};
   OpencodeTurnFileBackup? _journal;
   OpencodeTurnFileBackup get journal => _journal!;
+
+  String get journalPath =>
+      p.join(privateDirectory.path, 'turn-file-recovery.sqlite3');
 
   Future<void> reopen() async {
     _journal?.close();
@@ -109,6 +138,117 @@ void main() {
     addTearDown(fixture.dispose);
     await fixture.reopen();
   });
+
+  test(
+    'portable v1 distinguishes empty bytes and rejects malformed journal rows',
+    () async {
+      const empty = 'empty.md', created = 'new.md';
+      await fixture.file(empty).create();
+      await fixture.write('portable', empty, utf8.encode('overwritten'));
+      await fixture.write('portable', created, utf8.encode('created'));
+      final db = sqlite3.open(fixture.journalPath);
+      try {
+        final definition =
+            db
+                    .select(
+                      "SELECT sql FROM sqlite_schema WHERE name = 'turn_file_backup'",
+                    )
+                    .single['sql']
+                as String;
+        expect(
+          definition,
+          isNot(matches(RegExp(r'\)\s+STRICT\b', caseSensitive: false))),
+        );
+        expect(db.userVersion, 1);
+        final emptyRow = db.select(
+          'SELECT before_bytes FROM turn_file_backup WHERE path = ?',
+          [empty],
+        ).single;
+        final missingRow = db.select(
+          'SELECT before_bytes FROM turn_file_backup WHERE path = ?',
+          [created],
+        ).single;
+        expect(
+          emptyRow['before_bytes'],
+          isA<Uint8List>().having((value) => value.length, 'length', 0),
+        );
+        expect(missingRow['before_bytes'], isNull);
+        final blob = Uint8List.fromList([0xff]);
+        for (final (column, value) in [
+          ('before_bytes', 'text instead of a blob'),
+          ('before_mode', 420.5),
+          ('before_mode', 512),
+          ('before_name', blob),
+          ('path', blob),
+          ('before_version', 'missing'),
+          ('attempt_id', 'orphaned attempt'),
+          ('stage_intent', 'not a staged path'),
+        ]) {
+          expect(
+            () => db.execute(
+              'UPDATE turn_file_backup SET $column = ? WHERE path = ?',
+              [value, empty],
+            ),
+            throwsA(
+              isA<SqliteException>().having(
+                (error) => error.extendedResultCode,
+                'extended error code',
+                SqlExtendedError.SQLITE_CONSTRAINT_CHECK,
+              ),
+            ),
+            reason: column,
+          );
+        }
+      } finally {
+        db.close();
+      }
+      await fixture.reopen();
+      final restored = await fixture.stage(['portable']);
+      expect(restored.restored, unorderedEquals([empty, created]));
+      expect(await fixture.file(empty).readAsBytes(), isEmpty);
+      expect(await fixture.file(created).exists(), isFalse);
+    },
+  );
+
+  test(
+    'an existing STRICT v1 journal reopens and keeps its recorded effects',
+    () async {
+      final legacy = await _Fixture.create();
+      addTearDown(legacy.dispose);
+      final db = sqlite3.open(legacy.journalPath);
+      try {
+        db.execute(_previousJournalSql);
+        db.userVersion = 1;
+      } finally {
+        db.close();
+      }
+      await legacy.reopen();
+      await legacy.file('legacy.md').writeAsString('prior version');
+      await legacy.write('previous', 'legacy.md', utf8.encode('later version'));
+      await legacy.reopen();
+      final recovered = await legacy.stage(['previous']);
+      expect(recovered.restored, ['legacy.md']);
+      expect(await legacy.file('legacy.md').readAsString(), 'prior version');
+
+      final reopened = sqlite3.open(legacy.journalPath);
+      try {
+        expect(reopened.userVersion, 1);
+        final definition =
+            reopened
+                    .select(
+                      "SELECT sql FROM sqlite_schema WHERE name = 'turn_file_backup'",
+                    )
+                    .single['sql']
+                as String;
+        expect(definition, contains(') STRICT'));
+      } finally {
+        reopened.close();
+      }
+    },
+    skip: sqlite3.version.versionNumber < 3037000
+        ? 'This engine could never have created a STRICT v1 journal'
+        : false,
+  );
 
   test('stage and clear after reopen preserve exact markup, empty files and absence', () async {
     const original = [0xef, 0xbb, 0xbf, 0x41, 0x0d, 0x0a, 0x42, 0x0a, 0x43];

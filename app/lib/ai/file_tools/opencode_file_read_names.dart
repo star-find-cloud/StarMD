@@ -6,21 +6,33 @@ import 'dart:math' as math;
 
 import 'package:path/path.dart' as p;
 
-typedef OpenCodeReadNames = ({String? corrected, List<String> suggestions});
+import 'opencode_unicode.dart';
 
-const OpenCodeReadNames _nothing = (corrected: null, suggestions: []);
+typedef OpenCodeReadNames = ({
+  String? corrected,
+  List<String> suggestions,
+  String? missingFolder,
+  String? nearestFolder,
+});
+
+const OpenCodeReadNames _nothing = (
+  corrected: null,
+  suggestions: [],
+  missingFolder: null,
+  nearestFolder: null,
+);
 final _spaces = RegExp(r'[\u00a0\u202f]');
 final _apostrophes = RegExp(r'[\u2018\u2019]');
 
-/// Examines only the existing parent of a missing local workspace path. The
+/// Examine the nearest authorized existing parent of a missing local path. The
 /// caller supplies live authority to list it, to choose an eligible alternate,
 /// and (separately) to disclose a candidate name. [inspect] must check the
 /// workspace's complete no-link boundary, not just the final component.
 /// Returned paths never authorize file I/O: authorize a corrected path
 /// independently before attempting the actual read.
 ///
-/// This host port folds the four upstream lookalikes, not general Unicode NFC.
-/// An alternate must be unique before applying individual permissions.
+/// Filename keys preserve Unicode canonical equivalence and the four upstream
+/// lookalike folds. Alternates must be unique before individual permissions.
 Future<OpenCodeReadNames> findOpenCodeReadNames({
   required String workspaceRoot,
   required String missingPath,
@@ -38,30 +50,43 @@ Future<OpenCodeReadNames> findOpenCodeReadNames({
     return _nothing;
   }
 
-  final parent = p.dirname(missingPath);
-  final wanted = p.basename(missingPath);
-  final key = _canonical(wanted);
+  var parent = p.dirname(missingPath);
+  String? missingFolder;
   check?.call();
   if (!await canListParent(parent)) return _nothing;
   check?.call();
-
   try {
     if (await inspect(missingPath) != FileSystemEntityType.notFound) {
       return _nothing;
     }
-    check?.call();
-    if (await inspect(parent) != FileSystemEntityType.directory ||
-        !await canListParent(parent)) {
-      return _nothing;
+    while (true) {
+      check?.call();
+      if (!await canListParent(parent)) return _nothing;
+      check?.call();
+      final type = await inspect(parent);
+      if (type == FileSystemEntityType.directory) break;
+      if (type != FileSystemEntityType.notFound ||
+          p.equals(parent, workspaceRoot) ||
+          !p.isWithin(workspaceRoot, parent)) {
+        return _nothing;
+      }
+      missingFolder = parent;
+      parent = p.dirname(parent);
     }
+    if (!await canListParent(parent)) return _nothing;
     check?.call();
+    final wanted = p.basename(missingFolder ?? missingPath);
+    final key = _canonical(wanted);
 
     final ranked = <_RankedName>[];
     String? alternate;
     var matchCount = 0;
     await for (final entry in Directory(parent).list(followLinks: false)) {
       check?.call();
-      if (entry is! File && entry is! Directory) continue;
+      if (entry is! File && entry is! Directory ||
+          missingFolder != null && entry is! Directory) {
+        continue;
+      }
       final name = p.basename(entry.path);
       if (name == wanted) continue;
       if (entry is File && _canonical(name) == key) {
@@ -91,7 +116,12 @@ Future<OpenCodeReadNames> findOpenCodeReadNames({
         await canListParent(parent) &&
         await canCorrect(alternate)) {
       check?.call();
-      return (corrected: alternate, suggestions: const <String>[]);
+      return (
+        corrected: alternate,
+        suggestions: const <String>[],
+        missingFolder: null,
+        nearestFolder: null,
+      );
     }
 
     ranked.sort((a, b) {
@@ -124,7 +154,12 @@ Future<OpenCodeReadNames> findOpenCodeReadNames({
     }
     if (!await canListParent(parent)) return _nothing;
     check?.call();
-    return (corrected: null, suggestions: List<String>.unmodifiable(visible));
+    return (
+      corrected: null,
+      suggestions: List<String>.unmodifiable(visible),
+      missingFolder: missingFolder,
+      nearestFolder: missingFolder == null ? null : parent,
+    );
   } on FileSystemException {
     // A missing or changed directory cannot provide a safe alternate.
     return _nothing;
@@ -140,7 +175,9 @@ typedef _RankedName = ({
 });
 
 String _canonical(String name) =>
-    name.replaceAll(_spaces, ' ').replaceAll(_apostrophes, "'");
+    openCodeCanonicalUnicode(name)
+        .replaceAll(_spaces, ' ')
+        .replaceAll(_apostrophes, "'");
 
 String _stem(String name) {
   final stem = p.basenameWithoutExtension(name);

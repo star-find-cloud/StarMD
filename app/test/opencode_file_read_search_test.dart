@@ -62,6 +62,7 @@ void main() {
     int? limit,
     bool hidden = false,
     FutureOr<bool> Function(String)? access,
+    FutureOr<bool> Function(String)? ancestorIgnore,
     void Function()? check,
   }) => globOpenCodeFiles(
     absolutePath: path(target),
@@ -70,6 +71,7 @@ void main() {
     limit: limit,
     hidden: hidden,
     canAccess: access ?? (_) => true,
+    canReadAncestorIgnore: ancestorIgnore,
     check: check,
   );
 
@@ -81,6 +83,7 @@ void main() {
     bool literal = false,
     bool caseSensitive = true,
     FutureOr<bool> Function(String)? access,
+    FutureOr<bool> Function(String)? ancestorIgnore,
   }) => grepOpenCodeFiles(
     absolutePath: path(target),
     workspaceRoot: root.path,
@@ -90,6 +93,7 @@ void main() {
     literal: literal,
     caseSensitive: caseSensitive,
     canAccess: access ?? (_) => true,
+    canReadAncestorIgnore: ancestorIgnore,
   );
 
   // read-filesystem.ts: whole-file content differs from normalized page lines.
@@ -342,24 +346,331 @@ void main() {
     expect(_text(explicit), contains('showing first 1 results'));
     expect(_text(await grep('missing')), 'No matches found');
     expect(
-      (await grep('^first')).error?['message'],
-      contains('General regex requires a compatible search backend'),
-    );
-    expect(
       (await grep('text', include: '[x')).error?['message'],
       contains('Invalid glob in include'),
     );
   });
 
   test(
-    'search accepts empty patterns with upstream file and byte semantics',
+    'glob may be empty but grep rejects an empty query before I/O',
     () async {
       await put('positions.txt', '前\n');
       expect(_hits(await glob('')).single['path'], 'positions.txt');
-      final hit = _hits(await grep('', target: 'positions.txt')).single;
-      expect(hit['submatches'], [
-        for (var i = 0; i <= 3; i++) {'text': '', 'start': i, 'end': i},
+      final rejected = await grep(
+        '',
+        access: (_) => fail('empty grep must not inspect a path'),
+      );
+      expect(rejected.error?['message'], contains('empty'));
+    },
+  );
+
+  test(
+    'Rust-compatible search uses line anchors and Unicode digit/space classes',
+    () async {
+      await put(
+        'more/pattern.txt',
+        'alpha 12\nalpha\t١٢\nalpha 20\nalpha 8\r\nalpha 7𐒠\nxalpha 10\n',
+      );
+      final result = await grep(r'^alpha\s+\d+$');
+      final hits = _hits(result);
+      expect(hits.map((e) => e['line']), [1, 2, 3, 5]);
+      expect(hits.map((e) => e['offset']), [0, 9, 20, 39]);
+      expect(
+        hits
+            .expand((e) => (e['submatches']! as List).cast<_Map>())
+            .map((e) => e['end']),
+        [8, 10, 9, 11],
+      );
+    },
+  );
+
+  test(
+    'Rust invalid syntax remains a tool error, not another regex dialect',
+    () async {
+      await put('patterns.txt', 'ALPHA 10 and beta 42\nother 123\n');
+      final result = await grep(r'\b(?i:al(pha)|beta)\s+\d{2}\b');
+      expect(_hits(result).single['submatches'], [
+        {'text': 'ALPHA 10', 'start': 0, 'end': 8},
+        {'text': 'beta 42', 'start': 13, 'end': 20},
       ]);
+      for (final invalid in [
+        r'(?<=ALPHA)\s+',
+        r'(a)\1',
+        r'\d{2,1}',
+        r'[',
+        r'\q',
+      ]) {
+        expect(
+          (await grep(invalid)).error?['message'],
+          contains('Invalid regex pattern'),
+          reason: invalid,
+        );
+      }
+    },
+  );
+
+  test(
+    'Rust native named groups validate names but expose only full matches',
+    () async {
+      await put('test.txt', 'alpha β10\n');
+      final hit = _hits(await grep(r'(?P<label>alpha) (?<數字>β\d+)')).single;
+      expect(hit['submatches'], [
+        {'text': 'alpha β10', 'start': 0, 'end': 10},
+      ]);
+      for (final invalid in [
+        r'(?P<a>alpha)(?<a>beta)',
+        r'(?<1name>alpha)',
+        r'(?i-i:alpha)',
+        r'(?i-:alpha)',
+      ]) {
+        expect(
+          (await grep(invalid)).error?['message'],
+          contains('Invalid regex pattern'),
+          reason: invalid,
+        );
+      }
+    },
+  );
+
+  test(
+    'grep continues through mixed bytes and uses raw byte coordinates',
+    () async {
+      await File(path('malformed.txt')).writeAsBytes([
+        0xff,
+        ...utf8.encode('前xx needle'),
+        0xfe,
+        ...utf8.encode(' and needle\nbad'),
+        0xfe,
+        ...utf8.encode(' skip\nneedle\n'),
+      ]);
+      await put('normal.txt', 'needle\n');
+      final all = _hits(await grep('needle'));
+      expect(_paths(all), {'malformed.txt', 'normal.txt'});
+      final mixed = all
+          .where((e) => (e['entry']! as _Map)['path'] == 'malformed.txt')
+          .toList();
+      expect(mixed.map((e) => e['offset']), [0, 36]);
+      expect(mixed.first['text'], '�前xx needle� and needle\n');
+      expect(mixed.first['submatches'], [
+        {'text': 'needle', 'start': 7, 'end': 13},
+        {'text': 'needle', 'start': 19, 'end': 25},
+      ]);
+    },
+  );
+
+  test(
+    'UTF-16 BOM files are searched with transcoded UTF-8 coordinates',
+    () async {
+      const before = '前 intro\r\n';
+      const content = '${before}alpha 42𐒠\nfollowing\n';
+      for (final little in [true, false]) {
+        final name = little ? 'le.txt' : 'be.txt';
+        await File(path(name)).writeAsBytes([
+          if (little) ...[0xff, 0xfe] else ...[0xfe, 0xff],
+          for (final unit in content.codeUnits)
+            if (little) ...[
+              unit & 255,
+              unit >> 8,
+            ] else ...[
+              unit >> 8,
+              unit & 255,
+            ],
+        ]);
+      }
+      final result = _hits(await grep(r'^alpha\s+\d+$'));
+      expect(_paths(result), {'le.txt', 'be.txt'});
+      for (final match in result) {
+        expect(match['line'], 2);
+        expect(match['offset'], utf8.encode(before).length);
+        expect(match['text'], 'alpha 42𐒠\n');
+        expect(match['submatches'], [
+          {'text': 'alpha 42𐒠', 'start': 0, 'end': 12},
+        ]);
+      }
+      final explicit = _hits(await grep(r'^alpha\s+\d+$', target: 'le.txt'));
+      expect(explicit, [
+        result.singleWhere(
+          (match) => (match['entry']! as _Map)['path'] == 'le.txt',
+        ),
+      ]);
+    },
+  );
+
+  test(
+    'explicit binary can match raw NUL lines while the directory skips it',
+    () async {
+      await File(path('raw.bin'))
+          .writeAsBytes([97, 0, ...utf8.encode('needle\n')]);
+      await put('plain.txt', 'needle\n');
+      final explicit = _hits(await grep('needle', target: 'raw.bin')).single;
+      expect(explicit['text'], 'a\u0000needle\n');
+      expect(explicit['submatches'], [
+        {'text': 'needle', 'start': 2, 'end': 8},
+      ]);
+      expect(_paths(_hits(await grep('needle'))), {'plain.txt'});
+    },
+  );
+
+  test('a malformed ignore rule does not hide valid subsequent rules or abort search', () async {
+    await put('.ignore', '[unclosed\n*.skip\n');
+    await put('ignored.skip', 'needle');
+    await put('indexed.txt', 'needle');
+    expect(_paths(_hits(await grep('needle'))), {'indexed.txt'});
+  });
+
+  test(
+    'grep accepts large counted repetitions within the compiled size budget',
+    () async {
+      final run = List.filled(1300, 'a').join();
+      await put('repeat.txt', '$run!\n');
+      final hit = _hits(await grep(r'^a{1300}!$')).single;
+      expect((hit['submatches']! as List).single, {
+        'text': '$run!',
+        'start': 0,
+        'end': 1301,
+      });
+    },
+  );
+
+  test(
+    'never expands repeated empty native regex atoms into busy work',
+    () async {
+      await put('empty-prefix.txt', 'alpha\n');
+      final zeroWidth = _hits(
+        await grep(r'(?:(?:a{0}){1000000}){1000000}alpha'),
+      );
+      expect(zeroWidth.single['submatches'], [
+        {'text': 'alpha', 'start': 0, 'end': 5},
+      ]);
+    },
+  );
+
+  test(
+    'grep preserves leftmost alternation, greed, lazy repeats and byte classes',
+    () async {
+      await put('groups.txt', 'abab ab π 12\n');
+      final first = _hits(await grep(r'(?:ab|abab)')).single;
+      expect((first['submatches']! as List).map((e) => (e as _Map)['text']), [
+        'ab',
+        'ab',
+        'ab',
+      ]);
+      final greedy = _hits(await grep(r'(?:ab){1,2}')).single;
+      expect((greedy['submatches']! as List).map((e) => (e as _Map)['text']), [
+        'abab',
+        'ab',
+      ]);
+      final lazy = _hits(await grep(r'(?:ab){1,2}?')).single;
+      expect((lazy['submatches']! as List).map((e) => (e as _Map)['text']), [
+        'ab',
+        'ab',
+        'ab',
+      ]);
+      final alpha = _hits(await grep(r'\p{Greek} [1-3]{2}')).single;
+      expect((alpha['submatches']! as List).single, {
+        'text': 'π 12',
+        'start': 8,
+        'end': 13,
+      });
+      expect(
+        (await grep(r'(?-u:\xFF)')).error?['message'],
+        contains('byte-mode'),
+      );
+    },
+  );
+
+  test(
+    'Unicode regex never consumes damaged bytes as a replacement rune',
+    () async {
+      await File(
+        path('malformed.txt'),
+      ).writeAsBytes([...utf8.encode('x'), 0xff, ...utf8.encode('alpha 42\n')]);
+      final hit = _hits(await grep(r'alpha\s+\d+$')).single;
+      expect((hit['submatches']! as List).single, {
+        'text': 'alpha 42',
+        'start': 2,
+        'end': 10,
+      });
+      expect(_hits(await grep(r'^x.alpha')), isEmpty);
+      expect(_hits(await grep('�', literal: true)), isEmpty);
+      final dot = _hits(await grep(r'.')).single;
+      expect((dot['submatches']! as List).map((e) => (e as _Map)['start']), [
+        0,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+      ]);
+    },
+  );
+
+  test(
+    'nested searches use only authorized in-workspace ancestor ignore rules',
+    () async {
+      await put('.gitignore', '*.hidden\n');
+      await put('nested/.ignore', '!keep.hidden\n*.other\n');
+      await put('nested/src/secret.hidden', 'needle');
+      await put('nested/src/keep.hidden', 'needle');
+      await put('nested/src/visible.txt', 'needle');
+      await put('nested/src/second.other', 'needle');
+      final candidates = <String>{};
+      bool onlyRoot(String absolute) {
+        candidates.add(absolute);
+        return p.equals(absolute, path('.gitignore'));
+      }
+
+      final rootOnly = await grep(
+        'needle',
+        target: 'nested/src',
+        ancestorIgnore: onlyRoot,
+      );
+      expect(_paths(_hits(rootOnly)), {
+        'nested/src/visible.txt',
+        'nested/src/second.other',
+      });
+      expect(
+        candidates,
+        containsAll([path('.gitignore'), path('nested/.ignore')]),
+      );
+      expect(
+        candidates.every((absolute) => p.isWithin(root.path, absolute)),
+        isTrue,
+      );
+
+      bool allowBoth(String absolute) =>
+          p.equals(absolute, path('.gitignore')) ||
+          p.equals(absolute, path('nested/.ignore'));
+      expect(
+        _paths(
+          _hits(
+            await grep(
+              'needle',
+              target: 'nested/src',
+              ancestorIgnore: allowBoth,
+            ),
+          ),
+        ),
+        {'nested/src/keep.hidden', 'nested/src/visible.txt'},
+      );
+      expect(_paths(_hits(await grep('needle', target: 'nested/src'))), {
+        'nested/src/secret.hidden',
+        'nested/src/keep.hidden',
+        'nested/src/second.other',
+        'nested/src/visible.txt',
+      });
+      final onlyNegatedGlob = await glob(
+        '!*.nothing',
+        target: 'nested/src',
+        ancestorIgnore: allowBoth,
+      );
+      expect(
+        _hits(onlyNegatedGlob).map((e) => e['path']),
+        unorderedEquals(['nested/src/keep.hidden', 'nested/src/visible.txt']),
+      );
     },
   );
 

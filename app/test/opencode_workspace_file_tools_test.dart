@@ -118,7 +118,7 @@ void main() {
     );
     final runtime = SessionToolRuntime(
       registry: SessionToolRegistry([
-        ...openCodeFileQueries(workspace),
+        ...openCodeFileQueries(workspace, sessions: sessions),
         ...mutations.tools,
       ]),
       permissions: permissions,
@@ -694,6 +694,206 @@ void main() {
       expect(
         records(SessionEventKind.toolSuccess).single.data.toString(),
         contains('report title'),
+      );
+    },
+  );
+  test('read of a nested file loads nearest authorized instructions once and retains them on reopen', () async {
+    await file('AGENTS.md')
+        .writeAsString('root boot guidance, not discovered twice');
+    await file('section/CLAUDE.md').create(recursive: true);
+    await file('section/CLAUDE.md')
+        .writeAsString('parent fallback instructions');
+    await file('section/deep/AGENTS.md').create(recursive: true);
+    await file('section/deep/AGENTS.md').writeAsString('deep instructions');
+    await file('section/deep/CLAUDE.md').writeAsString('lower priority secret');
+    await file('section/deep/read.md').writeAsString('document contents');
+    bind((step) async* {
+      if (step == 1) {
+        yield tool('read1', 'read', {'path': 'section/deep/read.md'});
+        yield tool('read2', 'read', {'path': 'section/deep/read.md'});
+      }
+      if (step == 2) {
+        yield tool('read3', 'read', {'path': 'section/deep/read.md'});
+      }
+      yield _finish;
+    });
+    await admit();
+    await coordinator.run(_session);
+    final injected = records(SessionEventKind.synthetic).single;
+    final paths = (injected.data['metadata'] as Map)['instruction'] as Map;
+    expect(paths['paths'], [
+      file('section/deep/AGENTS.md').path,
+      file('section/CLAUDE.md').path,
+    ]);
+    expect(
+      injected.data['text'],
+      allOf(
+        contains('deep instructions'),
+        contains('parent fallback instructions'),
+      ),
+    );
+    expect(
+      injected.data['text'],
+      isNot(
+        anyOf(
+          contains('lower priority secret'),
+          contains('root boot guidance'),
+        ),
+      ),
+    );
+    await coordinator.close();
+    sessions.close();
+    sessions = await OpenCodeSessionStore.open(transcript);
+    expect(sessions.injectedFileInstructionPaths(_session), paths['paths']);
+    bind((step) async* {
+      if (step == 1) {
+        yield tool('on-reopen', 'read', {'path': 'section/deep/read.md'});
+      }
+      yield _finish;
+    });
+    await admit();
+    await coordinator.run(_session);
+    expect(records(SessionEventKind.synthetic), hasLength(1));
+  });
+
+  test(
+    'nested guidance cannot read a child outside the file permission grant',
+    () async {
+      await file('folder/AGENTS.md').create(recursive: true);
+      await file('folder/AGENTS.md')
+          .writeAsString('not authorized for model context');
+      await file('folder/text.md').writeAsString('ordinary result');
+      permissions.setSessionRules(_session, [
+        SessionPermissionRule(
+          'read',
+          file('folder/AGENTS.md').path,
+          SessionPermissionEffect.deny,
+        ),
+      ]);
+      bind((step) async* {
+        if (step == 1) {
+          yield tool('authorized', 'read', {'path': 'folder/text.md'});
+        }
+        yield _finish;
+      });
+      await admit();
+      await coordinator.run(_session);
+      expect(
+        records(SessionEventKind.toolSuccess).single.data.toString(),
+        contains('ordinary result'),
+      );
+      expect(records(SessionEventKind.synthetic), isEmpty);
+    },
+  );
+
+  test('missing nested path names the first missing folder and an authorized suggestion', () async {
+    await Directory(p.join(root.path, 'docs', 'examples'))
+        .create(recursive: true);
+    bind((step) async* {
+      if (step == 1) {
+        yield tool('missing', 'read', {
+          'path': 'docs/exampls/missing/guide.md',
+        });
+      }
+      yield _finish;
+    });
+    await admit();
+    await coordinator.run(_session);
+    final message = records(SessionEventKind.toolFailed).single.data.toString();
+    expect(message, contains(p.join('docs', 'exampls')));
+    expect(message, contains('The nearest folder that does is docs'));
+    expect(message, contains(p.join('docs', 'examples')));
+  });
+
+  test(
+    'finds a Unicode NFC-equivalent actual file with workspace authority',
+    () async {
+      await file('Cafe\u0301.md').writeAsString('actual decomposed spelling');
+      bind((step) async* {
+        if (step == 1) {
+          yield tool('nfc', 'read', {'path': 'Caf\u00e9.md'});
+        }
+        yield _finish;
+      });
+      await admit();
+      await coordinator.run(_session);
+      expect(
+        records(SessionEventKind.toolSuccess).single.data.toString(),
+        contains('actual decomposed spelling'),
+      );
+    },
+  );
+  test('empty grep fails before permission or workspace enumeration', () async {
+    await file('match.md').writeAsString('alpha 45\n');
+    permissions.setSessionRules(_session, const [
+      SessionPermissionRule('grep', '*', SessionPermissionEffect.ask),
+    ]);
+    bind((step) async* {
+      if (step == 1) {
+        yield tool('empty', 'grep', {'path': '.', 'pattern': ''});
+      }
+      yield _finish;
+    });
+    await admit();
+    await coordinator.run(_session).timeout(const Duration(seconds: 3));
+    expect(records(SessionEventKind.toolSuccess), isEmpty);
+    expect(
+      records(SessionEventKind.toolFailed).single.data.toString(),
+      contains('Pattern must not be empty'),
+    );
+    expect(permissions.pending(_session), isEmpty);
+  });
+  test('nested regular-expression search uses ancestor ignore and survives malformed UTF-8', () async {
+    await file('nested/visible.md').create(recursive: true);
+    await file('nested/visible.md').writeAsString('alpha 42\n');
+    await file('nested/hidden.md').writeAsString('alpha 99\n');
+    await file('nested/damaged.md')
+        .writeAsBytes([255, ...'alpha 413\nalpha 17\n'.codeUnits]);
+    await file('.ignore').writeAsString('[\nhidden.md\n');
+    bind((step) async* {
+      if (step == 1) {
+        yield tool('re', 'grep', {
+          'path': 'nested',
+          'pattern': r'^alpha\s+\d+$',
+        });
+      }
+      yield _finish;
+    });
+    await admit();
+    await coordinator.run(_session);
+    final matched = records(SessionEventKind.toolSuccess).single.data
+        .toString();
+    expect(matched, allOf(contains('alpha 42'), contains('alpha 17')));
+    expect(matched, isNot(anyOf(contains('alpha 99'), contains('alpha 413'))));
+  });
+  test(
+    'search never consumes an ancestor ignore file whose read is denied',
+    () async {
+      final ignore = await file('.ignore').writeAsString('included.md\n');
+      await file('nested/included.md').create(recursive: true);
+      await file('nested/included.md').writeAsString('actual match\n');
+      permissions.setSessionRules(_session, [
+        SessionPermissionRule(
+          'read',
+          ignore.path,
+          SessionPermissionEffect.deny,
+        ),
+      ]);
+      bind((step) async* {
+        if (step == 1) {
+          yield tool('ignore-denied', 'grep', {
+            'path': 'nested',
+            'pattern': 'actual',
+            'literal': true,
+          });
+        }
+        yield _finish;
+      });
+      await admit();
+      await coordinator.run(_session);
+      expect(
+        records(SessionEventKind.toolSuccess).single.data.toString(),
+        contains('actual match'),
       );
     },
   );

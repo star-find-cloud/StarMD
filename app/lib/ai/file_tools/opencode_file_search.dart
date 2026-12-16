@@ -1,7 +1,6 @@
 // Derived from OpenCode v2.5.0; see app/assets/opencode_session/LICENSE.opencode.
 // packages/core/src/tool/{plugin/glob,plugin/grep,search}.ts and ripgrep.ts.
-// Host-only Dart execution for supported globs and literal matching, not an
-// embedded Rust regex engine or a claim of ripgrep's full ignore parity.
+// Scoped host search; matching follows an explicit subset of ripgrep syntax.
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -11,6 +10,8 @@ import 'dart:typed_data';
 import 'package:path/path.dart' as p;
 
 import '../session/session_runner.dart';
+
+part 'opencode_file_search_pattern.dart';
 
 const _defaultLimit = 100;
 const _timeout = Duration(seconds: 30);
@@ -34,8 +35,9 @@ const openCodeGlobDescription =
     'Search file paths with a glob, for example **/*.md or src/**/*.{ts,tsx}. '
     'Uses this host workspace’s local ignore rules; hidden entries are optional.';
 const openCodeGrepDescription =
-    'Search file contents for literal text on this host. Narrow with path or a filename glob. '
-    'General regular expressions require a compatible search backend.';
+    'Search file contents using literal text or single-line regular expressions '
+    'with groups, alternation, quantifiers, anchors and common Unicode classes. '
+    'Narrow with path or a filename glob.';
 
 const Map<String, Object?> openCodeGlobInput = {
   'type': 'object',
@@ -101,6 +103,7 @@ Future<SessionLocalToolResult> globOpenCodeFiles({
   required String workspaceRoot,
   required String pattern,
   required FutureOr<bool> Function(String absolutePath) canAccess,
+  FutureOr<bool> Function(String absolutePath)? canReadAncestorIgnore,
   bool hidden = false,
   int? limit,
   void Function()? check,
@@ -114,7 +117,13 @@ Future<SessionLocalToolResult> globOpenCodeFiles({
   } on FormatException catch (error) {
     return _failed('Invalid glob in pattern: ${error.message}');
   }
-  final search = _HostSearch(workspaceRoot, absolutePath, canAccess, check);
+  final search = _HostSearch(
+    workspaceRoot,
+    absolutePath,
+    canAccess,
+    canReadAncestorIgnore,
+    check,
+  );
   try {
     final type = await search.rootType();
     if (type != FileSystemEntityType.directory) {
@@ -128,6 +137,7 @@ Future<SessionLocalToolResult> globOpenCodeFiles({
       absolutePath,
       hidden: hidden,
       filter: match,
+      inherited: await search.ancestorIgnores(),
     )) {
       files.add(path);
       if (files.length > max) break;
@@ -150,13 +160,14 @@ Future<SessionLocalToolResult> globOpenCodeFiles({
   }
 }
 
-/// Matches literal text or a regex-free plain pattern. Byte offsets use the
-/// original file UTF-8 bytes; a match result remains one entry per line.
+/// Matches one entry per line using a literal or supported Rust-syntax regex.
+/// Text is decoded for display, while coordinates use original stream bytes.
 Future<SessionLocalToolResult> grepOpenCodeFiles({
   required String absolutePath,
   required String workspaceRoot,
   required String pattern,
   required FutureOr<bool> Function(String absolutePath) canAccess,
+  FutureOr<bool> Function(String absolutePath)? canReadAncestorIgnore,
   String? include,
   bool literal = false,
   bool caseSensitive = true,
@@ -166,13 +177,30 @@ Future<SessionLocalToolResult> grepOpenCodeFiles({
   if (limit != null && limit <= 0) {
     return _failed('Limit must be a positive integer');
   }
-  if ((!literal && RegExp(r'[.\^$*+?()\[\]{}|\\]').hasMatch(pattern)) ||
-      pattern.contains('\n') ||
-      pattern.contains('\r')) {
-    return _failed(
-      'This host search supports only single-line literal text. '
-      'General regex requires a compatible search backend.',
+  if (pattern.isEmpty) return _failed('Search pattern must not be empty');
+  final search = _HostSearch(
+    workspaceRoot,
+    absolutePath,
+    canAccess,
+    canReadAncestorIgnore,
+    check,
+  );
+  final _SearchPattern matcher;
+  try {
+    matcher = _SearchPattern(
+      pattern,
+      literal: literal,
+      caseSensitive: caseSensitive,
+      check: search.checkSearch,
     );
+  } on _SearchFailure catch (error) {
+    return _failed(error.message, type: error.type);
+  } on _PatternError catch (error) {
+    final category = error.unsupported
+        ? 'Regex is not supported by this host search'
+        : 'Invalid regex pattern';
+    final message = error.message;
+    return _failed('$category: $message');
   }
   final _Glob? filter;
   try {
@@ -180,14 +208,6 @@ Future<SessionLocalToolResult> grepOpenCodeFiles({
   } on FormatException catch (error) {
     return _failed('Invalid glob in include: ${error.message}');
   }
-  final search = _HostSearch(workspaceRoot, absolutePath, canAccess, check);
-  final matcher = pattern.isEmpty
-      ? null
-      : RegExp(
-          RegExp.escape(pattern),
-          caseSensitive: caseSensitive,
-          unicode: true,
-        );
   try {
     final kind = await search.rootType();
     if (kind != FileSystemEntityType.file &&
@@ -200,10 +220,20 @@ Future<SessionLocalToolResult> grepOpenCodeFiles({
     final max = limit ?? _defaultLimit;
     final files = kind == FileSystemEntityType.file
         ? Stream<String>.value(absolutePath)
-        : search.files(absolutePath, hidden: true, filter: filter);
+        : search.files(
+            absolutePath,
+            hidden: true,
+            filter: filter,
+            inherited: await search.ancestorIgnores(),
+          );
     await for (final path in files) {
       matches.addAll(
-        await search.matches(path, matcher, max - matches.length + 1),
+        await search.matches(
+          path,
+          matcher,
+          max - matches.length + 1,
+          explicit: kind == FileSystemEntityType.file,
+        ),
       );
       if (matches.length > max) break;
     }
@@ -227,9 +257,16 @@ final class _SearchFailure implements Exception {
 }
 
 final class _HostSearch {
-  _HostSearch(this.workspace, this.target, this.canAccess, this.check);
+  _HostSearch(
+    this.workspace,
+    this.target,
+    this.canAccess,
+    this.canReadAncestorIgnore,
+    this.check,
+  );
   final String workspace, target;
   final FutureOr<bool> Function(String) canAccess;
+  final FutureOr<bool> Function(String)? canReadAncestorIgnore;
   final void Function()? check;
   final _elapsed = Stopwatch()..start();
 
@@ -284,9 +321,14 @@ final class _HostSearch {
       if (name == '.git' || !hidden && name.startsWith('.')) continue;
       final inside = p.split(p.relative(child.path, from: target)).join('/');
       bool ignored = false;
+      var priority = -1;
       for (final rule in ignores) {
+        if (rule.priority < priority) continue;
         final result = rule.matches(child.path, child is Directory);
-        if (result != null) ignored = result;
+        if (result != null) {
+          ignored = result;
+          priority = rule.priority;
+        }
       }
       if (child is Directory) {
         if (!ignored &&
@@ -314,34 +356,68 @@ final class _HostSearch {
     }
   }
 
-  // Local rules only. We don't read global excludes, .git internals, or any
-  // ignore file outside the caller's authorized search root. Positive tool
-  // globs override file ignores, but do not descend a pruned ignored folder.
-  Future<List<_Ignore>> _ignores(String folder) async {
+  /// Do not open an ancestor's local rule merely because the target directory
+  /// is in scope. An independent live read grant must authorize that rule.
+  Future<List<_Ignore>> ancestorIgnores() async {
+    final authorize = canReadAncestorIgnore;
+    if (authorize == null || !p.isWithin(workspace, target)) return const [];
+    final ancestors = <String>[];
+    for (var folder = p.dirname(target); ; folder = p.dirname(folder)) {
+      ancestors.add(folder);
+      if (p.equals(folder, workspace)) break;
+    }
     final result = <_Ignore>[];
-    for (final name in ['.gitignore', '.ignore', '.rgignore']) {
+    for (final folder in ancestors.reversed) {
+      checkSearch();
+      if (await FileSystemEntity.type(folder, followLinks: false) !=
+          FileSystemEntityType.directory) {
+        break;
+      }
+      result.addAll(await _ignores(folder, ancestor: authorize));
+    }
+    return result;
+  }
+
+  // Ignore file types have precedence even when their rules originated in an
+  // ancestor. Within a kind, later rules from the same/nearer folder win.
+  Future<List<_Ignore>> _ignores(
+    String folder, {
+    FutureOr<bool> Function(String)? ancestor,
+  }) async {
+    final result = <_Ignore>[];
+    for (final (priority, name) in [
+      '.gitignore',
+      '.ignore',
+      '.rgignore',
+    ].indexed) {
       checkSearch();
       final file = File(p.join(folder, name));
+      if (ancestor != null && !await ancestor(file.path)) continue;
+      checkSearch();
       if (await FileSystemEntity.type(file.path, followLinks: false) !=
           FileSystemEntityType.file) {
         continue;
       }
-      if (!await _visible(file.path)) {
+      if (ancestor == null && !await _visible(file.path)) {
         throw const _SearchFailure(
           'Search cannot read this directory’s local ignore rules.',
         );
       }
+      if (ancestor != null && !await ancestor(file.path)) continue;
+      checkSearch();
       if (await FileSystemEntity.type(file.path, followLinks: false) !=
           FileSystemEntityType.file) {
-        throw const _SearchFailure(
-          'A local ignore file changed during search.',
-        );
+        continue;
       }
       final String text;
       try {
         text = await file.readAsString();
       } on FormatException {
-        throw const _SearchFailure('A local ignore file is not UTF-8.');
+        // Like the pinned ignore reader, unreadable text rules do not
+        // invalidate an otherwise searchable workspace.
+        continue;
+      } on FileSystemException {
+        continue;
       }
       checkSearch();
       for (var line in const LineSplitter().convert(text)) {
@@ -351,18 +427,22 @@ final class _HostSearch {
         }
         if (line.isEmpty || line.startsWith('#')) continue;
         try {
-          result.add(_Ignore(folder, _Glob(line)));
+          result.add(_Ignore(folder, _Glob(line), priority));
         } on FormatException {
-          throw const _SearchFailure(
-            'A local ignore rule is not supported by this host search.',
-          );
+          // Keep the other usable rules in a partly malformed ignore file.
+          continue;
         }
       }
     }
     return result;
   }
 
-  Future<List<_Json>> matches(String path, RegExp? pattern, int limit) async {
+  Future<List<_Json>> matches(
+    String path,
+    _SearchPattern pattern,
+    int limit, {
+    required bool explicit,
+  }) async {
     if (!await _visible(path) ||
         await FileSystemEntity.type(path, followLinks: false) !=
             FileSystemEntityType.file) {
@@ -375,50 +455,24 @@ final class _HostSearch {
 
     void collect(Uint8List bytes, {required bool terminated}) {
       checkSearch();
-      // rg decodes an initial UTF-8 BOM out of the search stream; its
-      // byte coordinates count that decoded stream but retain internal BOMs.
-      final hasBom =
-          bytes.length >= 3 &&
-          bytes[0] == 0xef &&
-          bytes[1] == 0xbb &&
-          bytes[2] == 0xbf;
-      String text;
-      try {
-        text = utf8.decode(bytes);
-      } on FormatException {
-        throw _SearchFailure(
-          'Host grep cannot retain byte offsets for invalid UTF-8: ${relative(path)}',
-        );
-      }
-      final initialBom = lineNumber == 1 && hasBom;
-      if (hasBom && !initialBom) text = '\uFEFF$text';
+      final input = _SearchLine(
+        bytes,
+        firstLine: lineNumber == 1,
+        check: checkSearch,
+      );
       final items = <_Json>[];
-      var units = 0;
-      var relativeBytes = 0;
       var first = 0;
-      if (pattern == null) {
-        // rg's empty pattern has a zero-width hit at each byte position,
-        // including positions inside a UTF-8 code point.
-        final count = math.min(
-          _maxSubmatches,
-          bytes.length - (initialBom ? 3 : 0) + 1,
-        );
-        for (var i = 0; i < count; i++) {
-          items.add({'text': '', 'start': i, 'end': i});
-        }
-      }
       for (final match
-          in pattern?.allMatches(text).take(_maxSubmatches) ??
-              const <RegExpMatch>[]) {
-        if (items.isEmpty) first = match.start;
-        relativeBytes += utf8.encode(text.substring(units, match.start)).length;
-        final matched = match.group(0)!;
-        final end = relativeBytes + utf8.encode(matched).length;
-        items.add({'text': matched, 'start': relativeBytes, 'end': end});
-        units = match.end;
-        relativeBytes = end;
+          in pattern.matches(input, checkSearch).take(_maxSubmatches)) {
+        if (items.isEmpty) first = input.unitsBefore(match.start);
+        items.add({
+          'text': input.text(match.start, match.end),
+          'start': input.offsets[match.start],
+          'end': input.offsets[match.end],
+        });
       }
       if (items.isNotEmpty) {
+        final text = input.text(0, input.runes.length);
         final shown = _preview(terminated ? '$text\n' : text, first);
         result.add({
           'entry': entry(path),
@@ -428,34 +482,141 @@ final class _HostSearch {
           'submatches': items,
         });
       }
-      offset += bytes.length - (initialBom ? 3 : 0) + (terminated ? 1 : 0);
+      offset += input.lengthBytes + (terminated ? 1 : 0);
       lineNumber++;
     }
 
-    await for (final chunk in File(path).openRead()) {
+    await for (final chunk in _searchByteChunks(File(path).openRead())) {
       checkSearch();
-      // Do not display matches from a binary chunk or from a file already
-      // known to contain NUL. Files are scanned incrementally until the cap.
-      if (chunk.contains(0)) return const [];
+      // The default rg walker skips files containing NUL, but an explicit
+      // file can be searched as binary. BOM-decoded streams use LF in place
+      // of NUL as their line boundary; regular raw explicit files retain it.
+      if (!explicit && chunk.bytes.contains(0)) return const [];
       var start = 0;
-      for (var i = 0; i < chunk.length; i++) {
-        if (chunk[i] != 10) continue;
-        line.add(chunk.sublist(start, i));
+      for (var i = 0; i < chunk.bytes.length; i++) {
+        final byte = chunk.bytes[i];
+        if (byte != 10 && !(chunk.decoded && byte == 0)) continue;
+        line.add(chunk.bytes.sublist(start, i));
         collect(line.takeBytes(), terminated: true);
         if (result.length >= limit) return result;
         start = i + 1;
       }
-      if (start < chunk.length) line.add(chunk.sublist(start));
+      if (start < chunk.bytes.length) {
+        line.add(chunk.bytes.sublist(start));
+      }
     }
     if (line.isNotEmpty) collect(line.takeBytes(), terminated: false);
     return result;
   }
 }
 
+/// Only BOM-directed decoding, as in the default rg reader. UTF-16LE/BE
+/// offsets are counted in the transcoded UTF-8 stream, not input code units.
+Stream<({List<int> bytes, bool decoded})> _searchByteChunks(
+  Stream<List<int>> source,
+) async* {
+  final prefix = <int>[];
+  _Utf16SearchStream? utf16;
+  bool? decoded;
+  await for (var bytes in source) {
+    var start = 0;
+    if (decoded == null) {
+      if (prefix.length + bytes.length < 3) {
+        prefix.addAll(bytes);
+        continue;
+      }
+      if (prefix.isNotEmpty) bytes = [...prefix, ...bytes];
+      final little = bytes[0] == 0xff && bytes[1] == 0xfe;
+      final big = bytes[0] == 0xfe && bytes[1] == 0xff;
+      if (little || big) {
+        utf16 = _Utf16SearchStream(little: little);
+        start = 2;
+      }
+      decoded =
+          little ||
+          big ||
+          bytes[0] == 0xef && bytes[1] == 0xbb && bytes[2] == 0xbf;
+    }
+    final chunk = utf16?.convert(bytes, start) ?? bytes;
+    if (chunk.isNotEmpty) yield (bytes: chunk, decoded: decoded);
+  }
+  if (decoded == null && prefix.isNotEmpty) {
+    final onlyUtf16Bom =
+        prefix.length == 2 &&
+        (prefix[0] == 0xff && prefix[1] == 0xfe ||
+            prefix[0] == 0xfe && prefix[1] == 0xff);
+    if (!onlyUtf16Bom) yield (bytes: prefix, decoded: false);
+  }
+  if (utf16?.incomplete ?? false) {
+    yield (bytes: const [0xef, 0xbf, 0xbd], decoded: true);
+  }
+}
+
+final class _Utf16SearchStream {
+  _Utf16SearchStream({required this.little});
+  final bool little;
+  int? _firstByte, _high;
+  bool get incomplete => _firstByte != null || _high != null;
+
+  List<int> convert(List<int> bytes, int start) {
+    final output = <int>[];
+    for (var i = start; i < bytes.length; i++) {
+      final next = bytes[i];
+      final first = _firstByte;
+      if (first == null) {
+        _firstByte = next;
+        continue;
+      }
+      _firstByte = null;
+      final unit = little ? first | next << 8 : first << 8 | next;
+      final high = _high;
+      if (high != null) {
+        _high = null;
+        if (unit >= 0xdc00 && unit <= 0xdfff) {
+          _appendRune(
+            output,
+            0x10000 + ((high - 0xd800) << 10) + unit - 0xdc00,
+          );
+          continue;
+        }
+        _appendRune(output, 0xfffd);
+      }
+      if (unit >= 0xd800 && unit <= 0xdbff) {
+        _high = unit;
+      } else {
+        _appendRune(output, unit >= 0xdc00 && unit <= 0xdfff ? 0xfffd : unit);
+      }
+    }
+    return output;
+  }
+
+  void _appendRune(List<int> output, int rune) {
+    if (rune <= 0x7f) {
+      output.add(rune);
+    } else if (rune <= 0x7ff) {
+      output
+        ..add(0xc0 | rune >> 6)
+        ..add(0x80 | rune & 63);
+    } else if (rune <= 0xffff) {
+      output
+        ..add(0xe0 | rune >> 12)
+        ..add(0x80 | rune >> 6 & 63)
+        ..add(0x80 | rune & 63);
+    } else {
+      output
+        ..add(0xf0 | rune >> 18)
+        ..add(0x80 | rune >> 12 & 63)
+        ..add(0x80 | rune >> 6 & 63)
+        ..add(0x80 | rune & 63);
+    }
+  }
+}
+
 final class _Ignore {
-  const _Ignore(this.root, this.pattern);
+  const _Ignore(this.root, this.pattern, this.priority);
   final String root;
   final _Glob pattern;
+  final int priority;
 
   bool? matches(String path, bool directory) {
     if (pattern.directoryOnly && !directory) return null;
