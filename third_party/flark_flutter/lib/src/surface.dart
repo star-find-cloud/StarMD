@@ -76,6 +76,7 @@ class FlarkSurface extends LeafRenderObjectWidget {
     this.onPaint,
     this.onFocus,
     this.revealDuringLayout,
+    this.preserveReadingViewport = false,
     this.baseUri,
     this.imageProvider,
     this.showImagePreviews = true,
@@ -100,6 +101,9 @@ class FlarkSurface extends LeafRenderObjectWidget {
   final VoidCallback? onFocus;
   final double Function(Rect, double, double)? revealDuringLayout;
 
+  /// Keep the reading line, rather than the caret, on geometry-only changes.
+  final bool preserveReadingViewport;
+
   /// Anchors for touch selection handles at the selection's start and end.
   final (LayerLink, LayerLink)? handles;
   @override
@@ -114,6 +118,7 @@ class FlarkSurface extends LeafRenderObjectWidget {
         scrollOffset,
         onPaint,
         revealDuringLayout,
+        preserveReadingViewport: preserveReadingViewport,
         position: Scrollable.maybeOf(context, axis: Axis.vertical)?.position,
         onFocus: onFocus,
         selectable: selectable,
@@ -140,6 +145,7 @@ class FlarkSurface extends LeafRenderObjectWidget {
     scrollOffset,
     onPaint,
     revealDuringLayout,
+    preserveReadingViewport: preserveReadingViewport,
     position: Scrollable.maybeOf(context, axis: Axis.vertical)?.position,
     onFocus: onFocus,
     selectable: selectable,
@@ -305,6 +311,7 @@ class RenderFlarkSurface extends RenderBox
     this.scrollOffset,
     this.onPaint,
     this.revealDuringLayout, {
+    this.preserveReadingViewport = false,
     this.position,
     this.onFocus,
     this.selectable = false,
@@ -343,7 +350,11 @@ class RenderFlarkSurface extends RenderBox
   double viewportHeight, scrollOffset;
   ValueChanged<FlarkPaintObservation>? onPaint;
   double Function(Rect, double, double)? revealDuringLayout;
+  bool preserveReadingViewport;
   bool _needsReveal = true;
+  bool _readingGeometryChanged = false;
+  ({FlarkEditorSnapshot snapshot, int source, double y, double pixels})?
+  _readingAnchor;
   double _contentHeight = 0;
   Rect? _trailingParagraph;
   bool get _atTrailingParagraph => switch (controller) {
@@ -440,6 +451,7 @@ class RenderFlarkSurface extends RenderBox
     double scroll,
     ValueChanged<FlarkPaintObservation>? observer,
     double Function(Rect, double, double)? reveal, {
+    bool preserveReadingViewport = false,
     ScrollPosition? position,
     VoidCallback? onFocus,
     bool selectable = false,
@@ -457,6 +469,7 @@ class RenderFlarkSurface extends RenderBox
     // mark the work that a changed argument requires. Invalidating layout and
     // semantics unconditionally rebuilt the document's semantic text each time.
     this.position = position;
+    this.preserveReadingViewport = preserveReadingViewport;
     var layout = false, paint = false, semantics = false;
     if (this.onFocus != onFocus) {
       this.onFocus = onFocus;
@@ -516,10 +529,20 @@ class RenderFlarkSurface extends RenderBox
       theme = nextTheme;
       textScaler = nextScaler;
       _clearRows();
-      if (geometryChanged) _needsReveal = true;
+      if (geometryChanged) {
+        if (preserveReadingViewport) {
+          _readingGeometryChanged = true;
+        } else {
+          _needsReveal = true;
+        }
+      }
       layout = true;
     }
-    if ((!focused && focus) || viewportHeight != height) _needsReveal = true;
+    if (preserveReadingViewport) {
+      if (viewportHeight != height) _readingGeometryChanged = true;
+    } else if ((!focused && focus) || viewportHeight != height) {
+      _needsReveal = true;
+    }
     if (focused != focus || readOnly != readonly || viewportHeight != height) {
       layout = semantics = true;
     }
@@ -733,13 +756,44 @@ class RenderFlarkSurface extends RenderBox
 
   @override
   void performLayout() {
-    if (_layoutWidth != constraints.maxWidth) _needsReveal = true;
+    final widthChanged = _layoutWidth != constraints.maxWidth;
+    if (widthChanged && !preserveReadingViewport) _needsReveal = true;
     if (identical(_restoringFocus, controller.editor.snapshot)) {
       _needsReveal = false;
     }
     _restoringFocus = null;
+    final previous = _readingAnchor;
+    final anchor =
+        preserveReadingViewport &&
+            (widthChanged || _readingGeometryChanged) &&
+            !_needsReveal &&
+            previous != null &&
+            identical(previous.snapshot, controller.editor.snapshot) &&
+            (previous.pixels - scrollOffset).abs() < .5
+        ? previous
+        : null;
+    _readingGeometryChanged = false;
     _windowDirty = true;
-    _prepareRows(duringLayout: true);
+    _prepareRows(duringLayout: true, readingSource: anchor?.source);
+    if (anchor != null && position != null) {
+      // Metrics are still being laid out. Correct the existing ScrollPosition
+      // before its viewport computes the paint transform, without a jump or
+      // a new scrollable (which would also replace its semantics subtree).
+      final maximum = math.max(0.0, _contentHeight - viewportHeight);
+      final target = (caretRectAt(anchor.source).top - anchor.y).clamp(
+        0.0,
+        maximum,
+      );
+      final delta = target - position!.pixels;
+      if (delta.abs() > .01) {
+        position!.correctBy(delta);
+        scrollOffset = position!.pixels;
+      }
+      // A wrapped anchor can sit deep inside a paragraph; fill the entire
+      // corrected viewport rather than just one screen from the row start.
+      _windowDirty = true;
+      _prepareRows(duringLayout: true);
+    }
     size = constraints.constrain(
       Size(constraints.maxWidth, math.max(viewportHeight, _contentHeight)),
     );
@@ -762,6 +816,23 @@ class RenderFlarkSurface extends RenderBox
         viewportHeight,
       );
       _needsReveal = false;
+    }
+    if (preserveReadingViewport) {
+      // A deferred caret reveal must not fire when a layout control returns
+      // focus to the editor. Explicit editing still invalidates via _changed.
+      _needsReveal = false;
+      if (scrollOffset > 0 && _rows.isNotEmpty) {
+        final source =
+            anchor?.source ?? sourceAt(Offset(_padding, scrollOffset + 24));
+        _readingAnchor = (
+          snapshot: controller.editor.snapshot,
+          source: source,
+          y: caretRectAt(source).top - scrollOffset,
+          pixels: scrollOffset,
+        );
+      } else {
+        _readingAnchor = null;
+      }
     }
   }
 
@@ -858,7 +929,7 @@ class RenderFlarkSurface extends RenderBox
 
   // Input can arrive several times before Flutter lays out the next frame.
   // Geometry must use the current source and selection, including in that burst.
-  void _prepareRows({bool duringLayout = false}) {
+  void _prepareRows({bool duringLayout = false, int? readingSource}) {
     _snapshot = controller.editor.snapshot;
     _revision = controller.editor.revision;
     final sourceMode = _snapshot is FlarkSourceSnapshot;
@@ -910,8 +981,15 @@ class RenderFlarkSurface extends RenderBox
         );
       }
       final heights = _heights!;
-      final y = math.max(0.0, scrollOffset - _padding);
-      anchor = heights.at(y);
+      final readingRow = readingSource == null
+          ? null
+          : (_snapshot as FlarkLiveSnapshot).projection
+                .displayForSource(readingSource)
+                ?.row;
+      final y = readingRow == null
+          ? math.max(0.0, scrollOffset - _padding)
+          : heights.top(readingRow);
+      anchor = readingRow ?? heights.at(y);
       anchorTop = heights.top(anchor);
       var first = anchor, last = heights.at(y + viewportHeight);
       if (_needsReveal && focused && !readOnly && revealDuringLayout != null) {
@@ -1413,6 +1491,7 @@ class RenderFlarkSurface extends RenderBox
     final previousHeight = _contentHeight;
     _contentHeight = (_trailingParagraph?.bottom ?? bottom) + _padding;
     if (duringLayout &&
+        readingSource == null &&
         heights != null &&
         position != null &&
         anchor >= start &&

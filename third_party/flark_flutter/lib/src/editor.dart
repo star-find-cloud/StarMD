@@ -44,6 +44,7 @@ class FlarkEditorWidget extends StatefulWidget {
     this.onCaretBoundsChanged,
     this.focusNode,
     this.readingPosition,
+    this.preserveReadingViewport = false,
     this.onReadingViewportChanged,
     this.style,
     this.theme,
@@ -84,6 +85,9 @@ class FlarkEditorWidget extends StatefulWidget {
   /// Optional in-memory reading position for one document, independent of
   /// the caret.
   final FlarkReadingPosition? readingPosition;
+
+  /// Reflow around the visible source line instead of revealing the caret.
+  final bool preserveReadingViewport;
 
   /// After layout, report the vertical position of a logical UTF-16 source
   /// offset relative to the viewport top. Use `sourceY` only in the callback.
@@ -2220,6 +2224,8 @@ class FlarkEditorWidgetState extends State<FlarkEditorWidget> {
                                     onPaint: widget.onPaint,
                                     onFocus: _focus.requestFocus,
                                     revealDuringLayout: _revealDuringLayout,
+                                    preserveReadingViewport:
+                                        widget.preserveReadingViewport,
                                     handles: _touchHandles
                                         ? (_startHandle, _endHandle)
                                         : null,

@@ -2,6 +2,8 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flark_flutter/flark_flutter_legacy.dart' as live;
+import 'package:flark_flutter/src/surface.dart'
+    show FlarkSurface, RenderFlarkSurface;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -61,6 +63,7 @@ class _Workspace {
     int extraFiles = 0,
     bool cards = true,
     bool caseAlias = false,
+    String betaSource = '# Beta\n\nSecond document',
   }) async {
     final fixture = (await tester.runAsync(IsolatedWorkspace.create))!;
     addTearDown(fixture.dispose);
@@ -73,7 +76,7 @@ class _Workspace {
           : fixture.store;
       await store.import(
         caseAlias ? 'Beta.md' : 'beta.md',
-        utf8.encode('# Beta\n\nSecond document'),
+        utf8.encode(betaSource),
       );
       await store.createDirectory('guides');
       await store.import(
@@ -586,6 +589,111 @@ void main() {
     await tester.drag(filesGrip, const Offset(400, 0));
     await tester.pumpAndSettle();
     expect(tester.getSize(_editor).width, greaterThan(540));
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('desktop reflow preserves reading independently of the caret', (
+    tester,
+  ) async {
+    final raw = [
+      '# Beta',
+      for (var i = 0; i < 60; i++) ...[
+        '## Section $i',
+        'Paragraph $i: ${List.filled(19, '中文阅读与 a line that wraps across the viewport.').join(' ')}',
+      ],
+    ].join('\n\n');
+    final app = await _Workspace.start(tester, width: 1510, betaSource: raw);
+    await app.open('beta.md');
+    final controller = app.controller;
+    final scrollable = find.descendant(
+      of: _surface,
+      matching: find.byType(Scrollable),
+    );
+    final position = tester.state<ScrollableState>(scrollable).position;
+    final semanticId = tester.getSemantics(scrollable).id;
+    final editor = tester.state<live.FlarkEditorWidgetState>(_surface);
+    final render = tester.renderObject<RenderFlarkSurface>(
+      find.byType(FlarkSurface),
+    );
+    final focus = tester.widget<live.FlarkEditorWidget>(_surface).focusNode!;
+    focus.requestFocus();
+    controller.input.command(const live.SetSelection(2, 3));
+    await tester.pumpAndSettle();
+    final selection = controller.engine.selection;
+    position.jumpTo(2100);
+    await tester.pumpAndSettle();
+
+    Future<void> check(String action, Future<void> Function() perform) async {
+      final anchor = editor.viewportAnchor!;
+      expect(
+        anchor.offset,
+        greaterThan(700),
+        reason: 'scrolled before $action',
+      );
+      await perform();
+      await tester.pumpAndSettle();
+      final visibleY = render.caretRectAt(anchor.offset).top - position.pixels;
+      expect(
+        visibleY,
+        closeTo(anchor.y, 45),
+        reason: 'the same source stays near the top after $action',
+      );
+      expect(app.controller, same(controller));
+      expect(tester.state<live.FlarkEditorWidgetState>(_surface), same(editor));
+      expect(
+        tester.state<ScrollableState>(scrollable).position,
+        same(position),
+      );
+      expect(tester.getSemantics(scrollable).id, semanticId);
+      expect(controller.engine.selection, selection);
+      expect(focus.hasPrimaryFocus, isTrue);
+      expect(render.visibleRect.overlaps(render.caretRectAt(2)), isFalse);
+    }
+
+    await check(
+      'F8 entering focus',
+      () => tester.sendKeyEvent(LogicalKeyboardKey.f8),
+    );
+    await check(
+      'F8 leaving focus',
+      () => tester.sendKeyEvent(LogicalKeyboardKey.f8),
+    );
+    await check(
+      'dragging the file divider',
+      () => tester.drag(
+        find.byKey(const ValueKey('desktop-files-divider')),
+        const Offset(83, 0),
+      ),
+    );
+    await check(
+      'dragging the outline divider',
+      () => tester.drag(
+        find.byKey(const ValueKey('desktop-outline-divider')),
+        const Offset(-82, 0),
+      ),
+    );
+    final filesToggle = find.byKey(const ValueKey('desktop-toggle-files'));
+    final outlineToggle = find.byKey(const ValueKey('desktop-toggle-outline'));
+    await check('hiding files', () => tester.tap(filesToggle));
+    await check('restoring files', () => tester.tap(filesToggle));
+    await check('hiding outline', () => tester.tap(outlineToggle));
+    await check('restoring outline', () => tester.tap(outlineToggle));
+    await check('crossing into split', () => app.resize(1050));
+    await check('crossing into compact', () => app.resize(790));
+    await check('growing into wide', () => app.resize(1920));
+    final widthToggle = find.byKey(const ValueKey('desktop-toggle-width'));
+    await check('turning on full width', () => tester.tap(widthToggle));
+    await check('restoring comfortable width', () => tester.tap(widthToggle));
+    await check('changing window height', () async {
+      await tester.binding.setSurfaceSize(const Size(1920, 590));
+    });
+
+    // Genuine caret navigation must still reveal it without geometry changes.
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+    await tester.pumpAndSettle();
+    expect(render.visibleRect.overlaps(render.caretRectAt(3)), isTrue);
+    expect(controller.source.session.text, raw);
+    expect(controller.source.session.dirty, isFalse);
     await tester.pumpWidget(const SizedBox());
   });
 

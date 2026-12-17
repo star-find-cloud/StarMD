@@ -666,6 +666,8 @@ class _LiveDocumentEditorState extends State<LiveDocumentEditor> {
           child: live.FlarkEditorWidget(
             key: _surface,
             readingPosition: widget.controller.readingPosition,
+            preserveReadingViewport:
+                Theme.of(context).platform == TargetPlatform.windows,
             onReadingViewportChanged:
                 Theme.of(context).platform == TargetPlatform.windows
                 ? widget.controller.updateReadingHeading
