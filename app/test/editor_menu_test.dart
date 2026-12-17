@@ -1,4 +1,5 @@
 import 'package:flark_flutter/flark_flutter_legacy.dart' as live;
+import 'package:flark_flutter/src/surface.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
@@ -33,7 +34,9 @@ void main() {
   ) async {
     const header = '| name  | age | sex |';
     const raw =
-        '$header\r\n|:---|---:|---|\n| 小明 | 21 | 男 |\r\n\r\n见 [**文档**](a.md)。';
+        '$header\r\n|:---|---:|---|\n| 小明 | 21 | 男 |\r\n\r\n'
+        r'| **中文  A21🙂 \| 值**  |'
+        '\r\n| --- |\n| 单列 |\r\n\r\n见 [**文档**](a.md)。';
     final session = DocumentSession('a.md', raw, Uint8List(0), false);
     final source = SourceTextController(session);
     final controller = (await tester.runAsync(
@@ -62,9 +65,8 @@ void main() {
       () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
     );
 
-    Future<void> copy(int base, int extent, String expected) async {
+    Future<void> copyWithKeyboard(String expected) async {
       clipboard = null;
-      controller.input.command(live.SetSelection(base, extent));
       await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
       await tester.sendKeyEvent(LogicalKeyboardKey.keyC);
       await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
@@ -72,22 +74,74 @@ void main() {
       expect(clipboard, expected);
     }
 
+    Future<void> copy(int base, int extent, String expected) async {
+      controller.input.command(live.SetSelection(base, extent));
+      await copyWithKeyboard(expected);
+    }
+
+    Future<void> copyWithMenu(String expected) async {
+      clipboard = null;
+      await openMenu(tester, true);
+      final labels = MaterialLocalizations.of(
+        tester.element(find.byType(LiveDocumentEditor)),
+      );
+      await tester.tap(find.text(labels.copyButtonLabel));
+      await tester.pumpAndSettle();
+      expect(clipboard, expected);
+    }
+
     final text = source.text;
-    await copy(header.indexOf('sex') + 3, header.indexOf('name'), header);
-    clipboard = null;
-    await openMenu(tester, true);
-    final labels = MaterialLocalizations.of(
-      tester.element(find.byType(LiveDocumentEditor)),
+    final surface = tester.renderObject<RenderFlarkSurface>(
+      find.byType(FlarkSurface),
     );
-    await tester.tap(find.text(labels.copyButtonLabel));
+    Offset at(int offset) =>
+        surface.localToGlobal(surface.caretRectAt(offset).center);
+    final name = header.indexOf('name');
+    final left = at(name);
+    final right = at(name + 'name'.length);
+    for (final (start, end) in [(left, right), (right, left)]) {
+      await tester.dragFrom(start, end - start, kind: PointerDeviceKind.mouse);
+      await tester.pumpAndSettle();
+      await copyWithKeyboard('name');
+    }
+
+    final word = at(name + 2);
+    await tester.tapAt(word, kind: PointerDeviceKind.mouse);
+    await tester.pump(const Duration(milliseconds: 50));
+    await tester.tapAt(word, kind: PointerDeviceKind.mouse);
     await tester.pumpAndSettle();
-    expect(clipboard, header);
+    await copyWithKeyboard('name');
+    await copyWithMenu('name');
+
+    await copy(0, name + 4, 'name');
+    await copy(header.indexOf('sex') + 3, name, header);
+    await copyWithMenu(header);
     await copy(3, 5, 'am');
-    await copy(2, text.indexOf('男') + 1, raw.split('\r\n\r\n').first);
+    final age = header.indexOf('age');
+    final sex = header.indexOf('sex');
+    await copy(age + 3, age, 'age');
+    await copy(sex, sex + 3, 'sex');
+    await copy(name, age + 3, 'name  | age');
+    await copy(name, text.indexOf('男') + 1, raw.split('\r\n\r\n').first);
+    const rich = r'中文  A21🙂 \| 值';
+    final richStart = text.indexOf(rich);
+    await copy(richStart, richStart + rich.length, '**$rich**');
+    final emoji = text.indexOf('🙂');
+    await copy(emoji, emoji + '🙂'.length, '🙂');
+    final pipe = text.indexOf(r'\|');
+    await copy(pipe, pipe + 2, r'\|');
+    final single = text.indexOf('单列');
+    await copy(single + 2, single, '单列');
+    await copy(single - 2, single + 4, '单列');
     final label = text.indexOf('文档');
     await copy(label, label + 2, '[**文档**](a.md)');
-    await copy(0, text.length, raw);
+    controller.input.command(const live.SelectAll());
+    await copyWithKeyboard(raw);
+    expect(session.text, raw);
+    expect(session.revision, 0);
     expect(session.dirty, isFalse);
+    expect(controller.engine.history.checkpoint().undo, isEmpty);
+    expect(controller.engine.history.checkpoint().redo, isEmpty);
     await tester.pumpWidget(const SizedBox());
     controller.dispose();
     source.dispose();

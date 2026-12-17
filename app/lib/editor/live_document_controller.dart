@@ -157,6 +157,23 @@ class LiveDocumentController {
         }
       }
 
+      // Both endpoints can project into one cell even when their source
+      // anchors include table padding. Keep inline markup, not table syntax.
+      if (first == last &&
+          first.kind == live.RowKind.tableCell &&
+          first.tableRowBlock >= 0 &&
+          doc.model.lineOfUtf16(selection.start) == first.firstLine &&
+          doc.model.lineOfUtf16(selection.end) == first.firstLine) {
+        return raw.substring(
+          source.rawOffsetForLogical(
+            start.clamp(first.sourceStart, first.sourceEnd),
+          ),
+          source.rawOffsetForLogical(
+            end.clamp(first.sourceStart, first.sourceEnd),
+          ),
+        );
+      }
+
       // Each table cell is a separate projected row on one source line.
       // Expand to the physical line only when its visible content is covered.
       final startsLine =
