@@ -568,7 +568,17 @@ class RenderFlarkSurface extends RenderBox
   void scrolled(double offset) {
     if (offset == scrollOffset) return;
     scrollOffset = offset;
-    if (_heights != null) markNeedsLayout();
+    if (_heights != null) {
+      markNeedsLayout();
+    } else if (preserveReadingViewport &&
+        _layoutWidth != null &&
+        !_windowDirty &&
+        _snapshot is FlarkSourceSnapshot &&
+        identical(_snapshot, controller.editor.snapshot)) {
+      // Raw source lays out the whole bounded page, so scrolling repaints
+      // without laying out again. Capture from the existing shaped rows.
+      _rememberReadingAnchor();
+    }
     markNeedsPaint();
   }
 
@@ -780,7 +790,7 @@ class RenderFlarkSurface extends RenderBox
       // before its viewport computes the paint transform, without a jump or
       // a new scrollable (which would also replace its semantics subtree).
       final maximum = math.max(0.0, _contentHeight - viewportHeight);
-      final target = (caretRectAt(anchor.source).top - anchor.y).clamp(
+      final target = (_laidOutCaretRectAt(anchor.source).top - anchor.y).clamp(
         0.0,
         maximum,
       );
@@ -821,19 +831,26 @@ class RenderFlarkSurface extends RenderBox
       // A deferred caret reveal must not fire when a layout control returns
       // focus to the editor. Explicit editing still invalidates via _changed.
       _needsReveal = false;
-      if (scrollOffset > 0 && _rows.isNotEmpty) {
-        final source =
-            anchor?.source ?? sourceAt(Offset(_padding, scrollOffset + 24));
-        _readingAnchor = (
-          snapshot: controller.editor.snapshot,
-          source: source,
-          y: caretRectAt(source).top - scrollOffset,
-          pixels: scrollOffset,
-        );
-      } else {
-        _readingAnchor = null;
-      }
+      _rememberReadingAnchor(source: anchor?.source);
     }
+  }
+
+  void _rememberReadingAnchor({int? source}) {
+    if (scrollOffset <= 0 || _rows.isEmpty) {
+      _readingAnchor = null;
+      return;
+    }
+    // Raw source may be one wrapped line for the entire page. Use the
+    // topmost visual line so reflow does not discard visible tokens above it.
+    final inset = _snapshot is FlarkSourceSnapshot ? 1.0 : 24.0;
+    final offset =
+        source ?? _hitAt(Offset(_padding, scrollOffset + inset)).source;
+    _readingAnchor = (
+      snapshot: _snapshot,
+      source: offset,
+      y: _laidOutCaretRectAt(offset).top - scrollOffset,
+      pixels: scrollOffset,
+    );
   }
 
   static const _inlineCodeInset = 2.0;
@@ -1611,6 +1628,10 @@ class RenderFlarkSurface extends RenderBox
   Rect caretRectAt(int source, {int? tableCell}) {
     if (_layoutWidth == null) return Rect.zero;
     _prepareRows();
+    return _laidOutCaretRectAt(source, tableCell: tableCell);
+  }
+
+  Rect _laidOutCaretRectAt(int source, {int? tableCell}) {
     if (_trailingParagraph != null && source == controller.text.length) {
       return _trailingParagraph!;
     }
@@ -1685,6 +1706,10 @@ class RenderFlarkSurface extends RenderBox
   /// drawn ([extentPlaced]).
   ({int source, bool lineEnd}) hitAt(Offset position) {
     _prepareRows();
+    return _hitAt(position);
+  }
+
+  ({int source, bool lineEnd}) _hitAt(Offset position) {
     if (_belowFinalPreview(position)) {
       return (source: controller.text.length, lineEnd: false);
     }

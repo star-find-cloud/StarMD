@@ -5,6 +5,7 @@ import 'package:flark_flutter/flark_flutter_legacy.dart' as live;
 import 'package:flark_flutter/src/surface.dart'
     show FlarkSurface, RenderFlarkSurface;
 import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart' show PointerScrollEvent;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -694,6 +695,87 @@ void main() {
     expect(render.visibleRect.overlaps(render.caretRectAt(3)), isTrue);
     expect(controller.source.session.text, raw);
     expect(controller.source.session.dirty, isFalse);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('desktop reflow keeps the visual line of long raw source', (
+    tester,
+  ) async {
+    final raw = List.generate(
+      1200,
+      (i) => 'marker${i.toString().padLeft(4, '0')}中文',
+    ).join(' ');
+    final app = await _Workspace.start(tester, width: 1080, betaSource: raw);
+    await tester.binding.setSurfaceSize(const Size(1080, 530));
+    await tester.pumpAndSettle();
+    await app.open('beta.md');
+    final document = app.controller;
+    expect(document.engine.sourceMode, isTrue);
+    final viewport = find.descendant(
+      of: _surface,
+      matching: find.byType(Scrollable),
+    );
+    final scrollable = tester.state<ScrollableState>(viewport);
+    final render = tester.renderObject<RenderFlarkSurface>(
+      find.byType(FlarkSurface),
+    );
+    final focus = tester.widget<live.FlarkEditorWidget>(_surface).focusNode!;
+    final semanticId = tester.getSemantics(viewport).id;
+    focus.requestFocus();
+    await tester.pumpAndSettle();
+
+    Future<void> check(String action, Future<void> Function() move) async {
+      final scroll = scrollable.position.pixels;
+      final offset = render.sourceAt(Offset(16, scroll + 1));
+      final y = render.caretRectAt(offset).top - scroll;
+      final selection = document.engine.selection;
+      expect(offset, greaterThan(selection.extent + 100));
+      await move();
+      await tester.pumpAndSettle();
+      expect(
+        render.caretRectAt(offset).top - scrollable.position.pixels,
+        closeTo(y, 24),
+        reason: 'first visible text after $action',
+      );
+      expect(tester.state<ScrollableState>(viewport), same(scrollable));
+      expect(tester.getSemantics(viewport).id, semanticId);
+      expect(focus.hasPrimaryFocus, isTrue);
+      expect(document.engine.selection, selection);
+    }
+
+    for (final place in [2, raw.indexOf('marker0360')]) {
+      document.input.command(live.SetSelection(place, place + 1));
+      await tester.pumpAndSettle();
+      tester.binding.handlePointerEvent(
+        PointerScrollEvent(
+          position: tester.getCenter(viewport),
+          scrollDelta: const Offset(0, 349),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(scrollable.position.pixels, greaterThan(250));
+
+      await check(
+        'entering focus',
+        () => tester.sendKeyEvent(LogicalKeyboardKey.f8),
+      );
+      await check(
+        'leaving focus',
+        () => tester.sendKeyEvent(LogicalKeyboardKey.f8),
+      );
+      final divider = find.byKey(const ValueKey('desktop-files-divider'));
+      await check(
+        'resizing the file pane',
+        () => tester.drag(divider, const Offset(68, 0)),
+      );
+      await check('restoring the divider', () async {
+        await tester.tap(divider);
+        await tester.pump(const Duration(milliseconds: 50));
+        await tester.tap(divider);
+      });
+    }
+    expect(document.source.text, raw);
+    expect(document.source.session.dirty, isFalse);
     await tester.pumpWidget(const SizedBox());
   });
 
