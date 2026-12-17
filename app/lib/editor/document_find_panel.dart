@@ -47,6 +47,7 @@ class DocumentFindPanel extends StatelessWidget {
     required this.queryFocus,
     required this.replacementFocus,
     required this.compact,
+    this.shortView = false,
     required this.caseSensitive,
     required this.regex,
     required this.replacing,
@@ -73,7 +74,8 @@ class DocumentFindPanel extends StatelessWidget {
 
   final TextEditingController query, replacement;
   final FocusNode queryFocus, replacementFocus;
-  final bool compact, caseSensitive, regex, replacing, resultsOpen, working;
+  final bool compact, shortView, caseSensitive, regex, replacing;
+  final bool resultsOpen, working;
   final int count;
   final int? index;
   final String? notice, preview;
@@ -174,7 +176,8 @@ class DocumentFindPanel extends StatelessWidget {
             // Keep the approved layout at normal text sizes. At larger
             // scales give text controls and the preview their own space.
             final largeText = scaler.scale(16) > 20;
-            final stackToolbar = phone || largeText;
+            final stackToolbar = phone || largeText || shortView;
+            final overflowTheme = shortView ? panelTheme(context) : null;
             final textButtonWidth = largeText ? scaler.scale(26) + 8 : 34.0;
             final textButtonHeight = largeText ? scaler.scale(19) + 8 : 40.0;
 
@@ -266,12 +269,12 @@ class DocumentFindPanel extends StatelessWidget {
                                 }
                               },
                             ),
-                            if (!largeText && preview != null)
+                            if (!shortView && !largeText && preview != null)
                               Expanded(child: previewLabel(preview!)),
                           ],
                         ),
                       ),
-                      if (largeText && preview != null)
+                      if (!shortView && largeText && preview != null)
                         Align(
                           alignment: AlignmentDirectional.centerEnd,
                           child: Padding(
@@ -377,7 +380,103 @@ class DocumentFindPanel extends StatelessWidget {
                   largeText: largeText,
                 ),
             ];
-            final toolbar = largeText
+            final toolbar = shortView
+                ? Row(
+                    mainAxisAlignment: MainAxisAlignment.end,
+                    children: [
+                      Flexible(child: countButton),
+                      if (replacing)
+                        ValueListenableBuilder(
+                          valueListenable: replacement,
+                          builder: (context, value, _) => icon(
+                            'replace',
+                            value.text.isEmpty
+                                ? s.findDeleteOne
+                                : s.findReplace,
+                            const Icon(Icons.find_replace),
+                            canReplace ? onReplace : null,
+                          ),
+                        ),
+                      ValueListenableBuilder(
+                        valueListenable: replacement,
+                        builder: (context, value, _) => replacing
+                            ? icon(
+                                'replace-all',
+                                value.text.isEmpty
+                                    ? s.findDeleteAll
+                                    : s.findReplaceAll,
+                                const Icon(Icons.playlist_add_check),
+                                canReplaceAll ? onReplaceAll : null,
+                              )
+                            : icon(
+                                'toggle-replace',
+                                s.findReplace,
+                                const Icon(Icons.find_replace),
+                                onToggleReplace,
+                              ),
+                      ),
+                      Semantics(
+                        liveRegion: notice != null,
+                        label: notice,
+                        child: Theme(
+                          data: overflowTheme!,
+                          child: MenuAnchor(
+                            style: MenuStyle(
+                              backgroundColor: WidgetStatePropertyAll(
+                                overflowTheme.colorScheme.surface,
+                              ),
+                              surfaceTintColor: WidgetStatePropertyAll(
+                                overflowTheme.colorScheme.surfaceTint,
+                              ),
+                              maximumSize: const WidgetStatePropertyAll(
+                                Size(280, 136),
+                              ),
+                            ),
+                            menuChildren: [
+                              if (notice case final text?)
+                                Padding(
+                                  padding: const EdgeInsets.all(8),
+                                  child: Text(text),
+                                ),
+                              if (preview case final text?)
+                                Padding(
+                                  padding: const EdgeInsets.all(8),
+                                  child: Text(text),
+                                ),
+                              MenuItemButton(
+                                onPressed: !working && count > 0
+                                    ? onPrevious
+                                    : null,
+                                child: Text(s.findPrevious),
+                              ),
+                              MenuItemButton(
+                                onPressed: !working && count > 0
+                                    ? onNext
+                                    : null,
+                                child: Text(s.findNext),
+                              ),
+                              if (replacing)
+                                MenuItemButton(
+                                  onPressed: canUndo ? onUndo : null,
+                                  child: Text(s.findUndo),
+                                ),
+                            ],
+                            builder: (context, menu, _) => icon(
+                              'more',
+                              s.get('more'),
+                              Badge(
+                                isLabelVisible: notice != null,
+                                child: const Icon(Icons.more_horiz),
+                              ),
+                              () => menu.isOpen ? menu.close() : menu.open(),
+                              width: 40,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  )
+                : largeText
                 ? Wrap(
                     alignment: WrapAlignment.end,
                     crossAxisAlignment: WrapCrossAlignment.center,
@@ -407,13 +506,13 @@ class DocumentFindPanel extends StatelessWidget {
                     if (!stackToolbar) ...[const SizedBox(width: 8), toolbar],
                   ],
                 ),
-                if (notice case final text?)
+                if (!shortView && notice != null)
                   Padding(
                     padding: const EdgeInsets.only(left: 36, top: 4),
                     child: Semantics(
                       liveRegion: true,
                       child: Text(
-                        text,
+                        notice!,
                         style: Theme.of(context).textTheme.bodySmall,
                       ),
                     ),

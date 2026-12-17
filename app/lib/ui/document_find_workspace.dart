@@ -610,41 +610,44 @@ extension _DocumentFindWorkspace on _HomeState {
     }
   }
 
-  Widget documentFindPanel(_DocumentWorkspaceLayout layout) =>
-      ListenableBuilder(
-        listenable: _documentSearch,
-        builder: (context, _) => DocumentFindPanel(
-          query: _documentSearch.query,
-          replacement: _documentSearch.replacement,
-          queryFocus: _documentSearch.queryFocus,
-          replacementFocus: _documentSearch.replacementFocus,
-          compact: layout.usesOutlineDrawer,
-          caseSensitive: _documentSearch.caseSensitive,
-          regex: _documentSearch.regex,
-          replacing: _documentSearch.replacing,
-          resultsOpen: _documentSearch.resultsOpen,
-          working: _documentSearch.working,
-          count: _documentSearch.result?.matches.length ?? 0,
-          index: _documentSearch.currentIndex,
-          notice: _documentSearch.notice(s),
-          preview: _documentSearch.preview(s),
-          canReplace: documentFindCanEdit && _documentSearch.canReplace,
-          canReplaceAll: documentFindCanEdit && _documentSearch.canReplaceAll,
-          canUndo: documentFindCanEdit && _documentSearch.canUndo,
-          onClose: closeDocumentFind,
-          onToggleCase: _documentSearch.toggleCase,
-          onToggleRegex: _documentSearch.toggleRegex,
-          onToggleReplace: toggleFindReplacement,
-          onToggleResults: () => toggleFindResults(layout),
-          onPrevious: () => _documentSearch.move(-1),
-          onNext: () => _documentSearch.move(1),
-          onReplace: () => replaceDocumentMatch(all: false),
-          onReplaceAll: () => replaceDocumentMatch(all: true),
-          onUndo: () {
-            if (documentFindCanEdit) _documentSearch.undo();
-          },
-        ),
-      );
+  Widget documentFindPanel(
+    _DocumentWorkspaceLayout layout, {
+    bool shortView = false,
+  }) => ListenableBuilder(
+    listenable: _documentSearch,
+    builder: (context, _) => DocumentFindPanel(
+      query: _documentSearch.query,
+      replacement: _documentSearch.replacement,
+      queryFocus: _documentSearch.queryFocus,
+      replacementFocus: _documentSearch.replacementFocus,
+      compact: layout.usesOutlineDrawer,
+      shortView: shortView,
+      caseSensitive: _documentSearch.caseSensitive,
+      regex: _documentSearch.regex,
+      replacing: _documentSearch.replacing,
+      resultsOpen: _documentSearch.resultsOpen,
+      working: _documentSearch.working,
+      count: _documentSearch.result?.matches.length ?? 0,
+      index: _documentSearch.currentIndex,
+      notice: _documentSearch.notice(s),
+      preview: _documentSearch.preview(s),
+      canReplace: documentFindCanEdit && _documentSearch.canReplace,
+      canReplaceAll: documentFindCanEdit && _documentSearch.canReplaceAll,
+      canUndo: documentFindCanEdit && _documentSearch.canUndo,
+      onClose: closeDocumentFind,
+      onToggleCase: _documentSearch.toggleCase,
+      onToggleRegex: _documentSearch.toggleRegex,
+      onToggleReplace: toggleFindReplacement,
+      onToggleResults: () => toggleFindResults(layout),
+      onPrevious: () => _documentSearch.move(-1),
+      onNext: () => _documentSearch.move(1),
+      onReplace: () => replaceDocumentMatch(all: false),
+      onReplaceAll: () => replaceDocumentMatch(all: true),
+      onUndo: () {
+        if (documentFindCanEdit) _documentSearch.undo();
+      },
+    ),
+  );
 
   Widget documentFindResults(_DocumentWorkspaceLayout layout) =>
       ListenableBuilder(

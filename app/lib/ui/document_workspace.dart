@@ -153,7 +153,7 @@ class _DocumentEditorPane extends StatelessWidget {
   });
 
   final Widget editor;
-  final Widget actions;
+  final Widget? actions;
   final List<Widget> notices;
 
   @override
@@ -162,8 +162,7 @@ class _DocumentEditorPane extends StatelessWidget {
     children: [
       ...notices,
       Expanded(key: const ValueKey('document-editor-body'), child: editor),
-      const SizedBox(height: 8),
-      actions,
+      if (actions case final footer?) ...[const SizedBox(height: 8), footer],
     ],
   );
 }

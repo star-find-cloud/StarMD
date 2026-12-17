@@ -3,6 +3,8 @@ import 'dart:io';
 import 'dart:ui' show PointerDeviceKind;
 
 import 'package:flark_flutter/flark_flutter_legacy.dart' as live;
+import 'package:flark_flutter/src/surface.dart'
+    show FlarkSurface, RenderFlarkSurface;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -42,13 +44,14 @@ class _FindWorkspace {
     WidgetTester tester, {
     required TargetPlatform platform,
     required double width,
+    double height = 760,
     String original = _original,
   }) async {
     final fixture = (await tester.runAsync(IsolatedWorkspace.create))!;
     addTearDown(fixture.dispose);
     addTearDown(() => tester.binding.setSurfaceSize(null));
     final workspace = _FindWorkspace(tester, fixture);
-    await tester.binding.setSurfaceSize(Size(width, 760));
+    await tester.binding.setSurfaceSize(Size(width, height));
     await tester.runAsync(() async {
       await fixture.store.import('route.md', utf8.encode(original));
       await fixture.store.import(
@@ -682,6 +685,129 @@ void main() {
     expect(doc.source.session.dirty, isFalse);
     await tester.pumpWidget(const SizedBox());
   });
+
+  for (final (width, height, keyboard) in [
+    (320.0, 640.0, 300.0),
+    (360.0, 740.0, 340.0),
+    (360.0, 800.0, 320.0),
+    (320.0, 568.0, 300.0),
+  ]) {
+    testWidgets(
+      'phone replace leaves editor visible above keyboard at ${width.toInt()}×${height.toInt()}',
+      (tester) async {
+        tester.view.devicePixelRatio = 1;
+        tester.view.physicalSize = Size(width, height);
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+        addTearDown(tester.view.resetViewInsets);
+        final app = await _FindWorkspace.open(
+          tester,
+          platform: TargetPlatform.android,
+          width: width,
+          height: height,
+        );
+        final doc = app.document;
+        Future<void> updateKeyboard(double value) async {
+          tester.view.viewInsets = FakeViewPadding(bottom: value);
+          await tester.pumpAndSettle();
+        }
+
+        void expectUsable(Iterable<String> names, double inset) {
+          expect(tester.takeException(), isNull);
+          final editor = tester.getRect(_surface);
+          expect(editor.height, greaterThanOrEqualTo(48));
+          expect(editor.bottom, lessThanOrEqualTo(height - inset));
+          for (final name in names) {
+            final button = _find(name);
+            expect(button.hitTestable(), findsOneWidget, reason: name);
+            expect(
+              tester.getRect(button).bottom,
+              lessThanOrEqualTo(height - inset),
+              reason: name,
+            );
+          }
+        }
+
+        void expectActivePainted() {
+          final hit = doc.find.current!;
+          final painted = tester.renderObject<RenderFlarkSurface>(
+            find.byType(FlarkSurface),
+          );
+          final active = painted.localToGlobal(
+            painted.caretRectAt(hit.start).center,
+          );
+          final visible = tester.getRect(_surface);
+          expect(
+            visible.contains(active),
+            isTrue,
+            reason: '$active outside $visible for match at ${hit.start}',
+          );
+        }
+
+        final regex = height == 568;
+        await tester.tap(_find('open'));
+        await tester.pumpAndSettle();
+        if (regex) await tester.tap(_find('regex'));
+        await tester.enterText(_find('query'), regex ? r'(\d) km' : 'km');
+        await app.until(() => doc.find.result?.matches.length == 3);
+        final queryFocus = tester.widget<TextField>(_find('query')).focusNode!;
+        expect(queryFocus.hasFocus, isTrue);
+        await updateKeyboard(keyboard);
+        expect(queryFocus.hasFocus, isTrue);
+        expectUsable(['exit', 'toggle-replace'], keyboard);
+        expectActivePainted();
+        await tester.tap(_find('toggle-replace'));
+        await tester.pumpAndSettle();
+        await tester.enterText(
+          _find('replacement'),
+          regex ? r'$1 mi' : 'kilometres',
+        );
+        await tester.pumpAndSettle();
+        expectUsable(['exit', 'replace', 'replace-all'], keyboard);
+        if (regex) {
+          await tester.tap(_find('more'));
+          await tester.pumpAndSettle();
+          expect(find.text('8 km → 8 mi'), findsOneWidget);
+          await tester.tap(find.text('Next match'));
+          await tester.pumpAndSettle();
+          expect(doc.find.current?.text, '6 km');
+          expectActivePainted();
+        }
+        await tester.tap(_find('replace'));
+        await app.until(() => doc.find.result?.matches.length == 2);
+        expectActivePainted();
+        expectUsable(['exit', 'replace', 'replace-all'], keyboard);
+        expect(
+          tester.widget<live.FlarkEditorWidget>(_surface).searchHighlights,
+          isNotNull,
+        );
+        final replaceFocus = tester
+            .widget<TextField>(_find('replacement'))
+            .focusNode!;
+        expect(replaceFocus.hasFocus, isTrue);
+        await updateKeyboard(0);
+        expect(replaceFocus.hasFocus, isTrue);
+        expectUsable(['exit', 'replace', 'replace-all', 'regex', 'case'], 0);
+        expectActivePainted();
+        await tester.tap(_find('replacement'));
+        await updateKeyboard(keyboard);
+        expect(replaceFocus.hasFocus, isTrue);
+        expectUsable(['exit', 'replace', 'replace-all'], keyboard);
+        await tester.tap(_find('replace-all'));
+        await app.until(() => doc.find.result?.matches.isEmpty == true);
+        expect(
+          doc.source.session.text,
+          _original.replaceAll('km', regex ? 'mi' : 'kilometres'),
+        );
+        expectUsable(['exit'], keyboard);
+        await tester.tap(_find('exit'));
+        await updateKeyboard(0);
+        expect(_find('panel'), findsNothing);
+        expectUsable([], 0);
+        await tester.pumpWidget(const SizedBox());
+      },
+    );
+  }
 
   testWidgets('syntax and structural refusals appear without editing source', (
     tester,

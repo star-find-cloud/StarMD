@@ -165,6 +165,7 @@ extension _HomeViews on _HomeState {
     final desktopDocument = windows && session != null;
     final desktopWorkspace = windows && showingDocuments;
     final findActive = session != null && documentFindActive;
+    final keyboardOpen = MediaQuery.viewInsetsOf(context).bottom > 0;
     final showChatControls = !nested && tab == 2;
     final showingChanges = selected == null && detail == 'changes';
     final title =
@@ -424,65 +425,81 @@ extension _HomeViews on _HomeState {
         appBar: showingChanges || desktopWorkspace || findActive
             ? null
             : header,
-        body: Column(
-          children: [
-            if (findActive && !desktopWorkspace)
-              SafeArea(bottom: false, child: documentFindPanel(layout)),
-            if (busy && !showingChanges)
-              const LinearProgressIndicator(minHeight: 2),
-            if (remoteCancellation != null)
-              TextButton(
-                onPressed: cancellingRemote ? null : cancelRemote,
-                child: Text(
-                  s.get(cancellingRemote ? 'cancellingRemote' : 'cancelRemote'),
+        body: LayoutBuilder(
+          builder: (context, constraints) {
+            // Scaffold has already subtracted the keyboard from this height.
+            final shortFind =
+                findActive &&
+                !desktopWorkspace &&
+                keyboardOpen &&
+                constraints.maxHeight < 430;
+            return Column(
+              children: [
+                if (findActive && !desktopWorkspace)
+                  SafeArea(
+                    bottom: false,
+                    child: documentFindPanel(layout, shortView: shortFind),
+                  ),
+                if (busy && !showingChanges)
+                  const LinearProgressIndicator(minHeight: 2),
+                if (remoteCancellation != null)
+                  TextButton(
+                    onPressed: cancellingRemote ? null : cancelRemote,
+                    child: Text(
+                      s.get(
+                        cancellingRemote ? 'cancellingRemote' : 'cancelRemote',
+                      ),
+                    ),
+                  ),
+                Expanded(
+                  child: RevealPage(
+                    tab: desktopDocument ? 0 : tab,
+                    detail: desktopDocument ? null : selected ?? detail,
+                    pages: [
+                      () => windows
+                          ? desktopDocumentWorkspace(
+                              layout,
+                              desktopDocument ? session : null,
+                              header: findActive
+                                  ? documentFindPanel(layout)
+                                  : desktopWorkspace
+                                  ? header.child
+                                  : null,
+                            )
+                          : documents(width: documentWidth),
+                      gitPage,
+                      aiPage,
+                      settings,
+                    ],
+                    detailPage: desktopDocument
+                        ? null
+                        : session != null
+                        ? ExcludeFocus(
+                            excluding: documentLocked(session.path),
+                            child: AbsorbPointer(
+                              absorbing: documentLocked(session.path),
+                              child: editor(
+                                session,
+                                width: documentWidth,
+                                layout: layout,
+                                showActions: !shortFind,
+                              ),
+                            ),
+                          )
+                        : switch (detail) {
+                            'preferences' => preferencesPage(),
+                            'models' => modelsPage(),
+                            'trash' => trashPage(),
+                            'changes' => changesPage(),
+                            'history' => historyPage(),
+                            'gitTutorial' => gitTutorialPage(),
+                            _ => null,
+                          },
+                  ),
                 ),
-              ),
-            Expanded(
-              child: RevealPage(
-                tab: desktopDocument ? 0 : tab,
-                detail: desktopDocument ? null : selected ?? detail,
-                pages: [
-                  () => windows
-                      ? desktopDocumentWorkspace(
-                          layout,
-                          desktopDocument ? session : null,
-                          header: findActive
-                              ? documentFindPanel(layout)
-                              : desktopWorkspace
-                              ? header.child
-                              : null,
-                        )
-                      : documents(width: documentWidth),
-                  gitPage,
-                  aiPage,
-                  settings,
-                ],
-                detailPage: desktopDocument
-                    ? null
-                    : session != null
-                    ? ExcludeFocus(
-                        excluding: documentLocked(session.path),
-                        child: AbsorbPointer(
-                          absorbing: documentLocked(session.path),
-                          child: editor(
-                            session,
-                            width: documentWidth,
-                            layout: layout,
-                          ),
-                        ),
-                      )
-                    : switch (detail) {
-                        'preferences' => preferencesPage(),
-                        'models' => modelsPage(),
-                        'trash' => trashPage(),
-                        'changes' => changesPage(),
-                        'history' => historyPage(),
-                        'gitTutorial' => gitTutorialPage(),
-                        _ => null,
-                      },
-              ),
-            ),
-          ],
+              ],
+            );
+          },
         ),
         bottomNavigationBar: nested || windows && !overlay
             ? null
@@ -2226,6 +2243,7 @@ extension _HomeViews on _HomeState {
     DocumentSession session, {
     required double width,
     required _DocumentWorkspaceLayout layout,
+    bool showActions = true,
   }) {
     final controller = liveControllers[session.path];
     return page(
@@ -2244,7 +2262,7 @@ extension _HomeViews on _HomeState {
             ),
           Expanded(
             key: const ValueKey('document-content-pane'),
-            child: documentEditorPane(session),
+            child: documentEditorPane(session, showActions: showActions),
           ),
         ],
       ),
@@ -2252,7 +2270,10 @@ extension _HomeViews on _HomeState {
     );
   }
 
-  Widget documentEditorPane(DocumentSession session) => _DocumentEditorPane(
+  Widget documentEditorPane(
+    DocumentSession session, {
+    bool showActions = true,
+  }) => _DocumentEditorPane(
     editor: documentEditor(session),
     notices: [
       if (externalStates.containsKey(session)) externalBanner(session),
@@ -2262,7 +2283,7 @@ extension _HomeViews on _HomeState {
           style: TextStyle(color: Theme.of(context).colorScheme.error),
         ),
     ],
-    actions: documentActions(session),
+    actions: showActions ? documentActions(session) : null,
   );
 
   Widget documentEditor(DocumentSession session) {
