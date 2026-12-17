@@ -331,6 +331,89 @@ void main() {
     await tester.pumpWidget(const SizedBox());
   });
 
+  testWidgets('Windows undo reveals the original wide-table match', (
+    tester,
+  ) async {
+    const marker = 'needle';
+    final text = [
+      '| ${List.generate(18, (i) => 'H$i').join(' | ')} |',
+      '| ${List.filled(18, '---').join(' | ')} |',
+      '| ${[...List.generate(17, (i) => 'C$i'), marker].join(' | ')} |',
+      '| ${[marker, ...List.generate(17, (i) => 'D$i')].join(' | ')} |',
+    ].join('\n');
+    final app = await _FindWorkspace.open(
+      tester,
+      platform: TargetPlatform.windows,
+      width: 340,
+      original: text,
+    );
+    final doc = app.document;
+    final selection = doc.engine.selection;
+    final first = text.indexOf(marker);
+    final second = text.lastIndexOf(marker);
+    final render = tester.renderObject(
+      find.descendant(
+        of: _surface,
+        matching: find.byWidgetPredicate(
+          (widget) => widget.runtimeType.toString() == 'FlarkSurface',
+        ),
+      ),
+    );
+    final active = tester
+        .widget<live.FlarkEditorWidget>(_surface)
+        .activeSearchHighlightColor!;
+
+    void expectVisibleMatch() {
+      Rect? clip;
+      final glyphs = <(Rect, Rect)>[];
+      expect(
+        render,
+        paints..everything((method, args) {
+          if (method == #clipRect) clip = args.first as Rect;
+          if (method == #drawRect &&
+              (args[1] as Paint).color.toARGB32() == active.toARGB32() &&
+              clip != null) {
+            glyphs.add((args.first as Rect, clip!));
+          }
+          return true;
+        }),
+      );
+      expect(glyphs, hasLength(marker.length));
+      for (final (rect, clip) in glyphs) {
+        expect(rect.left, greaterThanOrEqualTo(clip.left));
+        expect(rect.right, lessThanOrEqualTo(clip.right));
+      }
+    }
+
+    await _key(tester, LogicalKeyboardKey.keyH, control: true);
+    await tester.enterText(_find('query'), marker);
+    await tester.enterText(_find('replacement'), 'changed');
+    await app.until(() => doc.find.current?.start == first);
+    await tester.pumpAndSettle();
+    expectVisibleMatch();
+
+    await _key(tester, LogicalKeyboardKey.enter);
+    final replaced = text.replaceFirst(marker, 'changed');
+    await app.until(() => doc.find.result?.matches.length == 1);
+    await tester.pumpAndSettle();
+    expect(doc.find.current?.start, second + 1);
+    expect(doc.source.session.text, replaced);
+    expectVisibleMatch();
+
+    await _key(tester, LogicalKeyboardKey.keyZ, control: true);
+    await app.until(() => doc.find.result?.matches.length == 2);
+    await tester.pumpAndSettle();
+    expect(doc.find.currentIndex, 0);
+    expect(doc.source.session.text, text);
+    expect(doc.engine.selection, selection);
+    expectVisibleMatch();
+
+    await _key(tester, LogicalKeyboardKey.enter);
+    await app.until(() => doc.find.result?.matches.length == 1);
+    expect(doc.source.session.text, replaced);
+    await tester.pumpWidget(const SizedBox());
+  });
+
   testWidgets('F8 keeps the actual find input, not the expanded replace row', (
     tester,
   ) async {

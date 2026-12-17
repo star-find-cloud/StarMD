@@ -168,7 +168,7 @@ class FlarkEditorWidgetState extends State<FlarkEditorWidget> {
     int utf16Offset, {
     double viewportY = 16,
     bool restoringFocus = false,
-    int? horizontalMatchEnd,
+    ({int start, int end})? horizontalMatch,
   }) {
     final surface = _surface;
     if (surface == null || !_scroll.hasClients) return;
@@ -179,8 +179,11 @@ class FlarkEditorWidgetState extends State<FlarkEditorWidget> {
     final snapshot = c.editor.snapshot;
     if (restoringFocus) surface.keepViewportOnFocus();
     _scroll.jumpTo(target());
-    if (horizontalMatchEnd != null) {
-      surface.revealSearchHorizontally(utf16Offset, horizontalMatchEnd);
+    if (horizontalMatch != null) {
+      surface.revealSearchHorizontally(
+        horizontalMatch.start,
+        horizontalMatch.end,
+      );
     }
     // A distant row initially only has a height estimate. Once shaped,
     // align the actual line inside a wrapped paragraph or multiline fence.
@@ -194,8 +197,11 @@ class FlarkEditorWidgetState extends State<FlarkEditorWidget> {
         return;
       final exact = target();
       if ((exact - _scroll.offset).abs() > .5) _scroll.jumpTo(exact);
-      if (horizontalMatchEnd != null) {
-        surface.revealSearchHorizontally(utf16Offset, horizontalMatchEnd);
+      if (horizontalMatch != null) {
+        surface.revealSearchHorizontally(
+          horizontalMatch.start,
+          horizontalMatch.end,
+        );
       }
     });
   }
@@ -209,7 +215,10 @@ class FlarkEditorWidgetState extends State<FlarkEditorWidget> {
   void revealSearchMatch(int utf16Offset, {int? endOffset}) {
     final source = c.editor;
     if (!source.sourceMode) {
-      revealSource(utf16Offset, horizontalMatchEnd: endOffset ?? utf16Offset);
+      revealSource(
+        utf16Offset,
+        horizontalMatch: (start: utf16Offset, end: endOffset ?? utf16Offset),
+      );
       return;
     }
     final caret = SourceWindow.at(c.text, source.selection.extent);
@@ -242,6 +251,16 @@ class FlarkEditorWidgetState extends State<FlarkEditorWidget> {
     final previous = _preSearchPageScroll;
     final pixels = _scroll.hasClients ? _scroll.offset : null;
     final anchor = raw ? null : viewportAnchor;
+    final highlights = widget.searchHighlights?.value;
+    final active = highlights?.active;
+    final match =
+        !raw &&
+            highlights != null &&
+            active != null &&
+            active >= 0 &&
+            active < highlights.ranges.length
+        ? highlights.ranges[active]
+        : null;
     return () {
       if (!mounted ||
           !identical(c, controller) ||
@@ -261,7 +280,13 @@ class FlarkEditorWidgetState extends State<FlarkEditorWidget> {
             !_scroll.hasClients)
           return;
         if (anchor != null) {
-          revealSource(anchor.offset, viewportY: anchor.y);
+          // The reading anchor preserves vertical position; the active
+          // match can be in a different row or far along an overflowing table.
+          revealSource(
+            anchor.offset,
+            viewportY: anchor.y,
+            horizontalMatch: match,
+          );
         } else if (pixels != null) {
           final position = _scroll.position;
           _scroll.jumpTo(
