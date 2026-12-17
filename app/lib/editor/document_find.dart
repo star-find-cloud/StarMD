@@ -1,10 +1,12 @@
 import 'dart:convert';
 import 'dart:isolate';
 import 'dart:math' as math;
+import 'dart:typed_data';
 
 import 'package:flark/flark.dart';
 import 'package:flark/render_model.dart' show RenderModel, RunKind;
 import 'package:flutter/foundation.dart' show listEquals;
+import 'package:flutter/widgets.dart' show StringCharacters;
 
 import 'document_find_matcher.dart';
 import 'fence_input_controller.dart';
@@ -12,7 +14,7 @@ import 'source_text_controller.dart';
 
 export 'document_find_matcher.dart' show DocumentFindIssue;
 
-/// One match of the editor projection. Coordinates are logical UTF-16, not
+/// One match of the active editor view. Coordinates are logical UTF-16, not
 /// raw byte offsets; hidden inline Markdown may lie between the endpoints.
 final class DocumentFindMatch {
   DocumentFindMatch._(this._run, this._hit)
@@ -39,7 +41,7 @@ final class DocumentFindResult {
 }
 
 /// A refusal leaves the editor, its history and the saved revision untouched.
-enum DocumentReplaceIssue { stale, composing, structure, tooLarge }
+enum DocumentReplaceIssue { stale, composing, grapheme, structure, tooLarge }
 
 typedef DocumentReplaceResult = ({
   int count,
@@ -62,7 +64,7 @@ final class DocumentFindController {
   final _replacementGroups = <int>{};
   _FindDocument? _indexed;
   DocumentFindResult? _result;
-  ({int revision, String path, String text})? _stamp;
+  ({int revision, String path, String text, bool sourceMode})? _stamp;
   int _generation = 0;
   int _current = 0;
 
@@ -73,6 +75,7 @@ final class DocumentFindController {
             revision: _source.session.revision,
             path: _source.session.path,
             text: _editor.source,
+            sourceMode: _editor.sourceMode,
           ) &&
       !_input.composing;
 
@@ -90,7 +93,10 @@ final class DocumentFindController {
 
   void _changed() {
     if (_stamp != null && !_currentDocument) cancel();
-    if (_indexed?.projection.source != _editor.source) _indexed = null;
+    if (_indexed?.source != _editor.source ||
+        _indexed?.sourceMode != _editor.sourceMode) {
+      _indexed = null;
+    }
   }
 
   void cancel() {
@@ -123,25 +129,26 @@ final class DocumentFindController {
       revision: _source.session.revision,
       path: _source.session.path,
       text: _editor.source,
+      sourceMode: _editor.sourceMode,
     );
     if (query.isEmpty) return _result = const DocumentFindResult._();
     final generation = _generation;
     final _FindDocument indexed;
     try {
-      indexed = _indexed ??= _FindDocument(switch (_editor.snapshot) {
+      indexed = _indexed ??= switch (_editor.snapshot) {
         FlarkLiveSnapshot(:final source) when _input.parser.draft == source =>
-          Projection.of(
-            _parser.parse(source),
-            source,
-            options: _editor.options,
+          _FindDocument.projected(
+            Projection.of(
+              _parser.parse(source),
+              source,
+              options: _editor.options,
+            ),
           ),
-        FlarkLiveSnapshot(:final projection) => projection,
-        FlarkSourceSnapshot(:final source) => Projection.of(
-          _parser.parse(source),
-          source,
-          options: _editor.options,
+        FlarkLiveSnapshot(:final projection) => _FindDocument.projected(
+          projection,
         ),
-      });
+        FlarkSourceSnapshot(:final source) => _FindDocument.raw(source),
+      };
     } on FlarkParseException {
       return _result = const DocumentFindResult._(
         issue: DocumentFindIssue.unavailable,
@@ -231,16 +238,24 @@ final class DocumentFindController {
     if (replacement.length > limit) {
       return _refused(DocumentReplaceIssue.tooLarge);
     }
+    final template = selected.first._hit.groups == null
+        ? null
+        : DocumentReplacementTemplate(replacement);
     final targets = <(DocumentFindMatch, String)>[];
     var inserted = 0;
     for (final match in selected) {
-      final output = expandDocumentReplacement(
-        replacement,
-        match._hit.groups,
-        limit: limit,
-      );
+      final output = template == null
+          ? replacement
+          : template.expand(
+              match._hit.groups,
+              limit: math.max(limit - inserted, match.text.length),
+            );
+
       if (output == null) return _refused(DocumentReplaceIssue.tooLarge);
       if (output == match.text) continue;
+      if (!match._run.wholeCharacters(match._hit.start, match._hit.end)) {
+        return _refused(DocumentReplaceIssue.grapheme);
+      }
       if (_lineBreak.hasMatch(output) || output.contains('\u0000')) {
         return _refused(DocumentReplaceIssue.structure);
       }
@@ -252,22 +267,42 @@ final class DocumentFindController {
 
     final original = indexed.projection;
     final raw = _source.session.text;
-    final expectedRows = _expectedRows(targets);
+    final expectedRows = original == null ? null : _expectedRows(targets);
+    final RenderModel baseline;
+    try {
+      baseline = original?.model ?? _parser.parse(indexed.source);
+    } on FlarkParseException {
+      return _refused(DocumentReplaceIssue.structure);
+    }
+    final links = _linkTargets(baseline);
     _FindEdit? edit;
     var exceedsLimit = false;
-    // Try the literal splice first. If punctuation reparses as Markdown, retry
-    // with text escapes. A pipe in a table cell always needs its table escape.
-    for (final escape in [false, true]) {
-      final edits = _makeEdits(original.model, targets, escape: escape);
+    // The rendered view tries literal text first, then escapes Markdown
+    // punctuation if needed. Source view always uses the literal bytes.
+    for (final escape
+        in original == null ? const [false] : const [false, true]) {
+      final edits = original == null
+          ? [
+              for (final (match, text) in targets)
+                (start: match.start, end: match.end, value: text),
+            ]
+          : _makeEdits(baseline, targets, escape: escape);
       if (edits == null) return _refused(DocumentReplaceIssue.structure);
       final candidate = _applyEdits(raw, edits);
       final normalized = logicalLines(candidate.text);
+      // A deletion between a bare CR and a bare LF can fuse them into one
+      // CRLF despite editing neither separator. Splice length exposes that.
+      final expectedLength =
+          indexed.source.length + candidate.lastEnd - edits.last.end;
+      if (normalized.length != expectedLength) {
+        return _refused(DocumentReplaceIssue.structure);
+      }
       if (normalized.length > limit || utf8.encode(normalized).length > limit) {
         exceedsLimit = true;
         continue;
       }
       if (!_source.canPreserveRawHistory(candidate.text) ||
-          !_sameStructure(original, normalized, expectedRows)) {
+          !_preservesMarkdown(original, normalized, expectedRows, links)) {
         continue;
       }
       edit = (
@@ -289,7 +324,7 @@ final class DocumentFindController {
     // One exact kernel splice records one normal undo step, publishing the raw
     // text once through SourceTextController. Unchanged separators stay intact.
     final end = targets.last.$1.end;
-    final delta = accepted.logical.length - original.source.length;
+    final delta = accepted.logical.length - indexed.source.length;
     final applied = _source.withRawText(
       accepted.raw,
       () => _editor.replaceSourceRange(
@@ -323,26 +358,25 @@ final class DocumentFindController {
   static DocumentReplaceResult _refused(DocumentReplaceIssue? issue) =>
       (count: 0, issue: issue, nextOffset: null);
 
-  bool _sameStructure(
-    Projection before,
+  bool _preservesMarkdown(
+    Projection? before,
     String next,
-    Map<int, _FindRowText> expectedRows,
+    Map<int, _FindRowText>? expectedRows,
+    List<_LinkTarget> links,
   ) {
     try {
-      final after = Projection.of(
-        _parser.parse(next),
-        next,
-        options: _editor.options,
-      );
-      // Deleting the only text between a bare CR and a bare LF would fuse
-      // them into one CRLF separator even though the splice omits both.
-      if (before.model.lineCount != after.model.lineCount) return false;
+      final model = _parser.parse(next);
+      // A collapsed or shortcut reference takes its key from the visible
+      // label. Equal styles do not prove it still resolves to the same file.
+      if (!listEquals(links, _linkTargets(model))) return false;
+      if (before == null) return true;
+      final after = Projection.of(model, next, options: _editor.options);
       final rows = after.rows
           .where((row) => row.kind != RowKind.blank)
           .iterator;
       for (final row in before.rows) {
         if (row.kind == RowKind.blank) continue;
-        final expected = expectedRows[row.index];
+        final expected = expectedRows![row.index];
         final text = expected?.text ?? row.text;
         if (row.kind == RowKind.paragraph && text.isEmpty) continue;
         if (!rows.moveNext()) return false;
@@ -366,8 +400,25 @@ final class DocumentFindController {
 
 final _lineBreak = RegExp(r'[\r\n\u0085\u2028\u2029]');
 
+typedef _LinkTarget = ({int kind, String destination, String title});
+
+List<_LinkTarget> _linkTargets(RenderModel model) => [
+  for (var i = 0; i < model.runCount; i++)
+    if (model.runKind(i) case final kind
+        when kind == RunKind.link ||
+            kind == RunKind.image ||
+            kind == RunKind.autolink)
+      (
+        kind: kind,
+        destination: model.linkDestination(i),
+        title: model.linkTitle(i),
+      ),
+];
+
 final class _FindDocument {
-  _FindDocument(this.projection) {
+  _FindDocument.projected(Projection projection)
+    : source = projection.source,
+      projection = projection {
     for (final row in projection.rows) {
       switch (row.kind) {
         case RowKind.paragraph:
@@ -379,7 +430,7 @@ final class _FindDocument {
           final parts = row.segments;
           for (var i = 0; i <= parts.length; i++) {
             if (i < parts.length && !_boundary(parts[i])) continue;
-            if (first < i) runs.add(_FindRun(row, first, i));
+            if (first < i) runs.add(_ProjectedFindRun(row, first, i));
             first = i + 1;
           }
         default:
@@ -388,13 +439,26 @@ final class _FindDocument {
     }
   }
 
-  final Projection projection;
+  _FindDocument.raw(this.source) : projection = null {
+    var start = 0;
+    while (start < source.length) {
+      final newline = source.indexOf('\n', start);
+      final end = newline < 0 ? source.length : newline;
+      if (start < end) {
+        runs.add(_RawFindRun(source.substring(start, end), start));
+      }
+      start = end + 1;
+    }
+  }
+
+  final String source;
+  final Projection? projection;
+  bool get sourceMode => projection == null;
   final runs = <_FindRun>[];
   late final List<String> texts = [for (final run in runs) run.text];
 
-  // Like the prototype's paragraphs and table cells, row text is not joined
-  // across line breaks or visible non-text objects. Hidden link destinations,
-  // fence markers, images, and rendered HTML are not editable search text.
+  // Like the prototype's paragraphs and table cells, projected text is not
+  // joined across line breaks or visible non-text objects.
   static bool _boundary(Segment part) =>
       part.lineBreak ||
       part.displayStart == part.displayEnd ||
@@ -402,17 +466,57 @@ final class _FindDocument {
       part.styles & (Style.image | Style.htmlInline | Style.footnoteRef) != 0;
 }
 
-final class _FindRun {
-  _FindRun(this.row, this.first, this.end)
+sealed class _FindRun {
+  _FindRun(this.text);
+  final String text;
+
+  int sourceOffset(int offset, {required bool end});
+
+  // Regex works in code points; editing must not cut off an accent, modifier
+  // or joiner. Compute boundaries once per touched non-ASCII run.
+  late final Uint8List? _graphemes = _nonAscii.hasMatch(text)
+      ? _characterBoundaries(text)
+      : null;
+
+  bool wholeCharacters(int start, int end) {
+    final boundaries = _graphemes;
+    return boundaries == null ||
+        (boundaries[start] != 0 && boundaries[end] != 0);
+  }
+}
+
+final _nonAscii = RegExp(r'[^\x00-\x7f]');
+
+Uint8List _characterBoundaries(String text) {
+  final offsets = Uint8List(text.length + 1)..[0] = 1;
+  var end = 0;
+  for (final cluster in text.characters) {
+    end += cluster.length;
+    offsets[end] = 1;
+  }
+  return offsets;
+}
+
+final class _RawFindRun extends _FindRun {
+  _RawFindRun(super.text, this.start);
+  final int start;
+
+  @override
+  int sourceOffset(int offset, {required bool end}) => start + offset;
+}
+
+final class _ProjectedFindRun extends _FindRun {
+  _ProjectedFindRun(this.row, this.first, this.end)
     : displayStart = row.segments[first].displayStart,
-      text = row.text.substring(
-        row.segments[first].displayStart,
-        row.segments[end - 1].displayEnd,
+      super(
+        row.text.substring(
+          row.segments[first].displayStart,
+          row.segments[end - 1].displayEnd,
+        ),
       );
 
   final ProjectedRow row;
   final int first, end, displayStart;
-  final String text;
 
   int segmentAt(int offset) {
     var low = first, high = end;
@@ -427,6 +531,7 @@ final class _FindRun {
     return low;
   }
 
+  @override
   int sourceOffset(int offset, {required bool end}) {
     final display = displayStart + offset;
     final segment = row.segments[segmentAt(end ? display - 1 : display)];
@@ -470,7 +575,7 @@ Map<int, _FindRowText> _expectedRows(List<_Target> targets) {
   final changed = <int, _FindRowText>{};
   var position = 0;
   while (position < targets.length) {
-    final row = targets[position].$1._run.row;
+    final row = (targets[position].$1._run as _ProjectedFindRun).row;
     final text = StringBuffer();
     final styles = <_StyleSpan>[];
     var cursor = 0, segment = 0;
@@ -486,7 +591,7 @@ Map<int, _FindRowText> _expectedRows(List<_Target> targets) {
 
     do {
       final (match, output) = targets[position++];
-      final run = match._run;
+      final run = match._run as _ProjectedFindRun;
       final from = run.displayStart + match._hit.start;
       final to = run.displayStart + match._hit.end;
       text.write(row.text.substring(cursor, from));
@@ -499,7 +604,8 @@ Map<int, _FindRowText> _expectedRows(List<_Target> targets) {
       );
       copyStyles(to, keep: false);
     } while (position < targets.length &&
-        targets[position].$1._run.row.index == row.index);
+        (targets[position].$1._run as _ProjectedFindRun).row.index ==
+            row.index);
     text.write(row.text.substring(cursor));
     copyStyles(row.text.length, keep: true);
     changed[row.index] = (text: text.toString(), styles: styles);
@@ -514,7 +620,7 @@ List<_SourceEdit>? _makeEdits(
 }) {
   final edits = <_SourceEdit>[];
   for (final (match, output) in targets) {
-    final run = match._run;
+    final run = match._run as _ProjectedFindRun;
     final start = run.displayStart + match._hit.start;
     final end = run.displayStart + match._hit.end;
     for (var i = run.segmentAt(start); i < run.end; i++) {

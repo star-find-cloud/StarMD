@@ -374,4 +374,162 @@ void main() {
     doc.input.finishComposition();
     expect((await find.scan('alpha'))!.matches.single.start, 0);
   });
+
+  for (final link in ['[old]', '[old][]']) {
+    for (final batch in [false, true]) {
+      test(
+        '$link keeps its destination on ${batch ? 'replace all' : 'replace one'}',
+        () async {
+          final raw =
+              '$link\r\n\r\nold elsewhere\r\n\r\n[old]: one.md\r\n[new]: two.md';
+          final doc = await openDocument(raw);
+          final find = doc.find;
+          expect(doc.engine.document.resources.single.destination, 'one.md');
+          expect((await find.scan('old', from: 0))!.matches, hasLength(2));
+          final result = batch
+              ? find.replaceAll('new')
+              : find.replaceOne('new');
+          expect(doc.engine.document.resources.single.destination, 'one.md');
+          if (result.count == 0) {
+            expect(result.issue, isNotNull);
+            expect(doc.source.session.text, raw);
+            expect(doc.source.session.revision, 0);
+            expect(find.undoReplacement(), isFalse);
+          } else {
+            expect(result.issue, isNull);
+            expect(result.count, batch ? 2 : 1);
+            expect(doc.engine.document.resources.single.text, 'new');
+            expect(doc.source.session.text.contains('new elsewhere'), batch);
+          }
+        },
+      );
+    }
+  }
+
+  test('inline and explicit reference link labels are editable without retargeting', () async {
+    const raw =
+        '[old](one.md) [old][old]\r\n\r\n[old]: one.md\r\n[new]: two.md';
+    final doc = await openDocument(raw);
+    final find = doc.find;
+    expect((await find.scan('old'))!.matches, hasLength(2));
+    expect(find.replaceAll('new').count, 2);
+    expect(
+      doc.source.session.text,
+      '[new](one.md) [new][old]\r\n\r\n[old]: one.md\r\n[new]: two.md',
+    );
+    expect(
+      doc.engine.document.resources.map(
+        (link) => (link.text, link.destination),
+      ),
+      [('new', 'one.md'), ('new', 'one.md')],
+    );
+  });
+
+  for (final (cluster, partial) in [
+    ('a\u0301', 'a'),
+    ('👍🏽', '👍'),
+    ('👩‍💻', '👩'),
+  ]) {
+    test(
+      'replace rejects part of $cluster but accepts the entire grapheme',
+      () async {
+        final raw = 'Begin $cluster end';
+        final doc = await openDocument(raw);
+        final find = doc.find;
+        final hit = (await find.scan(partial))?.matches.firstOrNull;
+        final position = hit == null ? 'no match' : '${hit.start}:${hit.end}';
+        expect(
+          find.replaceOne('done').count,
+          0,
+          reason: 'partial hit $position',
+        );
+        expect(find.replaceAll('done').count, 0);
+        expect(doc.source.session.text, raw);
+        expect(doc.source.session.revision, 0);
+        expect(find.undoReplacement(), isFalse);
+
+        final whole = (await find.scan(cluster))!.matches.single;
+        expect(whole.end - whole.start, cluster.length);
+        expect(find.replaceOne('done').count, 1);
+        expect(doc.source.text, 'Begin done end');
+        expect(find.undoReplacement(), isTrue);
+        expect(doc.source.session.text, raw);
+      },
+    );
+  }
+
+  for (final fallback in [false, true]) {
+    test(
+      '${fallback ? 'fallback' : 'forced'} source searches raw Markdown and preserves separators',
+      () async {
+        final raw =
+            '${fallback ? '0123456789 ' * 1200 : ''}'
+            'pre **bold** [label](https://example.test/needle)\r\n\r\nkept\rintact';
+        final doc = await openDocument(raw);
+        final find = doc.find;
+        if (!fallback) {
+          expect(doc.engine.sourceMode, isFalse);
+          expect((await find.scan('pre bold'))!.matches, hasLength(1));
+          expect(
+            (await find.scan('https://example.test/needle'))!.matches,
+            isEmpty,
+          );
+          expect(find.current, isNull);
+          final renderedPending = find.scan('pre bold');
+          doc.input.sourceMode(true);
+          expect(await renderedPending, isNull);
+          expect(find.current, isNull);
+        }
+        expect(doc.engine.sourceMode, isTrue);
+        expect((await find.scan('pre bold'))!.matches, isEmpty);
+        final url = (await find.scan('https://example.test/needle'))!
+            .matches
+            .single;
+        expect(
+          url.start,
+          doc.source.text.indexOf('https://example.test/needle'),
+        );
+        final linked = find.replaceOne('https://example.test/wrong');
+        expect(linked.count, 0);
+        expect(linked.issue, isNotNull);
+        expect(doc.source.session.text, raw);
+        expect(doc.source.session.revision, 0);
+        final marker = (await find.scan('**bold'))!.matches.single;
+        expect(marker.start, doc.source.text.indexOf('**bold'));
+        expect(find.replaceOne('_raw').count, 1);
+        expect(doc.source.session.text, raw.replaceFirst('**bold', '_raw'));
+        expect(doc.engine.sourceMode, isTrue);
+        expect(find.undoReplacement(), isTrue);
+        expect(doc.source.session.text, raw);
+        if (!fallback) {
+          final rawResult = (await find.scan('**bold'))!;
+          expect(find.current, same(rawResult.matches.single));
+          doc.input.sourceMode(false);
+          expect(find.current, isNull);
+          expect(find.replaceOne('bad stale edit').count, 0);
+          expect((await find.scan('pre bold'))!.matches, hasLength(1));
+        }
+      },
+    );
+  }
+
+  test(
+    'large template of unmatched optional captures still deletes each match',
+    () async {
+      final raw = '${'ab ' * 999}ab';
+      final doc = await openDocument(raw);
+      final find = doc.find;
+      const pattern = r'(x)?a';
+      final replacement = r'$1' * 2000;
+      expect((await find.scan(pattern, regex: true))!.matches, hasLength(1000));
+      expect(find.preview(replacement), isEmpty);
+      final result = find.replaceAll(replacement);
+      expect(result.count, 1000);
+      expect(result.issue, isNull);
+      expect(doc.source.text, '${'b ' * 999}b');
+      expect(doc.source.session.revision, 1);
+      expect(find.undoReplacement(), isTrue);
+      expect(doc.source.session.text, raw);
+    },
+  );
 }

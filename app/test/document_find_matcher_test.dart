@@ -155,4 +155,48 @@ void main() {
     );
     expect(expandDocumentReplacement(r'$& $$ $1', null), r'$& $$ $1');
   });
+
+  test(
+    'reuses a template for many empty captures without walking runs',
+    () async {
+      final hits = (await matcher.scan(
+        ['a' * 1000],
+        r'(x)?a',
+        regex: true,
+      ))!.hits;
+      expect(hits, hasLength(1000));
+      final repeated = DocumentReplacementTemplate(r'$1' * 2000);
+      final interleaved = DocumentReplacementTemplate(r'$1$2' * 2000);
+      for (final hit in hits) {
+        expect(repeated.expand(hit.groups, limit: 0), '');
+        expect(interleaved.expand(['a', null, null], limit: 0), '');
+      }
+    },
+  );
+
+  test('compiled rendering preserves token order, literal mode and limits', () {
+    final template = DocumentReplacementTemplate(r'$1-$2$01$$$&-$9/$00:$x');
+    expect(template.expand(['cat', 'A', null]), r'A-A$cat-$9/cat:$x');
+    expect(template.expand(['fish', 'B', 'C']), r'B-CB$fish-$9/fish:$x');
+    expect(template.expand(null), template.replacement);
+    expect(
+      template.expand(null, limit: template.replacement.length - 1),
+      isNull,
+    );
+    expect(
+      template.expand(['cat', 'A', null], limit: 17),
+      r'A-A$cat-$9/cat:$x',
+    );
+    expect(template.expand(['cat', 'A', null], limit: 16), isNull);
+    expect(DocumentReplacementTemplate(r'a$1b$1c').expand(['', null]), 'abc');
+    expect(
+      DocumentReplacementTemplate(r'$$').expand(['whole'], limit: 1),
+      r'$',
+    );
+
+    final amplified = DocumentReplacementTemplate(r'$1' * 2000);
+    final group = 'x' * 256;
+    expect(amplified.expand(['match', group], limit: 511999), isNull);
+    expect(amplified.expand(['match', group], limit: 512000), group * 2000);
+  });
 }

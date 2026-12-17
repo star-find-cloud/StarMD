@@ -186,41 +186,130 @@ void _findInRuns(_ScanRequest request) {
 
 final _replacementToken = RegExp(r'\$(\d{1,2}|&|\$)');
 
+/// A replacement parsed once for all matches in one operation.
+final class DocumentReplacementTemplate {
+  DocumentReplacementTemplate(this.replacement) {
+    var previous = 0;
+    var literal = StringBuffer();
+    var order = 0;
+    String? lastToken;
+    void flushLiteral() {
+      if (literal.isEmpty) return;
+      final text = literal.toString();
+      _literalLength += text.length;
+      _literals.add((order: order++, value: text, times: 1));
+      literal = StringBuffer();
+      lastToken = null;
+    }
+
+    for (final match in _replacementToken.allMatches(replacement)) {
+      if (match.start > previous) {
+        literal.write(replacement.substring(previous, match.start));
+      }
+      previous = match.end;
+      final token = match.group(1)!;
+      if (token == r'$') {
+        literal.write(r'$');
+        continue;
+      }
+
+      flushLiteral();
+      final reference = _references.putIfAbsent(
+        token,
+        () => _ReplacementReference(
+          token == '&' ? 0 : int.parse(token),
+          match.group(0)!,
+        ),
+      );
+      reference.count++;
+      if (token == lastToken) {
+        final last = reference.runs.last;
+        reference.runs[reference.runs.length - 1] = (
+          order: last.order,
+          times: last.times + 1,
+        );
+      } else {
+        reference.runs.add((order: order++, times: 1));
+      }
+      lastToken = token;
+    }
+    literal.write(replacement.substring(previous));
+    flushLiteral();
+    _constant = _references.isEmpty ? _literals.firstOrNull?.value ?? '' : null;
+  }
+
+  final String replacement;
+  final _literals = <_ReplacementPiece>[];
+  final _references = <String, _ReplacementReference>{};
+  late final String? _constant;
+  late final String _literalOutput = _literals
+      .map((piece) => piece.value)
+      .join();
+  int _literalLength = 0;
+
+  /// A null capture contributes no text. Missing group numbers preserve the
+  /// exact token spelling. Null groups means literal search and replacement.
+  ///
+  /// Measures the output before allocating it, and does not walk any of the
+  /// per-occurrence runs for empty captures.
+  String? expand(List<String?>? groups, {int? limit}) {
+    final constant = groups == null ? replacement : _constant;
+    if (constant != null) {
+      return limit != null && constant.length > limit ? null : constant;
+    }
+
+    var length = _literalLength;
+    if (limit != null && length > limit) return null;
+    final active = <(_ReplacementReference, String)>[];
+    for (final reference in _references.values) {
+      final value = reference.index < groups!.length
+          ? groups[reference.index] ?? ''
+          : reference.token;
+      if (value.isEmpty) continue;
+      if (limit != null && reference.count > (limit - length) ~/ value.length) {
+        return null;
+      }
+      length += reference.count * value.length;
+      active.add((reference, value));
+    }
+    if (length == 0) return '';
+    if (active.isEmpty) return _literalOutput;
+    if (_literals.isEmpty && active.length == 1) {
+      final (reference, value) = active.single;
+      return value * reference.count;
+    }
+
+    final ordered = [
+      ..._literals,
+      for (final (reference, value) in active)
+        for (final run in reference.runs)
+          (order: run.order, value: value, times: run.times),
+    ]..sort((a, b) => a.order.compareTo(b.order));
+    final result = StringBuffer();
+    for (final piece in ordered) {
+      result.write(piece.times == 1 ? piece.value : piece.value * piece.times);
+    }
+    return result.toString();
+  }
+}
+
+typedef _ReplacementPiece = ({int order, String value, int times});
+
+final class _ReplacementReference {
+  _ReplacementReference(this.index, this.token);
+
+  final int index;
+  final String token;
+  final runs = <({int order, int times})>[];
+  int count = 0;
+}
+
 /// Applies the prototype's replacement tokens only for a regex match.
 /// Returns null before materializing output above the supplied editor limit.
 String? expandDocumentReplacement(
   String replacement,
   List<String?>? groups, {
   int? limit,
-}) {
-  if (groups == null) {
-    return limit != null && replacement.length > limit ? null : replacement;
-  }
-  final output = StringBuffer();
-  var previous = 0;
-  for (final match in _replacementToken.allMatches(replacement)) {
-    final token = match.group(1)!;
-    final index = token == r'$'
-        ? null
-        : token == '&'
-        ? 0
-        : int.parse(token);
-    final value = index == null
-        ? r'$'
-        : index < groups.length
-        ? groups[index] ?? ''
-        : match.group(0)!;
-    if (limit != null &&
-        output.length + match.start - previous + value.length > limit) {
-      return null;
-    }
-    output.write(replacement.substring(previous, match.start));
-    output.write(value);
-    previous = match.end;
-  }
-  if (limit != null && output.length + replacement.length - previous > limit) {
-    return null;
-  }
-  output.write(replacement.substring(previous));
-  return output.toString();
-}
+}) => groups == null
+    ? (limit != null && replacement.length > limit ? null : replacement)
+    : DocumentReplacementTemplate(replacement).expand(groups, limit: limit);
