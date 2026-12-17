@@ -1078,6 +1078,96 @@ void main() {
     await tester.pumpWidget(const SizedBox());
   });
 
+  for (final width in [600.0, 790.0]) {
+    testWidgets('Windows text scaling respects caret visibility at $width', (
+      tester,
+    ) async {
+      const height = 683.0;
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = Size(width, height);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      final original = [
+        'needle',
+        for (var i = 0; i < 36; i++) 'Body line $i',
+      ].join('\n\n');
+      final app = await _FindWorkspace.open(
+        tester,
+        platform: TargetPlatform.windows,
+        width: width,
+        height: height,
+        original: original,
+      );
+      final doc = app.document;
+      // Cover both the open-find reproduction and the standalone editor.
+      if (width == 600) {
+        await _key(tester, LogicalKeyboardKey.keyF, control: true);
+        await tester.enterText(_find('query'), 'needle');
+        await app.until(() => doc.find.current?.text == 'needle');
+        await tester.pumpAndSettle();
+      }
+      final body = tester.widget<live.FlarkEditorWidget>(_surface).focusNode!;
+      final scroll = tester
+          .state<ScrollableState>(
+            find
+                .descendant(of: _surface, matching: find.byType(Scrollable))
+                .first,
+          )
+          .position;
+      final render = tester.renderObject<RenderFlarkSurface>(
+        find.byType(FlarkSurface),
+      );
+      Offset pointAt(int offset) =>
+          render.localToGlobal(render.caretRectAt(offset).center);
+      Rect viewport() => tester.getRect(_surface);
+      for (var i = 0; i < 3; i++) {
+        scroll.jumpTo(scroll.maxScrollExtent);
+        await tester.pumpAndSettle();
+      }
+      final target = pointAt(original.length - 1);
+      expect(viewport().contains(target), isTrue);
+      await tester.tapAt(target, kind: PointerDeviceKind.mouse);
+      await tester.pumpAndSettle();
+      expect(body.hasPrimaryFocus, isTrue);
+      final selection = doc.engine.selection;
+      expect(selection.extent, greaterThan(original.lastIndexOf('Body')));
+      expect(viewport().contains(pointAt(selection.extent)), isTrue);
+
+      Future<void> scale(double factor) async {
+        tester.platformDispatcher.textScaleFactorTestValue = factor;
+        await tester.pumpAndSettle();
+        expect(
+          MediaQuery.textScalerOf(tester.element(_surface)).scale(16),
+          16 * factor,
+        );
+        expect(body.hasPrimaryFocus, isTrue);
+        expect(doc.engine.selection, selection);
+      }
+
+      await scale(2);
+      expect(viewport().contains(pointAt(selection.extent)), isTrue);
+      if (width == 600) {
+        await _key(tester, LogicalKeyboardKey.f3);
+        await tester.pumpAndSettle();
+        expect(viewport().contains(pointAt(0)), isTrue);
+        expect(doc.engine.selection, selection);
+      }
+
+      // Moving the viewport away, without editing, gives priority back to
+      // reading. A later scale change must not jump back to the stale caret.
+      scroll.jumpTo(0);
+      await tester.pumpAndSettle();
+      expect(viewport().contains(pointAt(selection.extent)), isFalse);
+      await scale(1);
+      expect(scroll.pixels, 0);
+      expect(viewport().contains(pointAt(0)), isTrue);
+      expect(viewport().contains(pointAt(selection.extent)), isFalse);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox());
+    });
+  }
+
   testWidgets('syntax and structural refusals appear without editing source', (
     tester,
   ) async {

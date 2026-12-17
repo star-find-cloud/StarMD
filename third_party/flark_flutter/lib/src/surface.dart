@@ -512,6 +512,20 @@ class RenderFlarkSurface extends RenderBox
     // Edits already reach this object through its controller listener, so only
     // mark the work that a changed argument requires. Invalidating layout and
     // semantics unconditionally rebuilt the document's semantic text each time.
+    // Check before replacing the shaped rows. If the user scrolled away from
+    // the caret, text scaling must follow the reading anchor instead.
+    final keepVisibleCaret =
+        preserveReadingViewport &&
+        nextScaler != textScaler &&
+        focused &&
+        focus &&
+        !readOnly &&
+        !readonly &&
+        identical(next, controller) &&
+        this.searchPageOffset == null &&
+        searchPageOffset == null &&
+        hasSize &&
+        visibleRect.overlaps(caretRect);
     this.position = position;
     this.preserveReadingViewport = preserveReadingViewport;
     var layout = false, paint = false, semantics = false;
@@ -585,7 +599,9 @@ class RenderFlarkSurface extends RenderBox
       theme = nextTheme;
       textScaler = nextScaler;
       _clearRows();
-      if (geometryChanged && !preserveReadingViewport) _needsReveal = true;
+      if (keepVisibleCaret || geometryChanged && !preserveReadingViewport) {
+        _needsReveal = true;
+      }
       layout = true;
     }
     if (!preserveReadingViewport &&
