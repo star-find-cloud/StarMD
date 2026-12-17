@@ -1,0 +1,154 @@
+/* Both previews use the editor's own available width and theme. */
+#find { flex-wrap:wrap; min-width:0 }
+header:has(#replaceLine:not([hidden]),#patternInfo:not([hidden])) { height:auto; padding-block:10px; align-items:flex-start }
+#matchActions { display:contents }
+#regexPreview {
+  flex:0 0 100%; overflow:hidden; text-overflow:ellipsis; white-space:pre;
+  color:var(--secondary); font-size:12px; line-height:20px; padding:0 7px;
+}
+#editor #regexPreview { padding-left:40px }
+#regexPreview::before { content:'当前项　' }
+#find #regex { font:600 16px/1 Consolas,monospace; width:30px; height:30px; padding:0; border-radius:7px }
+#find #regex[aria-pressed=true] { background:var(--strong); color:var(--on-strong) }
+#patternInfo { flex:0 0 100%; color:var(--muted); font-size:12px; line-height:1.5; padding-inline:6px }
+#find:has(#query[aria-invalid=true]) #patternInfo { color:var(--error) }
+#find .field:has(input[aria-invalid=true]) { box-shadow:inset 0 0 0 1.5px var(--error) }
+header:has(#replaceLine:not([hidden])) #title { line-height:40px }
+header:has(#replaceLine:not([hidden])) #dirty { margin-top:17px }
+header #find { width:calc(clamp(230px,29cqw,340px) + 333px); row-gap:6px }
+header #find>.field { flex:1; min-width:0 }
+#find #toggleReplace {
+  color:var(--secondary); font-size:13px; height:36px; gap:2px; padding:0 7px;
+}
+#find #toggleReplace .icon { width:14px; height:14px }
+#find #toggleReplace[aria-expanded=true] { background:var(--hover); color:var(--ink) }
+#toggleReplace[aria-expanded=true] .icon { transform:rotate(180deg) }
+#replaceLine { flex:0 0 100%; gap:6px; min-width:0; padding-top:2px }
+#editor #replaceLine { padding-left:37px }
+#find #replaceLine .field { flex:1; min-width:0; padding-inline:12px; gap:8px }
+#replaceLine input { min-width:0; flex:1 }
+#replaceLine button {
+  white-space:nowrap; font-size:13px; padding:0 13px; height:35px;
+  border-radius:8px; background:var(--panel); color:var(--ink);
+}
+#replaceLine #replaceAll { color:var(--on-strong); background:var(--strong); font-weight:600 }
+#replaceLine #undoReplace { width:35px; padding:0; background:transparent; color:var(--secondary) }
+#replaceLine #undoReplace .icon { width:18px; height:18px }
+#replaceLine button:hover:not(:disabled) { box-shadow:inset 0 0 0 1px var(--secondary) }
+#notice:has(button) { display:flex; gap:16px; align-items:center; pointer-events:auto; padding-block:5px }
+#notice button { color:inherit; height:34px; font-weight:600; padding:0 6px; text-decoration:underline; background:none }
+@container (max-width:800px) {
+  header #find { flex:1; width:auto; column-gap:0 }
+  header:has(#replaceLine:not([hidden])) { padding-block:8px }
+}
+@container (max-width:500px) {
+  header:has(#find:not([hidden])) { height:auto; align-items:flex-start; padding-block:6px }
+  #find #matchActions { display:flex; align-items:center; flex:0 0 100%; gap:4px; min-width:0 }
+  #matchActions #toggleReplace { margin-left:auto }
+  header #find { row-gap:2px }
+  #find #toggleReplace { padding:0 4px; height:40px }
+  #find #replaceLine { gap:3px }
+  #find #replaceLine .field { padding-inline:9px }
+  #replaceLine input { font-size:16px }
+  #replaceLine button { padding-inline:9px; height:40px }
+  #editor #replaceLine { padding-left:0 }
+  #editor #regexPreview { padding-left:7px }
+  #find #prev,#find #next { width:35px }
+  #find #clear,#find #case { width:27px }
+  #editor #find #counter { padding-inline:3px }
+}
+@container (max-width:365px) {
+  #find #toggleReplace .icon { display:none }
+  #find #prev,#find #next { width:32px }
+  #find #clear { width:22px }
+  #find #replaceLine .field { padding-inline:6px }
+  #replaceLine button { padding-inline:6px }
+}
+
+/* Phone editor: keep both inputs in a single group and put actions below. */
+@container (max-width:800px) {
+  header:has(#find:not([hidden])) {
+    position:relative; height:auto; padding:10px 12px 7px 7px;
+    --gutter:40px; --step:38px; --field-bg:color-mix(in srgb,var(--ink) 5%,var(--paper));
+  }
+  header #exitFind {
+    position:absolute; z-index:1; left:7px; top:10px;
+    width:var(--gutter); height:42px; color:var(--ink);
+  }
+  header #exitFind .icon { width:22px; height:22px }
+  header #find {
+    display:grid; width:100%; gap:0; align-items:center;
+    grid-template-columns:var(--gutter) 18px repeat(2,var(--step)) minmax(0,1fr) var(--step) auto auto;
+    grid-template-rows:42px auto auto 6px 38px;
+  }
+  header #find #matchActions, header #find #replaceLine { display:contents }
+  header #find>.field,header #find #replaceLine .field {
+    grid-area:1 / 2 / 2 / -1; width:100%; height:42px; background:var(--field-bg);
+    border-radius:13px; padding:0 6px 0 13px; gap:2px; box-shadow:none;
+  }
+  header #find:has(#replaceLine:not([hidden]))>.field { border-radius:13px 13px 0 0 }
+  header #find #replaceLine .field {
+    grid-row:2; border-radius:0 0 13px 13px; position:relative;
+  }
+  header #find #replaceLine .field::before {
+    content:''; position:absolute; inset:0 12px auto; height:1px;
+    background:color-mix(in srgb,var(--ink) 10%,transparent);
+  }
+  header #find .field:focus-within { background:color-mix(in srgb,var(--ink) 7%,var(--paper)) }
+  header #find input { font-size:16px; line-height:22px; caret-color:var(--code) }
+  header #find #clear,header #find #case,header #find #regex {
+    width:33px; height:32px; border-radius:9px; color:var(--secondary);
+  }
+  header #find #case { font-size:15px }
+  header #find #clear .icon { width:15px; height:15px }
+  header #find #case[aria-pressed=true],header #find #regex[aria-pressed=true] {
+    color:var(--code); background:color-mix(in srgb,var(--code) 12%,transparent);
+  }
+  header #find #regexPreview {
+    grid-area:2 / 2 / 3 / -1; z-index:1; justify-self:end; pointer-events:none;
+    margin-right:12px; max-width:48%; padding:0; font-size:12px; color:var(--code);
+  }
+  header #find:has(#regexPreview:not([hidden])) #replaceLine .field { padding-right:52% }
+  header #find #regexPreview::before { content:none }
+  header #find #patternInfo { grid-area:3 / 2 / 4 / -1; padding:5px 6px 0 }
+  header #find>.field:has(input[aria-invalid=true]) { box-shadow:inset 0 0 0 1px var(--error) }
+  header #find #toggleReplace {
+    grid-area:5 / 6 / 6 / -1; justify-self:end; height:36px;
+    gap:4px; color:var(--ink); padding:0 12px; background:var(--field-bg); border-radius:11px;
+  }
+  header #find #toggleReplace[aria-expanded=true] {
+    grid-area:2 / 1 / 3 / 2; width:var(--gutter); height:42px; padding:0;
+    background:none; color:var(--secondary); font-size:0; gap:0;
+  }
+  header #find #toggleReplace[aria-expanded=true] .icon { display:block; width:19px; height:19px }
+  header #find #toggleReplace[aria-expanded=true]::before {
+    content:''; position:absolute; width:12px; height:1.5px; margin-bottom:14px;
+    background:currentColor; border-radius:2px;
+  }
+  header #find #count {
+    grid-area:5 / 1 / 6 / 3; height:36px; font-size:13px; min-width:0; padding:0; gap:2px;
+    color:var(--secondary); letter-spacing:-.3px;
+  }
+  header #find #count .icon { width:13px }
+  header #find #count.none .icon { display:none }
+  header #find #prev,header #find #next,header #find #undoReplace {
+    width:var(--step); height:38px; padding:0; color:var(--ink);
+  }
+  header #find #prev { grid-area:5 / 3 }
+  header #find #next { grid-area:5 / 4 }
+  header #find #prev .icon,header #find #next .icon { width:19px; height:19px }
+  header #find #undoReplace { grid-area:5 / 6; color:var(--secondary) }
+  header #find #replaceOne,header #find #replaceAll {
+    height:36px; border-radius:11px; padding:0 14px; font-size:14px; font-weight:500;
+  }
+  header #find #replaceOne { grid-area:5 / 7; margin:0 7px 0 3px; background:var(--field-bg) }
+  header #find #replaceAll { grid-area:5 / 8 }
+}
+@container (max-width:365px) {
+  header:has(#find:not([hidden])) { --step:32px; --gutter:34px; padding-right:8px }
+  header #find #replaceOne,header #find #replaceAll { padding-inline:9px; font-size:13px }
+  header #find #case,header #find #regex,header #find #clear { width:30px }
+}
+@media (max-width:365px) {
+  .lab .lab-title { white-space:nowrap; font-size:11px; padding-left:6px; overflow:hidden; text-overflow:ellipsis }
+}
