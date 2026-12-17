@@ -173,18 +173,31 @@ void main() {
       await until(
         () => find.text('note.md').hitTestable().evaluate().isNotEmpty,
       );
-      expect(tester.getSize(list).width, desktop ? 1400 : 820);
+      if (desktop) {
+        expect(tester.getSize(list).width, lessThan(318));
+      } else {
+        expect(tester.getSize(list).width, 820);
+      }
       await tester.runAsync(() => tester.tap(find.text('note.md')));
       await until(() => editor.evaluate().isNotEmpty);
 
       final originalState = tester.state<live.FlarkEditorWidgetState>(surface);
       final controller = tester.widget<LiveDocumentEditor>(editor).controller;
       final focus = tester.widget<live.FlarkEditorWidget>(surface).focusNode!;
-      expect(tester.getSize(editor).width, desktop ? 1408 : 828);
-      await tester.tap(title);
-      await tester.pumpAndSettle();
+      if (desktop) {
+        expect(tester.getSize(editor).width, greaterThan(740));
+        expect(
+          tester.getRect(editor).left,
+          greaterThan(tester.getRect(list).right),
+        );
+        expect(find.byType(Drawer), findsNothing);
+      } else {
+        expect(tester.getSize(editor).width, 828);
+        await tester.tap(title);
+        await tester.pumpAndSettle();
+        expect(find.byType(Drawer), findsOneWidget);
+      }
       expect(outline, findsOneWidget);
-      expect(find.byType(Drawer), desktop ? findsNothing : findsOneWidget);
       if (!desktop) {
         await tester.tap(find.byTooltip('Close outline'));
         await tester.pumpAndSettle();
@@ -208,12 +221,17 @@ void main() {
       for (final width in [1200.0, 1199.0, 860.0, 859.0, 360.0, 1440.0]) {
         await resize(width);
         final cap = desktop || width < 860 ? width : 860;
-        final inlineOutline = desktop && width >= 860;
+        final inlineOutline = desktop && width >= 1200;
         expect(outline, inlineOutline ? findsOneWidget : findsNothing);
-        expect(
-          tester.getSize(editor).width,
-          cap - 32 - (inlineOutline ? 238 : 0),
-        );
+        if (desktop && width >= 860) {
+          expect(list, findsOneWidget);
+          expect(
+            tester.getRect(editor).left,
+            greaterThan(tester.getRect(list).right),
+          );
+        } else {
+          expect(tester.getSize(editor).width, cap - 32);
+        }
         expect(
           tester.state<live.FlarkEditorWidgetState>(surface),
           same(originalState),

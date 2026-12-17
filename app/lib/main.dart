@@ -12,6 +12,7 @@ import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:path/path.dart' as p;
 
 import 'ui/prototype_widgets.dart';
+import 'ui/desktop_workspace_navigation.dart';
 
 import 'core/errors/app_error.dart';
 import 'credentials/credential_vault.dart';
@@ -576,7 +577,9 @@ class _HomeState extends State<Home> {
   List<String> paths = [];
   bool showEmptyFolders = false;
   bool _outlinePinned = false;
-  final _desktopOutline = GlobalKey<_DesktopOutlineDrawerState>();
+  bool _desktopSplitOutline = false;
+  final _desktopOutline = GlobalKey<_DesktopWorkspaceDrawerState>();
+  final _desktopFiles = GlobalKey<_DesktopWorkspaceDrawerState>();
   final homeScaffold = GlobalKey<ScaffoldState>();
   final editorKey = GlobalKey<live.FlarkEditorWidgetState>();
   List<String> directories = [];
@@ -1101,21 +1104,42 @@ class _HomeState extends State<Home> {
   @override
   Widget build(BuildContext context) => LayoutBuilder(
     builder: (context, constraints) {
-      final android = Theme.of(context).platform == TargetPlatform.android;
+      final platform = Theme.of(context).platform;
+      final android = platform == TargetPlatform.android;
+      final windows = platform == TargetPlatform.windows;
       final layout = _DocumentWorkspaceLayout.forWidth(
         constraints.maxWidth,
         android: android,
       );
       final controller = liveControllers[selected];
+      final rail = windows && layout != _DocumentWorkspaceLayout.compact;
       return Stack(
         fit: StackFit.expand,
         children: [
-          buildHome(layout, android: android),
+          Row(
+            children: [
+              if (rail)
+                DesktopWorkspaceNavigation(
+                  labels: ['MD', 'Git', 'AI', s.get('me')],
+                  selected: selected == null ? tab : 0,
+                  onSelect: selectHomeTab,
+                ),
+              Expanded(
+                key: const ValueKey('home-main-content'),
+                child: buildHome(layout, android: android, windows: windows),
+              ),
+            ],
+          ),
+          if (windows && layout.usesOutlineDrawer && sessions[selected] != null)
+            _DesktopWorkspaceDrawer(
+              key: _desktopFiles,
+              buildDrawer: (close) => desktopFilesDrawer(close),
+            ),
           if (!android &&
               layout.usesOutlineDrawer &&
               controller != null &&
               !controller.engine.sourceMode)
-            _DesktopOutlineDrawer(
+            _DesktopWorkspaceDrawer(
               key: _desktopOutline,
               buildDrawer: (close) => outlineDrawer(controller, close),
             ),

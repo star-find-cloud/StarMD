@@ -95,8 +95,8 @@ void main() {
         await open();
       } else {
         expect(
-          tester.getRect(editor).left,
-          greaterThan(tester.getRect(find.text('Finish')).right),
+          tester.getRect(editor).right,
+          lessThan(tester.getRect(find.text('Finish')).left),
         );
       }
       await tester.tap(find.text('Finish'));

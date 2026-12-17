@@ -58,7 +58,7 @@ extension _DocumentOutline on _HomeState {
 
   Widget outline(
     LiveDocumentController controller,
-    VoidCallback close, {
+    VoidCallback? close, {
     bool closeOnJump = false,
   }) {
     return Material(
@@ -78,11 +78,12 @@ extension _DocumentOutline on _HomeState {
                   style: Theme.of(context).textTheme.titleSmall,
                 ),
               ),
-              IconButton(
-                tooltip: s.get('closeOutline'),
-                onPressed: close,
-                icon: const Icon(Icons.close),
-              ),
+              if (close != null)
+                IconButton(
+                  tooltip: s.get('closeOutline'),
+                  onPressed: close,
+                  icon: const Icon(Icons.close),
+                ),
             ],
           ),
           const Divider(height: 1),
@@ -123,7 +124,7 @@ extension _DocumentOutline on _HomeState {
                         ),
                       ),
                       onTap: () {
-                        if (closeOnJump) close();
+                        if (closeOnJump) close?.call();
                         if (engine.sourceMode ||
                             engine.revision != revision ||
                             liveControllers[selected] != controller) {
@@ -145,18 +146,19 @@ extension _DocumentOutline on _HomeState {
   }
 }
 
-/// Desktop resizing can remove this drawer while it is open. Keep its
-/// controller outside the Scaffold so dismissal cannot leak into AI history.
-class _DesktopOutlineDrawer extends StatefulWidget {
-  const _DesktopOutlineDrawer({super.key, required this.buildDrawer});
+/// Document drawers unmount when a desktop panel becomes inline. Their
+/// controllers are separate from the Scaffold that owns AI history.
+class _DesktopWorkspaceDrawer extends StatefulWidget {
+  const _DesktopWorkspaceDrawer({super.key, required this.buildDrawer});
 
   final Widget Function(VoidCallback close) buildDrawer;
 
   @override
-  State<_DesktopOutlineDrawer> createState() => _DesktopOutlineDrawerState();
+  State<_DesktopWorkspaceDrawer> createState() =>
+      _DesktopWorkspaceDrawerState();
 }
 
-class _DesktopOutlineDrawerState extends State<_DesktopOutlineDrawer> {
+class _DesktopWorkspaceDrawerState extends State<_DesktopWorkspaceDrawer> {
   final _drawer = GlobalKey<DrawerControllerState>();
   bool _open = false;
 

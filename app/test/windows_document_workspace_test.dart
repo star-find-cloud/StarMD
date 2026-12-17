@@ -1,0 +1,348 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flark_flutter/flark_flutter_legacy.dart' as live;
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:starmd/editor/live_document_controller.dart';
+import 'package:starmd/editor/live_document_editor.dart';
+import 'package:starmd/files/workspace_manager.dart';
+import 'package:starmd/main.dart';
+
+import 'support/isolated_workspace.dart';
+
+final _rail = find.byKey(const ValueKey('desktop-navigation'));
+final _files = find.byKey(const ValueKey('desktop-workspace-files'));
+final _path = find.byKey(const ValueKey('desktop-document-path'));
+final _outline = find.byKey(const ValueKey('document-outline'));
+final _editor = find.byType(LiveDocumentEditor);
+final _surface = find.byType(live.FlarkEditorWidget);
+final _list = find.byKey(const PageStorageKey(('document-list', 'local')));
+
+Finder _tab(int index) => find.byKey(ValueKey('desktop-tab:$index'));
+Finder _file(String path) => find.byKey(ValueKey('document:$path'));
+Finder _folder(String path) => find.byKey(ValueKey('directory:$path'));
+
+class _Workspace {
+  _Workspace(this.tester, this.fixture);
+
+  final WidgetTester tester;
+  final IsolatedWorkspace fixture;
+
+  LiveDocumentController get controller =>
+      tester.widget<LiveDocumentEditor>(_editor).controller;
+
+  ScaffoldState get scaffold => tester.state<ScaffoldState>(
+    find
+        .descendant(of: find.byType(Home), matching: find.byType(Scaffold))
+        .first,
+  );
+
+  static Future<_Workspace> start(
+    WidgetTester tester, {
+    required double width,
+    Brightness brightness = Brightness.light,
+    int extraFiles = 0,
+  }) async {
+    final fixture = (await tester.runAsync(IsolatedWorkspace.create))!;
+    addTearDown(fixture.dispose);
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final app = _Workspace(tester, fixture);
+    await tester.binding.setSurfaceSize(Size(width, 760));
+    await tester.runAsync(() async {
+      final store = fixture.store;
+      await store.import('beta.md', utf8.encode('# Beta\n\nSecond document'));
+      await store.createDirectory('guides');
+      await store.import(
+        'guides/alpha.md',
+        utf8.encode('# Alpha\n\nUnchanged draft'),
+      );
+      if (extraFiles > 0) {
+        final root = store.root.path;
+        for (var i = 0; i < extraFiles; i++) {
+          final suffix = i.toString().padLeft(3, '0');
+          await File('$root/note-$suffix.md').writeAsString('# Note $suffix');
+        }
+      }
+      // Make this an existing workspace so the editor keeps manual-save mode.
+      await WorkspaceManager(store).load();
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: ThemeData(
+            platform: TargetPlatform.windows,
+            brightness: brightness,
+          ),
+          home: Home(store: store, onLocale: (_) {}),
+        ),
+      );
+    });
+    await app.until(
+      () => _folder('guides').hitTestable().evaluate().isNotEmpty,
+      'workspace tree is ready',
+    );
+    return app;
+  }
+
+  Future<void> until(bool Function() condition, String description) async {
+    for (var step = 0; step < 200; step++) {
+      const tick = Duration(milliseconds: 30);
+      await tester.runAsync(() => Future<void>.delayed(tick));
+      await tester.pump(tick);
+      final alert = find.byType(SnackBar);
+      if (alert.evaluate().isNotEmpty) {
+        final message = tester.widget<SnackBar>(alert.first).content;
+        if (message is Text) {
+          fail('$description: ${message.data}');
+        }
+      }
+      if (condition() && !tester.binding.hasScheduledFrame) return;
+    }
+    fail('Timed out waiting for $description');
+  }
+
+  Future<void> click(
+    Finder target,
+    bool Function() condition,
+    String description,
+  ) async {
+    await tester.runAsync(() => tester.tap(target.hitTestable()));
+    await until(condition, description);
+  }
+
+  Future<void> expandGuides() => click(
+    _folder('guides'),
+    () => _file('guides/alpha.md').hitTestable().evaluate().isNotEmpty,
+    'nested document to become visible',
+  );
+
+  Future<void> open(String path) => click(
+    _file(path),
+    () =>
+        _editor.evaluate().isNotEmpty && controller.source.session.path == path,
+    '$path to open',
+  );
+
+  Future<void> resize(double width) async {
+    await tester.binding.setSurfaceSize(Size(width, 760));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+  }
+
+  void expectSelected(String path, bool selected) {
+    final row = _file(path);
+    expect(row.hitTestable(), findsOneWidget);
+    final marked = find.descendant(
+      of: row,
+      matching: find.byWidgetPredicate(
+        (widget) =>
+            (widget is ListTile && widget.selected) ||
+            (widget is Semantics && widget.properties.selected == true),
+      ),
+      matchRoot: true,
+    );
+    expect(marked, selected ? findsWidgets : findsNothing);
+  }
+
+  void expectPath(List<String> expected, {String? absent}) {
+    expect(_path, findsOneWidget);
+    final text = tester
+        .widgetList<Text>(
+          find.descendant(
+            of: _path,
+            matching: find.byType(Text),
+            matchRoot: true,
+          ),
+        )
+        .map((span) => span.data ?? span.textSpan?.toPlainText() ?? '')
+        .join(' ');
+    for (final part in expected) {
+      expect(text, contains(part));
+    }
+    if (absent != null) expect(text, isNot(contains(absent)));
+  }
+}
+
+void main() {
+  testWidgets(
+    'Windows selects files directly without losing an unsaved buffer',
+    (tester) async {
+      final app = await _Workspace.start(
+        tester,
+        width: 1440,
+        brightness: Brightness.dark,
+      );
+      await app.expandGuides();
+      await app.open('guides/alpha.md');
+      expect(_rail.hitTestable(), findsOneWidget);
+      expect(_files.hitTestable(), findsOneWidget);
+      expect(_outline.hitTestable(), findsOneWidget);
+      expect(
+        tester.getRect(_rail).right,
+        lessThanOrEqualTo(tester.getRect(_files).left),
+      );
+      expect(
+        tester.getRect(_files).right,
+        lessThanOrEqualTo(tester.getRect(_editor).left),
+      );
+      expect(
+        tester.getRect(_editor).right,
+        lessThanOrEqualTo(tester.getRect(_outline).left),
+      );
+      app.expectSelected('guides/alpha.md', true);
+      app.expectSelected('beta.md', false);
+      app.expectPath(['guides', 'alpha.md']);
+
+      final alpha = app.controller;
+      final session = alpha.source.session;
+      await tester.runAsync(() async {
+        final from = alpha.engine.source.indexOf('Unchanged draft');
+        alpha.input.command(
+          live.SetSelection(from, alpha.engine.source.length),
+        );
+        alpha.input.command(const live.InsertText('Keep this 中文🙂'));
+      });
+      await tester.pump();
+      expect(session.dirty, isTrue);
+      final revision = session.revision;
+
+      await app.open('beta.md');
+      expect(app.controller.source.text, contains('Second document'));
+      app.expectSelected('beta.md', true);
+      app.expectSelected('guides/alpha.md', false);
+      app.expectPath(['beta.md'], absent: 'guides');
+      await app.open('guides/alpha.md');
+      expect(app.controller.source.session, same(session));
+      expect(session.text, contains('Keep this 中文🙂'));
+      expect(session.dirty, isTrue);
+      expect(session.revision, revision);
+      final disk = await tester.runAsync(
+        () =>
+            File('${app.fixture.store.root.path}/guides/alpha.md')
+                .readAsString(),
+      );
+      expect(disk, '# Alpha\n\nUnchanged draft');
+
+      await app.resize(859);
+      final filesButton = find.byTooltip('Files').hitTestable();
+      await tester.tap(filesButton);
+      await tester.pumpAndSettle();
+      expect(_files.hitTestable(), findsOneWidget);
+      await app.open('beta.md');
+      expect(_files.hitTestable(), findsNothing);
+      await tester.tap(filesButton);
+      await tester.pumpAndSettle();
+      await app.open('guides/alpha.md');
+      expect(_files.hitTestable(), findsNothing);
+      expect(app.controller.source.session, same(session));
+      expect(session.text, contains('Keep this 中文🙂'));
+
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+
+  testWidgets(
+    'Windows switches panels without remounting its editor or leaking a drawer',
+    (tester) async {
+      final app = await _Workspace.start(tester, width: 1200);
+      await app.open('beta.md');
+      expect(_files.hitTestable(), findsOneWidget);
+      expect(_outline.hitTestable(), findsOneWidget);
+      final state = tester.state<live.FlarkEditorWidgetState>(_surface);
+      final document = app.controller;
+      document.input.command(const live.SetSelection(2, 6));
+      await tester.pump();
+      final selection = document.engine.selection;
+
+      void expectEditorUnchanged() {
+        expect(
+          tester.state<live.FlarkEditorWidgetState>(_surface),
+          same(state),
+        );
+        expect(app.controller, same(document));
+        expect(document.engine.selection, selection);
+      }
+
+      for (final width in [1199.0, 860.0]) {
+        await app.resize(width);
+        expect(_files.hitTestable(), findsOneWidget);
+        expect(_outline.hitTestable(), findsNothing);
+        await tester.tap(find.byTooltip('Document outline').hitTestable());
+        await tester.pumpAndSettle();
+        expect(_files.hitTestable(), findsNothing);
+        expect(_outline.hitTestable(), findsOneWidget);
+        await tester.tap(find.byTooltip('Files').hitTestable());
+        await tester.pumpAndSettle();
+        expect(_files.hitTestable(), findsOneWidget);
+        expect(_outline.hitTestable(), findsNothing);
+        expectEditorUnchanged();
+      }
+
+      await app.resize(859);
+      expect(_rail.hitTestable(), findsNothing);
+      expect(_files.hitTestable(), findsNothing);
+      expect(_outline.hitTestable(), findsNothing);
+      expectEditorUnchanged();
+      await tester.tap(find.byTooltip('Files').hitTestable());
+      await tester.pumpAndSettle();
+      expect(_files.hitTestable(), findsOneWidget);
+      expect(_file('beta.md').hitTestable(), findsOneWidget);
+      await app.resize(1200);
+      expect(_files.hitTestable(), findsOneWidget);
+      expect(_outline.hitTestable(), findsOneWidget);
+      expectEditorUnchanged();
+
+      await tester.tap(_tab(2).hitTestable());
+      await tester.pumpAndSettle();
+      final history = find.byTooltip('Conversation history');
+      expect(history.hitTestable(), findsOneWidget);
+      expect(app.scaffold.isDrawerOpen, isFalse);
+      await tester.tap(history.hitTestable());
+      await tester.pumpAndSettle();
+      expect(app.scaffold.isDrawerOpen, isTrue);
+      await tester.tap(find.byType(CloseButton).hitTestable());
+      await tester.pumpAndSettle();
+      expect(app.scaffold.isDrawerOpen, isFalse);
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+
+  testWidgets(
+    'Windows tree remains lazy and restores its scroll when switching panels',
+    (tester) async {
+      final app = await _Workspace.start(tester, width: 1440, extraFiles: 96);
+      await app.expandGuides();
+      await app.open('beta.md');
+
+      final visibleList = _list.hitTestable();
+      final listScrollable = find.descendant(
+        of: visibleList,
+        matching: find.byType(Scrollable),
+      );
+      double scrollOffset() =>
+          tester.state<ScrollableState>(listScrollable).position.pixels;
+      await app.until(
+        () =>
+            (tester
+                    .widget<ListView>(visibleList)
+                    .childrenDelegate
+                    .estimatedChildCount ??
+                0) >=
+            96,
+        'the file index to finish publishing',
+      );
+      expect(_file('note-090.md'), findsNothing);
+      await tester.drag(visibleList, const Offset(0, -480));
+      await tester.pumpAndSettle();
+      final before = scrollOffset();
+      expect(before, greaterThan(250));
+      await app.resize(1199);
+      await tester.tap(find.byTooltip('Document outline').hitTestable());
+      await tester.pumpAndSettle();
+      expect(_files.hitTestable(), findsNothing);
+      await app.resize(1440);
+      expect(visibleList, findsOneWidget);
+      expect(scrollOffset(), closeTo(before, 1));
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+}

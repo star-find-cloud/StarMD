@@ -97,6 +97,17 @@ class _CardPreviewState extends State<_CardPreview> {
 extension _HomeViews on _HomeState {
   // Match the file row inset, including the card border.
   double get treeIconInset => cards ? 13 : 8;
+  void selectHomeTab(int index) {
+    _desktopFiles.currentState?.closeIfOpen();
+    _desktopOutline.currentState?.closeIfOpen();
+    rebuild(() {
+      navigationRevision++;
+      tab = index;
+      selected = null;
+      detail = null;
+    });
+  }
+
   void back() => rebuild(() {
     navigationRevision++;
     selected = null;
@@ -134,7 +145,11 @@ extension _HomeViews on _HomeState {
     );
   }
 
-  Widget buildHome(_DocumentWorkspaceLayout layout, {required bool android}) {
+  Widget buildHome(
+    _DocumentWorkspaceLayout layout, {
+    required bool android,
+    required bool windows,
+  }) {
     final session = selected == null ? null : sessions[selected];
     final nested = selected != null || detail != null;
 
@@ -142,15 +157,200 @@ extension _HomeViews on _HomeState {
     final overlay = layout.usesOutlineDrawer;
     final documentWidth = android ? 860.0 : double.infinity;
     final showingDocuments = session != null || !nested && tab == 0;
+    final desktopDocument = windows && session != null;
+    final desktopWorkspace = windows && showingDocuments;
     final showChatControls = !nested && tab == 2;
     final showingChanges = selected == null && detail == 'changes';
     final title =
         (session == null ? null : displayPath(session.path).split('/').last) ??
         (detail == null ? 'StarMD' : s.get(detail!));
+    final header = PreferredSize(
+      preferredSize: Size.fromHeight(nested ? 56 : 64),
+      child: SafeArea(
+        bottom: false,
+        child: Center(
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              maxWidth: showingDocuments ? documentWidth : 860,
+            ),
+            child: Container(
+              height: nested ? 56 : 64,
+              padding: EdgeInsets.symmetric(horizontal: nested ? 16 : 20),
+              child: Row(
+                children: [
+                  if (nested)
+                    SizedBox(
+                      width: 44,
+                      child: IconButton(
+                        tooltip: MaterialLocalizations.of(context)
+                            .backButtonTooltip,
+                        onPressed: back,
+                        icon: const Icon(Icons.arrow_back, size: 22),
+                      ),
+                    )
+                  else ...[
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(8),
+                      child: Image.asset(
+                        'assets/branding/red-panda-icon.png',
+                        width: 28,
+                        height: 28,
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                  ],
+                  if (desktopDocument)
+                    Expanded(child: desktopDocumentPath(session))
+                  else
+                    Expanded(
+                      child: Text(
+                        title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontSize: 21,
+                          fontWeight: FontWeight.w700,
+                          height: 1.2,
+                        ),
+                      ),
+                    ),
+                  if (session != null &&
+                      (automaticWrites.contains(session) ||
+                          manualWrites.contains(session)))
+                    SizedBox.square(
+                      dimension: 15,
+                      child: CircularProgressIndicator(
+                        key: const ValueKey('document-saving'),
+                        strokeWidth: 2,
+                        semanticsLabel: s.get('savingDocument'),
+                      ),
+                    )
+                  else if (session != null && session.dirty)
+                    Icon(
+                      Icons.circle,
+                      key: const ValueKey('document-dirty'),
+                      size: 8,
+                      semanticLabel: s.get('dirty'),
+                    ),
+                  if (session != null && externalStates.containsKey(session))
+                    externalIndicator(session),
+                  if (showChatControls)
+                    Builder(
+                      builder: (context) => IconButton(
+                        tooltip: s.get('chatHistory'),
+                        icon: const Icon(Icons.menu),
+                        onPressed: () => Scaffold.of(context).openDrawer(),
+                      ),
+                    ),
+                  if (desktopDocument &&
+                      layout != _DocumentWorkspaceLayout.wide)
+                    IconButton(
+                      tooltip: s.get('documentFiles'),
+                      icon: const Icon(Icons.folder_outlined),
+                      onPressed: () {
+                        if (overlay) {
+                          _desktopFiles.currentState?.open();
+                        } else {
+                          rebuild(() => _desktopSplitOutline = false);
+                        }
+                      },
+                    ),
+                  if (controller != null &&
+                      (!desktopDocument ||
+                          layout != _DocumentWorkspaceLayout.wide))
+                    ListenableBuilder(
+                      listenable: controller.input,
+                      builder: (ctx, _) => controller.engine.sourceMode
+                          ? const SizedBox.shrink()
+                          : IconButton(
+                              tooltip: s.get(
+                                !overlay &&
+                                        (desktopDocument
+                                            ? _desktopSplitOutline
+                                            : _outlinePinned)
+                                    ? 'closeOutline'
+                                    : 'outline',
+                              ),
+                              icon: const Icon(Icons.toc),
+                              onPressed: () {
+                                if (android) {
+                                  Scaffold.of(ctx).openDrawer();
+                                } else if (overlay) {
+                                  _desktopOutline.currentState?.open();
+                                } else if (desktopDocument) {
+                                  rebuild(
+                                    () => _desktopSplitOutline =
+                                        !_desktopSplitOutline,
+                                  );
+                                } else {
+                                  rebuild(
+                                    () => _outlinePinned = !_outlinePinned,
+                                  );
+                                }
+                              },
+                            ),
+                    ),
+                  if (session != null) fileMenu(session.path),
+                  if (!nested && tab == 1)
+                    IconButton(
+                      tooltip: s.gitAccountsTitle,
+                      onPressed: busy ? null : () => run(manageGitAccounts),
+                      icon: const Icon(Icons.key_outlined),
+                    ),
+                  if (!nested && tab < 2)
+                    PopupMenuButton<String>(
+                      tooltip: s.get('more'),
+                      icon: const Icon(Icons.more_horiz, size: 20),
+                      onSelected: (key) {
+                        if (key == 'emptyFolders') {
+                          rebuild(() => showEmptyFolders = !showEmptyFolders);
+                        } else if (key == 'workspace') {
+                          run(chooseWorkspace);
+                        } else {
+                          run(refresh);
+                        }
+                      },
+                      itemBuilder: (_) => [
+                        PopupMenuItem(
+                          value: 'workspace',
+                          child: Text(s.get('workspace')),
+                        ),
+                        PopupMenuItem(
+                          value: 'refresh',
+                          child: Text(s.get('refresh')),
+                        ),
+                        if (tab == 0)
+                          PopupMenuItem(
+                            value: 'emptyFolders',
+                            child: Text(
+                              s.get(
+                                showEmptyFolders
+                                    ? 'hideEmptyFolders'
+                                    : 'showEmptyFolders',
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                  if (!nested && tab == 1)
+                    IconButton(
+                      tooltip: s.get('gitTutorial'),
+                      onPressed: () => rebuild(() => detail = 'gitTutorial'),
+                      icon: const Icon(Icons.menu_book_outlined),
+                    ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
     return PopScope(
       canPop: !nested,
       onPopInvokedWithResult: (didPop, _) {
-        if (didPop || _desktopOutline.currentState?.closeIfOpen() == true) {
+        if (didPop ||
+            _desktopFiles.currentState?.closeIfOpen() == true ||
+            _desktopOutline.currentState?.closeIfOpen() == true) {
           return;
         }
         final scaffold = homeScaffold.currentState;
@@ -170,176 +370,7 @@ extension _HomeViews on _HomeState {
                 () => homeScaffold.currentState?.closeDrawer(),
               )
             : null,
-        appBar: showingChanges
-            ? null
-            : PreferredSize(
-                preferredSize: Size.fromHeight(nested ? 56 : 64),
-                child: SafeArea(
-                  bottom: false,
-                  child: Center(
-                    child: ConstrainedBox(
-                      constraints: BoxConstraints(
-                        maxWidth: showingDocuments ? documentWidth : 860,
-                      ),
-                      child: Container(
-                        height: nested ? 56 : 64,
-                        padding: EdgeInsets.symmetric(
-                          horizontal: nested ? 16 : 20,
-                        ),
-                        child: Row(
-                          children: [
-                            if (nested)
-                              SizedBox(
-                                width: 44,
-                                child: IconButton(
-                                  tooltip: MaterialLocalizations.of(context)
-                                      .backButtonTooltip,
-                                  onPressed: back,
-                                  icon: const Icon(Icons.arrow_back, size: 22),
-                                ),
-                              )
-                            else ...[
-                              ClipRRect(
-                                borderRadius: BorderRadius.circular(8),
-                                child: Image.asset(
-                                  'assets/branding/red-panda-icon.png',
-                                  width: 28,
-                                  height: 28,
-                                ),
-                              ),
-                              const SizedBox(width: 10),
-                            ],
-                            Expanded(
-                              child: Text(
-                                title,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(
-                                  fontSize: 21,
-                                  fontWeight: FontWeight.w700,
-                                  height: 1.2,
-                                ),
-                              ),
-                            ),
-                            if (session != null &&
-                                (automaticWrites.contains(session) ||
-                                    manualWrites.contains(session)))
-                              SizedBox.square(
-                                dimension: 15,
-                                child: CircularProgressIndicator(
-                                  key: const ValueKey('document-saving'),
-                                  strokeWidth: 2,
-                                  semanticsLabel: s.get('savingDocument'),
-                                ),
-                              )
-                            else if (session != null && session.dirty)
-                              Icon(
-                                Icons.circle,
-                                key: const ValueKey('document-dirty'),
-                                size: 8,
-                                semanticLabel: s.get('dirty'),
-                              ),
-                            if (session != null &&
-                                externalStates.containsKey(session))
-                              externalIndicator(session),
-                            if (showChatControls)
-                              Builder(
-                                builder: (context) => IconButton(
-                                  tooltip: s.get('chatHistory'),
-                                  icon: const Icon(Icons.menu),
-                                  onPressed: () =>
-                                      Scaffold.of(context).openDrawer(),
-                                ),
-                              ),
-                            if (controller != null)
-                              ListenableBuilder(
-                                listenable: controller.input,
-                                builder: (ctx, _) =>
-                                    controller.engine.sourceMode
-                                    ? const SizedBox.shrink()
-                                    : IconButton(
-                                        tooltip: s.get(
-                                          !overlay && _outlinePinned
-                                              ? 'closeOutline'
-                                              : 'outline',
-                                        ),
-                                        icon: const Icon(Icons.toc),
-                                        onPressed: () {
-                                          if (android) {
-                                            Scaffold.of(ctx).openDrawer();
-                                          } else if (overlay) {
-                                            _desktopOutline.currentState
-                                                ?.open();
-                                          } else {
-                                            rebuild(
-                                              () => _outlinePinned =
-                                                  !_outlinePinned,
-                                            );
-                                          }
-                                        },
-                                      ),
-                              ),
-                            if (session != null) fileMenu(session.path),
-                            if (!nested && tab == 1)
-                              IconButton(
-                                tooltip: s.gitAccountsTitle,
-                                onPressed: busy
-                                    ? null
-                                    : () => run(manageGitAccounts),
-                                icon: const Icon(Icons.key_outlined),
-                              ),
-                            if (!nested && tab < 2)
-                              PopupMenuButton<String>(
-                                tooltip: s.get('more'),
-                                icon: const Icon(Icons.more_horiz, size: 20),
-                                onSelected: (key) {
-                                  if (key == 'emptyFolders') {
-                                    rebuild(
-                                      () =>
-                                          showEmptyFolders = !showEmptyFolders,
-                                    );
-                                  } else if (key == 'workspace') {
-                                    run(chooseWorkspace);
-                                  } else {
-                                    run(refresh);
-                                  }
-                                },
-                                itemBuilder: (_) => [
-                                  PopupMenuItem(
-                                    value: 'workspace',
-                                    child: Text(s.get('workspace')),
-                                  ),
-                                  PopupMenuItem(
-                                    value: 'refresh',
-                                    child: Text(s.get('refresh')),
-                                  ),
-                                  if (tab == 0)
-                                    PopupMenuItem(
-                                      value: 'emptyFolders',
-                                      child: Text(
-                                        s.get(
-                                          showEmptyFolders
-                                              ? 'hideEmptyFolders'
-                                              : 'showEmptyFolders',
-                                        ),
-                                      ),
-                                    ),
-                                ],
-                              ),
-                            if (!nested && tab == 1)
-                              IconButton(
-                                tooltip: s.get('gitTutorial'),
-                                onPressed: () =>
-                                    rebuild(() => detail = 'gitTutorial'),
-                                icon: const Icon(Icons.menu_book_outlined),
-                              ),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-              ),
+        appBar: showingChanges || desktopWorkspace ? null : header,
         body: Column(
           children: [
             if (busy && !showingChanges)
@@ -353,15 +384,23 @@ extension _HomeViews on _HomeState {
               ),
             Expanded(
               child: RevealPage(
-                tab: tab,
-                detail: selected ?? detail,
+                tab: desktopDocument ? 0 : tab,
+                detail: desktopDocument ? null : selected ?? detail,
                 pages: [
-                  () => documents(width: documentWidth),
+                  () => windows
+                      ? desktopDocumentWorkspace(
+                          layout,
+                          desktopDocument ? session : null,
+                          header: desktopWorkspace ? header.child : null,
+                        )
+                      : documents(width: documentWidth),
                   gitPage,
                   aiPage,
                   settings,
                 ],
-                detailPage: session != null
+                detailPage: desktopDocument
+                    ? null
+                    : session != null
                     ? ExcludeFocus(
                         excluding: documentLocked(session.path),
                         child: AbsorbPointer(
@@ -386,17 +425,12 @@ extension _HomeViews on _HomeState {
             ),
           ],
         ),
-        bottomNavigationBar: nested
+        bottomNavigationBar: nested || windows && !overlay
             ? null
             : PrototypeNavigation(
                 labels: ['MD', 'Git', 'AI', s.get('me')],
                 selected: tab,
-                onSelect: (index) => rebuild(() {
-                  navigationRevision++;
-                  tab = index;
-                  selected = null;
-                  detail = null;
-                }),
+                onSelect: selectHomeTab,
               ),
       ),
     );
@@ -911,19 +945,18 @@ extension _HomeViews on _HomeState {
     );
   });
 
-  Widget documents({required double width}) => page(
-    _DocumentBrowserPane(
-      header: _DocumentHeader(
-        key: ValueKey(workspaces.activeId),
-        strings: s,
-        initialQuery: search,
-        onSearch: (value) => rebuild(() => search = value),
-        onImport: busy ? null : importDocument,
-      ),
-      tree: _WorkspaceFileTree(browser: browser, buildList: documentList),
+  Widget documents({required double width}) =>
+      page(documentBrowser(), width: width, side: 20);
+
+  Widget documentBrowser() => _DocumentBrowserPane(
+    header: _DocumentHeader(
+      key: ValueKey(workspaces.activeId),
+      strings: s,
+      initialQuery: search,
+      onSearch: (value) => rebuild(() => search = value),
+      onImport: busy ? null : importDocument,
     ),
-    width: width,
-    side: 20,
+    tree: _WorkspaceFileTree(browser: browser, buildList: documentList),
   );
 
   Widget documentWorkspaceBar({bool git = false}) {
@@ -1499,6 +1532,11 @@ extension _HomeViews on _HomeState {
   ) {
     final locked = documentLocked(path);
     final session = sessions[path];
+    final currentPath = selected;
+    final active =
+        Theme.of(context).platform == TargetPlatform.windows &&
+        currentPath != null &&
+        p.windows.equals(currentPath, path);
     final previewStyle = TextStyle(
       fontSize: 14,
       height: 1.5,
@@ -1506,76 +1544,87 @@ extension _HomeViews on _HomeState {
     );
     return KeyedSubtree(
       key: ValueKey('document:$path'),
-      child: fileContextMenu(
-        path,
-        InkWell(
-          borderRadius: BorderRadius.circular(cards ? 12 : 0),
-          onTap: busy || locked ? null : () => run(() => open(path)),
-          child: Container(
-            constraints: BoxConstraints(minHeight: cards ? 72 : 54),
-            padding: cards
-                ? const EdgeInsets.symmetric(horizontal: 12, vertical: 8)
-                : const EdgeInsets.symmetric(horizontal: 8, vertical: 10),
-            decoration: BoxDecoration(
-              border: cards
-                  ? Border.all(color: context.ruleColor)
-                  : Border(bottom: BorderSide(color: context.ruleColor)),
-              borderRadius: cards ? BorderRadius.circular(12) : null,
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  children: [
-                    const Icon(Icons.description_outlined, size: 22),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: Text(
-                        path.split('/').last,
-                        style: const TextStyle(
-                          fontSize: 16,
-                          fontWeight: FontWeight.w700,
-                          height: 1.4,
+      child: Semantics(
+        selected: active ? true : null,
+        child: fileContextMenu(
+          path,
+          InkWell(
+            borderRadius: BorderRadius.circular(cards ? 12 : 0),
+            onTap: busy || locked
+                ? null
+                : () {
+                    _desktopFiles.currentState?.closeIfOpen();
+                    run(() => open(path));
+                  },
+            child: Container(
+              constraints: BoxConstraints(minHeight: cards ? 72 : 54),
+              padding: cards
+                  ? const EdgeInsets.symmetric(horizontal: 12, vertical: 8)
+                  : const EdgeInsets.symmetric(horizontal: 8, vertical: 10),
+              decoration: BoxDecoration(
+                color: active
+                    ? Theme.of(context).colorScheme.secondaryContainer
+                    : null,
+                border: cards
+                    ? Border.all(color: context.ruleColor)
+                    : Border(bottom: BorderSide(color: context.ruleColor)),
+                borderRadius: cards ? BorderRadius.circular(12) : null,
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      const Icon(Icons.description_outlined, size: 22),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Text(
+                          path.split('/').last,
+                          style: const TextStyle(
+                            fontSize: 16,
+                            fontWeight: FontWeight.w700,
+                            height: 1.4,
+                          ),
                         ),
                       ),
-                    ),
-                    if (modified.contains(path))
+                      if (modified.contains(path))
+                        Text(
+                          s.get('documentModified'),
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: context.secondaryText,
+                          ),
+                        ),
+                      if (locked) browserDeleting() else fileMenu(path),
+                    ],
+                  ),
+                  if (cards) ...[
+                    const SizedBox(height: 7),
+                    if (session != null)
                       Text(
-                        s.get('documentModified'),
-                        style: TextStyle(
-                          fontSize: 12,
-                          color: context.secondaryText,
+                        session.text.substring(
+                          0,
+                          session.text.length.clamp(0, 512),
                         ),
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: previewStyle,
+                      )
+                    else if (!locked)
+                      _CardPreview(
+                        key: ValueKey(collection.previewRevision(path)),
+                        browser: collection,
+                        path: path,
+                        style: previewStyle,
+                        enabled:
+                            !busy &&
+                            tab == 0 &&
+                            selected == null &&
+                            detail == null,
                       ),
-                    if (locked) browserDeleting() else fileMenu(path),
                   ],
-                ),
-                if (cards) ...[
-                  const SizedBox(height: 7),
-                  if (session != null)
-                    Text(
-                      session.text.substring(
-                        0,
-                        session.text.length.clamp(0, 512),
-                      ),
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: previewStyle,
-                    )
-                  else if (!locked)
-                    _CardPreview(
-                      key: ValueKey(collection.previewRevision(path)),
-                      browser: collection,
-                      path: path,
-                      style: previewStyle,
-                      enabled:
-                          !busy &&
-                          tab == 0 &&
-                          selected == null &&
-                          detail == null,
-                    ),
                 ],
-              ],
+              ),
             ),
           ),
         ),
@@ -2120,27 +2169,26 @@ extension _HomeViews on _HomeState {
             ),
           Expanded(
             key: const ValueKey('document-content-pane'),
-            child: _DocumentEditorPane(
-              editor: documentEditor(session),
-              notices: [
-                if (externalStates.containsKey(session))
-                  externalBanner(session),
-                if (showSaveFailure(session))
-                  Text(
-                    "${s.get('saveFailed')} · ${s.error(saveFailures[session]!)}",
-                    style: TextStyle(
-                      color: Theme.of(context).colorScheme.error,
-                    ),
-                  ),
-              ],
-              actions: documentActions(session),
-            ),
+            child: documentEditorPane(session),
           ),
         ],
       ),
       width: width,
     );
   }
+
+  Widget documentEditorPane(DocumentSession session) => _DocumentEditorPane(
+    editor: documentEditor(session),
+    notices: [
+      if (externalStates.containsKey(session)) externalBanner(session),
+      if (showSaveFailure(session))
+        Text(
+          "${s.get('saveFailed')} · ${s.error(saveFailures[session]!)}",
+          style: TextStyle(color: Theme.of(context).colorScheme.error),
+        ),
+    ],
+    actions: documentActions(session),
+  );
 
   Widget documentEditor(DocumentSession session) {
     final controller = liveControllers[session.path];
