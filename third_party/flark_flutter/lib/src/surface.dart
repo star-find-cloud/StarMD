@@ -352,7 +352,6 @@ class RenderFlarkSurface extends RenderBox
   double Function(Rect, double, double)? revealDuringLayout;
   bool preserveReadingViewport;
   bool _needsReveal = true;
-  bool _readingGeometryChanged = false;
   ({FlarkEditorSnapshot snapshot, int source, double y, double pixels})?
   _readingAnchor;
   double _contentHeight = 0;
@@ -529,18 +528,11 @@ class RenderFlarkSurface extends RenderBox
       theme = nextTheme;
       textScaler = nextScaler;
       _clearRows();
-      if (geometryChanged) {
-        if (preserveReadingViewport) {
-          _readingGeometryChanged = true;
-        } else {
-          _needsReveal = true;
-        }
-      }
+      if (geometryChanged && !preserveReadingViewport) _needsReveal = true;
       layout = true;
     }
-    if (preserveReadingViewport) {
-      if (viewportHeight != height) _readingGeometryChanged = true;
-    } else if ((!focused && focus) || viewportHeight != height) {
+    if (!preserveReadingViewport &&
+        ((!focused && focus) || viewportHeight != height)) {
       _needsReveal = true;
     }
     if (focused != focus || readOnly != readonly || viewportHeight != height) {
@@ -775,34 +767,37 @@ class RenderFlarkSurface extends RenderBox
     final previous = _readingAnchor;
     final anchor =
         preserveReadingViewport &&
-            (widthChanged || _readingGeometryChanged) &&
             !_needsReveal &&
             previous != null &&
             identical(previous.snapshot, controller.editor.snapshot) &&
-            (previous.pixels - scrollOffset).abs() < .5
+            previous.pixels == scrollOffset
         ? previous
         : null;
-    _readingGeometryChanged = false;
     _windowDirty = true;
     _prepareRows(duringLayout: true, readingSource: anchor?.source);
-    if (anchor != null && position != null) {
-      // Metrics are still being laid out. Correct the existing ScrollPosition
-      // before its viewport computes the paint transform, without a jump or
-      // a new scrollable (which would also replace its semantics subtree).
-      final maximum = math.max(0.0, _contentHeight - viewportHeight);
-      final target = (_laidOutCaretRectAt(anchor.source).top - anchor.y).clamp(
-        0.0,
-        maximum,
-      );
-      final delta = target - position!.pixels;
-      if (delta.abs() > .01) {
-        position!.correctBy(delta);
-        scrollOffset = position!.pixels;
+    final viewport = position;
+    if (anchor != null && viewport != null) {
+      // Keep the same source line through both viewport layout and deferred
+      // measurement of neighbouring Markdown rows. A pixel correction can
+      // change which row is near the top; it is not a new reading position.
+      void alignReadingLine() {
+        final maximum = math.max(0.0, _contentHeight - viewportHeight);
+        final target = (_laidOutCaretRectAt(anchor.source).top - anchor.y)
+            .clamp(0.0, maximum);
+        final delta = target - viewport.pixels;
+        if (delta.abs() > .01) viewport.correctBy(delta);
+        scrollOffset = viewport.pixels;
       }
-      // A wrapped anchor can sit deep inside a paragraph; fill the entire
-      // corrected viewport rather than just one screen from the row start.
-      _windowDirty = true;
-      _prepareRows(duringLayout: true);
+
+      alignReadingLine();
+      if (_heights != null) {
+        // Include the viewport below a line deep inside a wrapped paragraph.
+        // The second pass can also measure rows above the anchor, so align
+        // again from its shaped line, not from the estimated top row.
+        _windowDirty = true;
+        _prepareRows();
+        alignReadingLine();
+      }
     }
     size = constraints.constrain(
       Size(constraints.maxWidth, math.max(viewportHeight, _contentHeight)),
@@ -831,11 +826,20 @@ class RenderFlarkSurface extends RenderBox
       // A deferred caret reveal must not fire when a layout control returns
       // focus to the editor. Explicit editing still invalidates via _changed.
       _needsReveal = false;
-      _rememberReadingAnchor(source: anchor?.source);
+      if (anchor == null) {
+        _rememberReadingAnchor();
+      } else {
+        _readingAnchor = (
+          snapshot: anchor.snapshot,
+          source: anchor.source,
+          y: anchor.y,
+          pixels: scrollOffset,
+        );
+      }
     }
   }
 
-  void _rememberReadingAnchor({int? source}) {
+  void _rememberReadingAnchor() {
     if (scrollOffset <= 0 || _rows.isEmpty) {
       _readingAnchor = null;
       return;
@@ -843,8 +847,7 @@ class RenderFlarkSurface extends RenderBox
     // Raw source may be one wrapped line for the entire page. Use the
     // topmost visual line so reflow does not discard visible tokens above it.
     final inset = _snapshot is FlarkSourceSnapshot ? 1.0 : 24.0;
-    final offset =
-        source ?? _hitAt(Offset(_padding, scrollOffset + inset)).source;
+    final offset = _hitAt(Offset(_padding, scrollOffset + inset)).source;
     _readingAnchor = (
       snapshot: _snapshot,
       source: offset,

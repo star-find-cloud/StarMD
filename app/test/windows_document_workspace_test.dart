@@ -698,6 +698,58 @@ void main() {
     await tester.pumpWidget(const SizedBox());
   });
 
+  testWidgets('repeated F8 and Escape preserve the same Markdown reading line', (
+    tester,
+  ) async {
+    final raw = [
+      '# 行程计划',
+      for (var i = 0; i < 36; i++) ...[
+        '## 第 $i 章',
+        for (var j = 0; j < 6; j++)
+          '厦门第 $j 段：${List.filled(3 + (i + j) % 12, '从海边到山间，记录路线、日期和 Markdown 阅读位置。').join()}',
+      ],
+    ].join('\n\n');
+    final app = await _Workspace.start(tester, width: 1440, betaSource: raw);
+    await tester.binding.setSurfaceSize(const Size(1440, 683));
+    await tester.pumpAndSettle();
+    await app.open('beta.md');
+    final viewport = find.descendant(
+      of: _surface,
+      matching: find.byType(Scrollable),
+    );
+    final position = tester.state<ScrollableState>(viewport).position;
+    final render = tester.renderObject<RenderFlarkSurface>(
+      find.byType(FlarkSurface),
+    );
+    final controller = app.controller;
+    expect(controller.engine.sourceMode, isFalse);
+    tester.widget<live.FlarkEditorWidget>(_surface).focusNode!.requestFocus();
+    controller.input.command(const live.SetSelection(7, 7));
+    await tester.pumpAndSettle();
+
+    for (final pixels in [for (var i = 0; i < 9; i++) 680.0 + 8 * i, 2390.0]) {
+      position.jumpTo(pixels);
+      await tester.pumpAndSettle();
+      final source = render.sourceAt(Offset(16, position.pixels + 24));
+      final y = render.caretRectAt(source).top - position.pixels;
+      expect(source, greaterThan(150));
+      for (var cycle = 0; cycle < 4; cycle++) {
+        await tester.sendKeyEvent(LogicalKeyboardKey.f8);
+        await tester.pumpAndSettle();
+        await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+        await tester.pumpAndSettle();
+        expect(
+          render.caretRectAt(source).top - position.pixels,
+          closeTo(y, 1),
+          reason: 'original source $source after cycle $cycle from $pixels',
+        );
+      }
+    }
+    expect(controller.engine.selection.extent, 7);
+    expect(controller.source.session.text, raw);
+    await tester.pumpWidget(const SizedBox());
+  });
+
   testWidgets('desktop reflow keeps the visual line of long raw source', (
     tester,
   ) async {
