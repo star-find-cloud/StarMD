@@ -33,6 +33,9 @@ import 'files/system_file_manager.dart';
 export 'files/platform_files.dart' show filesChannel;
 import 'editor/source_text_controller.dart';
 import 'editor/live_document_controller.dart';
+import 'editor/document_find.dart';
+import 'editor/document_find_panel.dart';
+import 'l10n/document_find_strings.dart';
 
 import 'editor/live_document_editor.dart';
 import 'editor/html_preview_page.dart';
@@ -76,6 +79,7 @@ part 'ui/backup_hub.dart';
 part 'ui/document_outline.dart';
 part 'ui/document_header.dart';
 part 'ui/document_workspace.dart';
+part 'ui/document_find_workspace.dart';
 part 'ui/remote_views.dart';
 part 'ui/branch_picker.dart';
 part 'ui/file_actions.dart';
@@ -539,6 +543,8 @@ class _HomeState extends State<Home> {
   String? get selected => _selected;
   set selected(String? value) {
     if (value != _selected) {
+      if (_documentSearch.active) editorKey.currentState?.clearSearchPreview();
+      _documentSearch.resetQuery();
       unawaited(autoSaves[sessions[_selected]]?.flush());
     }
     _selected = value;
@@ -590,6 +596,7 @@ class _HomeState extends State<Home> {
   final _desktopFiles = GlobalKey<_DesktopWorkspaceDrawerState>();
   final homeScaffold = GlobalKey<ScaffoldState>();
   final editorKey = GlobalKey<live.FlarkEditorWidgetState>();
+  final _documentSearch = _DocumentSearchUi();
   List<String> directories = [];
   Set<String> projectIds = {};
   bool workspaceRootExpanded = true;
@@ -724,6 +731,7 @@ class _HomeState extends State<Home> {
     gitAccounts.addListener(updateGitAccounts);
     models.addListener(applyPreferences);
     HardwareKeyboard.instance.addHandler(saveShortcut);
+    FocusManager.instance.addEarlyKeyEventHandler(_findReadyUndoShortcut);
     lifecycle = AppLifecycleListener(
       onInactive: () {
         unawaited(flushAutoSaves());
@@ -778,6 +786,8 @@ class _HomeState extends State<Home> {
     trashTimer?.cancel();
     lifecycle.dispose();
     HardwareKeyboard.instance.removeHandler(saveShortcut);
+    FocusManager.instance.removeEarlyKeyEventHandler(_findReadyUndoShortcut);
+    _documentSearch.dispose();
     for (final save in autoSaves.values) {
       save.dispose();
     }
@@ -1116,6 +1126,26 @@ class _HomeState extends State<Home> {
     }
   }
 
+  KeyEventResult _findReadyUndoShortcut(KeyEvent event) {
+    final keys = HardwareKeyboard.instance;
+    if (!mounted ||
+        event is! KeyDownEvent ||
+        Theme.of(context).platform != TargetPlatform.windows ||
+        ModalRoute.of(context)?.isCurrent != true ||
+        event.logicalKey != LogicalKeyboardKey.keyZ ||
+        !keys.isControlPressed ||
+        keys.isShiftPressed ||
+        keys.isAltPressed ||
+        keys.isMetaPressed ||
+        !documentFindActive ||
+        !documentFindCanEdit ||
+        !_documentSearch.replacementUndoShortcut) {
+      return KeyEventResult.ignored;
+    }
+    _documentSearch.undo();
+    return KeyEventResult.handled;
+  }
+
   void rebuild(VoidCallback action) => setState(action);
   @override
   Widget build(BuildContext context) => LayoutBuilder(
@@ -1161,6 +1191,10 @@ class _HomeState extends State<Home> {
               key: _desktopOutline,
               buildDrawer: (close) => outlineDrawer(controller, close),
             ),
+          if (documentFindActive &&
+              _documentSearch.resultsOpen &&
+              !findResultsInSidebar(layout))
+            Positioned.fill(child: documentFindSheet(layout)),
         ],
       );
       return windows

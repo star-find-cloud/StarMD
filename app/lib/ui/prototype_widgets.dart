@@ -23,6 +23,15 @@ extension StarPalette on BuildContext {
       ? Theme.of(this).colorScheme.surfaceContainerLow
       : navSurface;
   Color get surfaceColor => Theme.of(this).colorScheme.surface;
+  Color get documentFindAccent => Theme.of(this).brightness == Brightness.dark
+      ? const Color(0xff91ded5)
+      : const Color(0xff086761);
+  Color get documentFindMatch => Theme.of(this).brightness == Brightness.dark
+      ? const Color(0xff5d4b22)
+      : const Color(0xffffeb9d);
+  Color get documentFindCurrent => Theme.of(this).brightness == Brightness.dark
+      ? const Color(0xff854c23)
+      : const Color(0xffffb347);
 }
 
 /// Colors for the repository changes page in the current application theme.

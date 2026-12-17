@@ -45,6 +45,9 @@ class FlarkEditorWidget extends StatefulWidget {
     this.focusNode,
     this.readingPosition,
     this.preserveReadingViewport = false,
+    this.searchHighlights,
+    this.searchHighlightColor,
+    this.activeSearchHighlightColor,
     this.onReadingViewportChanged,
     this.style,
     this.theme,
@@ -88,6 +91,9 @@ class FlarkEditorWidget extends StatefulWidget {
 
   /// Reflow around the visible source line instead of revealing the caret.
   final bool preserveReadingViewport;
+
+  final ValueListenable<FlarkSearchHighlights>? searchHighlights;
+  final Color? searchHighlightColor, activeSearchHighlightColor;
 
   /// After layout, report the vertical position of a logical UTF-16 source
   /// offset relative to the viewport top. Use `sourceY` only in the callback.
@@ -187,6 +193,66 @@ class FlarkEditorWidgetState extends State<FlarkEditorWidget> {
     });
   }
 
+  int? _searchPageOffset;
+  double? _preSearchPageScroll;
+  int _searchRevealGeneration = 0;
+
+  /// Reveal a match without moving focus or the editing selection. In raw
+  /// mode a distant result borrows the bounded viewport, not the input page.
+  void revealSearchMatch(int utf16Offset) {
+    final source = c.editor;
+    if (!source.sourceMode) {
+      revealSource(utf16Offset);
+      return;
+    }
+    final caret = SourceWindow.at(c.text, source.selection.extent);
+    final target = SourceWindow.at(c.text, utf16Offset);
+    final preview = target.start == caret.start ? null : target.start;
+    if (_searchPageOffset == preview) {
+      revealSource(utf16Offset);
+      return;
+    }
+    if (_searchPageOffset == null && preview != null && _scroll.hasClients) {
+      _preSearchPageScroll = _scroll.offset;
+    } else if (preview == null) {
+      _preSearchPageScroll = null;
+    }
+    final generation = ++_searchRevealGeneration;
+    final snapshot = source.snapshot;
+    setState(() => _searchPageOffset = preview);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted ||
+          generation != _searchRevealGeneration ||
+          !identical(c.editor.snapshot, snapshot))
+        return;
+      revealSource(utf16Offset);
+    });
+  }
+
+  /// Return a borrowed source viewport to the editing page.
+  void clearSearchPreview() => _clearSearchPreview(restore: true);
+
+  void _clearSearchPreview({required bool restore}) {
+    final generation = ++_searchRevealGeneration;
+    final previous = _preSearchPageScroll;
+    _preSearchPageScroll = null;
+    if (_searchPageOffset == null) return;
+    final snapshot = c.editor.snapshot;
+    setState(() => _searchPageOffset = null);
+    if (!restore || previous == null) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted ||
+          generation != _searchRevealGeneration ||
+          !identical(c.editor.snapshot, snapshot) ||
+          !_scroll.hasClients)
+        return;
+      final position = _scroll.position;
+      _scroll.jumpTo(
+        previous.clamp(position.minScrollExtent, position.maxScrollExtent),
+      );
+    });
+  }
+
   int? _barPointer;
   final _surfaceKey = GlobalKey();
   late final _scroll = ScrollController(
@@ -279,6 +345,11 @@ class FlarkEditorWidgetState extends State<FlarkEditorWidget> {
   @override
   void didUpdateWidget(FlarkEditorWidget old) {
     super.didUpdateWidget(old);
+    if (old.searchHighlights != null && widget.searchHighlights == null) {
+      _searchRevealGeneration++;
+      _searchPageOffset = null;
+      _preSearchPageScroll = null;
+    }
     final readingChanged = old.readingPosition != widget.readingPosition;
     if (readingChanged) _rememberReadingAnchor(old.readingPosition);
     if (widget.editingCodeRow != null ||
@@ -294,6 +365,9 @@ class FlarkEditorWidgetState extends State<FlarkEditorWidget> {
       _resourceSession = null;
     }
     if (old.controller != c) {
+      _searchRevealGeneration++;
+      _searchPageOffset = null;
+      _preSearchPageScroll = null;
       old.controller.removeListener(_changed);
       _endComposition(old.controller);
       c.addListener(_changed);
@@ -504,6 +578,7 @@ class FlarkEditorWidgetState extends State<FlarkEditorWidget> {
   void _receiveInput(TextEditingValue value, {bool authenticated = false}) {
     final context = _inputContext;
     if (context == null) return;
+    if (_searchPageOffset != null) _clearSearchPreview(restore: false);
     _sentValue = value;
     final resynchronized = kIsWeb && _resynchronized;
     _resynchronized = false;
@@ -520,6 +595,9 @@ class FlarkEditorWidgetState extends State<FlarkEditorWidget> {
 
   void _changed() {
     if (!mounted) return;
+    _searchRevealGeneration++;
+    _searchPageOffset = null;
+    _preSearchPageScroll = null;
     if (!_linkActive) _dismissLink();
     if (_resourceSession?.active == false) _resourceSession!.close();
     final start = c.editor.sourceMode
@@ -1402,6 +1480,10 @@ class FlarkEditorWidgetState extends State<FlarkEditorWidget> {
   }
 
   void _vertical(bool down, bool extend) {
+    if (_searchPageOffset != null) {
+      _clearSearchPreview(restore: false);
+      _surface?.returnToEditingPage();
+    }
     final s = _surface;
     if (s == null) return;
     final goal = _goal;
@@ -1417,6 +1499,10 @@ class FlarkEditorWidgetState extends State<FlarkEditorWidget> {
   }
 
   void _lineEdge(bool end, {required bool extend}) {
+    if (_searchPageOffset != null) {
+      _clearSearchPreview(restore: false);
+      _surface?.returnToEditingPage();
+    }
     _goal = null;
     _surface?.lineEdge(end, extend: extend);
     _scheduleGeometry();
@@ -1782,7 +1868,7 @@ class FlarkEditorWidgetState extends State<FlarkEditorWidget> {
     }
 
     final window = e.sourceMode
-        ? SourceWindow.at(c.text, e.selection.extent)
+        ? SourceWindow.at(c.text, _searchPageOffset ?? e.selection.extent)
         : null;
     _sourceWindowStart = window?.start;
     final contents = Column(
@@ -2226,6 +2312,12 @@ class FlarkEditorWidgetState extends State<FlarkEditorWidget> {
                                     revealDuringLayout: _revealDuringLayout,
                                     preserveReadingViewport:
                                         widget.preserveReadingViewport,
+                                    searchHighlights: widget.searchHighlights,
+                                    searchHighlightColor:
+                                        widget.searchHighlightColor,
+                                    activeSearchHighlightColor:
+                                        widget.activeSearchHighlightColor,
+                                    searchPageOffset: _searchPageOffset,
                                     handles: _touchHandles
                                         ? (_startHandle, _endHandle)
                                         : null,

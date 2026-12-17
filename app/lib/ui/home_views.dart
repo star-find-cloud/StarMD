@@ -164,6 +164,7 @@ extension _HomeViews on _HomeState {
     final showingDocuments = session != null || !nested && tab == 0;
     final desktopDocument = windows && session != null;
     final desktopWorkspace = windows && showingDocuments;
+    final findActive = session != null && documentFindActive;
     final showChatControls = !nested && tab == 2;
     final showingChanges = selected == null && detail == 'changes';
     final title =
@@ -331,6 +332,15 @@ extension _HomeViews on _HomeState {
                               },
                             ),
                     ),
+                  if (controller != null)
+                    IconButton(
+                      key: const ValueKey('document-find-open'),
+                      tooltip: s.findQuery,
+                      icon: const Icon(Icons.search),
+                      onPressed: documentFindCanEdit
+                          ? () => openDocumentFind(layout)
+                          : null,
+                    ),
                   if (session != null) fileMenu(session.path),
                   if (!nested && tab == 1)
                     IconButton(
@@ -399,7 +409,7 @@ extension _HomeViews on _HomeState {
           scaffold.closeDrawer();
           return;
         }
-        back();
+        if (!documentFindDismiss(layout)) back();
       },
       child: Scaffold(
         key: homeScaffold,
@@ -411,9 +421,13 @@ extension _HomeViews on _HomeState {
                 () => homeScaffold.currentState?.closeDrawer(),
               )
             : null,
-        appBar: showingChanges || desktopWorkspace ? null : header,
+        appBar: showingChanges || desktopWorkspace || findActive
+            ? null
+            : header,
         body: Column(
           children: [
+            if (findActive && !desktopWorkspace)
+              SafeArea(bottom: false, child: documentFindPanel(layout)),
             if (busy && !showingChanges)
               const LinearProgressIndicator(minHeight: 2),
             if (remoteCancellation != null)
@@ -432,7 +446,11 @@ extension _HomeViews on _HomeState {
                       ? desktopDocumentWorkspace(
                           layout,
                           desktopDocument ? session : null,
-                          header: desktopWorkspace ? header.child : null,
+                          header: findActive
+                              ? documentFindPanel(layout)
+                              : desktopWorkspace
+                              ? header.child
+                              : null,
                         )
                       : documents(width: documentWidth),
                   gitPage,
@@ -2268,6 +2286,11 @@ extension _HomeViews on _HomeState {
                 : ObjectKey(controller),
             controller: controller,
             surfaceKey: editorKey,
+            searchHighlights:
+                documentFindActive &&
+                    identical(controller, _documentSearch.document)
+                ? _documentSearch.highlights
+                : null,
             onOpenLink: (destination) =>
                 run(() => followLink(session, destination)),
             onPreviewHtml:

@@ -26,6 +26,23 @@ final class DocumentFindMatch {
   final DocumentFindHit _hit;
   final int start, end;
   final String text;
+
+  /// Small pieces of the same displayed line for the result list.
+  String get before {
+    var from = math.max(0, _hit.start - 24);
+    final unit = _run.text.codeUnitAt(from);
+    if (from > 0 && unit >= 0xdc00 && unit <= 0xdfff) from++;
+    final prefix = _run.text.substring(from, _hit.start);
+    return from > 0 ? '…$prefix' : prefix;
+  }
+
+  String get after {
+    var to = math.min(_run.text.length, _hit.end + 36);
+    final unit = _run.text.codeUnitAt(to - 1);
+    if (to < _run.text.length && unit >= 0xd800 && unit <= 0xdbff) to--;
+    final suffix = _run.text.substring(_hit.end, to);
+    return to < _run.text.length ? '$suffix…' : suffix;
+  }
 }
 
 final class DocumentFindResult {

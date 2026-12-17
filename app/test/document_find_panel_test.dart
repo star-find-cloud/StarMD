@@ -1,0 +1,158 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:starmd/editor/document_find_panel.dart';
+
+void main() {
+  testWidgets('find controls fit narrow widths in light and dark', (
+    tester,
+  ) async {
+    final query = TextEditingController(text: 'needle');
+    final replacement = TextEditingController(text: 'next');
+    final queryFocus = FocusNode();
+    final replacementFocus = FocusNode();
+    void nothing() {}
+    var exits = 0, replacements = 0, submitted = 0;
+    for (final width in [320.0, 360.0, 390.0, 900.0]) {
+      for (final brightness in Brightness.values) {
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: ThemeData(brightness: brightness),
+            home: Scaffold(
+              body: Align(
+                alignment: Alignment.topLeft,
+                child: SizedBox(
+                  width: width,
+                  child: DocumentFindPanel(
+                    query: query,
+                    replacement: replacement,
+                    queryFocus: queryFocus,
+                    replacementFocus: replacementFocus,
+                    compact: width < 500,
+                    caseSensitive: true,
+                    regex: true,
+                    replacing: true,
+                    resultsOpen: false,
+                    working: false,
+                    count: 1234,
+                    index: 0,
+                    notice: 'Skipped zero-width matches.',
+                    preview: 'needle → next',
+                    canReplace: true,
+                    canReplaceAll: true,
+                    canUndo: false,
+                    onClose: () => exits++,
+                    onToggleCase: nothing,
+                    onToggleRegex: nothing,
+                    onToggleReplace: nothing,
+                    onToggleResults: nothing,
+                    onPrevious: nothing,
+                    onNext: () => submitted++,
+                    onReplace: nothing,
+                    onReplaceAll: () => replacements++,
+                    onUndo: nothing,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        expect(tester.takeException(), isNull);
+        expect(find.byType(DocumentFindExitIcon), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey('document-find-preview')),
+          findsOneWidget,
+        );
+        await tester.tap(find.byKey(const ValueKey('document-find-exit')));
+        await tester.tap(
+          find.byKey(const ValueKey('document-find-replace-all')),
+        );
+      }
+    }
+    expect(exits, 8);
+    expect(replacements, 8);
+    await tester.tap(find.byKey(const ValueKey('document-find-query')));
+    await tester.pump();
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    expect(submitted, 1);
+    expect(queryFocus.hasFocus, isTrue);
+    replacement.clear();
+    await tester.pump();
+    expect(find.text('Delete all'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+    query.dispose();
+    replacement.dispose();
+    queryFocus.dispose();
+    replacementFocus.dispose();
+  });
+
+  testWidgets('results show the selected row and dispatch selection', (
+    tester,
+  ) async {
+    int? selected;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: DocumentFindResults(
+            count: 2,
+            index: 1,
+            working: false,
+            hasQuery: true,
+            rowAt: (i) => DocumentFindResultRow(
+              before: 'Before ',
+              match: 'hit',
+              after: ' after',
+              line: i + 1,
+            ),
+            onSelect: (i) => selected = i,
+            onClose: () {},
+          ),
+        ),
+      ),
+    );
+    final second = find.byKey(const ValueKey('document-find-result:1'));
+    expect(tester.widget<ListTile>(second).selected, isTrue);
+    await tester.tap(second);
+    expect(selected, 1);
+  });
+  testWidgets('results scroll to the active row without building all results', (
+    tester,
+  ) async {
+    var built = 0;
+    Future<void> show(int active) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SizedBox(
+              height: 230,
+              child: DocumentFindResults(
+                count: 2000,
+                index: active,
+                working: false,
+                hasQuery: true,
+                rowAt: (i) {
+                  built++;
+                  return DocumentFindResultRow(
+                    before: 'Before ',
+                    match: 'hit',
+                    after: ' after',
+                    line: i + 1,
+                  );
+                },
+                onSelect: (_) {},
+                onClose: () {},
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+    }
+
+    await show(0);
+    await show(1799);
+    final target = find.byKey(const ValueKey('document-find-result:1799'));
+    expect(target.hitTestable(), findsOneWidget);
+    expect(tester.widget<ListTile>(target).selected, isTrue);
+    expect(built, lessThan(60));
+  });
+}

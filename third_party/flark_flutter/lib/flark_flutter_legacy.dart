@@ -12,6 +12,7 @@ export 'src/surface.dart'
         FencePreview,
         FencePreviewBuilder,
         FlarkPaintObservation,
+        FlarkSearchHighlights,
         FlarkImageObservation;
 
 export 'src/theme.dart';

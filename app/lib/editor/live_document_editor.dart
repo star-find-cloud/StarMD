@@ -4,6 +4,7 @@ import 'package:flark/code.dart' show codeAutoLanguage, codeInfoLanguage;
 import 'package:flark_flutter/code.dart';
 import 'package:flark_flutter/flark_flutter_legacy.dart' as live;
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/services.dart';
 
 import '../core/errors/app_error.dart';
@@ -44,10 +45,12 @@ class LiveDocumentEditor extends StatefulWidget {
     this.onPreviewHtml,
     this.surfaceKey,
     this.onOpenLink,
+    this.searchHighlights,
   });
   final LiveDocumentController controller;
   final GlobalKey<live.FlarkEditorWidgetState>? surfaceKey;
   final ValueChanged<String>? onOpenLink;
+  final ValueListenable<live.FlarkSearchHighlights>? searchHighlights;
 
   /// Opens a read-only preview of the current fence body. Completes on close.
   final Future<void> Function(String html)? onPreviewHtml;
@@ -70,6 +73,18 @@ class _LiveDocumentEditorState extends State<LiveDocumentEditor> {
   void _bindViewport() {
     final controller = widget.controller;
     controller.readViewport = () => _surface.currentState?.viewportAnchor;
+    controller.returnEditorFocus = () {
+      final surface = _surface.currentState;
+      final viewport = surface?.viewportAnchor;
+      if (viewport != null) {
+        surface!.revealSource(
+          viewport.offset,
+          viewportY: viewport.y,
+          restoringFocus: true,
+        );
+      }
+      focus.requestFocus();
+    };
     final anchor = controller.pendingViewport;
     if (anchor == null) return;
     controller.pendingViewport = null;
@@ -91,6 +106,7 @@ class _LiveDocumentEditorState extends State<LiveDocumentEditor> {
 
   void _unbindViewport(LiveDocumentController controller) {
     controller.readViewport = null;
+    controller.returnEditorFocus = null;
     controller.editingFenceLanguage = false;
   }
 
@@ -665,6 +681,9 @@ class _LiveDocumentEditorState extends State<LiveDocumentEditor> {
           },
           child: live.FlarkEditorWidget(
             key: _surface,
+            searchHighlights: widget.searchHighlights,
+            searchHighlightColor: context.documentFindMatch,
+            activeSearchHighlightColor: context.documentFindCurrent,
             readingPosition: widget.controller.readingPosition,
             preserveReadingViewport:
                 Theme.of(context).platform == TargetPlatform.windows,

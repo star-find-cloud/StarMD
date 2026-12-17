@@ -37,6 +37,7 @@ class LiveDocumentController {
   // consumes this one-shot anchor after the new projection has been laid out.
   ({int offset, double y, bool focused})? Function()? readViewport;
   ({int offset, double y, bool focused})? pendingViewport;
+  VoidCallback? returnEditorFocus;
   bool _editingFenceLanguage = false;
   void Function()? inputStateChanged;
   bool get editingFenceLanguage => _editingFenceLanguage;

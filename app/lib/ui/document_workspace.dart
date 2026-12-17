@@ -280,9 +280,12 @@ extension _DesktopDocumentWorkspace on _HomeState {
       return KeyEventResult.ignored;
     }
     final keys = HardwareKeyboard.instance;
-    if (keys.isAltPressed || keys.isMetaPressed || keys.isShiftPressed) {
+    if (keys.isAltPressed || keys.isMetaPressed) {
       return KeyEventResult.ignored;
     }
+    final findKey = documentFindKey(layout, event);
+    if (findKey != KeyEventResult.ignored) return findKey;
+    if (keys.isShiftPressed) return KeyEventResult.ignored;
     if (!keys.isControlPressed &&
         event.logicalKey == LogicalKeyboardKey.escape) {
       if (_desktopFiles.currentState?.closeIfOpen() == true ||
@@ -294,6 +297,12 @@ extension _DesktopDocumentWorkspace on _HomeState {
         scaffold!.closeDrawer();
         return KeyEventResult.handled;
       }
+      if (documentFindActive &&
+          (_documentSearch.fieldComposing ||
+              liveControllers[selected]?.input.composing == true)) {
+        return KeyEventResult.ignored;
+      }
+      if (documentFindDismiss(layout)) return KeyEventResult.handled;
       if (desktopFocusActive(layout)) {
         toggleDesktopFocus(layout);
         return KeyEventResult.handled;
@@ -325,14 +334,23 @@ extension _DesktopDocumentWorkspace on _HomeState {
   }) {
     final wide = layout == _DocumentWorkspaceLayout.wide;
     final controller = session == null ? null : liveControllers[session.path];
-    final showOutline = desktopOutlineShown(layout, controller);
-    final showFiles = session == null || desktopFilesShown(layout, controller);
+    final showFindResults =
+        session != null &&
+        documentFindActive &&
+        _documentSearch.resultsOpen &&
+        findResultsInSidebar(layout);
+    final showOutline =
+        !showFindResults && desktopOutlineShown(layout, controller);
+    final showRight = showOutline || showFindResults;
+    final showFiles =
+        session == null ||
+        !(showFindResults && !wide) && desktopFilesShown(layout, controller);
     final showCenter = session != null || wide;
 
     return LayoutBuilder(
       builder: (context, constraints) {
         final width = constraints.maxWidth;
-        final paired = showFiles && showOutline;
+        final paired = showFiles && showRight;
         final cap = paired
             ? ((width - 590 - 18) / 2).clamp(210.0, 420.0)
             : (width - 530 - 9).clamp(210.0, wide ? 420.0 : 385.0);
@@ -425,7 +443,7 @@ extension _DesktopDocumentWorkspace on _HomeState {
                   ],
                 ),
               ),
-            if (showOutline) ...[
+            if (showRight) ...[
               _DesktopPaneDivider(
                 key: const ValueKey('desktop-outline-divider'),
                 label: s.get('desktopResizeOutline'),
@@ -439,10 +457,15 @@ extension _DesktopDocumentWorkspace on _HomeState {
               SizedBox(
                 key: const ValueKey('desktop-outline-column'),
                 width: outlineWidth,
-                child: outline(
-                  controller!,
-                  () => toggleDesktopPane(layout, _DesktopDocumentPane.outline),
-                ),
+                child: showFindResults
+                    ? documentFindResults(layout)
+                    : outline(
+                        controller!,
+                        () => toggleDesktopPane(
+                          layout,
+                          _DesktopDocumentPane.outline,
+                        ),
+                      ),
               ),
             ],
           ],

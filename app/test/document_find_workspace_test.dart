@@ -1,0 +1,327 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flark_flutter/flark_flutter_legacy.dart' as live;
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:starmd/editor/document_find_panel.dart';
+import 'package:starmd/editor/live_document_controller.dart';
+import 'package:starmd/editor/live_document_editor.dart';
+import 'package:starmd/files/workspace_manager.dart';
+import 'package:starmd/main.dart';
+import 'package:starmd/models/preferences_store.dart';
+
+import 'support/isolated_workspace.dart';
+
+Finder _find(String name) => find.byKey(ValueKey('document-find-$name'));
+final _editor = find.byType(LiveDocumentEditor);
+final _surface = find.byType(live.FlarkEditorWidget);
+const _original = '# Route\r\n\r\n8 km, 6 km, 7 km\r\n';
+
+class _FindWorkspace {
+  _FindWorkspace(this.tester, this.fixture);
+  final WidgetTester tester;
+  final IsolatedWorkspace fixture;
+
+  LiveDocumentController get document =>
+      tester.widget<LiveDocumentEditor>(_editor).controller;
+
+  Future<void> until(bool Function() ready) async {
+    const tick = Duration(milliseconds: 35);
+    for (var i = 0; i < 160; i++) {
+      await tester.runAsync(() => Future<void>.delayed(tick));
+      await tester.pump(tick);
+      if (ready()) return;
+    }
+    fail('The editor or find operation did not settle');
+  }
+
+  static Future<_FindWorkspace> open(
+    WidgetTester tester, {
+    required TargetPlatform platform,
+    required double width,
+    String original = _original,
+  }) async {
+    final fixture = (await tester.runAsync(IsolatedWorkspace.create))!;
+    addTearDown(fixture.dispose);
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final workspace = _FindWorkspace(tester, fixture);
+    await tester.binding.setSurfaceSize(Size(width, 760));
+    await tester.runAsync(() async {
+      await fixture.store.import('route.md', utf8.encode(original));
+      await fixture.store.import(
+        'other.md',
+        utf8.encode('Other document only'),
+      );
+      final manager = WorkspaceManager(fixture.store);
+      await manager.load();
+      // Keep the same manual save path used in the desktop acceptance.
+      final preferences = PreferencesStore(
+        File('${manager.managed.path}/preferences.json'),
+      );
+      await preferences.load();
+      await preferences.save(Preferences());
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: ThemeData(platform: platform),
+          home: Home(
+            store: fixture.store,
+            onLocale: (_) {},
+            initialDocumentPath: '${fixture.store.root.path}/route.md',
+          ),
+        ),
+      );
+    });
+    await workspace.until(
+      () =>
+          _editor.evaluate().isNotEmpty &&
+          workspace.document.source.session.path == 'route.md',
+    );
+    await tester.pumpAndSettle();
+    return workspace;
+  }
+}
+
+Future<void> _key(
+  WidgetTester tester,
+  LogicalKeyboardKey key, {
+  bool control = false,
+  bool shift = false,
+}) async {
+  if (control) await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+  if (shift) await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+  await tester.sendKeyEvent(key);
+  if (shift) await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+  if (control) await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+  await tester.pump();
+}
+
+void main() {
+  testWidgets('Windows keyboard find, resize, regex replace and one undo', (
+    tester,
+  ) async {
+    final app = await _FindWorkspace.open(
+      tester,
+      platform: TargetPlatform.windows,
+      width: 1510,
+    );
+    final doc = app.document;
+    final surface = tester.state<live.FlarkEditorWidgetState>(_surface);
+    final focus = tester.widget<live.FlarkEditorWidget>(_surface).focusNode!;
+    final start = doc.source.text.indexOf('km');
+    focus.requestFocus();
+    doc.input.command(live.SetSelection(start, start + 2));
+    final selection = doc.engine.selection;
+    await tester.pump();
+
+    await _key(tester, LogicalKeyboardKey.keyF, control: true);
+    await app.until(() => doc.find.result?.matches.length == 3);
+    expect(tester.widget<TextField>(_find('query')).controller!.text, 'km');
+    expect(_find('results'), findsOneWidget);
+    expect(doc.find.currentIndex, 0);
+    tester.testTextInput.updateEditingValue(
+      const TextEditingValue(
+        text: 'km',
+        selection: TextSelection.collapsed(offset: 2),
+        composing: TextRange(start: 0, end: 2),
+      ),
+    );
+    await tester.pump();
+    await _key(tester, LogicalKeyboardKey.escape);
+    expect(_find('panel'), findsOneWidget);
+    expect(_find('results'), findsOneWidget);
+    tester.testTextInput.updateEditingValue(
+      const TextEditingValue(
+        text: 'km',
+        selection: TextSelection.collapsed(offset: 2),
+      ),
+    );
+    await app.until(() => doc.find.result?.matches.length == 3);
+    await _key(tester, LogicalKeyboardKey.f3);
+    expect(doc.find.currentIndex, 1);
+    await _key(tester, LogicalKeyboardKey.f3, shift: true);
+    expect(doc.find.currentIndex, 0);
+    await _key(tester, LogicalKeyboardKey.enter, shift: true);
+    expect(doc.find.currentIndex, 2);
+    expect(doc.engine.selection, selection);
+    expect(
+      tester
+          .widget<live.FlarkEditorWidget>(_surface)
+          .searchHighlights!
+          .value
+          .ranges
+          .length,
+      3,
+    );
+
+    await tester.binding.setSurfaceSize(const Size(790, 760));
+    await tester.pumpAndSettle();
+    expect(tester.state<live.FlarkEditorWidgetState>(_surface), same(surface));
+    expect(_find('panel'), findsOneWidget);
+    await _key(tester, LogicalKeyboardKey.escape);
+    expect(_find('panel'), findsOneWidget); // Results sheet closes first.
+    await tester.binding.setSurfaceSize(const Size(1510, 760));
+    await tester.pumpAndSettle();
+
+    await _key(tester, LogicalKeyboardKey.keyH, control: true);
+    expect(_find('replacement'), findsOneWidget);
+    await tester.tap(_find('regex'));
+    await tester.enterText(_find('query'), r'(\d+) km');
+    await tester.enterText(_find('replacement'), r'$1 公里');
+    await app.until(() => doc.find.result?.matches.length == 3);
+    expect(find.text('8 km → 8 公里'), findsOneWidget);
+    await tester.tap(_find('replace-all'));
+    await tester.pump();
+    expect(doc.source.session.text, '# Route\r\n\r\n8 公里, 6 公里, 7 公里\r\n');
+    expect(doc.source.session.revision, 1);
+    expect(doc.source.session.dirty, isTrue);
+    await app.until(() => doc.find.result?.matches.isEmpty == true);
+    final file = File('${app.fixture.store.root.path}/route.md');
+    expect(await tester.runAsync(file.readAsString), _original);
+    await tester.tap(_find('replacement'));
+    await tester.pump();
+    await _key(tester, LogicalKeyboardKey.keyS, control: true);
+    await app.until(
+      () =>
+          !doc.source.session.dirty &&
+          find.byType(LinearProgressIndicator).evaluate().isEmpty,
+    );
+
+    expect(
+      await tester.runAsync(file.readAsString),
+      '# Route\r\n\r\n8 公里, 6 公里, 7 公里\r\n',
+    );
+    await _key(tester, LogicalKeyboardKey.keyZ, control: true);
+    expect(doc.source.session.text, _original);
+    expect(doc.source.session.dirty, isTrue);
+    await _key(tester, LogicalKeyboardKey.keyS, control: true);
+    await app.until(
+      () =>
+          !doc.source.session.dirty &&
+          find.byType(LinearProgressIndicator).evaluate().isEmpty,
+    );
+
+    expect(await tester.runAsync(file.readAsString), _original);
+    await _key(tester, LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(_find('panel'), findsNothing);
+    expect(tester.state<live.FlarkEditorWidgetState>(_surface), same(surface));
+    expect(focus.hasFocus, isTrue);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('phone search respects the IME and results back order', (
+    tester,
+  ) async {
+    final app = await _FindWorkspace.open(
+      tester,
+      platform: TargetPlatform.android,
+      width: 320,
+      original: '# Route\n\n灯塔和另一座灯塔\n',
+    );
+    final doc = app.document;
+    await tester.tap(_find('open'));
+    await tester.pumpAndSettle();
+    expect(find.byType(DocumentFindExitIcon), findsOneWidget);
+    expect(find.byTooltip('Back'), findsNothing);
+
+    tester.testTextInput.updateEditingValue(
+      const TextEditingValue(
+        text: '灯',
+        selection: TextSelection.collapsed(offset: 1),
+        composing: TextRange(start: 0, end: 1),
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(doc.find.result, isNull);
+    expect(
+      tester.widget<TextField>(_find('query')).controller!.value.composing,
+      const TextRange(start: 0, end: 1),
+    );
+    tester.testTextInput.updateEditingValue(
+      const TextEditingValue(
+        text: '灯塔',
+        selection: TextSelection.collapsed(offset: 2),
+      ),
+    );
+    await app.until(() => doc.find.result?.matches.length == 2);
+    final sameEditor = tester.state<live.FlarkEditorWidgetState>(_surface);
+    await tester.tap(_find('count'));
+    await tester.pumpAndSettle();
+    expect(_find('results'), findsOneWidget);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(_find('results'), findsNothing);
+    expect(_find('panel'), findsOneWidget);
+    expect(
+      tester.state<live.FlarkEditorWidgetState>(_surface),
+      same(sameEditor),
+    );
+    await tester.tap(_find('exit'));
+    await tester.pumpAndSettle();
+    expect(_find('panel'), findsNothing);
+    expect(_editor, findsOneWidget);
+    expect(doc.source.session.dirty, isFalse);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('syntax and structural refusals appear without editing source', (
+    tester,
+  ) async {
+    final app = await _FindWorkspace.open(
+      tester,
+      platform: TargetPlatform.windows,
+      width: 1320,
+      original: '[old]\n\n[old]: one.md\n[new]: two.md',
+    );
+    final doc = app.document;
+    await _key(tester, LogicalKeyboardKey.keyH, control: true);
+    await tester.tap(_find('regex'));
+    await tester.enterText(_find('query'), '[');
+    await app.until(
+      () => find.text('Invalid regular expression.').evaluate().isNotEmpty,
+    );
+    await tester.tap(_find('regex'));
+    await tester.enterText(_find('query'), 'old');
+    await tester.enterText(_find('replacement'), 'new');
+    await app.until(() => doc.find.result?.matches.length == 1);
+    await tester.tap(_find('replace-all'));
+    await tester.pumpAndSettle();
+    expect(
+      find.text('Replacement would change the Markdown structure.'),
+      findsOneWidget,
+    );
+    expect(doc.source.session.revision, 0);
+    expect(doc.engine.document.resources.single.destination, 'one.md');
+    await tester.pumpWidget(const SizedBox());
+  });
+  testWidgets(
+    'switching documents cancels a queued query and clears highlights',
+    (tester) async {
+      final app = await _FindWorkspace.open(
+        tester,
+        platform: TargetPlatform.windows,
+        width: 1510,
+      );
+      final old = app.document;
+      await _key(tester, LogicalKeyboardKey.keyF, control: true);
+      await tester.enterText(_find('query'), 'km');
+      await app.until(() => old.find.result?.matches.length == 3);
+      await tester.enterText(_find('query'), 'Route');
+      final target = find.byKey(const ValueKey('document:other.md'));
+      await tester.runAsync(() => tester.tap(target.hitTestable()));
+      await app.until(() => app.document.source.session.path == 'other.md');
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(old.find.result, isNull);
+      expect(_find('panel'), findsNothing);
+      expect(
+        tester.widget<live.FlarkEditorWidget>(_surface).searchHighlights,
+        isNull,
+      );
+      expect(app.document.source.session.text, 'Other document only');
+      expect(old.source.session.text, _original);
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+}

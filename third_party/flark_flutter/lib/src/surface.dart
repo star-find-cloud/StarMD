@@ -5,7 +5,8 @@ import 'package:flark/code.dart';
 import 'package:flark/render_model.dart' show BlockFlag;
 
 import 'package:flutter/rendering.dart';
-import 'package:flutter/foundation.dart' show kIsWeb, mapEquals;
+import 'package:flutter/foundation.dart'
+    show ValueListenable, kIsWeb, mapEquals;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
@@ -61,6 +62,14 @@ typedef FencePreview = ({Size size, CustomPainter painter});
 typedef FencePreviewBuilder =
     FencePreview? Function(String language, String source);
 
+/// Ordered, non-overlapping UTF-16 matches, independent of editor selection.
+class FlarkSearchHighlights {
+  const FlarkSearchHighlights({this.ranges = const [], this.active});
+
+  final List<({int start, int end})> ranges;
+  final int? active;
+}
+
 class FlarkSurface extends LeafRenderObjectWidget {
   const FlarkSurface({
     super.key,
@@ -77,6 +86,10 @@ class FlarkSurface extends LeafRenderObjectWidget {
     this.onFocus,
     this.revealDuringLayout,
     this.preserveReadingViewport = false,
+    this.searchHighlights,
+    this.searchHighlightColor,
+    this.activeSearchHighlightColor,
+    this.searchPageOffset,
     this.baseUri,
     this.imageProvider,
     this.showImagePreviews = true,
@@ -103,6 +116,9 @@ class FlarkSurface extends LeafRenderObjectWidget {
 
   /// Keep the reading line, rather than the caret, on geometry-only changes.
   final bool preserveReadingViewport;
+  final ValueListenable<FlarkSearchHighlights>? searchHighlights;
+  final Color? searchHighlightColor, activeSearchHighlightColor;
+  final int? searchPageOffset;
 
   /// Anchors for touch selection handles at the selection's start and end.
   final (LayerLink, LayerLink)? handles;
@@ -119,6 +135,10 @@ class FlarkSurface extends LeafRenderObjectWidget {
         onPaint,
         revealDuringLayout,
         preserveReadingViewport: preserveReadingViewport,
+        searchHighlights: searchHighlights,
+        searchHighlightColor: searchHighlightColor,
+        activeSearchHighlightColor: activeSearchHighlightColor,
+        searchPageOffset: searchPageOffset,
         position: Scrollable.maybeOf(context, axis: Axis.vertical)?.position,
         onFocus: onFocus,
         selectable: selectable,
@@ -146,6 +166,10 @@ class FlarkSurface extends LeafRenderObjectWidget {
     onPaint,
     revealDuringLayout,
     preserveReadingViewport: preserveReadingViewport,
+    searchHighlights: searchHighlights,
+    searchHighlightColor: searchHighlightColor,
+    activeSearchHighlightColor: activeSearchHighlightColor,
+    searchPageOffset: searchPageOffset,
     position: Scrollable.maybeOf(context, axis: Axis.vertical)?.position,
     onFocus: onFocus,
     selectable: selectable,
@@ -312,6 +336,10 @@ class RenderFlarkSurface extends RenderBox
     this.onPaint,
     this.revealDuringLayout, {
     this.preserveReadingViewport = false,
+    ValueListenable<FlarkSearchHighlights>? searchHighlights,
+    this.searchHighlightColor,
+    this.activeSearchHighlightColor,
+    this.searchPageOffset,
     this.position,
     this.onFocus,
     this.selectable = false,
@@ -324,6 +352,7 @@ class RenderFlarkSurface extends RenderBox
     this.emptyCodeLanguageLabel,
     this.handles,
   }) {
+    _setSearchHighlights(searchHighlights);
     _images.configure(baseUri, imageProvider);
     _snapshot = controller.editor.snapshot;
     controller.addListener(_changed);
@@ -351,6 +380,18 @@ class RenderFlarkSurface extends RenderBox
   ValueChanged<FlarkPaintObservation>? onPaint;
   double Function(Rect, double, double)? revealDuringLayout;
   bool preserveReadingViewport;
+  ValueListenable<FlarkSearchHighlights>? _searchHighlights;
+  Color? searchHighlightColor, activeSearchHighlightColor;
+  int? searchPageOffset;
+
+  void _setSearchHighlights(ValueListenable<FlarkSearchHighlights>? value) {
+    if (_searchHighlights == value) return;
+    _searchHighlights?.removeListener(markNeedsPaint);
+    _searchHighlights = value;
+    _searchHighlights?.addListener(markNeedsPaint);
+    markNeedsPaint();
+  }
+
   bool _needsReveal = true;
   ({FlarkEditorSnapshot snapshot, int source, double y, double pixels})?
   _readingAnchor;
@@ -451,6 +492,10 @@ class RenderFlarkSurface extends RenderBox
     ValueChanged<FlarkPaintObservation>? observer,
     double Function(Rect, double, double)? reveal, {
     bool preserveReadingViewport = false,
+    ValueListenable<FlarkSearchHighlights>? searchHighlights,
+    Color? searchHighlightColor,
+    Color? activeSearchHighlightColor,
+    int? searchPageOffset,
     ScrollPosition? position,
     VoidCallback? onFocus,
     bool selectable = false,
@@ -470,6 +515,18 @@ class RenderFlarkSurface extends RenderBox
     this.position = position;
     this.preserveReadingViewport = preserveReadingViewport;
     var layout = false, paint = false, semantics = false;
+    _setSearchHighlights(searchHighlights);
+    if (this.searchHighlightColor != searchHighlightColor ||
+        this.activeSearchHighlightColor != activeSearchHighlightColor) {
+      this.searchHighlightColor = searchHighlightColor;
+      this.activeSearchHighlightColor = activeSearchHighlightColor;
+      paint = true;
+    }
+    if (this.searchPageOffset != searchPageOffset) {
+      this.searchPageOffset = searchPageOffset;
+      _needsReveal = false;
+      layout = true;
+    }
     if (this.onFocus != onFocus) {
       this.onFocus = onFocus;
       semantics = true;
@@ -625,6 +682,7 @@ class RenderFlarkSurface extends RenderBox
 
   @override
   void dispose() {
+    _setSearchHighlights(null);
     controller.removeListener(_changed);
     _clearRows();
     _images.clear();
@@ -961,7 +1019,10 @@ class RenderFlarkSurface extends RenderBox
       _layoutContent = null;
     }
     final window = _snapshot is FlarkSourceSnapshot
-        ? SourceWindow.at(_snapshot.source, _snapshot.selection.extent)
+        ? SourceWindow.at(
+            _snapshot.source,
+            searchPageOffset ?? _snapshot.selection.extent,
+          )
         : null;
     final activePreviewRow =
         !sourceMode &&
@@ -1552,6 +1613,15 @@ class RenderFlarkSurface extends RenderBox
     return (0, 0);
   }
 
+  // Geometry-driven editor commands target the editing page, never the
+  // transient page borrowed by an off-page search result.
+  void returnToEditingPage() {
+    if (searchPageOffset == null) return;
+    searchPageOffset = null;
+    _windowDirty = true;
+    markNeedsLayout();
+  }
+
   Rect get caretRect {
     if (_layoutWidth == null) return Rect.zero;
     // Preparing rows catches the snapshot up with unpainted input.
@@ -2083,6 +2153,63 @@ class RenderFlarkSurface extends RenderBox
     return false;
   }
 
+  void _paintSearch(
+    Canvas canvas,
+    _RowLayout layout,
+    Offset offset,
+    Rect visible,
+  ) {
+    final highlights = _searchHighlights?.value;
+    if (highlights == null || highlights.ranges.isEmpty) return;
+    final row = layout.row;
+    final painter = layout.painter;
+    // A raw page or projected paragraph can be one tall wrapped row. Limit
+    // the range search to logical bounds of its visible visual lines. Line
+    // boundaries (not the hit-tested X offsets) also cover RTL text.
+    final padding = painter.preferredLineHeight;
+    final top = visible.top - layout.origin.dy - padding;
+    final bottom = visible.bottom - layout.origin.dy + padding;
+    TextRange lineAt(double y) =>
+        painter.getLineBoundary(painter.getPositionForOffset(Offset(0, y)));
+    final first = top <= 0 ? 0 : layout.displayOffset(lineAt(top).start);
+    final last = bottom >= painter.height
+        ? layout.text.length
+        : layout.displayOffset(lineAt(bottom).end);
+    final start =
+        row?.sourceForDisplay(first, anchor: Anchor.before) ??
+        layout.sourceStart + first;
+    final end =
+        row?.sourceForDisplay(last, anchor: Anchor.after) ??
+        layout.sourceStart + last;
+    final ranges = highlights.ranges;
+    var low = 0, high = ranges.length;
+    while (low < high) {
+      final mid = (low + high) ~/ 2;
+      if (ranges[mid].end <= start) {
+        low = mid + 1;
+      } else {
+        high = mid;
+      }
+    }
+    final paint = Paint();
+    for (var i = low; i < ranges.length && ranges[i].start < end; i++) {
+      final from = math.max(start, ranges[i].start);
+      final to = math.min(end, ranges[i].end);
+      final left = row?.displayForSource(from).$1 ?? from - start;
+      final right = row?.displayForSource(to).$1 ?? to - start;
+      if (left >= right) continue;
+      final shade = i == highlights.active
+          ? activeSearchHighlightColor ?? searchHighlightColor
+          : searchHighlightColor;
+      if (shade == null) continue;
+      paint.color = shade;
+      for (final box in layout.boxes(left, right)) {
+        final rect = box.toRect().shift(layout.origin).intersect(visible);
+        if (!rect.isEmpty) canvas.drawRect(rect.shift(offset), paint);
+      }
+    }
+  }
+
   @override
   void paint(PaintingContext context, Offset offset) {
     final canvas = context.canvas;
@@ -2354,7 +2481,11 @@ class RenderFlarkSurface extends RenderBox
         continue;
       }
       _paintInlineCode(canvas, layout, offset);
-      if (!selected.isCollapsed && i >= baseRow && i <= endRow) {
+      _paintSearch(canvas, layout, offset, visible);
+      if (searchPageOffset == null &&
+          !selected.isCollapsed &&
+          i >= baseRow &&
+          i <= endRow) {
         final boxes = layout.boxes(
           i == baseRow ? baseOffset : 0,
           i == endRow ? endOffset : layout.text.length,
@@ -2397,7 +2528,10 @@ class RenderFlarkSurface extends RenderBox
       }
     }
     final candidateCaret =
-        focused && !readOnly && (selected.isCollapsed || _atTrailingParagraph)
+        searchPageOffset == null &&
+            focused &&
+            !readOnly &&
+            (selected.isCollapsed || _atTrailingParagraph)
         ? caretRect
         : null;
     final caret = candidateCaret != null && candidateCaret.overlaps(visible)
@@ -2410,7 +2544,7 @@ class RenderFlarkSurface extends RenderBox
       );
     }
     final handles = this.handles;
-    if (handles != null && !selected.isCollapsed) {
+    if (searchPageOffset == null && handles != null && !selected.isCollapsed) {
       for (final (link, source) in [
         (handles.$1, selected.start),
         (handles.$2, selected.end),
