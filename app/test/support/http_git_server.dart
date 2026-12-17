@@ -8,6 +8,7 @@ Future<HttpServer> startGitHttpServer({
   bool authenticated = false,
   String? redirectTo,
   void Function(String?)? observe,
+  bool Function(Uri)? unavailable,
   Future<void>? waitUntil,
 }) async {
   final server = tls == null
@@ -17,6 +18,12 @@ Future<HttpServer> startGitHttpServer({
     final authorization = request.headers.value('authorization');
     observe?.call(authorization);
     await waitUntil;
+    if (unavailable?.call(request.uri) == true) {
+      await request.drain<void>();
+      request.response.statusCode = HttpStatus.serviceUnavailable;
+      await request.response.close();
+      return;
+    }
     if (authenticated &&
         authorization !=
             'Basic ${base64.encode(utf8.encode('synthetic:correct'))}') {

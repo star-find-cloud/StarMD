@@ -410,8 +410,14 @@ class WorkspaceManager {
     String url,
     RemoteAccess access, {
     RemoteCancellation? cancellation,
+    String? projectName,
   }) async {
     RemoteAddress.parse(url);
+    if (projectName != null &&
+        (!DocumentStore.validRelativePath(projectName) ||
+            projectName.contains('/'))) {
+      throw const AppError(AppErrorCode.invalidInput);
+    }
     await managed.create(recursive: true);
     final target = await managed.createTemp('repo-');
     final imported = DocumentStore(target, local.queue);
@@ -435,7 +441,7 @@ class WorkspaceManager {
         .split(RegExp(r'[/ :]'))
         .last
         .replaceFirst(RegExp(r'\.git$'), '');
-    final entry = WorkspaceEntry(id, label);
+    final entry = WorkspaceEntry(id, projectName ?? label);
     await _transaction(() async {
       await _write(id, [..._entries, entry]);
       _entries.add(entry);

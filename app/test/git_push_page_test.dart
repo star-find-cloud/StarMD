@@ -3,13 +3,20 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:starmd/core/errors/app_error.dart';
+import 'package:starmd/credentials/credential_vault.dart';
+import 'package:starmd/credentials/git_accounts.dart';
 import 'package:starmd/git/remote_access.dart';
 import 'package:starmd/git/remote_repository_service.dart';
 import 'package:starmd/git/repository_service.dart';
 import 'package:starmd/ui/git_push_page.dart';
+import 'package:starmd/ui/git_remote_settings.dart';
+
+import 'credential_vault_test.dart' show MemoryCredentialStore;
+import 'support/isolated_workspace.dart';
 
 class _Remote extends Fake implements RemoteRepositoryService {
-  String url = 'https://git.example.invalid/team/docs.git';
+  String url = 'http://git.example.invalid/team/docs.git';
+  final usernames = <String>[];
   bool authRequired = false;
   bool missingUpstream = false;
   final sent = Completer<PushOutcome>();
@@ -29,7 +36,8 @@ class _Remote extends Fake implements RemoteRepositoryService {
 
   @override
   Future<PushPreview> previewPush(PushPlan plan, RemoteAccess access) async {
-    if (authRequired && access.password.isEmpty) {
+    usernames.add(access.username);
+    if (authRequired && access.password != 'synthetic') {
       throw const AppError(AppErrorCode.remoteAuthenticationFailed);
     }
     return PushPreview(
@@ -86,23 +94,63 @@ class _Remote extends Fake implements RemoteRepositoryService {
   }
 }
 
-Future<void> _open(WidgetTester tester, _Remote remote) async {
+Future<GitAccounts> _open(
+  WidgetTester tester,
+  _Remote remote, {
+  String? secret,
+}) async {
+  final fixture = (await tester.runAsync(IsolatedWorkspace.create))!;
+  addTearDown(fixture.dispose);
+  final vault = CredentialVault(MemoryCredentialStore());
+  final accounts = (await tester.runAsync(
+    () async => GitAccounts(fixture.container, vault),
+  ))!;
+  if (secret != null) {
+    await tester.runAsync(() async {
+      final setup = GitAccounts(fixture.container, vault);
+      final account = await setup.save(
+        name: 'Work',
+        host: 'git.example.invalid',
+        protocol: RemoteProtocol.https,
+        user: 'tester',
+        secret: RemoteAccess(username: 'tester', password: secret),
+      );
+      await setup.bind('demo', 'publish', remote.url, account.id);
+      setup.dispose();
+      await accounts.load();
+    });
+  }
   tester.view.devicePixelRatio = 1;
   tester.view.physicalSize = const Size(320, 760);
   addTearDown(tester.view.resetPhysicalSize);
   addTearDown(tester.view.resetDevicePixelRatio);
-  await tester.pumpWidget(
-    MaterialApp(
-      locale: const Locale('fr'),
-      theme: ThemeData.dark(),
-      home: GitPushPage(
-        workspace: 'workspace',
-        remote: remote,
-        onTheme: (_) async {},
+  await tester.runAsync(
+    () => tester.pumpWidget(
+      MaterialApp(
+        locale: const Locale('fr'),
+        theme: ThemeData.dark(),
+        home: GitPushPage(
+          workspace: 'workspace',
+          session: GitRemoteSession(
+            project: 'demo',
+            projectLabel: (id) => id,
+            remote: remote,
+            accounts: accounts,
+          ),
+          onTheme: (_) async {},
+        ),
       ),
     ),
   );
+  for (var i = 0; i < 60; i++) {
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 20)),
+    );
+    await tester.pump(const Duration(milliseconds: 100));
+    if (find.byType(CircularProgressIndicator).evaluate().isEmpty) break;
+  }
   await tester.pumpAndSettle();
+  return accounts;
 }
 
 void main() {
@@ -136,23 +184,43 @@ void main() {
     },
   );
 
-  testWidgets('authentication only opens on request and returns to a preview', (
-    tester,
-  ) async {
-    final remote = _Remote()..authRequired = true;
-    await _open(tester, remote);
-    expect(find.byType(AlertDialog), findsNothing);
-    await tester.tap(find.text('Remote credentials'));
-    await tester.pumpAndSettle();
-    expect(find.text('git.example.invalid'), findsOneWidget);
-    expect(find.textContaining(remote.url), findsNothing);
-    await tester.enterText(find.byType(TextField).last, 'synthetic');
-    await tester.tap(find.text('Preview commits'));
-    await tester.pumpAndSettle();
-    expect(find.text('Push 1 commit'), findsOneWidget);
-    expect(remote.sends, 0);
-    expect(tester.takeException(), isNull);
-  });
+  testWidgets(
+    'restart loads the exact binding before preview without an anonymous probe',
+    (tester) async {
+      final remote = _Remote()
+        ..url = 'https://git.example.invalid/team/docs.git'
+        ..authRequired = true;
+      await _open(tester, remote, secret: 'synthetic');
+      expect(remote.usernames, ['tester']);
+      expect(find.text('Push 1 commit'), findsOneWidget);
+      expect(remote.sends, 0);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'rejected credentials lead to recovery and retain the association',
+    (tester) async {
+      final remote = _Remote()
+        ..url = 'https://git.example.invalid/team/docs.git'
+        ..authRequired = true;
+      final accounts = await _open(tester, remote, secret: 'expired');
+      for (var i = 0; i < 40 && find.text('Work').evaluate().isEmpty; i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 20)),
+        );
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+      await tester.pumpAndSettle();
+      expect(remote.usernames, ['tester']);
+      expect(accounts.bindings.single.invalid, isTrue);
+      expect(find.text('Work'), findsOneWidget);
+      expect(find.text('Use a different account'), findsOneWidget);
+      expect(find.textContaining(remote.url), findsNothing);
+      expect(remote.sends, 0);
+      expect(tester.takeException(), isNull);
+    },
+  );
 
   testWidgets('missing upstream can be corrected without leaving the page', (
     tester,

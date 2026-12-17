@@ -224,9 +224,9 @@ void pushUiTests() {
       expect(keyed('push-commit-$first'), findsNothing);
       expect(keyed('push-commit-$after'), findsOneWidget);
 
-      // Retrying the preview does not update the local remote-tracking ref.
+      // The verified preview supersedes the stale tracker without mutating it.
       await tap(keyed('push-back'));
-      await expectBadge('2');
+      await expectBadge('1');
       await tap(pushEntry);
       await waitFor(find.text('Push 1 commit'));
       await tap(keyed('push-send'));
@@ -253,8 +253,19 @@ void pushUiTests() {
       await waitFor(find.text('The remote already has this commit.'));
       expect(keyed('push-send'), findsNothing);
 
-      await tester.runAsync(() => git(root, ['commit', '-m', 'Next revision']));
       await tap(keyed('push-return'));
+      await expectBadge(null);
+      await tap(find.text('Commit'));
+      await waitFor(find.text('Confirm'));
+      await tester.enterText(find.byType(TextField).at(0), 'Synthetic');
+      await tester.enterText(
+        find.byType(TextField).at(1),
+        'ui@example.invalid',
+      );
+      await tester.enterText(find.byType(TextField).at(2), 'Next revision');
+      await tap(find.text('Confirm'));
+      // No manual refresh or page change after Commit.
+      await waitFor(keyed('push-count'));
       await expectBadge('1');
       await tester.runAsync(() async {
         await git(root, ['commit', '--allow-empty', '-m', 'Another']);

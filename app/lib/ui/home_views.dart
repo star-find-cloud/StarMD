@@ -278,6 +278,14 @@ extension _HomeViews on _HomeState {
                                       ),
                               ),
                             if (session != null) fileMenu(session.path),
+                            if (!nested && tab == 1)
+                              IconButton(
+                                tooltip: s.gitAccountsTitle,
+                                onPressed: busy
+                                    ? null
+                                    : () => run(manageGitAccounts),
+                                icon: const Icon(Icons.key_outlined),
+                              ),
                             if (!nested && tab < 2)
                               PopupMenuButton<String>(
                                 tooltip: s.get('more'),
@@ -1678,9 +1686,23 @@ extension _HomeViews on _HomeState {
               'push',
               Icons.upload_outlined,
               () => run(pushGit),
-              count: snapshot.unpushedCount,
+              count: snapshot.unpushedCount ?? 0,
+              subtitle: snapshot.unpushedCount == null
+                  ? s.get('gitUnknownUpstream')
+                  : null,
+            ),
+            gitAction(
+              'gitRemoteSettings',
+              Icons.settings_outlined,
+              () => run(editRemote),
+              subtitle: gitSession.description(s, remoteSettings?.selected),
             ),
           ],
+          gitAction(
+            'gitClone',
+            Icons.account_tree_outlined,
+            () => run(importGit),
+          ),
           if (repository != null) ...[
             row(
               const _BranchIcon(),
@@ -1867,6 +1889,20 @@ extension _HomeViews on _HomeState {
           const Icon(Icons.tune, size: 22),
           s.get('preferences'),
           onTap: () => rebuild(() => detail = 'preferences'),
+        ),
+        ListTile(
+          contentPadding: const EdgeInsets.symmetric(horizontal: 8),
+          leading: const Icon(Icons.key_outlined, size: 22),
+          title: Text(s.gitAccountsTitle),
+          subtitle: Text(
+            s.gitAccountTotal(
+              gitAccounts.accounts.length,
+              MaterialLocalizations.of(context)
+                  .formatDecimal(gitAccounts.accounts.length),
+            ),
+          ),
+          trailing: const Icon(Icons.chevron_right, size: 18),
+          onTap: busy ? null : () => run(manageGitAccounts),
         ),
         row(
           const Icon(Icons.language, size: 22),

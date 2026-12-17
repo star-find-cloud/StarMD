@@ -163,6 +163,7 @@ extension _WorkspaceLoading on _HomeState {
     }
 
     Future<void> inspectGit() async {
+      final request = ++gitRevision;
       try {
         final external = workspaces.entries.any(
           (e) => e.id == id && e.externalPath != null,
@@ -177,15 +178,20 @@ extension _WorkspaceLoading on _HomeState {
                   await RepositoryService(store)
                       .execute(RepositoryCommand.status)
             : null;
-        if (!current()) return;
+        if (!current() || request != gitRevision) return;
+        final settings = snapshot == null
+            ? null
+            : await readRemoteSettings(store);
+        if (!current() || request != gitRevision) return;
         rebuild(() {
+          remoteSettings = settings;
           repository = snapshot;
           repositoryReadError = null;
           canInitializeRepository = root == null;
           enclosingRepository = here ? null : root;
         });
       } catch (error, stack) {
-        if (!current()) return;
+        if (!current() || request != gitRevision) return;
         widget.diagnostics?.record(DiagnosticStage.background, error, stack);
         rebuild(() {
           repository = null;
@@ -199,6 +205,7 @@ extension _WorkspaceLoading on _HomeState {
     }
 
     // Git controls depend on a snapshot of this exact generation.
+    remoteSettings = null;
     repository = null;
     canInitializeRepository = false;
     enclosingRepository = null;

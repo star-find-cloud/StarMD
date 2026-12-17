@@ -118,7 +118,7 @@ String? _advertisedCommit(
   }
 }
 
-({Remote remote, RemoteCallbacks transport}) _openPushTarget(
+({Remote remote, RemoteCallbacks transport, bool separate}) _openPushTarget(
   Repository repo,
   PushPlan plan,
   RemoteAccess access,
@@ -137,11 +137,12 @@ String? _advertisedCommit(
   );
   final remote = Remote.lookup(repo: repo, name: plan.remote);
   try {
+    final separate = remote.url != plan.url;
     // Override only this instance: listing and verification must both use
     // the push endpoint even when a separate fetch URL is configured.
     remote.url = transportUrl ?? plan.url;
     remote.pushUrl = transportUrl ?? plan.url;
-    return (remote: remote, transport: transport);
+    return (remote: remote, transport: transport, separate: separate);
   } catch (error) {
     remote.free();
     throw _remoteError(error, transport);
@@ -156,7 +157,7 @@ Future<PushPreview> _previewPushBackground(
 ) => Isolate.run(() {
   final repo = _openRemoteRepository(root);
   try {
-    final (:remote, :transport) = _openPushTarget(
+    final (:remote, :transport, separate: _) = _openPushTarget(
       repo,
       plan,
       access,
@@ -168,6 +169,7 @@ Future<PushPreview> _previewPushBackground(
       if (!plan.matches(_pushPlan(repo))) {
         throw const AppError(AppErrorCode.pushPlanChanged);
       }
+      recordPushTip(repo, plan.remote, plan.url, plan.targetRef, target);
       return PushPreview(plan: plan, remoteCommit: target, commits: commits);
     } on AppError {
       rethrow;
@@ -239,7 +241,9 @@ Future<PushOutcome> _pushBackground(
   try {
     var rejected = false;
     var pushStarted = false;
-    final (:remote, :transport) = _openPushTarget(
+    var verified = false;
+    String? originalTip;
+    final (:remote, :transport, :separate) = _openPushTarget(
       repo,
       plan,
       access,
@@ -254,17 +258,43 @@ Future<PushOutcome> _pushBackground(
           !plan.matches(_pushPlan(repo))) {
         throw const AppError(AppErrorCode.pushPlanChanged);
       }
-      if (target == plan.commit) return PushOutcome.upToDate;
+      if (target == plan.commit) {
+        recordPushTip(repo, plan.remote, plan.url, plan.targetRef, target);
+        return PushOutcome.upToDate;
+      }
+      originalTip = target;
       // No '+' and no wildcard: only the confirmed commit and destination ref.
-      pushStarted = true;
-      remote.push(
-        refspecs: ['${plan.commit}:${plan.targetRef}'],
-        callbacks: transport.callbacks,
-      );
+      final refspecs = ['${plan.commit}:${plan.targetRef}'];
+      if (separate) {
+        // A named remote would advance the fetch tracker's ref even though
+        // we published to a different repository. No fetch refspec here.
+        final url = transportUrl ?? plan.url;
+        final publish = native_remote.createAnonymous(
+          // ignore: invalid_use_of_internal_member
+          repoPointer: repo.pointer,
+          url: url,
+        );
+        try {
+          native_remote.setInstancePushUrl(remotePointer: publish, url: url);
+          pushStarted = true;
+          native_remote.push(
+            remotePointer: publish,
+            refspecs: refspecs,
+            callbacks: transport.callbacks,
+          );
+        } finally {
+          native_remote.free(publish);
+        }
+      } else {
+        pushStarted = true;
+        remote.push(refspecs: refspecs, callbacks: transport.callbacks);
+      }
       if (rejected) throw const AppError(AppErrorCode.pushRejected);
       if (_advertisedCommit(remote, transport, plan.targetRef) != plan.commit) {
         throw const AppError(AppErrorCode.pushVerificationFailed);
       }
+      verified = true;
+      recordPushTip(repo, plan.remote, plan.url, plan.targetRef, plan.commit);
       return PushOutcome.pushed;
     } on AppError {
       rethrow;
@@ -277,6 +307,12 @@ Future<PushOutcome> _pushBackground(
       }
       throw mapped;
     } finally {
+      // libgit2 may update the tracking ref as soon as receive-pack succeeds.
+      // Until readback succeeds keep the last observed tip, even if the local
+      // tracker now points to the submitted commit. Never roll back Git refs.
+      if (pushStarted && !verified && !separate) {
+        recordPushTip(repo, plan.remote, plan.url, plan.targetRef, originalTip);
+      }
       remote.free();
     }
   } finally {

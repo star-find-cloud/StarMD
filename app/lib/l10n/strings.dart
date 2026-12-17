@@ -49,6 +49,20 @@ class Strings {
       ? '$formatted 个待推送提交'
       : '$formatted ${count == 1 ? "commit" : "commits"} to push';
 
+  String gitAccountTotal(int count, String value) => zh
+      ? '$value 条本机凭据'
+      : '$value saved ${count == 1 ? "credential" : "credentials"}';
+
+  String gitAccountMatches(int count, String value) => zh
+      ? '有 $value 个匹配账号'
+      : '$value matching ${count == 1 ? "account" : "accounts"}';
+
+  String gitProjectCaption(String project) =>
+      zh ? '当前项目 · $project' : 'Current project · $project';
+
+  String gitBranchCaption(String branch) =>
+      zh ? '$branch · 当前分支' : '$branch · Current branch';
+
   String pushAction(int count, String formatted) => zh
       ? '推送 $formatted 个提交'
       : 'Push $formatted ${count == 1 ? "commit" : "commits"}';
@@ -503,8 +517,50 @@ class Strings {
     'error_mergeCleanupRequired': 'The merge commit may already exist. Repository cleanup needs recovery; inspect the parents before continuing.',
     'error_remoteRedirectRejected': 'The server redirected this request. Confirm and enter the final repository address before retrying.',
     'pushTitle': 'Push',
-    'pushCredentials': 'Remote credentials',
-    'pushPreview': 'Preview commits',
+    'error_remoteSettingsChanged':
+        'The branch or remote settings changed. Refresh and try again.',
+    'gitRemoteSettings': 'Remote settings',
+    'gitNoRemote': 'Configure a remote repository',
+    'gitChooseRemote': 'Switch remote',
+    'gitSwitchHint': 'Pull and Push will use the selected remote after you save. Switching discards unsaved settings.',
+    'gitCurrentRemote': 'Current remote',
+    'gitUnknownUpstream': 'Upstream status unknown. Tap to check.',
+    'gitClone': 'Clone repository',
+    'gitCloneDescription': 'Import a project from a remote repository',
+    'gitCloneStart': 'Start cloning',
+    'gitProjectName': 'Project name',
+    'gitProjectNameError': 'Enter a valid, unique project name.',
+    'gitProjectInfo': 'Repository details',
+    'gitRemoteAddress': 'Remote URL',
+    'gitPushAddress':
+        'Separate push URL (leave blank to use the repository URL)',
+    'gitManageAccounts': 'Manage credentials',
+    'gitAccess': 'Access credentials',
+    'gitPushAccess': 'Push credentials',
+    'gitNoBinding': 'No credential linked',
+    'gitBindingInvalid': 'Credential needs attention',
+    'gitNoMatches': 'No accounts for this service',
+    'gitAnonymousHint': 'For public repositories',
+    'gitSuggested':
+        'The only matching account is preselected. Confirm before linking it.',
+    'gitEndpointChanged':
+        'The repository URL changed. Confirm access for this new address.',
+    'gitAutoAccess': 'After saving, Pull and Push will use the selected access automatically.',
+    'gitLinkedOnClone': 'After cloning, this choice will be linked to the new project’s origin.',
+    'gitCloneUnbound': 'Cloned successfully, but access could not be saved. Open Remote settings to link it.',
+    'gitTest': 'Test connection',
+    'gitTestOK': 'Connection successful',
+    'gitSaveRemote': 'Save settings',
+    'gitSaveContinue': 'Save and continue',
+    'gitRemoteSaved': 'Remote settings saved.',
+    'gitRemoteUnbound': 'The Git configuration was saved, but the access selection was not. Reopen Remote settings and confirm the credential.',
+    'gitRetry': 'Try again',
+    'gitCheckAuth': 'Authentication failed',
+    'gitInvalidAuth': 'Could not verify the current credential',
+    'gitUpdateAuth': 'Update credential',
+    'gitChangeAuth': 'Use a different account',
+    'gitChangeAuthHint': 'Only change the binding for this project',
+    'gitAuthHint': 'Local files and pending commits are unchanged. Update your credentials and try again.',
     'pushCommits': 'Commits to push',
     'pushChanges': 'Changes by commit',
     'pushExpand': 'Expand all',
@@ -539,10 +595,12 @@ class Strings {
     'credentialLoaded': 'Saved credential loaded for this address and account. It still needs server verification.',
     'credentialRememberHint': 'Saved in Windows Credential Manager for this purpose, address and account. Deleting locally does not revoke the remote key.',
     'error_credentialScopeChanged': 'The address or account changed. Enter credentials for the new destination.',
-    'error_credentialStorageUnavailable': 'System credential storage is unavailable. Retry, or uncheck Remember to use credentials only for this operation.',
+    'error_credentialStorageUnavailable':
+        'System credential storage is unavailable. Check access and try again.',
     'error_credentialInvalid': 'The saved credential is damaged or incompatible. Delete the local credential and enter it again.',
     'error_credentialMissing': 'No saved credential exists for this address and account. Enter it again.',
-    'error_credentialTooLarge': 'This credential exceeds the system storage limit. Uncheck Remember to use it only for this operation.',
+    'error_credentialTooLarge':
+        'The credential exceeds the secure storage limit.',
     'sourcePage': 'Source page {page} of {count}',
     'previousSourcePage': 'Previous source page',
     'nextSourcePage': 'Next source page',
@@ -1198,8 +1256,46 @@ class Strings {
     'error_mergeCleanupRequired': '合并提交可能已创建，但仓库状态清理需要恢复。请核对父提交后继续。',
     'error_remoteRedirectRejected': '服务器要求跳转到其他地址。请确认最终仓库地址并重新填写后再试。',
     'pushTitle': '推送',
-    'pushCredentials': '远端凭据',
-    'pushPreview': '预览提交',
+    'error_remoteSettingsChanged': '分支、远程仓库或地址已更改，请刷新后重试。',
+    'gitRemoteSettings': '远程设置',
+    'gitNoRemote': '设置远程仓库地址',
+    'gitChooseRemote': '切换远程',
+    'gitSwitchHint': '保存后，该项目的 Pull 和 Push 将使用所选远程仓库。切换时会丢弃未保存的设置。',
+    'gitCurrentRemote': '当前远程仓库',
+    'gitUnknownUpstream': '上游状态未知，点此检查',
+    'gitClone': '克隆仓库',
+    'gitCloneDescription': '从远端导入新项目',
+    'gitCloneStart': '开始克隆',
+    'gitProjectName': '项目名称',
+    'gitProjectNameError': '请输入有效且不重复的项目名称。',
+    'gitProjectInfo': '仓库信息',
+    'gitRemoteAddress': '远程地址',
+    'gitPushAddress': '独立推送地址（留空使用仓库地址）',
+    'gitManageAccounts': '管理凭据',
+    'gitAccess': '访问凭据',
+    'gitPushAccess': '推送凭据',
+    'gitNoBinding': '未绑定凭据',
+    'gitBindingInvalid': '凭据已失效',
+    'gitNoMatches': '此服务还没有可用账号',
+    'gitAnonymousHint': '适用于公开仓库',
+    'gitSuggested': '已预选唯一匹配的账号，确认后才会绑定。',
+    'gitEndpointChanged': '仓库地址已更改，请确认新地址的访问凭据。',
+    'gitAutoAccess': '保存后，此项目的 Pull 和 Push 将自动使用所选方式。',
+    'gitLinkedOnClone': '克隆成功后，自动关联到新项目的 origin。',
+    'gitCloneUnbound': '克隆已完成，但未能保存访问方式。请在远程设置中重新关联。',
+    'gitTest': '测试连接',
+    'gitTestOK': '连接成功',
+    'gitSaveRemote': '保存设置',
+    'gitSaveContinue': '保存并继续',
+    'gitRemoteSaved': '远程设置已保存。',
+    'gitRemoteUnbound': 'Git 配置已保存，访问方式保存失败。请重新打开远程设置，核对并确认凭据。',
+    'gitRetry': '重新尝试',
+    'gitCheckAuth': '认证失败',
+    'gitInvalidAuth': '无法验证当前凭据',
+    'gitUpdateAuth': '更新凭据',
+    'gitChangeAuth': '改用其他账号',
+    'gitChangeAuthHint': '仅更改当前项目的绑定',
+    'gitAuthHint': '未更改本地文件或待推送提交。更新凭据后可重新尝试。',
     'pushCommits': '待推送提交',
     'pushChanges': '每次提交的改动',
     'pushExpand': '全部展开',
@@ -1232,10 +1328,10 @@ class Strings {
     'credentialLoaded': '已加载此地址及账户的凭据，仍须通过服务器验证。',
     'credentialRememberHint': '按用途、地址及账户保存在 Windows 凭据管理器中。删除本机凭据不等于撤销远端密钥。',
     'error_credentialScopeChanged': '地址或账户已改变，请为新的目标重新输入凭据。',
-    'error_credentialStorageUnavailable': '系统凭据存储不可用。请重试，或取消“记住此设备”后仅本次使用。',
+    'error_credentialStorageUnavailable': '系统凭据存储不可用，请检查访问权限后重试。',
     'error_credentialInvalid': '已保存凭据损坏或版本不兼容，请删除本机凭据后重新输入。',
     'error_credentialMissing': '此地址及账户没有已保存凭据，请重新输入。',
-    'error_credentialTooLarge': '此凭据超过系统存储容量，请取消“记住此设备”后仅本次使用。',
+    'error_credentialTooLarge': '此凭据超过安全存储容量。',
     'sourcePage': '原文第 {page} 页，共 {count} 页',
     'previousSourcePage': '原文上一页',
     'nextSourcePage': '原文下一页',

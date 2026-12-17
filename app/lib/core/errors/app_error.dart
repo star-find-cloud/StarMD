@@ -139,6 +139,9 @@ enum AppErrorCode {
   credentialTooLarge,
   remoteFailed,
 
+  /// The branch, remote or endpoint changed while the settings were open.
+  remoteSettingsChanged,
+
   /// Server refused authentication; re-enter the scoped credential.
   remoteAuthenticationFailed,
 

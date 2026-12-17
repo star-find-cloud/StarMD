@@ -132,6 +132,10 @@ void remoteTests({bool native = false}) {
     final server = await http(tls: tls, authenticated: true);
     addTearDown(() => server.close(force: true));
     final url = 'https://127.0.0.1:${server.port}/origin.git';
+    await expectLater(
+      RemoteRepositoryService.testConnection(url, const RemoteAccess()),
+      throwsA(failure(AppErrorCode.serverVerificationFailed)),
+    );
     final root = await Directory('${temporary.path}/untrusted').create();
     await expectLater(
       RemoteRepositoryService(DocumentStore(root, WorkspaceQueue())).clone(
@@ -204,6 +208,8 @@ void remoteTests({bool native = false}) {
   check('remote validation rejects secret URLs and plaintext credentials', () {
     for (final url in [
       'file:///tmp/a',
+      'https://host/',
+      'ssh://git@host:65536/repo.git',
       'https://user:secret@host/a.git',
       'http://host/a?token=secret',
       'git://host/a',
@@ -621,10 +627,9 @@ void remoteTests({bool native = false}) {
       final remote = RemoteRepositoryService(
         DocumentStore(root, WorkspaceQueue()),
       );
-      await remote.clone(
-        'ssh://git@127.0.0.1:${info['port']}/repository.git',
-        access,
-      );
+      final endpoint = 'ssh://git@127.0.0.1:${info['port']}/repository.git';
+      await RemoteRepositoryService.testConnection(endpoint, access);
+      await remote.clone(endpoint, access);
       await advance('via SSH\n');
       expect(await remote.pull(access), PullOutcome.fastForwarded);
       expect(await File('${root.path}/a.md').readAsString(), 'via SSH\n');
@@ -656,6 +661,10 @@ void remoteTests({bool native = false}) {
       );
       await expectLater(
         remote.pull(bad),
+        throwsA(failure(AppErrorCode.serverVerificationFailed)),
+      );
+      await expectLater(
+        RemoteRepositoryService.testConnection(endpoint, bad),
         throwsA(failure(AppErrorCode.serverVerificationFailed)),
       );
       expect(await git(root.path, ['status', '--porcelain=v1']), isEmpty);
@@ -692,15 +701,189 @@ void remoteTests({bool native = false}) {
     await git(root.path, ['fsck', '--full']);
   });
 
+  check('remote settings save, switch and reject stale branch or endpoint selections', () async {
+    var requests = 0;
+    final server = await http(observe: (_) => requests++);
+    addTearDown(() => server.close(force: true));
+    final url = 'http://127.0.0.1:${server.port}/origin.git';
+    const access = RemoteAccess();
+    await RemoteRepositoryService.testConnection(url, access);
+    expect(requests, 1);
+    final remote = RemoteRepositoryService(
+      DocumentStore(seed, WorkspaceQueue()),
+    );
+    final fresh = await remote.settings();
+    expect(fresh.branch, 'main');
+    expect(fresh.current, isNull);
+    expect(fresh.remotes, isEmpty);
+    final lock = await File('${seed.path}/.git/config.lock').create();
+    await expectLater(
+      remote.saveSettings(fresh, name: 'origin', url: url),
+      throwsA(failure(AppErrorCode.gitFailed)),
+    );
+    await lock.delete();
+    expect((await remote.settings()).remotes, isEmpty);
+    await remote.saveSettings(fresh, name: 'origin', url: url);
+    final first = await remote.settings();
+    expect(first.current, 'origin');
+    expect(first.remotes.single.pushUrl, url);
+    expect(first.remotes.single.separatePushUrl, isFalse);
+    expect(await remote.pull(access, expected: first), PullOutcome.upToDate);
+    await git(seed.path, ['remote', 'add', 'other', url]);
+    await git(seed.path, ['update-ref', 'refs/remotes/other/main', 'HEAD']);
+    Future<int?> reopenedCount() async =>
+        (await RepositoryService(DocumentStore(seed, WorkspaceQueue()))
+                .execute(RepositoryCommand.status))
+            .unpushedCount;
+    expect(await reopenedCount(), 0);
+    final both = await remote.settings();
+    final previous = await remote.preparePush();
+    await remote.saveSettings(both, name: 'other', url: url);
+    final switched = await remote.settings();
+    expect(switched.current, 'other');
+    expect(await reopenedCount(), isNull);
+    expect((await remote.preparePush()).remote, 'other');
+    final before = requests;
+    await expectLater(
+      remote.pull(access, expected: both),
+      throwsA(failure(AppErrorCode.remoteSettingsChanged)),
+    );
+    await expectLater(
+      remote.push(previous, access),
+      throwsA(failure(AppErrorCode.pushPlanChanged)),
+    );
+    await expectLater(
+      remote.saveSettings(both, name: 'origin', url: url),
+      throwsA(failure(AppErrorCode.remoteSettingsChanged)),
+    );
+    expect(requests, before);
+    expect(await remote.pull(access, expected: switched), PullOutcome.upToDate);
+    expect(await reopenedCount(), 0);
+    await remote.saveSettings(
+      switched,
+      name: 'other',
+      url: url,
+      pushUrl: '$url-publish',
+    );
+    await remote.saveSettings(
+      await remote.settings(),
+      name: 'other',
+      url: '$url-edited',
+    );
+    final updated = await remote.settings();
+    final other = updated.remotes.singleWhere((r) => r.name == 'other');
+    expect(other.separatePushUrl, isTrue);
+    expect(other.pushUrl, '$url-publish');
+    expect(await remote.upstreamUrl(), '$url-edited');
+    expect((await remote.preparePush()).url, '$url-publish');
+    expect(await reopenedCount(), isNull);
+    await remote.saveSettings(updated, name: 'other', url: url, pushUrl: '');
+    expect((await remote.preparePush()).url, url);
+    expect(await reopenedCount(), isNull);
+    final same = await remote.settings();
+    await git(seed.path, ['switch', '-c', 'feature']);
+    await expectLater(
+      remote.saveSettings(same, name: 'origin', url: url),
+      throwsA(failure(AppErrorCode.remoteSettingsChanged)),
+    );
+    await git(seed.path, [
+      'remote',
+      'set-url',
+      'other',
+      'https://user:secret@example.invalid/repo',
+    ]);
+    expect(
+      (await remote.settings()).remotes
+          .singleWhere((r) => r.name == 'other')
+          .url,
+      isEmpty,
+    );
+  });
+
+  check(
+    'changed URL does not pull a stale tracker or follow a cached count link',
+    () async {
+      final server = await http();
+      addTearDown(() => server.close(force: true));
+      final url = 'http://127.0.0.1:${server.port}/origin.git';
+      final root = await Directory('${temporary.path}/changed').create();
+      final remote = RemoteRepositoryService(
+        DocumentStore(root, WorkspaceQueue()),
+      );
+      const access = RemoteAccess();
+      await remote.clone(url, access);
+      final initial = await remote.preparePush();
+      await advance('other-client\n');
+      await git(root.path, ['fetch', 'origin']);
+      final other = Directory('${temporary.path}/other.git');
+      await git(seed.path, ['clone', '--bare', seed.path, other.path]);
+      await git(other.path, ['branch', '-m', 'main', 'different']);
+      final otherUrl = 'http://127.0.0.1:${server.port}/other.git';
+      await remote.saveSettings(
+        await remote.settings(),
+        name: 'origin',
+        url: otherUrl,
+      );
+      await expectLater(
+        remote.pull(access),
+        throwsA(failure(AppErrorCode.missingUpstream)),
+      );
+      expect(
+        (await git(root.path, ['rev-parse', 'HEAD'])).trim(),
+        initial.commit,
+      );
+      expect(await File('${root.path}/a.md').readAsString(), 'initial\n');
+      final gitDir = Directory('${root.path}/.git');
+      final cache = await gitDir
+          .list()
+          .where((f) => p.basename(f.path).startsWith('starmd-push-'))
+          .single;
+      expect(
+        (await File(cache.path).readAsString()),
+        isNot(contains(otherUrl)),
+      );
+      await cache.delete();
+      final outside = await Directory('${temporary.path}/outside').create();
+      if (Platform.isWindows) {
+        final result = await Process.run(
+          'pwsh',
+          [
+            '-NoProfile',
+            '-NonInteractive',
+            '-Command',
+            r'New-Item -ItemType Junction -Path $env:STARMDS_LINK -Target $env:STARMDS_TARGET',
+          ],
+          environment: {
+            'STARMDS_LINK': cache.path,
+            'STARMDS_TARGET': outside.path,
+          },
+        );
+        expect(result.exitCode, 0, reason: result.stderr as String);
+      } else {
+        await Link(cache.path).create(outside.path);
+      }
+      final preview = await remote.previewPush(
+        await remote.preparePush(),
+        access,
+      );
+      expect(preview.remoteCommit, isNull);
+      expect(await outside.list().isEmpty, isTrue);
+      expect(await Link(cache.path).exists(), isTrue);
+      final status = await RepositoryService(remote.store)
+          .execute(RepositoryCommand.status);
+      expect(status.unpushedCount, isNull);
+    },
+  );
+
   check('push count follows the current branch and local tracking ref without network access', () async {
     var requests = 0;
     final server = await http(observe: (_) => requests++);
     addTearDown(() => server.close(force: true));
     final path = seed.path;
     final repository = RepositoryService(DocumentStore(seed, WorkspaceQueue()));
-    Future<int> count() async =>
+    Future<int?> count() async =>
         (await repository.execute(RepositoryCommand.status)).unpushedCount;
-    expect(await count(), 0);
+    expect(await count(), isNull);
     await git(path, [
       'remote',
       'add',
@@ -709,7 +892,7 @@ void remoteTests({bool native = false}) {
     ]);
     await git(path, ['config', 'branch.main.remote', 'publish']);
     await git(path, ['config', 'branch.main.merge', 'refs/heads/release/docs']);
-    expect(await count(), 0);
+    expect(await count(), isNull);
     const tracking = 'refs/remotes/publish/release/docs';
     await git(path, ['update-ref', tracking, 'HEAD']);
     await git(path, ['branch', 'no-tracker']);
@@ -734,9 +917,9 @@ void remoteTests({bool native = false}) {
       catalog.branches.singleWhere((b) => b.name == 'no-tracker'),
       catalog,
     );
-    expect(await count(), 0);
+    expect(await count(), isNull);
     await git(path, ['switch', '--detach', 'main']);
-    expect(await count(), 0);
+    expect(await count(), isNull);
     await git(path, ['switch', 'main']);
     expect(await count(), 2);
     await git(path, ['update-ref', tracking, 'HEAD~1']);
@@ -753,12 +936,23 @@ void remoteTests({bool native = false}) {
       email: 'test@example.invalid',
       message: 'local only',
     );
-    expect(committed.unpushedCount, 0);
+    expect(committed.unpushedCount, isNull);
     expect(await git(path, ['show', 'HEAD:a.md']), 'another change\n');
     expect(requests, 0);
     final empty = await Directory('${temporary.path}/unborn').create();
     final unborn = RepositoryService(DocumentStore(empty, WorkspaceQueue()));
-    expect((await unborn.execute(RepositoryCommand.init)).unpushedCount, 0);
+    expect(
+      (await unborn.execute(RepositoryCommand.init)).unpushedCount,
+      isNull,
+    );
+    final emptyRemote = RemoteRepositoryService(unborn.store);
+    await emptyRemote.saveSettings(
+      await emptyRemote.settings(),
+      name: 'origin',
+      url: 'http://127.0.0.1:${server.port}/origin.git',
+    );
+    expect((await emptyRemote.settings()).current, 'origin');
+    expect(requests, 0);
   });
 
   check('push preview follows the full merge graph and compares committed trees only', () async {
@@ -794,7 +988,7 @@ void remoteTests({bool native = false}) {
     final preview = await remote.previewPush(plan, access);
     expect(preview.remoteCommit, initial.commit);
     final repository = RepositoryService(remote.store);
-    Future<int> count() async =>
+    Future<int?> count() async =>
         (await repository.execute(RepositoryCommand.status)).unpushedCount;
     expect(await count(), 4);
     final expected = (await git(path, [
@@ -843,6 +1037,52 @@ void remoteTests({bool native = false}) {
       (await git(path, ['rev-parse', '@{upstream}'])).trim(),
       initial.commit,
     );
+    expect(await count(), 0);
+    await git(path, ['commit', '-m', 'after review']);
+    expect(await count(), 1);
+    await git(path, [
+      'remote',
+      'set-url',
+      'origin',
+      'http://127.0.0.1:${server.port}/changed.git',
+    ]);
+    expect(await count(), isNull);
+    expect(await count(), isNull);
+  });
+
+  check('a failed post-push readback keeps the reviewed count until a successful preview', () async {
+    var received = false;
+    var failReadback = true;
+    final server = await startGitHttpServer(
+      root: temporary,
+      backend: backend,
+      unavailable: (uri) {
+        if (uri.path.endsWith('/git-receive-pack')) received = true;
+        return failReadback && received && uri.path.endsWith('/info/refs');
+      },
+    );
+    addTearDown(() => server.close(force: true));
+    final destination = await Directory('${temporary.path}/client').create();
+    final store = DocumentStore(destination, WorkspaceQueue());
+    final remote = RemoteRepositoryService(store);
+    const access = RemoteAccess();
+    await remote.clone('http://127.0.0.1:${server.port}/origin.git', access);
+    await git(destination.path, ['commit', '--allow-empty', '-m', 'one']);
+    final plan = await remote.preparePush();
+    final preview = await remote.previewPush(plan, access);
+    Future<int?> count() async =>
+        (await RepositoryService(store).execute(RepositoryCommand.status))
+            .unpushedCount;
+    expect(await count(), 1);
+    await expectLater(
+      remote.push(plan, access, reviewed: preview),
+      throwsA(failure(AppErrorCode.pushVerificationFailed)),
+    );
+    expect((await git(origin.path, ['rev-parse', 'main'])).trim(), plan.commit);
+    expect(await count(), 1);
+    failReadback = false;
+    expect((await remote.previewPush(plan, access)).commits, isEmpty);
+    expect(await count(), 0);
   });
 
   check('new push target includes the root and a concurrent creation invalidates confirmation', () async {
@@ -869,6 +1109,11 @@ void remoteTests({bool native = false}) {
     await git(path, ['commit', '--allow-empty', '-m', 'new']);
     final plan = await remote.preparePush();
     expect(plan.remote, 'publish');
+    expect(
+      (await RepositoryService(remote.store).execute(RepositoryCommand.status))
+          .unpushedCount,
+      2,
+    );
     expect(plan.targetRef, 'refs/heads/topic/docs');
     await expectLater(
       remote.push(old, access, reviewed: root),
@@ -934,6 +1179,7 @@ void remoteTests({bool native = false}) {
     );
     final plan = await a.preparePush();
     expect(plan.targetRef, 'refs/heads/main');
+    final reviewed = await a.previewPush(plan, const RemoteAccess());
     final hook = File('${origin.path}/hooks/pre-receive');
     await hook.writeAsString('#!/bin/sh\nexit 1\n');
     if (!Platform.isWindows) {
@@ -941,8 +1187,13 @@ void remoteTests({bool native = false}) {
       expect(chmod.exitCode, 0, reason: chmod.stderr as String);
     }
     await expectLater(
-      a.push(plan, const RemoteAccess()),
+      a.push(plan, const RemoteAccess(), reviewed: reviewed),
       throwsA(failure(AppErrorCode.pushRejected)),
+    );
+    expect(
+      (await RepositoryService(a.store).execute(RepositoryCommand.status))
+          .unpushedCount,
+      1,
     );
     expect(
       (await git(origin.path, ['rev-parse', 'main'])).trim(),
@@ -1028,13 +1279,10 @@ void remoteTests({bool native = false}) {
     await git(root.path, ['remote', 'set-url', '--push', 'origin', publishUrl]);
     final snapshot = await RepositoryService(remote.store)
         .execute(RepositoryCommand.status);
-    expect(snapshot.unpushedCount, 0);
-    await git(root.path, [
-      'update-ref',
-      'refs/remotes/origin/main',
-      old.commit,
-    ]);
+    expect(snapshot.unpushedCount, isNull);
     await advance('fetch-only\n');
+    await git(root.path, ['fetch', 'origin']);
+    final tracking = await git(root.path, ['rev-parse', '@{upstream}']);
     await expectLater(
       remote.push(old, const RemoteAccess()),
       throwsA(failure(AppErrorCode.pushPlanChanged)),
@@ -1043,12 +1291,23 @@ void remoteTests({bool native = false}) {
     expect(plan.url, publishUrl);
     final preview = await remote.previewPush(plan, const RemoteAccess());
     expect(preview.commits.single.oid, old.commit);
+    Future<int?> count() async =>
+        (await RepositoryService(DocumentStore(root, WorkspaceQueue()))
+                .execute(RepositoryCommand.status))
+            .unpushedCount;
+    expect(await count(), 1);
     expect(
       await remote.push(plan, const RemoteAccess(), reviewed: preview),
       PushOutcome.pushed,
     );
     expect(await git(origin.path, ['show', 'main:a.md']), 'fetch-only\n');
     expect(await git(publish.path, ['show', 'main:a.md']), 'publish only\n');
+    expect(await git(root.path, ['rev-parse', '@{upstream}']), tracking);
+    expect(await count(), 0);
+    await git(root.path, ['commit', '--allow-empty', '-m', 'next']);
+    expect(await count(), 1);
+    await git(root.path, ['remote', 'set-url', '--push', 'origin', fetchUrl]);
+    expect(await count(), isNull);
     expect(await remote.upstreamUrl(), fetchUrl);
   });
 

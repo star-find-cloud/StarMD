@@ -15,6 +15,7 @@ import 'ui/prototype_widgets.dart';
 
 import 'core/errors/app_error.dart';
 import 'credentials/credential_vault.dart';
+import 'credentials/git_accounts.dart';
 import 'core/diagnostics/diagnostic_log.dart';
 import 'core/diagnostics/diagnostic_export.dart';
 import 'core/diagnostics/diagnostic_scope.dart';
@@ -42,7 +43,8 @@ import 'git/remote_repository_service.dart';
 import 'git/remote_cancellation.dart';
 import 'ui/git_changes_page.dart';
 import 'ui/git_push_page.dart';
-import 'ui/remote_access_dialog.dart';
+import 'ui/git_remote_settings.dart';
+import 'l10n/git_accounts_strings.dart';
 import 'ui/fields_dialog.dart';
 import 'ui/document_review_dialog.dart';
 import 'ui/backup_list.dart';
@@ -563,6 +565,8 @@ class _HomeState extends State<Home> {
   WorkspaceBrowser? browser;
   int publishedIndexRevision = -1;
   Future<void>? gitRead;
+  int gitRevision = 0;
+  GitRemoteSettings? remoteSettings;
   int metadataRevision = 0;
   Future<void>? metadataRead;
   final directoryTasks = <String>{};
@@ -604,6 +608,10 @@ class _HomeState extends State<Home> {
       defaultTargetPlatform == TargetPlatform.android;
 
   late final workspaces = WorkspaceManager(widget.store);
+  late final gitAccounts = GitAccounts(
+    workspaces.managed,
+    widget.credentialVault ?? const CredentialVault(),
+  );
   late final models = ModelRegistry(
     PreferencesStore(
       File('${workspaces.managed.path}/preferences.json'),
@@ -658,6 +666,13 @@ class _HomeState extends State<Home> {
             widget.diagnostics?.record(DiagnosticStage.startup, e, stack);
             if (mounted) showMessage(s.error(e.code));
           }
+          if (!mounted) return;
+          try {
+            await gitAccounts.load();
+          } on AppError catch (e, stack) {
+            widget.diagnostics?.record(DiagnosticStage.startup, e, stack);
+            if (mounted) showMessage(s.error(e.code));
+          }
           try {
             await linkedIndex.pruneMissing();
           } on AppError catch (e, stack) {
@@ -693,6 +708,7 @@ class _HomeState extends State<Home> {
     editingBackup.addListener(() {
       if (mounted) setState(() {});
     });
+    gitAccounts.addListener(updateGitAccounts);
     models.addListener(applyPreferences);
     HardwareKeyboard.instance.addHandler(saveShortcut);
     lifecycle = AppLifecycleListener(
@@ -723,8 +739,14 @@ class _HomeState extends State<Home> {
     );
   }
 
+  void updateGitAccounts() {
+    if (mounted) setState(() {});
+  }
+
   @override
   void dispose() {
+    gitAccounts.removeListener(updateGitAccounts);
+    gitAccounts.dispose();
     historyTimer?.cancel();
     if (historyDirty) unawaited(saveHistoryInBackground());
     browser?.dispose();
@@ -1000,6 +1022,10 @@ class _HomeState extends State<Home> {
 
   Future<void> command(RepositoryCommand command, {String? path}) async {
     guardRepository();
+    final workspace = activeStore;
+    final revision = ++gitRevision;
+    bool current() =>
+        mounted && activeStore == workspace && gitRevision == revision;
     if (command == RepositoryCommand.init) {
       final values = await form(
         ['initRemoteUrl'],
@@ -1016,27 +1042,29 @@ class _HomeState extends State<Home> {
           }
         },
       );
-      if (values == null || !mounted) return;
+      if (values == null || !current()) return;
       RepositorySnapshot? snapshot;
       try {
         snapshot = await git.execute(command, originUrl: values.single);
       } finally {
-        if (mounted) await refresh(inspected: snapshot);
+        if (current()) await refresh(inspected: snapshot);
       }
       return;
     }
-    if (!mounted) return;
+    if (!current()) return;
     if (command == RepositoryCommand.commit) {
       final merge = MergeRepository(
         activeStore,
         MergeDraftStore(File('${workspaces.managed.path}/merges.json')),
       );
-      if (await merge.inProgress()) {
+      final merging = await merge.inProgress();
+      if (!current()) return;
+      if (merging) {
         await mergeGit();
         return;
       }
       final latest = await git.execute(RepositoryCommand.status);
-      if (!mounted) return;
+      if (!current()) return;
       setState(() => repository = latest);
       if (latest.staged.isEmpty) {
         throw const AppError(AppErrorCode.nothingStaged);
@@ -1051,7 +1079,7 @@ class _HomeState extends State<Home> {
           )
         : null;
     if (command == RepositoryCommand.commit && values == null) return;
-    if (!mounted) return;
+    if (!current()) return;
     final snapshot = await git.execute(
       command,
       path: path,
@@ -1059,7 +1087,12 @@ class _HomeState extends State<Home> {
       email: values?[1],
       message: values?[2],
     );
-    if (mounted) setState(() => repository = snapshot);
+    if (!current()) return;
+    setState(() => repository = snapshot);
+    if (command == RepositoryCommand.commit) {
+      final settings = await readRemoteSettings(workspace);
+      if (current()) setState(() => remoteSettings = settings);
+    }
   }
 
   void rebuild(VoidCallback action) => setState(action);

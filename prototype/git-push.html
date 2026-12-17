@@ -268,7 +268,10 @@
   const params = new URLSearchParams(location.search);
   const branch = params.get('branch');
   const demo = window.parent !== window && params.has('demo');
+  const remoteName = demo ? params.get('remoteName') || 'origin' : 'origin';
   if (demo) {
+    if (params.has('repo')) $('.repo').textContent = params.get('repo');
+    $('.branchbar b').textContent = remoteName + ': ';
     const count = Number(params.get('demo'));
     document.documentElement.dataset.theme = params.get('theme') === 'dark' ? 'dark' : 'light';
     $('#theme').setAttribute('aria-pressed', document.documentElement.dataset.theme === 'dark');
@@ -350,7 +353,7 @@
       if (demo) window.parent.postMessage('sent', '*');
       $('#preview').hidden = true;
       $('#done').hidden = false;
-      $('#result').textContent = `${commits.length} 个提交 → origin: ${$('#remote').textContent}`;
+      $('#result').textContent = `${commits.length} 个提交 → ${remoteName}: ${$('#remote').textContent}`;
       $('#note').textContent = '原型演示，未连接远端仓库。';
       $('#send').textContent = '返回 Git';
       $('#send').disabled = false;

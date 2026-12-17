@@ -42,16 +42,51 @@ extension _RemoteViews on _HomeState {
     }
   }
 
+  String projectLabel(String id) {
+    final entry = workspaces.entries.where((e) => e.id == id).firstOrNull;
+    return entry == null ? id : entryLabel(entry);
+  }
+
+  GitRemoteSession get gitSession => GitRemoteSession(
+    project: workspaces.activeId,
+    projectLabel: projectLabel,
+    remote: RemoteRepositoryService(activeStore),
+    accounts: gitAccounts,
+  );
+
+  Future<GitRemoteSettings?> readRemoteSettings(DocumentStore store) async {
+    try {
+      return await RemoteRepositoryService(store).settings();
+    } on AppError catch (error, stack) {
+      widget.diagnostics?.record(DiagnosticStage.background, error, stack);
+      return null;
+    }
+  }
+
+  Future<void> manageGitAccounts() async {
+    await gitAccounts.load();
+    if (mounted) await gitSession.manage(context);
+  }
+
+  Future<void> editRemote() async {
+    guardRepository();
+    final store = activeStore;
+    final saved = await gitSession.configure(context);
+    if (!mounted || activeStore != store) return;
+    await refresh();
+    if (mounted && saved) showMessage(s.get('gitRemoteSaved'));
+  }
+
   Future<void> pushGit() async {
     guardRepository();
     final workspace = activeStore;
     final label = workspaceLabel;
-    final remote = RemoteRepositoryService(workspace);
+    final session = gitSession;
     await Navigator.of(context).push<void>(
       MaterialPageRoute(
         builder: (_) => GitPushPage(
           workspace: label,
-          remote: remote,
+          session: session,
           onTheme: (dark) => models.setDisplay(dark: dark),
         ),
       ),
@@ -89,6 +124,8 @@ extension _RemoteViews on _HomeState {
     metadataRead = null;
     backupFailure = null;
     metadataRevision++;
+    gitRevision++;
+    remoteSettings = null;
     for (final path in sessions.keys.toList()) {
       releaseDocument(path);
     }
@@ -152,20 +189,58 @@ extension _RemoteViews on _HomeState {
   }
 
   Future<void> importGit() async {
-    final request = await showPanelDialog<RemoteRequest>(
-      context: context,
-      builder: (_) => const RemoteAccessDialog(),
-    );
-    if (request == null || !mounted) return;
-    await changeWorkspace(
-      () => withRemoteCancellation(
-        (token) => workspaces.importRepository(
+    final original = activeStore;
+    final session = gitSession;
+    GitCloneRequest? previous;
+    AppErrorCode? failure;
+    while (original == activeStore) {
+      if (!mounted) return;
+      final request = await session.clone(
+        context,
+        workspaces.entries.map(entryLabel).toSet(),
+        previous: previous,
+        error: failure,
+      );
+      if (!mounted || request == null || original != activeStore) return;
+      try {
+        final access = await gitAccounts.selectedAccess(
           request.url,
-          request.access,
-          cancellation: token,
-        ),
-      ),
-    );
+          request.accountId,
+        );
+        if (!mounted || original != activeStore) return;
+        final changed = await changeWorkspace(
+          () => withRemoteCancellation(
+            (token) => workspaces.importRepository(
+              request.url,
+              access,
+              projectName: request.name,
+              cancellation: token,
+            ),
+          ),
+        );
+        if (!changed) return;
+      } on AppError catch (error) {
+        if (error.code == AppErrorCode.operationCancelled ||
+            original != activeStore) {
+          rethrow;
+        }
+        previous = request;
+        failure = error.code;
+        continue;
+      }
+      try {
+        await gitAccounts.bind(
+          workspaces.activeId,
+          'origin',
+          request.url,
+          request.accountId,
+        );
+      } on AppError catch (error, stack) {
+        widget.diagnostics?.record(DiagnosticStage.action, error, stack);
+        if (mounted) showMessage(s.get('gitCloneUnbound'));
+      }
+      return;
+    }
   }
 
   Future<void> createGitBranch() async {
@@ -281,19 +356,29 @@ extension _RemoteViews on _HomeState {
 
   Future<void> pullGit() async {
     guardRepository();
-    await requireSavedDocuments();
-    if (!mounted) return;
-    final remote = RemoteRepositoryService(activeStore);
-    final url = await remote.upstreamUrl();
-    if (!mounted) return;
-    final request = await showPanelDialog<RemoteRequest>(
-      context: context,
-      builder: (_) => RemoteAccessDialog(url: url),
-    );
-    if (request == null || !mounted) return;
     final store = activeStore;
-    final branch = repository?.branch;
+    await requireSavedDocuments();
     if (!mounted || store != activeStore) return;
+    final session = gitSession;
+    final settings = await session.remote.settings();
+    if (!mounted || store != activeStore) return;
+    final info = settings.selected;
+    final branch = repository?.branch;
+    if (branch != settings.branch) {
+      throw const AppError(AppErrorCode.remoteSettingsChanged);
+    }
+    Future<void> configure() async {
+      final saved = await session.configure(context, resume: true);
+      if (!mounted || store != activeStore) return;
+      await refresh();
+      await gitRead;
+      if (saved && mounted && store == activeStore) await pullGit();
+    }
+
+    if (!settings.hasUpstream || info == null || info.url.isEmpty) {
+      return configure();
+    }
+    final link = session.binding(info.name, info.url);
     void record(String resultKey) {
       if (branch != null &&
           store == activeStore &&
@@ -307,8 +392,15 @@ extension _RemoteViews on _HomeState {
 
     late PullOutcome outcome;
     try {
+      final access = await session.access(info.url, link);
+      if (!mounted || store != activeStore) return;
+      if (access == null) return await configure();
       outcome = await withRemoteCancellation(
-        (token) => remote.pull(request.access, cancellation: token),
+        (token) => session.remote.pull(
+          access,
+          cancellation: token,
+          expected: settings,
+        ),
       );
     } on BranchStashRecovery catch (error) {
       if (!mounted) return;
@@ -319,8 +411,16 @@ extension _RemoteViews on _HomeState {
       if (mounted) await showBranchStashRecovery(error);
       return;
     } on AppError catch (e) {
-      if (e.code != AppErrorCode.branchesDiverged) rethrow;
       if (!mounted || store != activeStore) return;
+      if (session.canRecover(e.code, link)) {
+        final retry = await session.recover(context, link!, e.code);
+        if (!mounted || store != activeStore) return;
+        await refresh();
+        await gitRead;
+        if (retry && mounted && store == activeStore) await pullGit();
+        return;
+      }
+      if (e.code != AppErrorCode.branchesDiverged) rethrow;
       await refresh();
       if (!mounted || store != activeStore) return;
       rebuild(() => record('pullDiverged'));

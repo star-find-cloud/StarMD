@@ -10,6 +10,7 @@ import 'package:path/path.dart' as p;
 import '../core/errors/app_error.dart';
 import '../files/document_store.dart';
 import 'branch_stash.dart';
+import 'push_count.dart';
 import 'remote_access.dart';
 export 'branch_stash.dart' show BranchStashRecovery;
 
@@ -55,7 +56,7 @@ class RepositorySnapshot implements RepositoryHead {
     this.pathDiff,
     this.stagedIdentity,
     this.ignoreCase = false,
-    this.unpushedCount = 0,
+    this.unpushedCount,
   });
   @override
   final String branch;
@@ -72,9 +73,8 @@ class RepositorySnapshot implements RepositoryHead {
   final String? stagedIdentity;
   final bool ignoreCase;
 
-  /// Local commits ahead of the last known push target. Zero also hides the
-  /// badge when no matching remote-tracking reference is available.
-  final int unpushedCount;
+  /// Local commits ahead of the last known push target, null when unknown.
+  final int? unpushedCount;
 }
 
 class RepositoryService {
@@ -357,7 +357,7 @@ RepositorySnapshot _execute(
             stagedChanges: staged,
             worktreeChanges: unstaged,
             headOid: headId?.sha,
-            unpushedCount: agent ? 0 : _unpushedCount(repo, ref, headId),
+            unpushedCount: agent ? null : unpushedCount(repo, headId),
             stagedIdentity: _stagedIdentity(cached),
             ignoreCase: index.capabilities.contains(
               GitIndexCapability.ignoreCase,
@@ -613,34 +613,6 @@ List<Object> _stagedEntry(DiffFile file) {
     return [file.path, file.mode.value, oid.sha];
   } finally {
     oid.free();
-  }
-}
-
-int _unpushedCount(Repository repo, Reference? head, Oid? local) {
-  if (head == null || !head.isBranch || local == null) return 0;
-  Branch? branch;
-  Reference? tracking;
-  Remote? remote;
-  Oid? upstream;
-  try {
-    branch = Branch.lookup(repo: repo, name: head.shorthand);
-    tracking = branch.upstreamOrNull;
-    if (tracking == null || !tracking.isRemote) return 0;
-    remote = Remote.lookup(repo: repo, name: branch.upstreamRemote);
-    // A fetch from a different endpoint tells us nothing about the push tip.
-    if (remote.pushUrl.isNotEmpty && remote.pushUrl != remote.url) return 0;
-    upstream = tracking.target;
-    if (local == upstream) return 0;
-    return repo.aheadBehind(local: local, upstream: upstream).first;
-  } on LibGit2Error {
-    // A stale or unreadable upstream must not turn a local commit into a
-    // reported failure. The push page checks the actual destination.
-    return 0;
-  } finally {
-    upstream?.free();
-    remote?.free();
-    tracking?.free();
-    branch?.free();
   }
 }
 

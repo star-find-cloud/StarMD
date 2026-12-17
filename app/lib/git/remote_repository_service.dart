@@ -1,9 +1,16 @@
 import 'dart:convert';
+import 'dart:ffi';
 import 'dart:io';
 import 'dart:isolate';
 
+import 'package:crypto/crypto.dart';
+import 'package:ffi/ffi.dart' show using;
 import 'package:git2dart/git2dart.dart';
-import 'package:git2dart_binaries/git2dart_binaries.dart' show LibGit2Error;
+// The vendored public Remote API only opens named, repository-backed remotes.
+// ignore: implementation_imports
+import 'package:git2dart/src/bindings/remote.dart' as native_remote;
+import 'package:git2dart_binaries/git2dart_binaries.dart'
+    show LibGit2Error, git_direction, git_transaction, libgit2Runtime;
 
 import '../core/errors/app_error.dart';
 import '../files/document_store.dart';
@@ -12,8 +19,10 @@ import 'remote_cancellation.dart';
 import 'http_transport.dart';
 import 'branch_stash.dart';
 import 'repository_service.dart' show RepositoryFileChange, commitFileChanges;
+import 'push_count.dart';
 
 part 'remote_push.dart';
+part 'remote_settings.dart';
 
 enum PullOutcome { upToDate, localAhead, fastForwarded }
 
@@ -22,11 +31,12 @@ class RemoteRepositoryService {
   final DocumentStore store;
   final HttpClient Function()? httpClientFactory;
 
-  Future<T> _http<T>(
+  static Future<T> _http<T>(
     RemoteAddress address,
     RemoteAccess access,
     Future<T> Function(String? url) operation, {
     String? cancelPath,
+    HttpClient Function()? httpClientFactory,
   }) async {
     final bridge = await GitHttpTransport.open(
       address,
@@ -49,6 +59,43 @@ class RemoteRepositoryService {
       await bridge?.close();
     }
   }
+
+  /// Lists advertised references without cloning or updating any repository.
+  static Future<void> testConnection(String url, RemoteAccess access) async {
+    final address = RemoteAddress.parse(url);
+    access.validate(address);
+    await PlatformSpecific.initialize();
+    await _http(
+      address,
+      access,
+      (bridge) => _testConnectionBackground(address, access, bridge),
+    );
+  }
+
+  Future<GitRemoteSettings> settings() => store.queue.run(() async {
+    await store.resolveDirectory('');
+    await PlatformSpecific.initialize();
+    return _settingsBackground(store.root.path);
+  });
+
+  /// Switches the current branch's upstream and updates the selected remote.
+  /// Omit [pushUrl] to preserve its override, pass '' to use [url] for both.
+  Future<void> saveSettings(
+    GitRemoteSettings expected, {
+    required String name,
+    required String url,
+    String? pushUrl,
+  }) => store.queue.run(() async {
+    await store.resolveDirectory('');
+    await PlatformSpecific.initialize();
+    return _saveSettingsBackground(
+      store.root.path,
+      expected,
+      name,
+      url,
+      pushUrl,
+    );
+  });
 
   /// Target must be an empty application-managed directory, never a user's tree.
   Future<void> clone(
@@ -75,6 +122,7 @@ class RemoteRepositoryService {
         transportUrl,
       ),
       cancelPath: cancellation?.path,
+      httpClientFactory: httpClientFactory,
     );
   });
   Future<String> upstreamUrl() => store.queue.run(() async {
@@ -87,11 +135,20 @@ class RemoteRepositoryService {
   Future<PullOutcome> pull(
     RemoteAccess access, {
     RemoteCancellation? cancellation,
+    GitRemoteSettings? expected,
   }) => store.queue.run(() async {
     await store.resolveDirectory('');
     checkRemoteCancellation(cancellation?.path);
     await PlatformSpecific.initialize();
-    final address = RemoteAddress.parse(await _urlBackground(store.root.path));
+    final snapshot = await _settingsBackground(store.root.path);
+    expected?._check(snapshot);
+    final selected = snapshot.remotes
+        .where((r) => r.name == snapshot.current)
+        .firstOrNull;
+    if (selected == null || snapshot._merge == null) {
+      throw const AppError(AppErrorCode.missingUpstream);
+    }
+    final address = RemoteAddress.parse(selected.url);
     return _http(
       address,
       access,
@@ -101,8 +158,10 @@ class RemoteRepositoryService {
         cancellation?.path,
         address.url,
         transportUrl,
+        snapshot,
       ),
       cancelPath: cancellation?.path,
+      httpClientFactory: httpClientFactory,
     );
   });
 
@@ -152,6 +211,7 @@ class RemoteRepositoryService {
       RemoteAddress.parse(plan.url),
       access,
       (url) => operation(store.root.path, plan, access, url),
+      httpClientFactory: httpClientFactory,
     );
   });
 }
@@ -261,10 +321,12 @@ Future<PullOutcome> _pullBackground(
   String? cancelPath,
   String expectedUrl,
   String? transportUrl,
+  GitRemoteSettings expected,
 ) => Isolate.run(() {
   checkRemoteCancellation(cancelPath);
   final repo = _openRemoteRepository(root);
   try {
+    expected._check(_readSettings(repo));
     final journal = File('${repo.path}/starmd-pull.json');
     if (journal.existsSync()) {
       final recovered = _recoverPull(repo, journal);
@@ -283,23 +345,41 @@ Future<PullOutcome> _pullBackground(
     final branch = Branch.lookup(repo: repo, name: head.shorthand);
     try {
       final remote = Remote.lookup(repo: repo, name: branch.upstreamRemote);
-      if (transportUrl != null) remote.url = transportUrl;
       final transport = RemoteCallbacks(
         transportUrl == null ? address : RemoteAddress.parse(transportUrl),
         transportUrl == null ? access : const RemoteAccess(),
         shouldCancel: () => remoteCancelled(cancelPath),
       );
+      final String? advertised;
       try {
+        if (remote.name != expected.current || remote.url != expectedUrl) {
+          throw const AppError(AppErrorCode.remoteSettingsChanged);
+        }
+        if (transportUrl != null) remote.url = transportUrl;
         remote.fetch(callbacks: transport.callbacks);
+        checkRemoteCancellation(cancelPath);
+        // A normal fetch does not prune a deleted branch. Never apply its
+        // stale tracking ref after changing the configured repository.
+        advertised = _advertisedCommit(remote, transport, expected._merge!);
+        if (advertised == null) {
+          throw const AppError(AppErrorCode.missingUpstream);
+        }
+      } on AppError {
+        rethrow;
       } catch (error) {
         throw _remoteError(error, transport, cancelPath);
       } finally {
         remote.free();
       }
       checkRemoteCancellation(cancelPath);
+      expected._check(_readSettings(repo));
       final upstream = branch.upstream;
       final newId = upstream.target;
       try {
+        if (newId.sha != advertised) {
+          throw const AppError(AppErrorCode.remoteSettingsChanged);
+        }
+        invalidatePushCount(repo, fetched: true);
         final counts = repo.aheadBehind(local: oldId, upstream: newId);
         if (counts[1] == 0) {
           return counts[0] == 0 ? PullOutcome.upToDate : PullOutcome.localAhead;

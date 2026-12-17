@@ -559,9 +559,12 @@ void directoryTreeTests() {
     );
     await choose(branchMenu);
     await choose(find.text('Update branch'));
-    expect(find.textContaining('no usable upstream'), findsOneWidget);
-    ScaffoldMessenger.of(tester.element(branchMenu)).hideCurrentSnackBar();
+    // A branch with no remote opens the same first-use settings as Git Pull.
+    expect(find.text('Remote settings'), findsOneWidget);
+    expect(find.text('Save and continue'), findsOneWidget);
+    await choose(find.byType(BackButton));
     await tester.pumpAndSettle();
+    expect(await tester.runAsync(() => git(['remote'])), isEmpty);
     expect(
       find.descendant(of: project, matching: find.text('Example')),
       findsOneWidget,

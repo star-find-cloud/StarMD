@@ -49,6 +49,8 @@ class GitDiffPalette {
   Color get track => _color(0xffbdbdbd, 0xff757575);
   Color get accent => _dark ? Colors.white : Colors.black;
   Color get onAccent => _dark ? Colors.black : Colors.white;
+  Color get remoteSwitch => _color(0xff414141, 0xff555555);
+  Color get onRemoteSwitch => Colors.white;
   Color get red => _color(0xffb63547, 0xffff9fa9);
   Color get redFill => _color(0xfffff0f1, 0xff3f262f);
   Color get redMark => _color(0xffffc9cf, 0xff773843);

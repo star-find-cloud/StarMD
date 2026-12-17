@@ -21,12 +21,18 @@ class RemoteAddress {
     }
     final scp = RegExp(r'^([\w.-]+)@([\w.-]+):([^?\#]+)$').firstMatch(url);
     if (scp != null) {
-      return RemoteAddress._(url, scp[2]!, RemoteProtocol.ssh, scp[1]);
+      return RemoteAddress._(
+        url,
+        scp[2]!.toLowerCase(),
+        RemoteProtocol.ssh,
+        scp[1],
+      );
     }
     final uri = Uri.tryParse(url);
     if (uri == null ||
         uri.host.isEmpty ||
-        uri.path.isEmpty ||
+        uri.pathSegments.every((segment) => segment.isEmpty) ||
+        (uri.hasPort && (uri.port == 0 || uri.port > 65535)) ||
         uri.hasQuery ||
         uri.hasFragment ||
         !['http', 'https', 'ssh'].contains(uri.scheme) ||

@@ -4,13 +4,13 @@ import 'package:flutter/material.dart';
 
 import '../core/diagnostics/diagnostic_scope.dart';
 import '../core/errors/app_error.dart';
-import '../git/remote_access.dart';
+import '../credentials/git_accounts.dart';
 import '../git/remote_repository_service.dart';
 import '../git/repository_service.dart';
 import '../l10n/strings.dart';
 import 'git_diff_art.dart';
 import 'prototype_widgets.dart';
-import 'remote_access_dialog.dart';
+import 'git_remote_settings.dart';
 
 part 'git_push_preview.dart';
 
@@ -18,12 +18,12 @@ class GitPushPage extends StatefulWidget {
   const GitPushPage({
     super.key,
     required this.workspace,
-    required this.remote,
+    required this.session,
     required this.onTheme,
   });
 
   final String workspace;
-  final RemoteRepositoryService remote;
+  final GitRemoteSession session;
   final Future<void> Function(bool dark) onTheme;
 
   @override
@@ -32,7 +32,7 @@ class GitPushPage extends StatefulWidget {
 
 class _GitPushPageState extends State<GitPushPage> {
   PushPlan? _plan;
-  RemoteAccess? _access;
+  GitBinding? _binding;
   PushPreview? _preview;
   PushOutcome? _result;
   AppErrorCode? _error;
@@ -61,46 +61,67 @@ class _GitPushPageState extends State<GitPushPage> {
   }
 
   Future<void> _load() async {
-    final previous = _plan;
     setState(() {
       _loading = true;
       _plan = null;
+      _binding = null;
       _error = null;
       _preview = null;
     });
+    final session = widget.session;
     try {
-      final plan = await widget.remote.preparePush();
+      final plan = await session.remote.preparePush();
       if (!mounted) return;
-      if (previous?.url != plan.url) _access = null;
-      final ssh = RemoteAddress.parse(plan.url).protocol == RemoteProtocol.ssh;
       setState(() => _plan = plan);
-      if (ssh && _access == null) {
-        setState(() => _loading = false);
+      final link = _binding = session.binding(plan.remote, plan.url);
+      final access = await session.access(plan.url, link);
+      if (!mounted) return;
+      if (access == null) {
+        await _settings(requiredForAccess: true);
         return;
       }
-      final preview = await widget.remote.previewPush(
-        plan,
-        _access ?? const RemoteAccess(),
-      );
+      final preview = await session.remote.previewPush(plan, access);
       if (!mounted) return;
       setState(() {
         _preview = preview;
         _loading = false;
       });
     } catch (error, stack) {
+      await _handleFailure(error, stack);
+    }
+  }
+
+  Future<void> _settings({bool requiredForAccess = false}) async {
+    try {
+      final saved = await widget.session.configure(context, resume: true);
+      if (!mounted) return;
+      if (saved) {
+        await _load();
+      } else if (requiredForAccess) {
+        _back();
+      }
+    } catch (error, stack) {
       _failed(error, stack);
     }
   }
 
-  Future<void> _credentials() async {
-    final plan = _plan!;
-    final request = await showPanelDialog<RemoteRequest>(
-      context: context,
-      builder: (_) => RemoteAccessDialog(url: plan.url, pushing: true),
-    );
-    if (!mounted || request == null) return;
-    _access = request.access;
-    await _load();
+  Future<void> _handleFailure(Object error, StackTrace stack) async {
+    _failed(error, stack);
+    final session = widget.session;
+    final link = _binding;
+    if (!mounted ||
+        error is! AppError ||
+        !session.canRecover(error.code, link)) {
+      return;
+    }
+    try {
+      final retry = await session.recover(context, link!, error.code);
+      // Even after correcting an account the user must review and confirm
+      // again. Never replay an attempted push.
+      if (mounted && retry) await _load();
+    } catch (error, stack) {
+      _failed(error, stack);
+    }
   }
 
   Future<void> _send() async {
@@ -108,19 +129,25 @@ class _GitPushPageState extends State<GitPushPage> {
     final preview = _preview!;
     setState(() => _sending = true);
     try {
-      final result = await widget.remote.push(
+      final session = widget.session;
+      final access = await session.access(preview.plan.url, _binding);
+      if (!mounted) return;
+      if (access == null) {
+        throw const AppError(AppErrorCode.credentialScopeChanged);
+      }
+      final result = await session.remote.push(
         preview.plan,
-        _access ?? const RemoteAccess(),
+        access,
         reviewed: preview,
       );
       if (!mounted) return;
       setState(() {
         _result = result;
-        _access = null;
+        _binding = null;
         _sending = false;
       });
     } catch (error, stack) {
-      _failed(error, stack);
+      await _handleFailure(error, stack);
     }
   }
 
@@ -224,17 +251,6 @@ class _GitPushPageState extends State<GitPushPage> {
                     style: TextStyle(fontSize: 14, color: colors.muted),
                   ),
                 ),
-                if (plan != null &&
-                    !_loading &&
-                    _result == null &&
-                    _preview != null &&
-                    RemoteAddress.parse(plan.url).protocol !=
-                        RemoteProtocol.http)
-                  IconButton(
-                    tooltip: s.get('pushCredentials'),
-                    onPressed: _sending ? null : _credentials,
-                    icon: const Icon(Icons.key_outlined, size: 21),
-                  ),
                 Semantics(
                   toggled: dark,
                   child: IconButton(
@@ -311,7 +327,6 @@ class _GitPushPageState extends State<GitPushPage> {
   Widget _status(int count, String formatted, String target) {
     if (_loading) return CircularProgressIndicator(color: colors.accent);
     final error = _error;
-    final plan = _plan;
     final success = _result == PushOutcome.pushed;
     return SingleChildScrollView(
       padding: EdgeInsets.all(gutter),
@@ -338,13 +353,11 @@ class _GitPushPageState extends State<GitPushPage> {
                 textAlign: TextAlign.center,
                 style: TextStyle(color: colors.red),
               ),
-            if (plan != null &&
-                RemoteAddress.parse(plan.url).protocol != RemoteProtocol.http)
-              FilledButton.icon(
-                onPressed: _credentials,
-                icon: const Icon(Icons.key),
-                label: Text(s.get('pushCredentials')),
-              ),
+            FilledButton.icon(
+              onPressed: _settings,
+              icon: const Icon(Icons.settings_outlined),
+              label: Text(s.get('gitRemoteSettings')),
+            ),
             if (error != null)
               TextButton.icon(
                 onPressed: _load,
