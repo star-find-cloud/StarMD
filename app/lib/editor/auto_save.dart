@@ -29,11 +29,13 @@ class AutoSave {
   int _generation = 0;
   int? _writing;
   bool _due = false, _flushing = false, _disposed = false;
+  bool _worktreePaused = false, _resumeAfterWorktree = false;
 
   /// The current queued write is still eligible. This never bypasses the
   /// store's independent baseline check against the latest disk bytes.
   bool get canSave =>
       !_disposed &&
+      !_worktreePaused &&
       (_writing == null || _writing == _generation) &&
       session.revision != _heldRevision &&
       session.dirty &&
@@ -60,6 +62,19 @@ class AutoSave {
     if (!_disposed && _enabled != enabled()) _schedule();
   }
 
+  /// Keep a pending autosave across a Git/merge worktree lock. If its timer
+  /// is still active when the lock clears, keep the original deadline.
+  void setWorktreePaused(bool paused) {
+    if (_disposed || paused == _worktreePaused) return;
+    _worktreePaused = paused;
+    if (paused) {
+      _resumeAfterWorktree = _timer?.isActive == true || _running != null;
+    } else if (_resumeAfterWorktree) {
+      _resumeAfterWorktree = false;
+      if (_timer?.isActive != true) _schedule();
+    }
+  }
+
   /// Keep an explicitly draft-only change out of the worktree. A later
   /// edit makes the session eligible again. Manual saves remain independent.
   void holdDraft() {
@@ -75,6 +90,10 @@ class AutoSave {
     _enabled = enabled();
     _composing = composing();
     if (!_dirty || _revision == _heldRevision || !_enabled || _composing) {
+      return;
+    }
+    if (_worktreePaused) {
+      _resumeAfterWorktree = true;
       return;
     }
     if (_flushing) return;

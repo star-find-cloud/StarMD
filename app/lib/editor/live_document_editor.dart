@@ -241,11 +241,23 @@ class _LiveDocumentEditorState extends State<LiveDocumentEditor> {
     if (oldWidget.controller != widget.controller) {
       _unbindViewport(oldWidget.controller);
       _bindViewport();
-      _languagePopup.hide();
       _dismissedRevision = null;
-      _headerPopup.hide();
+      _languageAnchor = null;
+      _languageRevision = null;
       _editing = null;
       _headerBounds = null;
+      if (_languagePopup.isShowing || _headerPopup.isShowing) {
+        final controller = widget.controller;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted || widget.controller != controller) return;
+          // OverlayPortal cannot hide during build, and a freshly opened
+          // popup for the new document must remain visible.
+          if (_languageAnchor == null && _languagePopup.isShowing) {
+            _languagePopup.hide();
+          }
+          if (_editing == null && _headerPopup.isShowing) _headerPopup.hide();
+        });
+      }
     }
   }
 

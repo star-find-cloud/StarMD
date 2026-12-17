@@ -2,10 +2,12 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flark_flutter/flark_flutter_legacy.dart' as live;
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:starmd/editor/live_document_controller.dart';
 import 'package:starmd/editor/live_document_editor.dart';
+import 'package:starmd/files/document_store.dart';
 import 'package:starmd/files/workspace_manager.dart';
 import 'package:starmd/main.dart';
 import 'package:starmd/models/preferences_store.dart';
@@ -23,6 +25,18 @@ final _list = find.byKey(const PageStorageKey(('document-list', 'local')));
 Finder _tab(int index) => find.byKey(ValueKey('desktop-tab:$index'));
 Finder _file(String path) => find.byKey(ValueKey('document:$path'));
 Finder _folder(String path) => find.byKey(ValueKey('directory:$path'));
+
+/// On case-sensitive test hosts, model Windows' file lookup for this fixture.
+class _CaseAliasStore extends DocumentStore {
+  _CaseAliasStore(DocumentStore store) : super(store.root, store.queue);
+
+  @override
+  Future<File> resolve(String relative, {bool markdownOnly = true}) =>
+      super.resolve(
+        relative == 'beta.md' ? 'Beta.md' : relative,
+        markdownOnly: markdownOnly,
+      );
+}
 
 class _Workspace {
   _Workspace(this.tester, this.fixture);
@@ -45,6 +59,7 @@ class _Workspace {
     Brightness brightness = Brightness.light,
     int extraFiles = 0,
     bool cards = true,
+    bool caseAlias = false,
   }) async {
     final fixture = (await tester.runAsync(IsolatedWorkspace.create))!;
     addTearDown(fixture.dispose);
@@ -52,8 +67,13 @@ class _Workspace {
     final app = _Workspace(tester, fixture);
     await tester.binding.setSurfaceSize(Size(width, 760));
     await tester.runAsync(() async {
-      final store = fixture.store;
-      await store.import('beta.md', utf8.encode('# Beta\n\nSecond document'));
+      final store = caseAlias && !Platform.isWindows
+          ? _CaseAliasStore(fixture.store)
+          : fixture.store;
+      await store.import(
+        caseAlias ? 'Beta.md' : 'beta.md',
+        utf8.encode('# Beta\n\nSecond document'),
+      );
       await store.createDirectory('guides');
       await store.import(
         'guides/alpha.md',
@@ -80,7 +100,13 @@ class _Workspace {
             platform: TargetPlatform.windows,
             brightness: brightness,
           ),
-          home: Home(store: store, onLocale: (_) {}),
+          home: Home(
+            store: store,
+            onLocale: (_) {},
+            initialDocumentPath: caseAlias
+                ? '${store.root.path}/beta.md'
+                : null,
+          ),
         ),
       );
     });
@@ -264,6 +290,71 @@ void main() {
         await tester.pumpWidget(const SizedBox());
       },
     );
+  }
+
+  for (final cards in [false, true]) {
+    testWidgets('Windows aliases share session and file row (cards=$cards)', (
+      tester,
+    ) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+      try {
+        final app = await _Workspace.start(
+          tester,
+          width: 1440,
+          cards: cards,
+          caseAlias: true,
+        );
+        await app.until(
+          () => _editor.evaluate().isNotEmpty,
+          'document opened by the lower-case startup path',
+        );
+        final session = app.controller.source.session;
+        expect(session.path, 'beta.md');
+        app.expectSelected('Beta.md', true);
+        await tester.runAsync(() async {
+          app.controller.input.command(const live.InsertText('Unsaved alias'));
+        });
+        await tester.pump();
+        await app.expandGuides();
+        await app.open('guides/alpha.md');
+        app.expectSelected('Beta.md', false);
+        final row = _file('Beta.md');
+        expect(
+          find.descendant(of: row, matching: find.byTooltip('Unsaved changes')),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(
+            of: row,
+            matching: find.textContaining('Unsaved alias'),
+          ),
+          cards ? findsOneWidget : findsNothing,
+        );
+        await app.click(
+          row,
+          () => identical(app.controller.source.session, session),
+          'same session to reopen from the mixed-case file row',
+        );
+        app.expectSelected('Beta.md', true);
+        expect(session.dirty, isTrue);
+        await app.click(
+          find.widgetWithText(FilledButton, 'Save'),
+          () => !session.dirty,
+          'aliased document save',
+        );
+        final saved = await tester.runAsync(
+          () => File('${app.fixture.store.root.path}/Beta.md').readAsString(),
+        );
+        expect(saved, contains('Unsaved alias'));
+        expect(
+          find.descendant(of: row, matching: find.byTooltip('Unsaved changes')),
+          findsNothing,
+        );
+      } finally {
+        await tester.pumpWidget(const SizedBox());
+        debugDefaultTargetPlatformOverride = null;
+      }
+    });
   }
 
   testWidgets(

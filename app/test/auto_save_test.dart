@@ -141,6 +141,49 @@ void main() {
     expect(f.attempts, ['two']);
   });
 
+  testWidgets('a short worktree pause keeps the original autosave deadline', (
+    tester,
+  ) async {
+    final f = _Fixture();
+    f.session.edit('pending');
+    await tester.pump(const Duration(milliseconds: 400));
+    f.scheduler.setWorktreePaused(true);
+    await tester.pump(const Duration(milliseconds: 200));
+    f.scheduler.setWorktreePaused(false);
+    await tester.pump(const Duration(milliseconds: 399));
+    expect(f.attempts, isEmpty);
+    await tester.pump(const Duration(milliseconds: 1));
+    expect(f.writes, ['pending']);
+  });
+
+  testWidgets('only a save interrupted by the worktree pause restarts', (
+    tester,
+  ) async {
+    final gate = Completer<void>();
+    final f = _Fixture()..beforeWrite = () => gate.future;
+    f.session.edit('pending');
+    await tester.pump(second);
+    expect(f.attempts, ['pending']);
+    f.scheduler.setWorktreePaused(true);
+    gate.complete();
+    await tester.pump(second);
+    expect(f.writes, isEmpty);
+
+    f.scheduler.setWorktreePaused(false);
+    await tester.pump(second);
+    expect(f.attempts, ['pending', 'pending']);
+    expect(f.writes, ['pending']);
+
+    f.failWrite = true;
+    f.session.edit('earlier write error');
+    await tester.pump(second);
+    f.scheduler.setWorktreePaused(true);
+    f.scheduler.setWorktreePaused(false);
+    await tester.pump(second);
+    expect(f.attempts, ['pending', 'pending', 'earlier write error']);
+    expect(f.session.dirty, isTrue);
+  });
+
   testWidgets('composition end without another text edit re-arms saving', (
     tester,
   ) async {

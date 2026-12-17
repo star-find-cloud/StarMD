@@ -5,20 +5,26 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:starmd/core/errors/app_error.dart';
 import 'package:starmd/editor/live_document_editor.dart';
+import 'package:starmd/files/document_backups.dart';
 import 'package:starmd/files/document_store.dart';
+import 'package:starmd/files/workspace_manager.dart';
 import 'package:starmd/main.dart';
 
 import 'support/isolated_workspace.dart';
 
 void main() {
-  for (final cancelled in [false, true]) {
-    testWidgets('checkout excludes input and unlocks (cancelled: $cancelled)', (
-      tester,
-    ) async {
+  for (final (label, cancelled) in [
+    ('checkout excludes input and unlocks on success', false),
+    ('checkout excludes input and unlocks on cancellation', true),
+    ('dirty checkout restores the pending autosave', null),
+  ]) {
+    testWidgets(label, (tester) async {
       final fixture = (await tester.runAsync(IsolatedWorkspace.create))!;
       addTearDown(fixture.dispose);
       final store = _CheckoutStore(fixture.store.root, fixture.store.queue);
       addTearDown(store.resume);
+      final backups = _EditingBackups(WorkspaceManager(store).managed);
+      addTearDown(backups.resume);
       tester.platformDispatcher.localesTestValue = const [Locale('en')];
       addTearDown(tester.platformDispatcher.clearLocalesTestValue);
       await tester.binding.setSurfaceSize(const Size(1400, 800));
@@ -61,7 +67,11 @@ void main() {
         await tester.pumpWidget(
           MaterialApp(
             theme: ThemeData(platform: TargetPlatform.windows),
-            home: Home(store: store, onLocale: (_) {}),
+            home: Home(
+              store: store,
+              documentBackups: backups,
+              onLocale: (_) {},
+            ),
           ),
         );
       });
@@ -82,6 +92,32 @@ void main() {
           .byKey(const ValueKey('branch-ref:heads/review'))
           .hitTestable();
       await until(() => target.evaluate().isNotEmpty);
+      if (cancelled == null) {
+        // Deliver the pending editor revision before checkout acquires the
+        // lock, and hold its private copy long enough for autosave to be due.
+        backups.delayNextEdit = true;
+        initial.source.text = '# Pending autosave';
+        await until(() => backups.entered.isCompleted);
+        await tester.runAsync(() => tester.tap(target));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 1250));
+        expect(await tester.runAsync(file.readAsString), '# Main content');
+        expect(initial.source.session.dirty, isTrue);
+
+        backups.resume();
+        final denied = find.text('Save your edits before continuing.');
+        await until(() => denied.evaluate().isNotEmpty);
+        expect(
+          await tester.runAsync(() => git(['branch', '--show-current'])),
+          'main',
+        );
+        // No further user input. The write which reached its deadline during
+        // the lock should still run now that the same editor is writable.
+        await until(() => !initial.source.session.dirty);
+        expect(await tester.runAsync(file.readAsString), '# Pending autosave');
+        await tester.pumpWidget(const SizedBox());
+        return;
+      }
       store.pauseCheckout = true;
       await tester.runAsync(() => tester.tap(target));
       await until(() => store.entered.isCompleted);
@@ -137,7 +173,7 @@ void main() {
       expect(tester.testTextInput.hasAnyClients, isTrue);
       await tester.pumpWidget(const SizedBox());
       await tester.pump(const Duration(milliseconds: 350));
-    });
+    }, variant: const TargetPlatformVariant({TargetPlatform.windows}));
   }
 }
 
@@ -162,5 +198,41 @@ class _CheckoutStore extends DocumentStore {
       if (cancelCheckout) throw const AppError(AppErrorCode.operationCancelled);
     }
     return super.resolveDirectory(relative);
+  }
+}
+
+class _EditingBackups extends DocumentBackups {
+  _EditingBackups(super.managed);
+
+  bool delayNextEdit = false;
+  final entered = Completer<void>();
+  final _resume = Completer<void>();
+
+  void resume() {
+    if (!_resume.isCompleted) _resume.complete();
+  }
+
+  @override
+  Future<void> protect(
+    String root,
+    String path,
+    List<int> bytes, {
+    bool previous = false,
+    String? name,
+    String? preserveId,
+  }) async {
+    if (delayNextEdit && !previous) {
+      delayNextEdit = false;
+      entered.complete();
+      await _resume.future;
+    }
+    return super.protect(
+      root,
+      path,
+      bytes,
+      previous: previous,
+      name: name,
+      preserveId: preserveId,
+    );
   }
 }

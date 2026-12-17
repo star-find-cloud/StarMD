@@ -1534,11 +1534,10 @@ extension _HomeViews on _HomeState {
     Set<String> modified,
   ) {
     final locked = documentLocked(path);
-    final session = sessions[path];
-    final currentPath = selected;
+    final openPath = sessionPath(path);
+    final session = sessions[openPath];
     final windows = Theme.of(context).platform == TargetPlatform.windows;
-    final active =
-        windows && currentPath != null && p.windows.equals(currentPath, path);
+    final active = windows && selected == openPath;
     final unsaved = windows && session?.dirty == true;
     final previewStyle = TextStyle(
       fontSize: 14,
@@ -2223,7 +2222,9 @@ extension _HomeViews on _HomeState {
             decoration: const InputDecoration(border: InputBorder.none),
           )
         : LiveDocumentEditor(
-            key: ObjectKey(controller),
+            key: Theme.of(context).platform == TargetPlatform.windows
+                ? const ValueKey('windows-live-document-editor')
+                : ObjectKey(controller),
             controller: controller,
             surfaceKey: editorKey,
             onOpenLink: (destination) =>

@@ -318,7 +318,11 @@ extension _RemoteViews on _HomeState {
   ) async {
     if (!mounted || !identical(workspace, activeStore)) return;
     guardRepository();
+    final pausedSaves = autoSaves.values.toList();
     rebuild(() => _mutatingWorktree = workspace);
+    for (final save in pausedSaves) {
+      save.setWorktreePaused(true);
+    }
     try {
       // Apply the editor's focus and pointer exclusion before checking that
       // the buffers are clean. Keep autosave and new edits paused until the
@@ -331,6 +335,9 @@ extension _RemoteViews on _HomeState {
     } finally {
       if (mounted && identical(_mutatingWorktree, workspace)) {
         rebuild(() => _mutatingWorktree = null);
+      }
+      for (final save in pausedSaves) {
+        save.setWorktreePaused(false);
       }
     }
   }

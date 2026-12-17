@@ -879,13 +879,21 @@ class _HomeState extends State<Home> {
   }
 
   String sessionPath(String path) {
-    if (!Platform.isWindows || sessions.containsKey(path)) return path;
+    if (defaultTargetPlatform != TargetPlatform.windows ||
+        sessions.containsKey(path)) {
+      return path;
+    }
     String source(String key) =>
         linkedDocuments[key]?.source ?? p.join(activeStore.root.path, key);
     final requested = source(path);
-    return sessions.keys
-            .where((key) => p.equals(source(key), requested))
-            .firstOrNull ??
+    final uri = linkedDocuments[path]?.isContentUri == true;
+    return sessions.keys.where((key) {
+          final candidateUri = linkedDocuments[key]?.isContentUri == true;
+          return uri == candidateUri &&
+              (uri
+                  ? source(key) == requested
+                  : p.windows.equals(source(key), requested));
+        }).firstOrNull ??
         path;
   }
 
