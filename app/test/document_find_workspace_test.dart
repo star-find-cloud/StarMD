@@ -916,6 +916,113 @@ void main() {
     await tester.pumpWidget(const SizedBox());
   });
 
+  for (final change in ['keyboard', 'font']) {
+    testWidgets('body caret wins over search hit after $change reflow', (
+      tester,
+    ) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(360, 740);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetViewInsets);
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      final original = [
+        'unique needle',
+        for (var i = 0; i < 100; i++) 'Paragraph $i',
+        'Last editing line',
+      ].join('\n\n');
+      final app = await _FindWorkspace.open(
+        tester,
+        platform: TargetPlatform.android,
+        width: 360,
+        height: 740,
+        original: original,
+      );
+      final doc = app.document;
+      await tester.tap(_find('open'));
+      await tester.pumpAndSettle();
+      await tester.enterText(_find('query'), 'needle');
+      await app.until(() => doc.find.current?.start == 7);
+      await tester.pumpAndSettle();
+
+      final scroll = tester
+          .state<ScrollableState>(
+            find
+                .descendant(of: _surface, matching: find.byType(Scrollable))
+                .first,
+          )
+          .position;
+      final render = tester.renderObject<RenderFlarkSurface>(
+        find.byType(FlarkSurface),
+      );
+      Rect globalCaret(int offset) {
+        final caret = render.caretRectAt(offset);
+        return Rect.fromPoints(
+          render.localToGlobal(caret.topLeft),
+          render.localToGlobal(caret.bottomRight),
+        );
+      }
+
+      final tail = original.lastIndexOf('Last editing line');
+      scroll.jumpTo(scroll.maxScrollExtent);
+      await tester.pumpAndSettle();
+      final point = globalCaret(tail + 5).center;
+      expect(tester.getRect(_surface).contains(point), isTrue);
+      await tester.tapAt(point, kind: PointerDeviceKind.touch);
+      await tester.pumpAndSettle();
+      final selection = doc.engine.selection;
+      final editor = tester.widget<live.FlarkEditorWidget>(_surface);
+      expect(editor.focusNode?.hasPrimaryFocus, isTrue);
+      expect(selection.extent, greaterThan(tail));
+      expect(_find('panel'), findsOneWidget);
+      final heightBefore = tester.getSize(_surface).height;
+
+      if (change == 'keyboard') {
+        tester.view.viewInsets = const FakeViewPadding(bottom: 340);
+      } else {
+        tester.platformDispatcher.textScaleFactorTestValue = 2;
+      }
+      await tester.pumpAndSettle();
+      final viewport = tester.getRect(_surface).inflate(1);
+      final caret = globalCaret(selection.extent);
+      if (change == 'keyboard') {
+        expect(tester.getSize(_surface).height, lessThan(heightBefore));
+      } else {
+        expect(
+          MediaQuery.textScalerOf(tester.element(_find('panel'))).scale(12),
+          24,
+        );
+      }
+      expect(doc.engine.selection, selection);
+      expect(editor.focusNode?.hasPrimaryFocus, isTrue);
+      expect(
+        viewport.contains(caret.topLeft),
+        isTrue,
+        reason: 'editing caret $caret should stay inside $viewport',
+      );
+      expect(viewport.contains(caret.bottomRight), isTrue);
+      expect(viewport.overlaps(globalCaret(7)), isFalse);
+      expect(doc.find.current?.start, 7);
+
+      // An intentional result click can still leave the editing caret offscreen.
+      final Finder next;
+      if (change == 'keyboard') {
+        await tester.tap(_find('more').hitTestable());
+        await tester.pumpAndSettle();
+        next = find.text('Next match').hitTestable();
+      } else {
+        next = _find('next').hitTestable();
+      }
+      expect(next, findsOneWidget);
+      await tester.tap(next);
+      await tester.pumpAndSettle();
+      expect(tester.getRect(_surface).overlaps(globalCaret(7)), isTrue);
+      expect(doc.engine.selection, selection);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox());
+    });
+  }
+
   testWidgets('Windows font changes keep the last match and body selection', (
     tester,
   ) async {

@@ -269,7 +269,9 @@ class FlarkEditorWidgetState extends State<FlarkEditorWidget> {
     _searchReflowScheduled = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _searchReflowScheduled = false;
-      if (!mounted || !_scroll.hasClients) return;
+      // Ambient reflow must not override the focused editor's caret.
+      // Intentional result navigation calls revealSearchMatch directly.
+      if (!mounted || !_scroll.hasClients || _focus.hasPrimaryFocus) return;
       final surface = _surface;
       final highlights = widget.searchHighlights?.value;
       final active = highlights?.active;
