@@ -532,4 +532,157 @@ void main() {
       expect(doc.source.session.text, raw);
     },
   );
+
+  test(
+    'an unfinished live code fence does not expose a hidden link target',
+    () async {
+      const raw = '\n\n[go](secret.md)';
+      final doc = await openDocument(raw);
+      final find = doc.find;
+      expect((await find.scan('go'))!.matches.single.text, 'go');
+      final previous = find.scan('go');
+      doc.input.command(const live.SetSelection.caret(0));
+      for (final char in '```go'.split('')) {
+        doc.input.command(live.InsertText(char));
+      }
+      expect(await previous, isNull);
+      expect(find.current, isNull);
+      expect(doc.engine.sourceMode, isFalse);
+      expect(doc.engine.document.projection.rows.map((row) => row.text), [
+        '```go',
+        '',
+        'go',
+      ]);
+      final revision = doc.source.session.revision;
+      final result = (await find.scan('secret.md'))!;
+      expect(result.matches, isEmpty);
+      expect(find.replaceAll('moved.md').count, 0);
+      expect(doc.source.session.text, '```go$raw');
+      expect(doc.source.session.revision, revision);
+      expect((await find.scan('go'))!.matches, hasLength(2));
+    },
+  );
+
+  for (final fallback in [false, true]) {
+    final mode = fallback ? 'fallback' : 'forced';
+    final tail = fallback ? '\n\n${'p' * 5000}' : '';
+
+    test(
+      '$mode source does not transfer link ownership on Replace All',
+      () async {
+        final raw = 'See [x] [xx] [xxx]\n\n[x]: /one\n[xx]: /two$tail';
+        final doc = await openDocument(raw);
+        final find = doc.find;
+        if (!fallback) doc.input.sourceMode(true);
+        expect(doc.engine.sourceMode, isTrue);
+        final matches = (await find.scan('x]:'))!.matches;
+        expect(matches, hasLength(2));
+        expect(matches.first.start, raw.indexOf('x]:'));
+        expect(matches.last.start, raw.lastIndexOf('x]:'));
+        final replacement = find.replaceAll('xx]:');
+        expect(replacement.count, 0);
+        expect(replacement.issue, isNotNull);
+        expect(doc.source.session.text, raw);
+        expect(doc.source.session.revision, 0);
+        expect(find.undoReplacement(), isFalse);
+      },
+    );
+
+    test('$mode source does not split the original table cell', () async {
+      final raw = '| key | value |\r\n| --- | --- |\r\n| old | keep |$tail';
+      final doc = await openDocument(raw);
+      final find = doc.find;
+      if (!fallback) doc.input.sourceMode(true);
+      expect(doc.engine.sourceMode, isTrue);
+      expect((await find.scan('old'))!.matches.single.text, 'old');
+      final invalid = find.replaceOne('A|B');
+      expect(invalid.count, 0);
+      expect(invalid.issue, isNotNull);
+      expect(doc.source.session.text, raw);
+      expect(doc.source.session.revision, 0);
+
+      final valid = find.replaceOne(r'A\|B');
+      expect(valid.count, 1);
+      expect(valid.issue, isNull);
+      expect(doc.source.session.text, raw.replaceFirst('old', r'A\|B'));
+      expect(find.undoReplacement(), isTrue);
+      expect(doc.source.session.text, raw);
+      expect(doc.source.session.dirty, isFalse);
+    });
+  }
+
+  test(
+    'source edits may shift a later link and table without changing them',
+    () async {
+      const before = 'old intro';
+      const after = 'much longer intro';
+      const raw =
+          '$before\r\n\r\n'
+          '[label](same.md)\r\n\r\n'
+          '| key | value |\r\n| --- | --- |\r\n| old | keep |';
+      final doc = await openDocument(raw);
+      final find = doc.find;
+      List<(int, String)> cells() => doc.engine.document.projection.rows
+          .where((row) => row.kind == live.RowKind.tableCell)
+          .map((row) => (row.sourceStart, row.text))
+          .toList();
+      final originalLink = doc.engine.document.resources.single;
+      final originalCells = cells();
+      expect(originalCells.map((cell) => cell.$2), [
+        'key',
+        'value',
+        'old',
+        'keep',
+      ]);
+
+      doc.input.sourceMode(true);
+      expect((await find.scan(before))!.matches.single.start, 0);
+      expect(find.replaceOne(after).count, 1);
+      expect(doc.source.session.text, raw.replaceFirst(before, after));
+      doc.input.sourceMode(false);
+
+      final shift = after.length - before.length;
+      final link = doc.engine.document.resources.single;
+      expect(link.start, originalLink.start + shift);
+      expect(link.end, originalLink.end + shift);
+      expect(link.text, originalLink.text);
+      expect(link.destination, originalLink.destination);
+      expect(cells(), [
+        for (final (start, text) in originalCells) (start + shift, text),
+      ]);
+      expect(find.undoReplacement(), isTrue);
+      expect(doc.source.session.text, raw);
+      expect(doc.source.session.dirty, isFalse);
+      expect(doc.engine.document.resources.single.start, originalLink.start);
+      expect(cells(), originalCells);
+    },
+  );
+
+  test(
+    'an older replacement stays undoable after 100 undone replacements',
+    () async {
+      final doc = await openDocument('a');
+      final find = doc.find;
+      await find.scan('a');
+      expect(find.replaceAll('b').count, 1);
+      for (var i = 0; i < 100; i++) {
+        await find.scan('b');
+        expect(find.replaceAll('c').count, 1, reason: 'cycle $i');
+        expect(find.undoReplacement(), isTrue, reason: 'cycle $i');
+        expect(doc.source.text, 'b');
+      }
+      // A manual edit is still not the dedicated replacement undo target.
+      doc.input.command(const live.SetSelection.caret(1));
+      doc.input.command(const live.InsertText('!'));
+      expect(find.undoReplacement(), isFalse);
+      expect(doc.source.text, 'b!');
+      doc.input.command(const live.Undo());
+      expect(doc.source.text, 'b');
+      expect(find.undoReplacement(), isTrue);
+      expect(doc.source.text, 'a');
+      expect(doc.source.session.dirty, isFalse);
+      doc.input.command(const live.Redo());
+      expect(doc.source.text, 'b');
+    },
+  );
 }

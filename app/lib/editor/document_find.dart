@@ -4,7 +4,7 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:flark/flark.dart';
-import 'package:flark/render_model.dart' show RenderModel, RunKind;
+import 'package:flark/render_model.dart' show BlockKind, RenderModel, RunKind;
 import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/widgets.dart' show StringCharacters;
 
@@ -64,20 +64,25 @@ final class DocumentFindController {
   final _replacementGroups = <int>{};
   _FindDocument? _indexed;
   DocumentFindResult? _result;
-  ({int revision, String path, String text, bool sourceMode})? _stamp;
+  ({int revision, String path, String text, Projection? projection})? _stamp;
   int _generation = 0;
   int _current = 0;
 
   FlarkEditor get _editor => _input.editor;
-  bool get _currentDocument =>
-      _stamp ==
-          (
-            revision: _source.session.revision,
-            path: _source.session.path,
-            text: _editor.source,
-            sourceMode: _editor.sourceMode,
-          ) &&
-      !_input.composing;
+  Projection? get _projection => switch (_editor.snapshot) {
+    FlarkLiveSnapshot(:final projection) => projection,
+    FlarkSourceSnapshot() => null,
+  };
+
+  ({int revision, String path, String text, Projection? projection})
+  get _view => (
+    revision: _source.session.revision,
+    path: _source.session.path,
+    text: _editor.source,
+    projection: _projection,
+  );
+
+  bool get _currentDocument => _stamp == _view && !_input.composing;
 
   DocumentFindResult? get result => _currentDocument ? _result : null;
   int? get currentIndex => result?.matches.isNotEmpty == true ? _current : null;
@@ -94,7 +99,7 @@ final class DocumentFindController {
   void _changed() {
     if (_stamp != null && !_currentDocument) cancel();
     if (_indexed?.source != _editor.source ||
-        _indexed?.sourceMode != _editor.sourceMode) {
+        !identical(_indexed?.projection, _projection)) {
       _indexed = null;
     }
   }
@@ -125,35 +130,16 @@ final class DocumentFindController {
   }) async {
     cancel();
     if (composing || _input.composing) return null;
-    _stamp = (
-      revision: _source.session.revision,
-      path: _source.session.path,
-      text: _editor.source,
-      sourceMode: _editor.sourceMode,
-    );
+    final view = _view;
+    _stamp = view;
     if (query.isEmpty) return _result = const DocumentFindResult._();
     final generation = _generation;
-    final _FindDocument indexed;
-    try {
-      indexed = _indexed ??= switch (_editor.snapshot) {
-        FlarkLiveSnapshot(:final source) when _input.parser.draft == source =>
-          _FindDocument.projected(
-            Projection.of(
-              _parser.parse(source),
-              source,
-              options: _editor.options,
-            ),
-          ),
-        FlarkLiveSnapshot(:final projection) => _FindDocument.projected(
-          projection,
-        ),
-        FlarkSourceSnapshot(:final source) => _FindDocument.raw(source),
-      };
-    } on FlarkParseException {
-      return _result = const DocumentFindResult._(
-        issue: DocumentFindIssue.unavailable,
-      );
-    }
+    // Use the projection the editor actually paints. In particular, parsing
+    // an unfinished opening fence as final Markdown can expose hidden links.
+    final projection = view.projection;
+    final indexed = _indexed ??= projection == null
+        ? _FindDocument.raw(view.text)
+        : _FindDocument.projected(projection);
     final ({
       List<DocumentFindHit> hits,
       DocumentFindIssue? issue,
@@ -264,6 +250,11 @@ final class DocumentFindController {
       targets.add((match, output));
     }
     if (targets.isEmpty) return _refused(null);
+    // Finishing a draft fence can reinterpret the rest of the document.
+    // Do not make a replacement commit that transient parsing state.
+    if (_input.parser.draft == indexed.source) {
+      return _refused(DocumentReplaceIssue.structure);
+    }
 
     final original = indexed.projection;
     final raw = _source.session.text;
@@ -275,6 +266,7 @@ final class DocumentFindController {
       return _refused(DocumentReplaceIssue.structure);
     }
     final links = _linkTargets(baseline);
+    final sourceTables = original == null ? _tableBlocks(baseline) : null;
     _FindEdit? edit;
     var exceedsLimit = false;
     // The rendered view tries literal text first, then escapes Markdown
@@ -302,7 +294,14 @@ final class DocumentFindController {
         continue;
       }
       if (!_source.canPreserveRawHistory(candidate.text) ||
-          !_preservesMarkdown(original, normalized, expectedRows, links)) {
+          !_preservesMarkdown(
+            original,
+            normalized,
+            expectedRows,
+            links,
+            sourceTables,
+            edits,
+          )) {
         continue;
       }
       edit = (
@@ -339,9 +338,13 @@ final class DocumentFindController {
     if (undo != null) {
       // Flark preserves group IDs when undo/redo recreates their snapshots.
       _replacementGroups.add(undo.group);
-      if (_replacementGroups.length > _editor.history.maxEntries) {
-        _replacementGroups.remove(_replacementGroups.first);
-      }
+      final history = _editor.history.checkpoint();
+      // Age alone doesn't evict an undo group: a series of abandoned redo
+      // branches can leave the original replacement as the active undo target.
+      _replacementGroups.retainAll({
+        for (final entry in history.undo) entry.group,
+        for (final entry in history.redo) entry.group,
+      });
     }
     return (count: targets.length, issue: null, nextOffset: accepted.lastEnd);
   }
@@ -363,13 +366,26 @@ final class DocumentFindController {
     String next,
     Map<int, _FindRowText>? expectedRows,
     List<_LinkTarget> links,
+    List<_TableBlock>? sourceTables,
+    List<_SourceEdit> edits,
   ) {
     try {
       final model = _parser.parse(next);
-      // A collapsed or shortcut reference takes its key from the visible
-      // label. Equal styles do not prove it still resolves to the same file.
-      if (!listEquals(links, _linkTargets(model))) return false;
-      if (before == null) return true;
+      // A destination must still belong to the same source owner. Comparing
+      // only destination order misses references sliding onto adjacent labels.
+      final offsets = _EditOffsets(edits);
+      if (!listEquals([
+        for (final link in links) _moveLink(link, offsets),
+      ], _linkTargets(model))) {
+        return false;
+      }
+      if (before == null) {
+        // Source search can see syntax. A substitution must not silently
+        // introduce a column or make an untouched neighbouring cell disappear.
+        return listEquals([
+          for (final block in sourceTables!) _moveTableBlock(block, offsets),
+        ], _tableBlocks(model));
+      }
       final after = Projection.of(model, next, options: _editor.options);
       final rows = after.rows
           .where((row) => row.kind != RowKind.blank)
@@ -400,7 +416,13 @@ final class DocumentFindController {
 
 final _lineBreak = RegExp(r'[\r\n\u0085\u2028\u2029]');
 
-typedef _LinkTarget = ({int kind, String destination, String title});
+typedef _LinkTarget = ({
+  int kind,
+  int start,
+  int end,
+  String destination,
+  String title,
+});
 
 List<_LinkTarget> _linkTargets(RenderModel model) => [
   for (var i = 0; i < model.runCount; i++)
@@ -410,10 +432,90 @@ List<_LinkTarget> _linkTargets(RenderModel model) => [
             kind == RunKind.autolink)
       (
         kind: kind,
+        start: model.runStart(i),
+        end: model.runEnd(i),
         destination: model.linkDestination(i),
         title: model.linkTitle(i),
       ),
 ];
+
+_LinkTarget? _moveLink(_LinkTarget link, _EditOffsets offsets) {
+  final start = offsets.at(link.start), end = offsets.at(link.end);
+  if (start == null || end == null) return null;
+  return (
+    kind: link.kind,
+    start: start,
+    end: end,
+    destination: link.destination,
+    title: link.title,
+  );
+}
+
+typedef _TableBlock = ({int kind, int start, int end, int detail, int? parent});
+
+List<_TableBlock> _tableBlocks(RenderModel model) {
+  final blocks = <_TableBlock>[];
+  final indices = <int, int>{};
+  for (var i = 0; i < model.blockCount; i++) {
+    final kind = model.blockKind(i);
+    if (kind != BlockKind.table &&
+        kind != BlockKind.tableRow &&
+        kind != BlockKind.tableCell) {
+      continue;
+    }
+    // Give table descendants identities local to this filtered list. Editing
+    // prose can add or remove unrelated blocks without affecting their table.
+    indices[i] = blocks.length;
+    blocks.add((
+      kind: kind,
+      start: model.blockStart(i),
+      end: model.blockEnd(i),
+      detail: kind == BlockKind.table
+          ? model.tableAlignments(i)
+          : model.blockFlags(i),
+      parent: indices[model.blockParent(i)],
+    ));
+  }
+  return blocks;
+}
+
+_TableBlock? _moveTableBlock(_TableBlock block, _EditOffsets offsets) {
+  final start = offsets.at(block.start), end = offsets.at(block.end);
+  if (start == null || end == null) return null;
+  return (
+    kind: block.kind,
+    start: start,
+    end: end,
+    detail: block.detail,
+    parent: block.parent,
+  );
+}
+
+/// Maps retained Markdown boundaries through sorted, disjoint UTF-16 splices.
+final class _EditOffsets {
+  _EditOffsets(this.edits) {
+    for (final edit in edits) {
+      _delta.add(_delta.last + edit.value.length - (edit.end - edit.start));
+    }
+  }
+
+  final List<_SourceEdit> edits;
+  final _delta = [0];
+
+  int? at(int offset) {
+    var low = 0, high = edits.length;
+    while (low < high) {
+      final mid = (low + high) ~/ 2;
+      if (edits[mid].end <= offset) {
+        low = mid + 1;
+      } else {
+        high = mid;
+      }
+    }
+    if (low < edits.length && edits[low].start < offset) return null;
+    return offset + _delta[low];
+  }
+}
 
 final class _FindDocument {
   _FindDocument.projected(Projection projection)
@@ -453,7 +555,6 @@ final class _FindDocument {
 
   final String source;
   final Projection? projection;
-  bool get sourceMode => projection == null;
   final runs = <_FindRun>[];
   late final List<String> texts = [for (final run in runs) run.text];
 
