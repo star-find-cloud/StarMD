@@ -1,0 +1,694 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<title>文档内查找 · StarMD 交互原型</title>
+<style>
+:root {
+  --paper:#fff; --ink:#171717; --secondary:#525252; --muted:#686868; --line:#ddd;
+  --panel:#f5f5f5; --hover:#ebebeb; --strong:#000; --on-strong:#fff;
+  --canvas:#eceeed; --edge:#00000012; --shadow:0 12px 40px #17231e0e,0 2px 6px #00000008;
+  --match:#ffeb9d; --current:#ffb347; --underline:#a05108; --mark-ink:#211807;
+  --error:#b63547; --code:#086761; --current-ink:#211807;
+  --overlay:#fff; --overlay-ink:#171717; --overlay-secondary:#525252; --overlay-line:#ddd; --overlay-hover:#f5f5f5;
+  color-scheme:light;
+}
+[data-theme="dark"] {
+  --paper:#17191d; --ink:#ededf0; --secondary:#ccc; --muted:#acb1b9; --line:#40434b;
+  --panel:#21242a; --hover:#30343a; --strong:#fff; --on-strong:#17191d;
+  --canvas:#101114; --edge:#ffffff1c; --shadow:0 12px 40px #0003;
+  --match:#756024; --current:#ffc05e; --underline:#ffde96; --mark-ink:#fff5cf;
+  --error:#ff9fa9; --code:#91ded5;
+  color-scheme:dark;
+}
+* { box-sizing:border-box }
+[hidden] { display:none !important }
+body { margin:0; color:var(--ink); background:var(--canvas); font:14px/1.5 "Segoe UI","PingFang SC","Microsoft YaHei",sans-serif; -webkit-tap-highlight-color:transparent }
+button,input { font:inherit; color:inherit; background:none; border:none; padding:0 }
+button { display:inline-flex; flex:none; gap:6px; align-items:center; justify-content:center; cursor:pointer; border-radius:9px; touch-action:manipulation }
+button:disabled { opacity:.32; cursor:default }
+button:focus-visible { outline:2px solid currentColor; outline-offset:-2px }
+button:active:not(:disabled) { opacity:.7 }
+@media(hover:hover) {
+  button:hover:not(:disabled) { background:var(--hover) }
+  .popup button:hover:not(:disabled) { background:var(--overlay-hover) }
+}
+svg.icon { width:21px; height:21px; display:block; flex:none; fill:none; stroke:currentColor; stroke-width:1.85; stroke-linecap:round; stroke-linejoin:round }
+.row { display:flex; align-items:center }
+.push { margin-left:auto }
+.square { width:38px; height:38px }
+.stage { max-width:1144px; margin:auto; height:100dvh; display:flex; flex-direction:column; padding:0 22px 20px }
+.lab { flex:none; height:72px; gap:10px }
+.brand { gap:9px; font-size:18px; font-weight:700; letter-spacing:-.4px }
+.brand img { width:30px; height:30px; border-radius:9px }
+.lab-title { border-left:1px solid var(--line); padding-left:15px; margin-left:5px; color:var(--secondary) }
+.devices { background:var(--edge); padding:3px; border-radius:10px; gap:2px }
+.devices button { height:30px; padding:0 13px; font-size:13px; color:var(--secondary); border-radius:7px }
+.devices button[aria-pressed=true] { background:var(--paper); color:var(--ink); box-shadow:0 1px 3px var(--edge); font-weight:600 }
+.lab .icon { width:17px; height:17px }
+.lab .square { width:32px }
+.lab-end { gap:3px }
+#guide { padding:0 9px; height:34px; font-size:13px }
+#app { container-type:inline-size; position:relative; overflow:hidden; background:var(--paper); flex:1; border-radius:17px; box-shadow:var(--shadow),0 0 0 1px var(--edge); width:100%; margin:auto; display:flex; flex-direction:column }
+#app.compact { max-width:390px; max-height:844px; border-radius:25px }
+header { padding:0 16px; gap:3px; height:64px; flex:none; border-bottom:1px solid var(--line) }
+header .square { width:42px; height:42px }
+#title { font-size:20px; font-weight:700; min-width:0; text-overflow:ellipsis; white-space:nowrap; overflow:hidden; margin-right:6px }
+#dirty { width:7px; height:7px; border-radius:50%; background:var(--ink); flex:none }
+#find { gap:2px }
+.field { height:40px; width:clamp(230px,29cqw,340px); padding:0 4px 0 12px; gap:3px; background:var(--panel); border-radius:11px; box-shadow:inset 0 0 0 1px var(--line) }
+.field:focus-within { box-shadow:inset 0 0 0 1.5px var(--secondary) }
+.field>.icon { width:18px; color:var(--secondary); margin-right:5px }
+input { width:0; flex:1; min-width:0; outline:none; font-size:16px; caret-color:var(--ink) }
+input::placeholder { color:var(--muted); font-size:14px }
+#clear { width:30px; height:34px; color:var(--muted) }
+#clear svg { width:16px }
+#case { width:34px; height:32px; font:500 16px "Segoe UI",sans-serif; border-radius:7px }
+#case[aria-pressed=true] { background:var(--strong); color:var(--on-strong) }
+#count { font-size:14px; min-width:62px; padding:0 7px; height:40px; font-variant-numeric:tabular-nums; white-space:nowrap; gap:3px }
+#count.none { color:var(--error); font-size:13px }
+#count .icon { display:none; width:14px }
+#toggleResults[aria-expanded=true],#outline[aria-expanded=true] { background:var(--hover) }
+.divider { height:20px; width:1px; background:var(--line); margin:0 5px }
+#body { display:flex; flex:1; min-height:0 }
+#side { flex:none; display:flex; flex-direction:column; width:clamp(244px,28cqw,310px); background:var(--panel); border-right:1px solid var(--line) }
+.sidehead { height:57px; flex:none; gap:8px; padding:0 12px 0 21px; font-size:15px; font-weight:600 }
+.sidehead .icon { width:18px }
+#total { color:var(--muted); font:500 13px/21px "Segoe UI",sans-serif; background:var(--hover); padding:0 7px; border-radius:6px }
+#items { padding:0 10px 10px; overflow:auto; scrollbar-width:thin; flex:1 }
+#items button { width:100%; display:block; text-align:left; padding:12px; margin-bottom:3px; border:1px solid transparent }
+#items button[aria-current] { background:var(--paper); border-color:var(--edge); box-shadow:0 1px 3px var(--edge) }
+#items small { display:flex; align-items:center; gap:7px; font-size:12px; color:var(--muted); margin-bottom:5px; font-variant-numeric:tabular-nums }
+#items small span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+#items small::before { content:attr(data-n); font-size:11px; letter-spacing:.4px; padding-right:7px; border-right:1px solid var(--line); line-height:1 }
+.snippet { white-space:pre; overflow:hidden; text-overflow:ellipsis; font-size:14px }
+mark { background:var(--match); color:var(--mark-ink); border-radius:3px }
+::highlight(found) { background:var(--match); color:var(--mark-ink) }
+[aria-current] mark,::highlight(active) { background:var(--current); color:var(--current-ink); text-decoration:underline 2px var(--underline) }
+#items .indent { padding-left:26px }
+.empty { text-align:center; color:var(--muted); font-size:14px; margin:60px 0 0 }
+.empty .icon { margin:0 auto 12px; width:27px; height:27px }
+.editor { display:flex; flex:1; min-width:0; flex-direction:column; position:relative }
+#scroll { overflow-y:auto; flex:1; scrollbar-width:thin; overscroll-behavior:contain }
+article { max-width:818px; margin:auto; padding:32px clamp(24px,4.3cqw,52px) 100px; outline:none; font-size:16px; line-height:1.85; overflow-wrap:anywhere; caret-color:var(--ink) }
+article h1,article h2 { font-weight:700; line-height:1.4; letter-spacing:-.5px }
+article h1 { margin:0 0 6px; font-size:32px }
+article h2 { margin:30px 0 10px; font-size:23px }
+article p { margin:10px 0 }
+article .meta { color:var(--muted); font-size:14px; margin:0 0 18px }
+figure { margin:0 0 20px; overflow:hidden; border-radius:10px; user-select:none }
+figure svg { display:block; width:100%; aspect-ratio:760/184 }
+blockquote { margin:16px 0; padding:4px 16px; border-left:3px solid var(--line); color:var(--secondary) }
+table { border-collapse:collapse; width:100%; margin:16px 0; font-size:15px }
+td,th { padding:7px 12px; border:1px solid var(--line); text-align:left }
+th,pre,code { background:var(--panel) }
+pre { border-radius:8px; padding:14px; white-space:pre-wrap; overflow-wrap:anywhere }
+code { color:var(--code); font:14px/1.7 Consolas,monospace }
+footer { flex:none; min-height:62px; padding:8px 22px; border-top:1px solid var(--edge); gap:9px }
+footer button { height:38px; padding:0 14px; font-weight:500; border-radius:22px }
+#save { color:var(--on-strong); background:var(--strong); min-width:80px }
+#unsaved { font-size:13px; color:var(--secondary) }
+#hint { font-size:12px; color:var(--muted); gap:5px; margin-right:5px }
+kbd { border:1px solid var(--line); border-radius:5px; padding:1px 5px; font:12px/1.5 "Segoe UI",sans-serif }
+#notice { position:absolute; bottom:72px; left:50%; transform:translateX(-50%); background:var(--strong); color:var(--on-strong); padding:8px 14px; font-size:13px; border-radius:9px; z-index:4; width:max-content; max-width:90% }
+.popup { background:var(--overlay); color:var(--overlay-ink); box-shadow:0 12px 40px #0002; border:1px solid var(--overlay-line); border-radius:14px }
+dialog { padding:20px 24px; width:min(92vw,480px) }
+dialog::backdrop,#shade { background:#0004 }
+dialog h2 { margin:0; font-size:18px }
+dialog p { margin:12px 0; color:var(--overlay-secondary); line-height:1.8 }
+dialog strong { color:var(--overlay-ink) }
+#comparison { max-height:50dvh; overflow:auto; white-space:pre-wrap; background:var(--overlay-hover); font:inherit }
+#menu { position:absolute; right:15px; top:56px; padding:6px; z-index:3 }
+#menu button { padding:10px 14px; width:100%; justify-content:flex-start }
+#exitFind .icon { width:24px; height:24px }
+#shade { display:none }
+@container (max-width:800px) {
+  header { padding:0 8px; height:56px; gap:0 }
+  header:has(#find:not([hidden])) :is(#title,#dirty) { display:none }
+  #find { width:100%; gap:0 }
+  #exit,#toggleResults,#find .divider,.field>.icon,#hint { display:none }
+  #count .icon { display:block }
+  .field { flex:1; min-width:0; padding:0 3px 0 10px; height:40px; gap:0 }
+  #count { font-size:13px; padding:0 4px; min-width:55px }
+  #count.none { font-size:12px }
+  #side { position:absolute; bottom:0; left:0; right:0; width:auto; height:60%; max-height:calc(100% - 56px); z-index:2; border:0; border-radius:18px 18px 0 0; background:var(--overlay); color:var(--overlay-ink); --paper:var(--overlay-hover); --hover:var(--overlay-hover); --muted:var(--overlay-secondary); --line:var(--overlay-line); --match:#ffeb9d; --mark-ink:#211807; --underline:#a05108; --current:#ffb347; --edge:#0001 }
+  #side[data-panel="outline"] { top:0; border-radius:0 15px 15px 0; width:min(86%,310px); height:100%; max-height:none }
+  #shade { display:block; position:absolute; inset:0; z-index:1 }
+  article { padding:22px 20px 65px; line-height:1.8 }
+  article h1 { font-size:27px }
+  article h2 { font-size:21px; margin-top:24px }
+  figure svg { aspect-ratio:2.65 }
+  footer { padding:7px 12px; min-height:55px; gap:2px }
+  #unsaved { font-size:12px }
+  #title { font-size:19px }
+  td,th { padding:5px 7px }
+}
+@container (max-width:365px) {
+  header { padding:0 3px }
+  #find .square,#exitFind { width:36px }
+  #count { min-width:48px }
+  footer button { padding:0 9px }
+}
+@media(max-width:720px) {
+  .stage { padding:0 }
+  .lab { height:48px; gap:4px; padding:0 9px; font-size:12px }
+  .lab-title { font-size:12px; margin-left:3px; padding-left:9px }
+  .brand { font-size:15px; gap:5px }
+  .brand img { width:23px; height:23px; border-radius:6px }
+  .devices,#guide span { display:none }
+  .lab-end { margin-left:auto }
+  #app,#app.compact { border-radius:0; max-height:none; max-width:none }
+}
+@media(max-height:510px) {
+  .lab { display:none }
+  .stage { padding:0 }
+  #app { border-radius:0 }
+  footer { min-height:42px; padding-block:2px }
+}
+</style>
+</head>
+<body>
+<svg xmlns="http://www.w3.org/2000/svg" width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-desktop" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8m-4 0v-4"/></symbol>
+  <symbol id="i-phone" viewBox="0 0 24 24"><rect x="5" y="2" width="14" height="20" rx="3"/><path d="M11 19h2"/></symbol>
+  <symbol id="i-moon" viewBox="0 0 24 24"><path d="M21 12.8A9 9 0 1 1 11.2 3 7.2 7.2 0 0 0 21 12.8Z"/></symbol>
+  <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.4 1.4m11.2 11.2L19 19M5 19l1.4-1.4M17.6 6.4L19 5"/></symbol>
+  <symbol id="i-reset" viewBox="0 0 24 24"><path d="M3 4v6h6M3.5 10a9 9 0 1 1 1 7"/></symbol>
+  <symbol id="i-help" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9.5"/><path d="M9.3 9a2.8 2.8 0 1 1 4 2.6A2 2 0 0 0 12 14m0 3v.1"/></symbol>
+  <symbol id="i-back" viewBox="0 0 24 24"><path d="M20 12H4m7-7-7 7 7 7"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="7"/><path d="m16 16 5 5"/></symbol>
+  <symbol id="i-search-x" viewBox="0 0 24 24"><circle cx="10" cy="10" r="7.5"/><path d="m15.5 15.5 5.5 5.5M7.6 7.6l4.8 4.8m0-4.8-4.8 4.8"/></symbol>
+  <symbol id="i-list" viewBox="0 0 24 24"><path d="M4 6h.4M4 12h.4M4 18h.4M9 6h11M9 12h11M9 18h11" stroke-width="2.2"/></symbol>
+  <symbol id="i-more" viewBox="0 0 24 24"><path d="M12 5v.1M12 12v.1M12 19v.1" stroke-width="3.5"/></symbol>
+  <symbol id="i-clear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10" fill="currentColor" stroke="none"/><path d="m9 9 6 6m0-6-6 6" stroke="var(--panel)"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+  <symbol id="i-up" viewBox="0 0 24 24"><path d="m6 15 6-6 6 6"/></symbol>
+  <symbol id="i-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+  <symbol id="i-results" viewBox="0 0 24 24"><rect x="2.5" y="4" width="19" height="16" rx="2"/><path d="M9.5 4v16M5.5 8h1m-1 4h1m-1 4h1"/></symbol>
+</svg>
+<div class="stage">
+  <div class="lab row" aria-label="原型预览控制">
+    <div class="brand row"><img src="../app/assets/branding/red-panda-icon.png" alt="" onerror="this.hidden=true">StarMD</div>
+    <div class="lab-title">文档内查找 · 交互原型</div>
+    <div class="devices row push" role="group" aria-label="预览宽度">
+      <button id="wide" data-icon="desktop" aria-pressed="true">桌面</button>
+      <button id="narrow" data-icon="phone" aria-pressed="false">窄屏</button>
+    </div>
+    <div class="lab-end row">
+      <button id="theme" class="square" data-icon="moon" title="切换到深色主题"></button>
+      <button id="reset" class="square" data-icon="reset" title="重置示例文档和查找状态"></button>
+      <button id="guide" data-icon="help" title="交互说明"><span>交互说明</span></button>
+    </div>
+  </div>
+  <main id="app">
+    <header class="row">
+      <button id="back" class="square" data-icon="back" title="返回" hidden></button>
+      <button id="exitFind" class="square" data-icon="search-x" title="退出查找"></button>
+      <div id="title">平潭岛骑行手记.md</div>
+      <span id="dirty" hidden aria-label="有未保存更改"></span>
+      <div id="normal" class="row push" hidden>
+        <button class="square" id="open" data-icon="search" title="在文档中查找 (Ctrl + F)"></button>
+        <button class="square" id="outline" data-icon="list" title="文档大纲" aria-expanded="false"></button>
+        <button class="square" id="more" data-icon="more" title="更多操作" aria-expanded="false"></button>
+      </div>
+      <div id="find" role="search" aria-label="当前文档" class="row push">
+        <div class="field row">
+          <svg class="icon" aria-hidden="true"><use href="#i-search"/></svg>
+          <input id="query" value="灯塔" aria-label="在文档中查找" placeholder="在文档中查找" spellcheck="false" autocomplete="off" enterkeyhint="search">
+          <button id="clear" data-icon="clear" title="清空查找内容"></button>
+          <button id="case" title="区分大小写" aria-pressed="false">Aa</button>
+        </div>
+        <button id="count" aria-controls="side"><span id="number" aria-live="polite"></span><svg class="icon" aria-hidden="true"><use href="#i-down"/></svg></button>
+        <button id="prev" class="square" data-icon="up" title="上一处 (Shift + Enter)"></button>
+        <button id="next" class="square" data-icon="down" title="下一处 (Enter)"></button>
+        <button id="toggleResults" class="square" data-icon="results" title="查找结果列表" aria-controls="side"></button>
+        <span class="divider"></span>
+        <button class="square" id="exit" data-icon="x" title="退出查找 (Esc)"></button>
+      </div>
+    </header>
+    <div id="body">
+      <div id="shade" hidden></div>
+      <aside id="side" aria-labelledby="panelTitle" hidden>
+        <div class="sidehead row"><span id="panelTitle">查找结果</span><span id="total"></span>
+          <button class="square push" id="collapse" data-icon="x" title="收起列表"></button>
+        </div>
+        <div id="items"></div>
+      </aside>
+      <section class="editor" aria-label="编辑区">
+        <div id="scroll">
+          <article id="doc" contenteditable="true" role="textbox" aria-multiline="true" aria-label="示例文档正文，可直接编辑" spellcheck="false">
+            <h1>平潭岛骑行手记</h1>
+            <p class="meta">2026 年 5 月 16 日　·　福建，平潭　·　晴</p>
+            <figure contenteditable="false" role="img" aria-label="沿海山坡上的红顶白色灯塔与远处的帆船">
+              <svg viewBox="0 0 760 184" preserveAspectRatio="xMidYMid slice" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+                <defs>
+                  <linearGradient id="sky" x2="0" y2="1"><stop stop-color="#95c8d4"/><stop offset="1" stop-color="#ffe9c6"/></linearGradient>
+                  <linearGradient id="sea" x2=".15" y2="1"><stop stop-color="#65b3b9"/><stop offset="1" stop-color="#1b7185"/></linearGradient>
+                  <pattern id="waves" width="137" height="25" patternUnits="userSpaceOnUse"><path d="M8 3h32m7 1h11M102 7h25M61 18h30m8 1h7M7 22h13" stroke="#fffbe3" stroke-width="1" opacity=".48"/></pattern>
+                  <filter id="grain"><feTurbulence type="fractalNoise" baseFrequency=".71" numOctaves="3" stitchTiles="stitch"/></filter>
+                </defs>
+                <path fill="url(#sky)" d="M0 0h760v107H0z"/>
+                <circle cx="235" cy="60" r="31" fill="#fff4cc"/>
+                <path d="M0 42q42-3 62 3 12-12 43-4 29 3 51 4H0M394 38l36-4q19-12 59 2l24 2M134 63l52-3 47 4M640 22h120v-7l-30-4q-39-4-52 7" fill="#fffae8" opacity=".76"/>
+                <path fill="#96b7b5" d="M0 68l72 1 30 8 45 6 29 10 39 6H0m287 0 48-6 35-12 20 3 29-12 16 2 23-9 100 27v14"/>
+                <path fill="#63959a" d="M0 72l56 5 27 10 35 3 49 13H0m319-2 56-7 18-6 22 2 6-3 37-5 51-19 100 36"/>
+                <path fill="url(#sea)" d="M0 98h760v86H0z"/><path fill="url(#waves)" d="M0 98h760v86H0z"/>
+                <path stroke="#fff2c6" stroke-linecap="round" opacity=".9" d="M205 99h58m-46 3h27m-26 3h35m-48 4h21m8 2h30m-42 6h31m-44 5h27m6 1h8m-32 8h38m-29 7h10m9 5h16"/>
+                <path fill="#305a61" d="M0 78l54 8 19 13 27 4 24 11H0z"/>
+                <path fill="#386c70" d="M760 70l-99 8-46 13-76 3-46 15-44 3-32 10-40 4-39 6h422"/>
+                <path fill="#fcf7de" d="M145 131l14-23v23zm17-18 7 18h-7zM319 112l7-12v12z"/>
+                <path fill="#243e43" d="M141 133h31l-6 4h-20zm176-20h14l-3 2h-9z"/>
+                <g fill="none" stroke="#234458" stroke-linecap="round" stroke-width="1.8">
+                  <path d="M321 44q7-2 11 3 2-6 9-7m8-12q5-1 8 3 3-5 7-5m-63 8q5 0 7 3 1-4 5-5"/>
+                </g>
+                <g transform="translate(552 18)">
+                  <path fill="#fff9e4" d="M-9 31h18l8 67h-34z"/>
+                  <path fill="#bad0c8" d="M3 31h6l8 67H7z"/>
+                  <path fill="#cc4930" d="M-11 51h22l2 15h-26z"/>
+                  <path fill="#243c44" d="M-14 27h28l-4 6h-20zM-9 13H9v14H-9zM-3 77h6v14h-6zm1-38h4v6h-4z"/>
+                  <path fill="#ffe8a3" d="M-6 16H6v8H-6z"/>
+                  <path d="M0 16v8M0 0v8M-15 28v-6h30v6" stroke="#324955" stroke-width="1.5" fill="none"/>
+                  <path fill="#c64329" d="M-13 14 0 5l13 9z"/>
+                  <path fill="#ffedcd" d="M12 80h38v14H12zM-47 83h25v14h-25z"/>
+                  <path fill="#c34d30" d="M10 81l8-9h27l8 9zm-60 3 6-7h18l6 7z"/>
+                  <path d="M21 84h5v8h-5zm14 0h6v5h-6zm-74 3h5v7h-5z" fill="#234458"/>
+                </g>
+                <path fill="#87994b" d="M360 141l51-16 22-1 34-9 74-10 67 3 58-20 94 6v90H423z"/>
+                <path fill="#dfc68a" d="M760 131l-81-12-58 3-37-8-38-6 55 4 22 4 63-4 74 9z"/>
+                <path fill="#4a6759" d="M271 184l51-18 14-16 44-14 21 1 35-11 70-3 37 15 55 7 102-27 60-2v68"/>
+                <path fill="#203f44" d="M260 184l40-9 13-9 46-7 25-16 34-4 20 11 47-9 33 14 51-3 17-5 28 1 24-11 30-7 18-15 19-1 15-13 3 6 37-17v94"/>
+                <path fill="#d8a85d" d="M324 168l20-18 35-10-18 11zm72-24 37-15 47-4-32 6-25 11zm72 16 35-13 38 10-28-1z"/>
+                <path fill="#739049" d="M0 128l45 1 51 13 27 20 79 22H0zm504 56 54-10 60-26 50-5 37-18 55-6v65z"/>
+                <path fill="#2c5141" d="M0 130l20 8 24-2 39 25 26-4 23 12 26 1 44 14H0zm560 54 53-11 22-14 31 1 25-13 26-1 43-16v54z"/>
+                <path fill="#f5c15d" d="M36 149h5v5h-5zm33 19h4v5h-4zm10-5h5v4h-5zm571 0h6v5h-6zm30-7h4v4h-4zm30-6h6v5h-6zm22-11h4v5h-4z"/>
+                <path filter="url(#grain)" opacity=".11" d="M0 0h760v184H0z"/>
+              </svg>
+            </figure>
+            <p>清晨六点，从北港村出发。沿着环岛路一路向北，拐过第三个弯，白色的灯塔从山坡后露了出来。海面上还留着一层薄雾，渔船刚刚出港。</p>
+            <h2>第一站 · 长江澳</h2>
+            <p>风车的影子扫过沙滩，我们把自行车停在木栈道旁。回头望去，灯塔已经小得像一枚白色的图钉。</p>
+            <blockquote>如果时间充裕，记得走一趟靠海的小路。那里能同时拍到风车、灯塔和退潮后的浅滩。</blockquote>
+            <h2>第二站 · 北部生态长廊</h2>
+            <p>沿海的上坡比想象中长。过了观景台，路旁有个小卖部，门口的长椅正好对着海。</p>
+            <p>店主翻出一张旧照片，照片里的灯塔还是灰色的，山坡上也没有现在这条公路。</p>
+            <h2>午后 · 山海之间</h2>
+            <p>我们在岔路口分开。阿岚去村里买水，我沿着石阶走到灯塔下，给她发了一个定位。这里几乎听不见公路上的车声。</p>
+            <p>整理照片时，最喜欢的还是那张逆光的剪影。相机里给这一组照片取了个英文名字，<strong>Lighthouse</strong>。</p>
+            <h2>骑行路线</h2>
+            <table><thead><tr><th>路段</th><th>里程</th><th>沿途看点</th></tr></thead>
+              <tbody><tr><td>北港村 → 长江澳</td><td>8 km</td><td>风车、沙滩</td></tr>
+              <tr><td>长江澳 → 观景台</td><td>6 km</td><td>灯塔、海湾</td></tr>
+              <tr><td>观景台 → 渔港</td><td>7 km</td><td>礁石、渔船</td></tr></tbody>
+            </table>
+            <h2>照片归档</h2>
+            <p>按拍摄地点建了三个相册，回家后把照片和骑行轨迹放在一起。</p>
+            <pre><code>albums = ["北港村", "灯塔", "渔港"]
+cover = "lighthouse.jpg"</code></pre>
+            <h2>傍晚 · 返程</h2>
+            <p>太阳落山后，海面一点点变成深蓝色。等到灯塔亮起第一束光，我们才骑回村子。</p>
+            <p>下次想在这里多住几天，把南边的路也骑完。</p>
+          </article>
+        </div>
+        <footer class="row">
+          <span id="unsaved" hidden>有未保存更改</span>
+          <button id="compare">对照磁盘版本</button>
+          <button id="save">保存</button>
+          <div class="row push" id="hint"></div>
+        </footer>
+      </section>
+    </div>
+    <div id="menu" class="popup" hidden>
+      <button id="menuFind" data-icon="search">在文档中查找</button>
+      <button id="menuOutline" data-icon="list">文档大纲</button>
+    </div>
+    <div id="notice" role="status" hidden></div>
+  </main>
+</div>
+<dialog class="popup" id="dialog" aria-labelledby="dialogTitle">
+  <div class="row"><h2 id="dialogTitle">交互说明</h2><button class="square push" id="dismiss" data-icon="x" title="关闭"></button></div>
+  <div id="instructions">
+    <p><strong>在当前文档查找</strong>　点放大镜或按 Ctrl + F。选中一段单行文字再按快捷键，可直接查找选中的内容。</p>
+    <p><strong>查找范围</strong>　按可见文字匹配，包含未保存的正文、标题、表格和代码。默认忽略大小写，试搜 Lighthouse 再点 Aa。中文选字结束后刷新结果。</p>
+    <p><strong>快速定位</strong>　在查找框按 Enter 或 Shift + Enter 循环跳转。窄屏点计数打开结果列表，选中片段后自动收起。编辑正文时可按 F3 或 Shift + F3 继续定位。</p>
+    <p><strong>退出查找</strong>　点左上角带 × 的放大镜，或按 Esc。高亮消失，停留在当前阅读位置。查找不改写正文。</p>
+    <p>本页仅演示单篇文档。保存和对照只使用页面内的示例副本，刷新或重置后恢复初始内容。顶部预览控件仅供评审使用。</p>
+  </div>
+  <pre id="comparison" hidden></pre>
+</dialog>
+<script>
+const $ = id => document.getElementById(id);
+const app = $('app'), doc = $('doc'), query = $('query'), scrollBox = $('scroll');
+const icon = name => '<svg class="icon" aria-hidden="true"><use href="#i-' + name + '"/></svg>';
+for (const button of document.querySelectorAll('[data-icon]')) {
+  button.insertAdjacentHTML('afterbegin',icon(button.dataset.icon));
+  if (button.title) button.setAttribute('aria-label',button.title);
+}
+const narrow = () => app.clientWidth <= 800;
+let searching = true, sensitive = false, current = 0, results = [], panel = '';
+let wantResults = true, wantOutline = false, composing = false, timer, lastQuery = '灯塔';
+let saved = doc.innerText;
+function notice(message) {
+  clearTimeout(timer);
+  $('notice').textContent = message;
+  $('notice').hidden = false;
+  timer = setTimeout(() => $('notice').hidden = true, 1900);
+}
+function press(id, on) { $(id).setAttribute('aria-pressed',on) }
+function expanded(id, on) { $(id).setAttribute('aria-expanded',on) }
+function setDirty() {
+  $('dirty').hidden = $('unsaved').hidden = doc.innerText === saved;
+}
+
+// 只读取编辑区的可见文字。行内加粗等样式不切断匹配，段落和单元格各自独立。
+function textRuns() {
+  const runs = [];
+  let section = '正文', run;
+  function visit(node) {
+    if (node.nodeType === Node.TEXT_NODE) {
+      if (!run && !node.data.trim() && node.parentNode === doc) return;
+      if (!run) {
+        run = {text:'', nodes:[], section};
+        runs.push(run);
+      }
+      run.nodes.push({node, start:run.text.length});
+      run.text += node.data;
+      return;
+    }
+    if (node.nodeType !== Node.ELEMENT_NODE || node.matches('figure,svg')) return;
+    const split = node.matches('h1,h2,h3,h4,h5,h6,p,div,li,td,th,pre,blockquote,br');
+    if (split) run = null;
+    if (node.matches('h1,h2,h3,h4,h5,h6')) section = node.textContent || '正文';
+    node.childNodes.forEach(visit);
+    if (split) run = null;
+  }
+  visit(doc);
+  return runs;
+}
+function findMatches(term) {
+  if (!term) return [];
+  const pattern = new RegExp(term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), sensitive ? 'gu' : 'giu');
+  const matches = [];
+  for (const run of textRuns()) {
+    for (const match of run.text.matchAll(pattern)) {
+      const start = match.index, end = start + match[0].length;
+      const a = run.nodes.findLast(n => n.start <= start);
+      const b = run.nodes.findLast(n => n.start < end);
+      const range = new Range();
+      range.setStart(a.node,start - a.start);
+      range.setEnd(b.node,end - b.start);
+      matches.push({range, run, start, end});
+    }
+  }
+  return matches;
+}
+function paint() {
+  CSS.highlights.delete('active');
+  CSS.highlights.delete('found');
+  if (!results.length) return;
+  const rest = new Highlight();
+  results.forEach((result,i) => { if (i !== current) rest.add(result.range) });
+  CSS.highlights.set('found',rest);
+  CSS.highlights.set('active',new Highlight(results[current].range));
+}
+function reveal(target, center = false) {
+  if (!target) return;
+  const box = scrollBox.getBoundingClientRect();
+  const rect = target.getBoundingClientRect();
+  if (center || rect.top < box.top + 8 || rect.bottom > box.bottom - 8) {
+    scrollBox.scrollTop += rect.top - box.top - (box.height - rect.height) * .4;
+  }
+}
+function updateCounter() {
+  const n = results.length;
+  const label = n ? (current+1) + ' / ' + n : query.value ? '无结果' : '0 / 0';
+  $('number').textContent = label;
+  $('count').title = panel === 'results' ? '收起查找结果' : '展开查找结果';
+  $('count').setAttribute('aria-label',label + '，' + $('count').title);
+  $('count').classList.toggle('none',!n && !!query.value);
+  $('prev').disabled = $('next').disabled = !n;
+  $('clear').hidden = !query.value;
+  expanded('count',panel === 'results');
+  expanded('toggleResults',panel === 'results');
+  expanded('outline',panel === 'outline');
+}
+function selectRow() {
+  if (panel !== 'results') return;
+  $('items').querySelector('[aria-current]')?.removeAttribute('aria-current');
+  const row = $('items').children[current];
+  if (!results.length || !row) return;
+  row.setAttribute('aria-current','true');
+  row.scrollIntoView({block:'nearest'});
+}
+function jump(index, center = true) {
+  if (!results.length) return;
+  current = (index + results.length) % results.length;
+  updateCounter();
+  paint();
+  selectRow();
+  reveal(results[current].range,center);
+}
+function step(delta) {
+  if (!results.length) return;
+  if (current + delta === results.length) notice('已回到第一处');
+  else if (current + delta < 0) notice('已跳到最后一处');
+  jump(current + delta);
+}
+function resultRow({run,start,end}, index) {
+  const row = document.createElement('button');
+  const caption = document.createElement('small');
+  const section = document.createElement('span');
+  caption.dataset.n = String(index + 1).padStart(2,'0');
+  section.textContent = run.section;
+  caption.append(section);
+  const line = document.createElement('div');
+  line.className = 'snippet';
+  const mark = document.createElement('mark');
+  mark.textContent = run.text.slice(start,end);
+  const before = Array.from(run.text.slice(0,start).split('\n').at(-1));
+  const prefix = before.length > 6 ? '…' + before.slice(-6).join('').replace(/^[，。、\s]+/u,'') : before.join('');
+  line.append(prefix,mark,run.text.slice(end).split('\n')[0]);
+  row.append(caption,line);
+  row.onclick = () => {
+    if (narrow()) closePanel();
+    jump(index);
+  };
+  return row;
+}
+function fillPanel() {
+  const list = $('items');
+  list.replaceChildren();
+  if (!panel) return;
+  const showingResults = panel === 'results';
+  $('panelTitle').textContent = showingResults ? '查找结果' : '文档大纲';
+  $('total').hidden = !showingResults;
+  $('total').textContent = results.length;
+  if (showingResults) {
+    results.forEach((r,i) => list.append(resultRow(r,i)));
+    selectRow();
+  } else {
+    for (const h of doc.querySelectorAll('h1,h2,h3,h4,h5,h6')) {
+      const row = document.createElement('button');
+      row.textContent = h.textContent;
+      row.classList.toggle('indent',h.tagName !== 'H1');
+      row.onclick = () => {
+        if (narrow()) closePanel();
+        reveal(h,true);
+      };
+      list.append(row);
+    }
+  }
+  if (!list.childElementCount) {
+    const empty = document.createElement('p');
+    empty.className = 'empty';
+    empty.innerHTML = icon(showingResults ? 'search' : 'list');
+    empty.append(!showingResults ? '暂无标题' : query.value ? '未找到匹配内容' : '输入关键词查找');
+    list.append(empty);
+  }
+}
+function showPanel(name) {
+  $('notice').hidden = true;
+  panel = name;
+  $('side').hidden = !panel;
+  $('side').dataset.panel = name;
+  const modal = narrow() && !!panel;
+  $('shade').hidden = !modal;
+  document.querySelector('header').inert = modal;
+  document.querySelector('.editor').inert = modal;
+  updateCounter();
+  fillPanel();
+  if (modal) $('collapse').focus({preventScroll:true});
+}
+function closePanel() {
+  if (!narrow()) {
+    if (searching) wantResults = false;
+    else wantOutline = false;
+  }
+  showPanel('');
+}
+function togglePanel() {
+  if (panel) return closePanel();
+  if (!narrow()) {
+    if (searching) wantResults = true;
+    else wantOutline = true;
+  }
+  showPanel(searching ? 'results' : 'outline');
+  if (!narrow() && searching) reveal(results[current]?.range);
+}
+function resize() {
+  const target = searching ? (wantResults ? 'results' : '') : (wantOutline ? 'outline' : '');
+  showPanel(narrow() ? '' : target);
+  if (searching) reveal(results[current]?.range);
+}
+function refresh(editing = false) {
+  if (!searching) {
+    if (panel) fillPanel();
+    return;
+  }
+  const old = results[current]?.range;
+  results = findMatches(query.value);
+  current = 0;
+  if (editing && old && results.length) {
+    const i = results.findIndex(r => r.range.compareBoundaryPoints(Range.START_TO_START,old) >= 0);
+    current = i < 0 ? results.length-1 : i;
+  }
+  paint();
+  updateCounter();
+  fillPanel();
+  if (!editing) reveal(results[current]?.range);
+}
+function mode(on) {
+  searching = on;
+  $('back').hidden = on;
+  $('exitFind').hidden = !on;
+  $('normal').hidden = on;
+  $('find').hidden = !on;
+  $('hint').innerHTML = on ? '<kbd>Enter</kbd> 下一处　<kbd>Esc</kbd> 退出查找' : '<kbd>Ctrl</kbd> + <kbd>F</kbd> 查找';
+}
+function closeFind() {
+  lastQuery = query.value;
+  results = [];
+  paint();
+  mode(false);
+  showPanel(!narrow() && wantOutline ? 'outline' : '');
+  doc.focus({preventScroll:true});
+}
+function openFind() {
+  const sel = getSelection();
+  const selected = doc.contains(sel.anchorNode) && doc.contains(sel.focusNode) ? sel.toString() : '';
+  if (!searching) {
+    mode(true);
+    query.value = lastQuery;
+    showPanel(!narrow() && wantResults ? 'results' : '');
+  }
+  if (selected && !/[\r\n]/.test(selected)) query.value = selected;
+  refresh();
+  query.focus();
+  query.select();
+}
+function hideMenu() {
+  $('menu').hidden = true;
+  expanded('more',false);
+}
+$('more').onclick = () => {
+  $('menu').hidden = !$('menu').hidden;
+  expanded('more',!$('menu').hidden);
+};
+document.addEventListener('pointerdown',e => { if (!e.target.closest('#more,#menu')) hideMenu() });
+$('menuFind').onclick = () => { hideMenu(); openFind() };
+$('menuOutline').onclick = () => { hideMenu(); togglePanel() };
+$('back').onclick = () => notice('本原型仅演示当前文档');
+$('open').onclick = openFind;
+$('exitFind').onclick = $('exit').onclick = closeFind;
+$('collapse').onclick = $('shade').onclick = closePanel;
+$('outline').onclick = $('toggleResults').onclick = $('count').onclick = togglePanel;
+$('prev').onclick = () => step(-1);
+$('next').onclick = () => step(1);
+$('case').onclick = () => {
+  sensitive = !sensitive;
+  press('case', sensitive);
+  refresh();
+  notice(sensitive ? '区分大小写' : '忽略大小写');
+};
+$('clear').onclick = () => {
+  query.value = '';
+  refresh();
+  query.focus();
+};
+for (const id of ['prev','next','case','clear']) {
+  $(id).onmousedown = e => { if (document.activeElement === query) e.preventDefault() };
+}
+for (const field of [query,doc]) {
+  function update() {
+    if (field === doc) setDirty();
+    refresh(field === doc);
+  }
+  field.addEventListener('compositionstart',() => composing = true);
+  field.addEventListener('compositionend',() => { composing = false; update() });
+  field.addEventListener('input',e => { if (!composing && !e.isComposing) update() });
+}
+doc.onpaste = e => {
+  e.preventDefault();
+  document.execCommand('insertText',false,e.clipboardData.getData('text/plain'));
+};
+doc.ondrop = e => e.preventDefault();
+document.addEventListener('keydown',e => {
+  if (e.isComposing || composing || $('dialog').open) return;
+  if (e.key === 'Escape') {
+    if (!$('menu').hidden) hideMenu();
+    else if (narrow() && panel) closePanel();
+    else if (searching) closeFind();
+    else closePanel();
+  } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
+    e.preventDefault();
+    hideMenu();
+    if (narrow() && panel) closePanel();
+    openFind();
+  } else if (searching && (e.key === 'F3' || (e.key === 'Enter' && e.target === query))) {
+    e.preventDefault();
+    step(e.shiftKey ? -1 : 1);
+  }
+});
+$('save').onclick = () => {
+  saved = doc.innerText;
+  setDirty();
+  notice('已保存示例副本，仅本页有效');
+};
+function dialog(compare) {
+  $('dialogTitle').textContent = compare ? '上次保存的示例正文' : '交互说明';
+  $('instructions').hidden = compare;
+  $('comparison').hidden = !compare;
+  $('comparison').textContent = compare ? saved : '';
+  $('dialog').showModal();
+}
+$('compare').onclick = () => dialog(true);
+$('guide').onclick = () => dialog(false);
+$('dismiss').onclick = () => $('dialog').close();
+$('theme').onclick = () => {
+  const dark = document.documentElement.dataset.theme !== 'dark';
+  document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+  $('theme').innerHTML = icon(dark ? 'sun' : 'moon');
+  $('theme').title = dark ? '切换到浅色主题' : '切换到深色主题';
+  $('theme').setAttribute('aria-label',$('theme').title);
+};
+for (const id of ['narrow','wide']) {
+  $(id).onclick = () => {
+    app.classList.toggle('compact',id === 'narrow');
+    press('narrow',id === 'narrow');
+    press('wide',id === 'wide');
+  };
+}
+$('reset').onclick = () => location.reload();
+query.value = '灯塔';
+mode(true);
+refresh();
+resize();
+let previousWidth = app.clientWidth;
+new ResizeObserver(() => {
+  if (app.clientWidth === previousWidth) return;
+  previousWidth = app.clientWidth;
+  resize();
+}).observe(app);
+</script>
+</body>
+</html>
