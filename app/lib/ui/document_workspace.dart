@@ -18,6 +18,96 @@ enum _DocumentWorkspaceLayout {
   bool get usesOutlineDrawer => this == compact;
 }
 
+enum _DesktopDocumentPane { files, outline }
+
+/// The divider owns only its gesture state; the layout retains pane widths.
+class _DesktopPaneDivider extends StatefulWidget {
+  const _DesktopPaneDivider({
+    super.key,
+    required this.label,
+    required this.width,
+    required this.direction,
+    required this.onResize,
+  });
+
+  final String label;
+  final double width;
+  final int direction;
+  final ValueChanged<double?> onResize;
+
+  @override
+  State<_DesktopPaneDivider> createState() => _DesktopPaneDividerState();
+}
+
+class _DesktopPaneDividerState extends State<_DesktopPaneDivider> {
+  double? _startX;
+  double _startWidth = 0;
+  bool _hovered = false;
+  bool _focused = false;
+
+  void adjust(double delta) => widget.onResize(widget.width + delta);
+
+  void endDrag() => setState(() => _startX = null);
+
+  @override
+  Widget build(BuildContext context) => Semantics(
+    label: widget.label,
+    onIncrease: () => adjust(16),
+    onDecrease: () => adjust(-16),
+    child: Focus(
+      onFocusChange: (focused) => setState(() => _focused = focused),
+      onKeyEvent: (_, event) {
+        if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
+          return KeyEventResult.ignored;
+        }
+        final delta = switch (event.logicalKey) {
+          LogicalKeyboardKey.arrowLeft => -16.0,
+          LogicalKeyboardKey.arrowRight => 16.0,
+          _ => 0.0,
+        };
+        if (delta == 0) return KeyEventResult.ignored;
+        adjust(delta * widget.direction);
+        return KeyEventResult.handled;
+      },
+      child: MouseRegion(
+        cursor: SystemMouseCursors.resizeColumn,
+        onEnter: (_) => setState(() => _hovered = true),
+        onExit: (_) => setState(() => _hovered = false),
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onDoubleTap: () => widget.onResize(null),
+          onHorizontalDragStart: (event) => setState(() {
+            _startX = event.globalPosition.dx;
+            _startWidth = widget.width;
+          }),
+          onHorizontalDragUpdate: (event) {
+            final start = _startX;
+            if (start != null) {
+              widget.onResize(
+                _startWidth +
+                    (event.globalPosition.dx - start) * widget.direction,
+              );
+            }
+          },
+          onHorizontalDragEnd: (_) => endDrag(),
+          onHorizontalDragCancel: endDrag,
+          child: SizedBox(
+            width: 9,
+            child: Center(
+              child: ColoredBox(
+                color: _hovered || _focused || _startX != null
+                    ? Theme.of(context).colorScheme.primary
+                    : context.ruleColor,
+                child: const SizedBox(width: 2, height: double.infinity),
+              ),
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
+}
+
 /// The document browser can be placed on a page or in a workspace pane.
 class _DocumentBrowserPane extends StatelessWidget {
   const _DocumentBrowserPane({required this.header, required this.tree});
@@ -79,101 +169,285 @@ class _DocumentEditorPane extends StatelessWidget {
 }
 
 extension _DesktopDocumentWorkspace on _HomeState {
+  bool desktopFocusActive(_DocumentWorkspaceLayout layout) =>
+      _desktopFocusMode &&
+      !layout.usesOutlineDrawer &&
+      sessions[selected] != null;
+
+  bool desktopFilesShown(
+    _DocumentWorkspaceLayout layout,
+    LiveDocumentController? controller,
+  ) =>
+      !desktopFocusActive(layout) &&
+      switch (layout) {
+        _DocumentWorkspaceLayout.wide => _desktopFilesVisible,
+        _DocumentWorkspaceLayout.split =>
+          _desktopSplitPane == _DesktopDocumentPane.files ||
+              _desktopSplitPane == _DesktopDocumentPane.outline &&
+                  (controller == null || controller.engine.sourceMode),
+        _DocumentWorkspaceLayout.compact => false,
+      };
+
+  bool desktopOutlineShown(
+    _DocumentWorkspaceLayout layout,
+    LiveDocumentController? controller,
+  ) =>
+      controller != null &&
+      !controller.engine.sourceMode &&
+      !desktopFocusActive(layout) &&
+      switch (layout) {
+        _DocumentWorkspaceLayout.wide => _desktopOutlineVisible,
+        _DocumentWorkspaceLayout.split =>
+          _desktopSplitPane == _DesktopDocumentPane.outline,
+        _DocumentWorkspaceLayout.compact => false,
+      };
+
+  void openDesktopDrawer(_DesktopDocumentPane pane, {bool toggle = false}) {
+    final files = pane == _DesktopDocumentPane.files;
+    final drawer = files ? _desktopFiles : _desktopOutline;
+    final other = files ? _desktopOutline : _desktopFiles;
+    if (toggle && drawer.currentState?.closeIfOpen() == true) return;
+    other.currentState?.closeIfOpen();
+    drawer.currentState?.open();
+  }
+
+  void toggleDesktopPane(
+    _DocumentWorkspaceLayout layout,
+    _DesktopDocumentPane pane,
+  ) {
+    if (layout.usesOutlineDrawer) {
+      openDesktopDrawer(pane, toggle: true);
+      return;
+    }
+    final controller = liveControllers[selected];
+    final files = pane == _DesktopDocumentPane.files;
+    final showing = files
+        ? desktopFilesShown(layout, controller)
+        : desktopOutlineShown(layout, controller);
+    rebuild(() {
+      _desktopFocusMode = false;
+      if (layout == _DocumentWorkspaceLayout.wide) {
+        if (files) {
+          _desktopFilesVisible = !showing;
+        } else {
+          _desktopOutlineVisible = !showing;
+        }
+      } else {
+        _desktopSplitPane = showing ? null : pane;
+      }
+    });
+  }
+
+  void toggleDesktopFocus(_DocumentWorkspaceLayout layout) {
+    final session = sessions[selected];
+    if (session == null || layout.usesOutlineDrawer) return;
+    rebuild(() => _desktopFocusMode = !_desktopFocusMode);
+    if (_desktopFocusMode && !documentLocked(session.path)) {
+      editorKey.currentState?.widget.focusNode?.requestFocus();
+    }
+  }
+
+  void quickFindDesktopFile(_DocumentWorkspaceLayout layout) {
+    final navigation = navigationRevision;
+    if (layout.usesOutlineDrawer) {
+      if (sessions[selected] == null) {
+        _desktopFileHeader.currentState?.openSearch(selectQuery: true);
+        return;
+      }
+      openDesktopDrawer(_DesktopDocumentPane.files);
+    } else {
+      rebuild(() {
+        _desktopFocusMode = false;
+        if (layout == _DocumentWorkspaceLayout.wide) {
+          _desktopFilesVisible = true;
+        } else {
+          _desktopSplitPane = _DesktopDocumentPane.files;
+        }
+      });
+    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && navigation == navigationRevision) {
+        _desktopFileHeader.currentState?.openSearch(selectQuery: true);
+      }
+    });
+  }
+
+  KeyEventResult desktopWorkspaceKey(
+    _DocumentWorkspaceLayout layout,
+    KeyEvent event,
+  ) {
+    if (event is! KeyDownEvent || ModalRoute.of(context)?.isCurrent != true) {
+      return KeyEventResult.ignored;
+    }
+    final keys = HardwareKeyboard.instance;
+    if (keys.isAltPressed || keys.isMetaPressed || keys.isShiftPressed) {
+      return KeyEventResult.ignored;
+    }
+    if (!keys.isControlPressed &&
+        event.logicalKey == LogicalKeyboardKey.escape) {
+      if (_desktopFiles.currentState?.closeIfOpen() == true ||
+          _desktopOutline.currentState?.closeIfOpen() == true) {
+        return KeyEventResult.handled;
+      }
+      final scaffold = homeScaffold.currentState;
+      if (scaffold?.isDrawerOpen == true) {
+        scaffold!.closeDrawer();
+        return KeyEventResult.handled;
+      }
+      if (desktopFocusActive(layout)) {
+        toggleDesktopFocus(layout);
+        return KeyEventResult.handled;
+      }
+      return KeyEventResult.ignored;
+    }
+
+    final session = sessions[selected];
+    if (session != null && composing(session)) return KeyEventResult.ignored;
+    if (keys.isControlPressed &&
+        event.logicalKey == LogicalKeyboardKey.keyP &&
+        (session != null || tab == 0 && detail == null)) {
+      quickFindDesktopFile(layout);
+    } else if (!keys.isControlPressed &&
+        event.logicalKey == LogicalKeyboardKey.f8 &&
+        session != null &&
+        !layout.usesOutlineDrawer) {
+      toggleDesktopFocus(layout);
+    } else {
+      return KeyEventResult.ignored;
+    }
+    return KeyEventResult.handled;
+  }
+
   Widget desktopDocumentWorkspace(
     _DocumentWorkspaceLayout layout,
     DocumentSession? session, {
     required Widget? header,
   }) {
     final wide = layout == _DocumentWorkspaceLayout.wide;
-    final split = layout == _DocumentWorkspaceLayout.split;
     final controller = session == null ? null : liveControllers[session.path];
-    final hasOutline = controller != null && !controller.engine.sourceMode;
-    final showOutline = hasOutline && (wide || split && _desktopSplitOutline);
-    final showFiles = session == null || wide || split && !showOutline;
+    final showOutline = desktopOutlineShown(layout, controller);
+    final showFiles = session == null || desktopFilesShown(layout, controller);
     final showCenter = session != null || wide;
 
     return LayoutBuilder(
-      builder: (context, constraints) => Row(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          if (showFiles)
-            SizedBox(
-              key: const ValueKey('desktop-file-column'),
-              // Use pane proportions from the prototype without starving
-              // the editor at the minimum two- and three-pane widths.
-              width: showCenter
-                  ? (constraints.maxWidth * .21).clamp(236, 318).toDouble()
-                  : constraints.maxWidth,
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  if (!showCenter && header != null) header,
-                  Expanded(child: desktopFilesPane()),
-                ],
+      builder: (context, constraints) {
+        final width = constraints.maxWidth;
+        final paired = showFiles && showOutline;
+        final cap = paired
+            ? ((width - 590 - 18) / 2).clamp(210.0, 420.0)
+            : (width - 530 - 9).clamp(210.0, wide ? 420.0 : 385.0);
+        final filesWidth = (_desktopFilesWidth ?? (width * .21).clamp(236, 318))
+            .clamp(210, cap)
+            .toDouble();
+        final outlineWidth =
+            (_desktopOutlineWidth ?? (width * .19).clamp(230, 300))
+                .clamp(208, cap)
+                .toDouble();
+        return Row(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (showFiles)
+              SizedBox(
+                key: const ValueKey('desktop-file-column'),
+                width: showCenter ? filesWidth : width,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    if (!showCenter && header != null) header,
+                    Expanded(child: desktopFilesPane()),
+                  ],
+                ),
               ),
-            ),
-          if (showCenter)
-            Expanded(
-              key: const ValueKey('desktop-editor-column'),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  if (header != null)
-                    DecoratedBox(
-                      decoration: BoxDecoration(
-                        border: Border(
-                          bottom: BorderSide(color: context.ruleColor),
+            if (showFiles && session != null)
+              _DesktopPaneDivider(
+                key: const ValueKey('desktop-files-divider'),
+                label: s.get('desktopResizeFiles'),
+                width: filesWidth,
+                direction: 1,
+                onResize: (value) => rebuild(
+                  () => _desktopFilesWidth = value?.clamp(210, cap).toDouble(),
+                ),
+              ),
+            if (showCenter)
+              Expanded(
+                key: const ValueKey('desktop-editor-column'),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    if (header != null)
+                      DecoratedBox(
+                        decoration: BoxDecoration(
+                          border: Border(
+                            bottom: BorderSide(color: context.ruleColor),
+                          ),
                         ),
+                        child: header,
                       ),
-                      child: header,
-                    ),
-                  Expanded(
-                    child: session == null
-                        ? Center(
-                            child: Text(
-                              s.get('chooseDocument'),
-                              style: TextStyle(color: context.secondaryText),
-                            ),
-                          )
-                        : ExcludeFocus(
-                            excluding: documentLocked(session.path),
-                            child: AbsorbPointer(
-                              absorbing: documentLocked(session.path),
-                              child: Padding(
-                                padding: const EdgeInsets.fromLTRB(
-                                  16,
-                                  12,
-                                  16,
-                                  24,
+                    Expanded(
+                      child: session == null
+                          ? Center(
+                              child: Text(
+                                s.get('chooseDocument'),
+                                style: TextStyle(color: context.secondaryText),
+                              ),
+                            )
+                          : ExcludeFocus(
+                              excluding: documentLocked(session.path),
+                              child: AbsorbPointer(
+                                absorbing: documentLocked(session.path),
+                                child: Align(
+                                  alignment: Alignment.topCenter,
+                                  child: ConstrainedBox(
+                                    key: const ValueKey(
+                                      'desktop-reading-width',
+                                    ),
+                                    constraints: BoxConstraints(
+                                      maxWidth: _desktopFullWidth
+                                          ? double.infinity
+                                          : 960,
+                                    ),
+                                    child: SizedBox.expand(
+                                      child: Padding(
+                                        padding: const EdgeInsets.fromLTRB(
+                                          16,
+                                          12,
+                                          16,
+                                          24,
+                                        ),
+                                        child: documentEditorPane(session),
+                                      ),
+                                    ),
+                                  ),
                                 ),
-                                child: documentEditorPane(session),
                               ),
                             ),
-                          ),
-                  ),
-                ],
-              ),
-            ),
-          if (showOutline)
-            SizedBox(
-              width: (constraints.maxWidth * .19).clamp(230, 300).toDouble(),
-              child: DecoratedBox(
-                decoration: BoxDecoration(
-                  border: Border(left: BorderSide(color: context.ruleColor)),
-                ),
-                child: Padding(
-                  padding: const EdgeInsets.only(left: 1),
-                  child: outline(
-                    controller,
-                    wide
-                        ? null
-                        : () => rebuild(() => _desktopSplitOutline = false),
-                  ),
+                    ),
+                  ],
                 ),
               ),
-            ),
-        ],
-      ),
+            if (showOutline) ...[
+              _DesktopPaneDivider(
+                key: const ValueKey('desktop-outline-divider'),
+                label: s.get('desktopResizeOutline'),
+                width: outlineWidth,
+                direction: -1,
+                onResize: (value) => rebuild(
+                  () =>
+                      _desktopOutlineWidth = value?.clamp(208, cap).toDouble(),
+                ),
+              ),
+              SizedBox(
+                key: const ValueKey('desktop-outline-column'),
+                width: outlineWidth,
+                child: outline(
+                  controller!,
+                  () => toggleDesktopPane(layout, _DesktopDocumentPane.outline),
+                ),
+              ),
+            ],
+          ],
+        );
+      },
     );
   }
 
@@ -186,7 +460,7 @@ extension _DesktopDocumentWorkspace on _HomeState {
       ),
       child: Padding(
         padding: const EdgeInsets.fromLTRB(12, 10, 13, 12),
-        child: documentBrowser(),
+        child: documentBrowser(desktop: true),
       ),
     ),
   );

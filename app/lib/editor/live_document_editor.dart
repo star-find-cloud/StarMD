@@ -666,6 +666,10 @@ class _LiveDocumentEditorState extends State<LiveDocumentEditor> {
           child: live.FlarkEditorWidget(
             key: _surface,
             readingPosition: widget.controller.readingPosition,
+            onReadingViewportChanged:
+                Theme.of(context).platform == TargetPlatform.windows
+                ? widget.controller.updateReadingHeading
+                : null,
             linkPopoverBuilder: (_, actions) =>
                 LinkMenu(actions: actions, strings: s, open: widget.onOpenLink),
             presentResourceEditor: (_, session) => showPanelDialog<void>(

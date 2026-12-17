@@ -7,12 +7,14 @@ class _DocumentHeader extends StatefulWidget {
     required this.initialQuery,
     required this.onSearch,
     required this.onImport,
+    this.dismissDrawer,
   });
 
   final Strings strings;
   final String initialQuery;
   final ValueChanged<String> onSearch;
   final VoidCallback? onImport;
+  final bool Function()? dismissDrawer;
 
   @override
   State<_DocumentHeader> createState() => _DocumentHeaderState();
@@ -41,9 +43,15 @@ class _DocumentHeaderState extends State<_DocumentHeader> {
     super.dispose();
   }
 
-  void openSearch() {
+  void openSearch({bool selectQuery = false}) {
     setState(() => searching = true);
     inputFocus.requestFocus();
+    if (selectQuery) {
+      controller.selection = TextSelection(
+        baseOffset: 0,
+        extentOffset: controller.text.length,
+      );
+    }
   }
 
   void closeSearch() {
@@ -96,8 +104,13 @@ class _DocumentHeaderState extends State<_DocumentHeader> {
                           width: constraints.maxWidth,
                           child: CallbackShortcuts(
                             bindings: {
-                              const SingleActivator(LogicalKeyboardKey.escape):
-                                  closeSearch,
+                              const SingleActivator(
+                                LogicalKeyboardKey.escape,
+                              ): () {
+                                if (widget.dismissDrawer?.call() != true) {
+                                  closeSearch();
+                                }
+                              },
                             },
                             child: TextField(
                               controller: controller,

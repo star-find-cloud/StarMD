@@ -1,4 +1,5 @@
 import 'package:flark/session.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flark_flutter/flark_flutter_legacy.dart' as live;
 import 'package:flark_flutter/code.dart';
 
@@ -23,6 +24,11 @@ class LiveDocumentController {
   final live.FlarkEditor engine;
   final FenceInputController input;
   final readingPosition = live.FlarkReadingPosition();
+  final _readingHeading = ValueNotifier<int?>(null);
+
+  /// Source line of the heading at the reading viewport, not the caret.
+  ValueListenable<int?> get readingHeading => _readingHeading;
+
   // The mounted editor owns geometry and focus. A replacement controller
   // consumes this one-shot anchor after the new projection has been laid out.
   ({int offset, double y, bool focused})? Function()? readViewport;
@@ -51,6 +57,31 @@ class LiveDocumentController {
     return _outlines[rows] = List.unmodifiable(
       headings.isEmpty ? entries(live.RowKind.paragraph) : headings,
     );
+  }
+
+  void updateReadingHeading(double Function(int) sourceY, bool atEnd) {
+    final entries = outlineRows;
+    if (entries.isEmpty || entries.first.kind != live.RowKind.heading) {
+      _readingHeading.value = null;
+      return;
+    }
+    if (atEnd) {
+      _readingHeading.value = entries.last.firstLine;
+      return;
+    }
+    // Match the desktop prototype. Search ordered headings without scanning
+    // the outline on every scroll frame.
+    var low = 0;
+    var high = entries.length;
+    while (low < high) {
+      final mid = (low + high) ~/ 2;
+      if (sourceY(entries[mid].sourceForDisplay(0)) < 48) {
+        low = mid + 1;
+      } else {
+        high = mid;
+      }
+    }
+    _readingHeading.value = entries[low > 0 ? low - 1 : 0].firstLine;
   }
 
   bool _updating = false;
@@ -125,6 +156,7 @@ class LiveDocumentController {
     source.removeListener(_fromSource);
     input.removeListener(_fromLive);
     input.dispose();
+    _readingHeading.dispose();
     lease.dispose();
   }
 

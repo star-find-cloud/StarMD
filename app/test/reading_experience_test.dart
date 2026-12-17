@@ -116,8 +116,15 @@ void main() {
         await tester.pumpAndSettle();
       }
       expect(find.text('Finish'), findsNothing);
-      expect(tester.getRect(editor), before);
-      if (!mobile) {
+      if (mobile) {
+        expect(tester.getRect(editor), before);
+      } else {
+        // Closing the outline now leaves both side panes closed. Opening
+        // Files explicitly restores the original split layout.
+        expect(tester.getRect(editor).width, greaterThan(before.width));
+        await tester.tap(find.byKey(const ValueKey('desktop-toggle-files')));
+        await tester.pumpAndSettle();
+        expect(tester.getRect(editor), before);
         await open();
         controller.input.command(
           live.SetSelection(0, controller.engine.source.length),

@@ -109,8 +109,15 @@ extension _DocumentOutline on _HomeState {
                   itemBuilder: (context, index) {
                     final row = entries[index];
                     final indent = (row.headingLevel - 1).clamp(0, 5) * 9.0;
-                    return ListTile(
+                    Widget tile({required bool active}) => ListTile(
                       key: ValueKey(row.firstLine),
+                      selected: active,
+                      selectedColor: Theme.of(context)
+                          .colorScheme
+                          .onSecondaryContainer,
+                      selectedTileColor: Theme.of(context)
+                          .colorScheme
+                          .secondaryContainer,
                       dense: true,
                       contentPadding: EdgeInsetsDirectional.only(
                         start: 12 + indent,
@@ -121,7 +128,7 @@ extension _DocumentOutline on _HomeState {
                         maxLines: 2,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
-                          fontWeight: row.headingLevel == 1
+                          fontWeight: active || row.headingLevel == 1
                               ? FontWeight.w600
                               : FontWeight.normal,
                         ),
@@ -137,6 +144,16 @@ extension _DocumentOutline on _HomeState {
                           row.sourceForDisplay(0),
                         );
                       },
+                    );
+                    if (Theme.of(context).platform != TargetPlatform.windows ||
+                        row.kind != live.RowKind.heading) {
+                      return tile(active: false);
+                    }
+                    return ValueListenableBuilder<int?>(
+                      key: ValueKey(row.firstLine),
+                      valueListenable: controller.readingHeading,
+                      builder: (context, heading, _) =>
+                          tile(active: heading == row.firstLine),
                     );
                   },
                 );

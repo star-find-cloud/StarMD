@@ -105,6 +105,7 @@ extension _HomeViews on _HomeState {
     _desktopOutline.currentState?.closeIfOpen();
     rebuild(() {
       navigationRevision++;
+      _desktopFocusMode = false;
       tab = index;
       selected = null;
       detail = null;
@@ -113,6 +114,7 @@ extension _HomeViews on _HomeState {
 
   void back() => rebuild(() {
     navigationRevision++;
+    _desktopFocusMode = false;
     selected = null;
     detail = null;
   });
@@ -245,32 +247,73 @@ extension _HomeViews on _HomeState {
                         onPressed: () => Scaffold.of(context).openDrawer(),
                       ),
                     ),
-                  if (desktopDocument &&
-                      layout != _DocumentWorkspaceLayout.wide)
+                  if (desktopDocument) ...[
                     IconButton(
-                      tooltip: s.get('documentFiles'),
+                      key: const ValueKey('desktop-toggle-files'),
+                      tooltip: s.get(
+                        desktopFilesShown(layout, controller)
+                            ? 'closeDocumentFiles'
+                            : 'documentFiles',
+                      ),
                       icon: const Icon(Icons.folder_outlined),
-                      onPressed: () {
-                        if (overlay) {
-                          _desktopFiles.currentState?.open();
-                        } else {
-                          rebuild(() => _desktopSplitOutline = false);
-                        }
-                      },
+                      onPressed: () =>
+                          toggleDesktopPane(layout, _DesktopDocumentPane.files),
                     ),
-                  if (controller != null &&
-                      (!desktopDocument ||
-                          layout != _DocumentWorkspaceLayout.wide))
+                    if (controller != null)
+                      ListenableBuilder(
+                        listenable: controller.input,
+                        builder: (_, _) => controller.engine.sourceMode
+                            ? const SizedBox.shrink()
+                            : IconButton(
+                                key: const ValueKey('desktop-toggle-outline'),
+                                tooltip: s.get(
+                                  desktopOutlineShown(layout, controller)
+                                      ? 'closeOutline'
+                                      : 'outline',
+                                ),
+                                icon: const Icon(Icons.toc),
+                                onPressed: () => toggleDesktopPane(
+                                  layout,
+                                  _DesktopDocumentPane.outline,
+                                ),
+                              ),
+                      ),
+                    if (!overlay) ...[
+                      IconButton(
+                        key: const ValueKey('desktop-toggle-width'),
+                        isSelected: _desktopFullWidth,
+                        tooltip: s.get(
+                          _desktopFullWidth
+                              ? 'desktopComfortableWidth'
+                              : 'desktopFullWidth',
+                        ),
+                        icon: const Icon(Icons.width_normal),
+                        selectedIcon: const Icon(Icons.width_full),
+                        onPressed: () => rebuild(
+                          () => _desktopFullWidth = !_desktopFullWidth,
+                        ),
+                      ),
+                      IconButton(
+                        key: const ValueKey('desktop-toggle-focus'),
+                        isSelected: desktopFocusActive(layout),
+                        tooltip: s.get(
+                          desktopFocusActive(layout)
+                              ? 'desktopExitFocus'
+                              : 'desktopEnterFocus',
+                        ),
+                        icon: const Icon(Icons.fullscreen),
+                        selectedIcon: const Icon(Icons.fullscreen_exit),
+                        onPressed: () => toggleDesktopFocus(layout),
+                      ),
+                    ],
+                  ] else if (controller != null)
                     ListenableBuilder(
                       listenable: controller.input,
                       builder: (ctx, _) => controller.engine.sourceMode
                           ? const SizedBox.shrink()
                           : IconButton(
                               tooltip: s.get(
-                                !overlay &&
-                                        (desktopDocument
-                                            ? _desktopSplitOutline
-                                            : _outlinePinned)
+                                !overlay && _outlinePinned
                                     ? 'closeOutline'
                                     : 'outline',
                               ),
@@ -280,11 +323,6 @@ extension _HomeViews on _HomeState {
                                   Scaffold.of(ctx).openDrawer();
                                 } else if (overlay) {
                                   _desktopOutline.currentState?.open();
-                                } else if (desktopDocument) {
-                                  rebuild(
-                                    () => _desktopSplitOutline =
-                                        !_desktopSplitOutline,
-                                  );
                                 } else {
                                   rebuild(
                                     () => _outlinePinned = !_outlinePinned,
@@ -951,9 +989,12 @@ extension _HomeViews on _HomeState {
   Widget documents({required double width}) =>
       page(documentBrowser(), width: width, side: 20);
 
-  Widget documentBrowser() => _DocumentBrowserPane(
+  Widget documentBrowser({bool desktop = false}) => _DocumentBrowserPane(
     header: _DocumentHeader(
-      key: ValueKey(workspaces.activeId),
+      key: desktop ? _desktopFileHeader : ValueKey(workspaces.activeId),
+      dismissDrawer: desktop
+          ? () => _desktopFiles.currentState?.closeIfOpen() == true
+          : null,
       strings: s,
       initialQuery: search,
       onSearch: (value) => rebuild(() => search = value),

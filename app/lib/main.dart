@@ -578,7 +578,14 @@ class _HomeState extends State<Home> {
   List<String> paths = [];
   bool showEmptyFolders = false;
   bool _outlinePinned = false;
-  bool _desktopSplitOutline = false;
+  _DesktopDocumentPane? _desktopSplitPane = _DesktopDocumentPane.files;
+  bool _desktopFilesVisible = true;
+  bool _desktopOutlineVisible = true;
+  bool _desktopFocusMode = false;
+  bool _desktopFullWidth = false;
+  double? _desktopFilesWidth;
+  double? _desktopOutlineWidth;
+  final _desktopFileHeader = GlobalKey<_DocumentHeaderState>();
   final _desktopOutline = GlobalKey<_DesktopWorkspaceDrawerState>();
   final _desktopFiles = GlobalKey<_DesktopWorkspaceDrawerState>();
   final homeScaffold = GlobalKey<ScaffoldState>();
@@ -1121,8 +1128,10 @@ class _HomeState extends State<Home> {
         android: android,
       );
       final controller = liveControllers[selected];
-      final rail = windows && layout != _DocumentWorkspaceLayout.compact;
-      return Stack(
+      final focusMode = windows && desktopFocusActive(layout);
+      final rail =
+          windows && layout != _DocumentWorkspaceLayout.compact && !focusMode;
+      final workspace = Stack(
         fit: StackFit.expand,
         children: [
           Row(
@@ -1154,6 +1163,14 @@ class _HomeState extends State<Home> {
             ),
         ],
       );
+      return windows
+          ? Focus(
+              autofocus: true,
+              skipTraversal: true,
+              onKeyEvent: (_, event) => desktopWorkspaceKey(layout, event),
+              child: workspace,
+            )
+          : workspace;
     },
   );
 }

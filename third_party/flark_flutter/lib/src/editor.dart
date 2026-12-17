@@ -44,6 +44,7 @@ class FlarkEditorWidget extends StatefulWidget {
     this.onCaretBoundsChanged,
     this.focusNode,
     this.readingPosition,
+    this.onReadingViewportChanged,
     this.style,
     this.theme,
     this.linkPopoverBuilder,
@@ -83,6 +84,12 @@ class FlarkEditorWidget extends StatefulWidget {
   /// Optional in-memory reading position for one document, independent of
   /// the caret.
   final FlarkReadingPosition? readingPosition;
+
+  /// After layout, report the vertical position of a logical UTF-16 source
+  /// offset relative to the viewport top. Use `sourceY` only in the callback.
+  /// `atEnd` is true at the end of scrollable content, not for a short page.
+  final void Function(double Function(int) sourceY, bool atEnd)?
+  onReadingViewportChanged;
   final TextStyle? style;
   final FlarkThemeData? theme;
   final FlarkLinkPopoverBuilder? linkPopoverBuilder;
@@ -247,6 +254,7 @@ class FlarkEditorWidgetState extends State<FlarkEditorWidget> {
     c.addListener(_changed);
     _scroll.addListener(_scrolled);
     _restoreReadingAnchor();
+    if (widget.onReadingViewportChanged != null) _scheduleGeometry();
     // A caller can request an external focus node while automatic loading is
     // still showing its placeholder. Attach input when that focused view mounts.
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -269,7 +277,10 @@ class FlarkEditorWidgetState extends State<FlarkEditorWidget> {
     super.didUpdateWidget(old);
     final readingChanged = old.readingPosition != widget.readingPosition;
     if (readingChanged) _rememberReadingAnchor(old.readingPosition);
-    if (widget.editingCodeRow != null) _scheduleGeometry();
+    if (widget.editingCodeRow != null ||
+        widget.onReadingViewportChanged != null) {
+      _scheduleGeometry();
+    }
     if (old.theme != widget.theme || old.style != widget.style) _theme = null;
     if (old.controller != c || old.readOnly != widget.readOnly) {
       _clearPreviewGestures();
@@ -544,6 +555,17 @@ class FlarkEditorWidgetState extends State<FlarkEditorWidget> {
       if (!mounted) return;
       final surface = _surface;
       if (surface == null || !surface.hasSize) return;
+      final viewport = widget.onReadingViewportChanged;
+      if (viewport != null &&
+          _scroll.hasClients &&
+          _scroll.position.hasContentDimensions) {
+        final position = _scroll.position;
+        final top = position.pixels;
+        viewport(
+          (source) => surface.caretRectAt(source).top - top,
+          position.maxScrollExtent > 0 && position.extentAfter <= 1,
+        );
+      }
       final row = widget.editingCodeRow;
       if (row != null) {
         final rect = surface.codeLanguageRect(row);
@@ -1080,7 +1102,14 @@ class FlarkEditorWidgetState extends State<FlarkEditorWidget> {
   /// A touch under which the document scrolled past the touch slop is a
   /// scroll, not a tap, whatever the finger's own movement. A scroll hides the
   /// menu; it returns when a scroll ends with the selection in view.
-  bool _scrollNotification(ScrollNotification notification) {
+  bool _viewportNotification(Notification notification) {
+    if (notification is ScrollMetricsNotification &&
+        notification.depth == 0 &&
+        widget.onReadingViewportChanged != null) {
+      _scheduleGeometry();
+      WidgetsBinding.instance.ensureVisualUpdate();
+    }
+    if (notification is! ScrollNotification) return false;
     final touch = _touch;
     if (touch != null && notification is ScrollUpdateNotification) {
       final scrolled = touch.scrolled + (notification.scrollDelta ?? 0).abs();
@@ -2141,8 +2170,8 @@ class FlarkEditorWidgetState extends State<FlarkEditorWidget> {
                           _dragging = false;
                           _pressedImage = null;
                         },
-                        child: NotificationListener<ScrollNotification>(
-                          onNotification: _scrollNotification,
+                        child: NotificationListener<Notification>(
+                          onNotification: _viewportNotification,
                           child: Scrollbar(
                             controller: _scroll,
                             child: SingleChildScrollView(

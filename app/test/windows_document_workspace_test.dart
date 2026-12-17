@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flark_flutter/flark_flutter_legacy.dart' as live;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:starmd/editor/live_document_controller.dart';
 import 'package:starmd/editor/live_document_editor.dart';
@@ -499,6 +500,199 @@ void main() {
       await tester.pumpWidget(const SizedBox());
     },
   );
+
+  testWidgets('desktop panes resize independently and focus restores layout', (
+    tester,
+  ) async {
+    final app = await _Workspace.start(tester, width: 1920);
+    await app.open('beta.md');
+    final controller = app.controller;
+    final editorState = tester.state<live.FlarkEditorWidgetState>(_surface);
+    final scrollable = find.descendant(
+      of: _surface,
+      matching: find.byType(Scrollable),
+    );
+    final viewport = tester.state<ScrollableState>(scrollable).position;
+    final filesToggle = find.byKey(const ValueKey('desktop-toggle-files'));
+    final outlineToggle = find.byKey(const ValueKey('desktop-toggle-outline'));
+    final widthToggle = find.byKey(const ValueKey('desktop-toggle-width'));
+    final filesGrip = find.byKey(const ValueKey('desktop-files-divider'));
+    final outlineGrip = find.byKey(const ValueKey('desktop-outline-divider'));
+    final filesColumn = find.byKey(const ValueKey('desktop-file-column'));
+    final outlineColumn = find.byKey(const ValueKey('desktop-outline-column'));
+
+    final initialFiles = tester.getSize(filesColumn).width;
+    final initialOutline = tester.getSize(outlineColumn).width;
+    for (final (grip, column, distance, initial) in [
+      (filesGrip, filesColumn, 88.0, initialFiles),
+      (outlineGrip, outlineColumn, -74.0, initialOutline),
+    ]) {
+      await tester.drag(grip, Offset(distance, 0));
+      await tester.pumpAndSettle();
+      expect(tester.getSize(column).width, greaterThan(initial + 30));
+      await tester.tap(grip);
+      await tester.pump(const Duration(milliseconds: 55));
+      await tester.tap(grip);
+      await tester.pumpAndSettle();
+      expect(tester.getSize(column).width, closeTo(initial, 1));
+    }
+
+    await tester.tap(filesToggle);
+    await tester.pumpAndSettle();
+    expect(_files, findsNothing);
+    expect(_outline, findsOneWidget);
+    await tester.tap(outlineToggle);
+    await tester.pumpAndSettle();
+    expect(_outline, findsNothing);
+    await tester.tap(outlineToggle);
+    await tester.pumpAndSettle();
+    expect(_outline, findsOneWidget);
+    expect(_files, findsNothing);
+
+    final comfortable = tester.getSize(_editor).width;
+    await tester.tap(widthToggle);
+    await tester.pumpAndSettle();
+    expect(tester.getSize(_editor).width, greaterThan(comfortable + 200));
+    final paragraph = controller.engine.source.indexOf('Second');
+    controller.input.command(live.SetSelection(paragraph, paragraph + 6));
+    await tester.pumpAndSettle();
+    final selection = controller.engine.selection;
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.f8);
+    await tester.pumpAndSettle();
+    expect(_rail, findsNothing);
+    expect(_files, findsNothing);
+    expect(_outline, findsNothing);
+    expect(controller.engine.selection, selection);
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(_rail, findsOneWidget);
+    expect(_outline, findsOneWidget);
+    expect(_files, findsNothing);
+    expect(
+      tester.state<live.FlarkEditorWidgetState>(_surface),
+      same(editorState),
+    );
+    expect(tester.state<ScrollableState>(scrollable).position, same(viewport));
+    expect(app.controller, same(controller));
+    expect(controller.engine.selection, selection);
+
+    await tester.tap(widthToggle);
+    await tester.pumpAndSettle();
+    expect(tester.getSize(_editor).width, closeTo(comfortable, 1));
+    await app.resize(1200);
+    await tester.tap(filesToggle);
+    await tester.pumpAndSettle();
+    await tester.drag(filesGrip, const Offset(400, 0));
+    await tester.pumpAndSettle();
+    expect(tester.getSize(_editor).width, greaterThan(540));
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('Ctrl+P opens file filtering and Escape closes the top drawer', (
+    tester,
+  ) async {
+    final app = await _Workspace.start(tester, width: 1080);
+    await app.open('beta.md');
+    final outlineToggle = find.byKey(const ValueKey('desktop-toggle-outline'));
+    final field = find.byWidgetPredicate(
+      (widget) =>
+          widget is TextField &&
+          widget.decoration?.hintText == 'Search filenames',
+    );
+
+    Future<void> ctrlP() async {
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      try {
+        await tester.sendKeyEvent(LogicalKeyboardKey.keyP);
+      } finally {
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      }
+      await tester.pumpAndSettle();
+    }
+
+    void expectFocusedFilter() {
+      expect(field.hitTestable(), findsOneWidget);
+      expect(tester.widget<TextField>(field).focusNode?.hasFocus, isTrue);
+    }
+
+    await tester.tap(outlineToggle);
+    await tester.pumpAndSettle();
+    expect(_files, findsNothing);
+
+    await ctrlP();
+    expectFocusedFilter();
+    expect(_outline, findsNothing);
+    await tester.enterText(field, 'alpha');
+    await tester.pumpAndSettle();
+    expect(_file('guides/alpha.md').hitTestable(), findsOneWidget);
+    expect(_file('beta.md'), findsNothing);
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(field, findsNothing);
+    expect(_file('beta.md').hitTestable(), findsOneWidget);
+    expect(app.controller.source.session.path, 'beta.md');
+
+    await app.resize(780);
+    await tester.tap(outlineToggle);
+    await tester.pumpAndSettle();
+    expect(_outline.hitTestable(), findsOneWidget);
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(_outline, findsNothing);
+    expect(_editor, findsOneWidget);
+
+    await ctrlP();
+    expectFocusedFilter();
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(_files, findsNothing);
+    expect(_editor, findsOneWidget);
+
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(_editor, findsNothing);
+    await ctrlP();
+    expectFocusedFilter();
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('desktop shortcuts leave Ctrl+B and Ctrl+S with the editor', (
+    tester,
+  ) async {
+    final app = await _Workspace.start(tester, width: 1440);
+    await app.open('beta.md');
+    final controller = app.controller;
+    final start = controller.engine.source.indexOf('Second');
+    await tester.runAsync(() async {
+      tester.widget<live.FlarkEditorWidget>(_surface).focusNode!.requestFocus();
+    });
+    await tester.pumpAndSettle();
+    controller.input.command(live.SetSelection(start, start + 6));
+    await tester.pumpAndSettle();
+
+    Future<void> shortcut(LogicalKeyboardKey key) async {
+      await tester.runAsync(() async {
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+        try {
+          await tester.sendKeyEvent(key);
+        } finally {
+          await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+        }
+      });
+      await tester.pump();
+    }
+
+    await shortcut(LogicalKeyboardKey.keyB);
+    expect(controller.engine.source, contains('**Second**'));
+    await shortcut(LogicalKeyboardKey.keyS);
+    await app.until(() => !controller.source.session.dirty, 'keyboard save');
+    final disk = await tester.runAsync(
+      () => File('${app.fixture.store.root.path}/beta.md').readAsString(),
+    );
+    expect(disk, contains('**Second**'));
+    await tester.pumpWidget(const SizedBox());
+  });
 
   testWidgets(
     'Windows tree remains lazy and restores its scroll when switching panels',
