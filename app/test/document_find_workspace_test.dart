@@ -111,7 +111,7 @@ Future<void> _key(
 }
 
 void main() {
-  testWidgets('Windows keyboard find, resize, regex replace and one undo', (
+  testWidgets('Windows find, resize, regex save and undo with semantics', (
     tester,
   ) async {
     final app = await _FindWorkspace.open(
@@ -167,6 +167,12 @@ void main() {
           .length,
       3,
     );
+
+    await tester.binding.setSurfaceSize(const Size(1190, 760));
+    await tester.pumpAndSettle();
+    expect(_find('results'), findsOneWidget);
+    expect(tester.state<live.FlarkEditorWidgetState>(_surface), same(surface));
+    expect(doc.find.currentIndex, 2);
 
     await tester.binding.setSurfaceSize(const Size(790, 760));
     await tester.pumpAndSettle();
@@ -227,6 +233,53 @@ void main() {
     expect(_find('panel'), findsNothing);
     expect(tester.state<live.FlarkEditorWidgetState>(_surface), same(surface));
     expect(focus.hasFocus, isTrue);
+    await tester.pumpWidget(const SizedBox());
+  }, semanticsEnabled: true);
+
+  testWidgets('Windows find edits cannot bypass external save review', (
+    tester,
+  ) async {
+    const original = '# Route\r\n\r\n8 km, 6 KM, 7 km\r\n';
+    final app = await _FindWorkspace.open(
+      tester,
+      platform: TargetPlatform.windows,
+      width: 1510,
+      original: original,
+    );
+    final doc = app.document;
+    final file = File('${app.fixture.store.root.path}/route.md');
+    await _key(tester, LogicalKeyboardKey.keyH, control: true);
+    await tester.enterText(_find('query'), 'km');
+    await app.until(() => doc.find.result?.matches.length == 3);
+    await tester.tap(_find('case'));
+    await app.until(() => doc.find.result?.matches.length == 2);
+    await tester.enterText(_find('replacement'), r'$5');
+    await _key(tester, LogicalKeyboardKey.enter);
+    await app.until(() => doc.find.result?.matches.length == 1);
+    const replaced = '# Route\r\n\r\n8 \$5, 6 KM, 7 km\r\n';
+    expect(doc.source.session.text, replaced);
+    expect(await tester.runAsync(file.readAsString), original);
+
+    const disk = 'External modification\r\n';
+    await tester.runAsync(() => file.writeAsString(disk));
+    await _key(tester, LogicalKeyboardKey.keyS, control: true, realIo: true);
+    await app.until(() => find.text('Overwrite disk').evaluate().isNotEmpty);
+    expect(doc.source.session.text, replaced);
+    expect(doc.source.session.dirty, isTrue);
+    expect(await tester.runAsync(file.readAsString), disk);
+
+    final overwrite = find.text('Overwrite disk').hitTestable();
+    await app.until(() => overwrite.evaluate().isNotEmpty);
+    await tester.runAsync(() => tester.tap(overwrite));
+    final confirm = find.text('Confirm').hitTestable();
+    await app.until(() => confirm.evaluate().isNotEmpty);
+    const newer = 'Newer external modification';
+    await tester.runAsync(() => file.writeAsString(newer, flush: true));
+    await tester.runAsync(() => tester.tap(confirm));
+    await app.until(() => find.text(newer).evaluate().isNotEmpty);
+    expect(doc.source.session.text, replaced);
+    expect(doc.source.session.dirty, isTrue);
+    expect(await tester.runAsync(file.readAsString), newer);
     await tester.pumpWidget(const SizedBox());
   });
 

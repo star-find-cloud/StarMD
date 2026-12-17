@@ -6,9 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:starmd/editor/document_find_panel.dart';
 
 void main() {
-  testWidgets('find controls fit narrow widths in light and dark', (
-    tester,
-  ) async {
+  testWidgets('find controls fit phone widths at large text', (tester) async {
     final query = TextEditingController(text: 'needle');
     final replacement = TextEditingController(text: 'next');
     final queryFocus = FocusNode();
@@ -17,11 +15,20 @@ void main() {
     var exits = 0, replacements = 0, submitted = 0, replacedOne = 0;
     debugDefaultTargetPlatformOverride = TargetPlatform.android;
     addTearDown(() => debugDefaultTargetPlatformOverride = null);
-    for (final width in [320.0, 360.0, 390.0, 900.0]) {
+    for (final (width, scale) in [
+      for (final width in [320.0, 360.0, 390.0])
+        for (final scale in [1.0, 2.0]) (width, scale),
+      (900.0, 1.0),
+    ]) {
       for (final brightness in Brightness.values) {
         await tester.pumpWidget(
           MaterialApp(
             theme: ThemeData(brightness: brightness),
+            builder: (context, page) => MediaQuery(
+              data: MediaQuery.of(context)
+                  .copyWith(textScaler: TextScaler.linear(scale)),
+              child: page!,
+            ),
             home: Scaffold(
               body: Align(
                 alignment: Alignment.topLeft,
@@ -44,7 +51,7 @@ void main() {
                     preview: 'needle → next',
                     canReplace: true,
                     canReplaceAll: true,
-                    canUndo: false,
+                    canUndo: true,
                     onClose: () => exits++,
                     onToggleCase: nothing,
                     onToggleRegex: nothing,
@@ -61,7 +68,41 @@ void main() {
             ),
           ),
         );
-        expect(tester.takeException(), isNull);
+        final scenario = 'width=$width, scale=$scale, brightness=$brightness';
+        expect(tester.takeException(), isNull, reason: scenario);
+        for (final control in [
+          'exit',
+          'query',
+          'clear',
+          'case',
+          'regex',
+          'count',
+          'previous',
+          'next',
+          'toggle-replace',
+          'replacement',
+          'undo',
+          'replace',
+          'replace-all',
+        ]) {
+          final finder = find.byKey(ValueKey('document-find-$control'));
+          expect(
+            finder.hitTestable(),
+            findsOneWidget,
+            reason: '$control, $scenario',
+          );
+          final rect = tester.getRect(finder);
+          expect(
+            rect.left,
+            greaterThanOrEqualTo(0),
+            reason: '$control, $scenario',
+          );
+          expect(
+            rect.right,
+            lessThanOrEqualTo(width),
+            reason: '$control, $scenario',
+          );
+        }
         expect(find.byType(DocumentFindExitIcon), findsOneWidget);
         expect(
           find.byKey(const ValueKey('document-find-preview')),
@@ -73,8 +114,8 @@ void main() {
         );
       }
     }
-    expect(exits, 8);
-    expect(replacements, 8);
+    expect(exits, 14);
+    expect(replacements, 14);
     await tester.tap(find.byKey(const ValueKey('document-find-query')));
     await tester.pump();
     await tester.testTextInput.receiveAction(TextInputAction.done);
@@ -164,7 +205,7 @@ void main() {
     );
     await tester.pump();
     expect(replacementFocus.hasFocus, isTrue);
-    expect(replacements, 9);
+    expect(replacements, 15);
     await tester.pumpWidget(const SizedBox.shrink());
     query.dispose();
     replacement.dispose();
