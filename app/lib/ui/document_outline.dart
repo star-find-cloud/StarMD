@@ -67,24 +67,27 @@ extension _DocumentOutline on _HomeState {
       surfaceTintColor: Colors.transparent,
       child: Column(
         children: [
-          Row(
-            children: [
-              const SizedBox(width: 12),
-              Expanded(
-                child: Text(
-                  s.get('outline'),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: Theme.of(context).textTheme.titleSmall,
+          SizedBox(
+            height: 48,
+            child: Row(
+              children: [
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Text(
+                    s.get('outline'),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: Theme.of(context).textTheme.titleSmall,
+                  ),
                 ),
-              ),
-              if (close != null)
-                IconButton(
-                  tooltip: s.get('closeOutline'),
-                  onPressed: close,
-                  icon: const Icon(Icons.close),
-                ),
-            ],
+                if (close != null)
+                  IconButton(
+                    tooltip: s.get('closeOutline'),
+                    onPressed: close,
+                    icon: const Icon(Icons.close),
+                  ),
+              ],
+            ),
           ),
           const Divider(height: 1),
           Expanded(

@@ -8,6 +8,7 @@ import 'package:starmd/editor/live_document_controller.dart';
 import 'package:starmd/editor/live_document_editor.dart';
 import 'package:starmd/files/workspace_manager.dart';
 import 'package:starmd/main.dart';
+import 'package:starmd/models/preferences_store.dart';
 
 import 'support/isolated_workspace.dart';
 
@@ -43,6 +44,7 @@ class _Workspace {
     required double width,
     Brightness brightness = Brightness.light,
     int extraFiles = 0,
+    bool cards = true,
   }) async {
     final fixture = (await tester.runAsync(IsolatedWorkspace.create))!;
     addTearDown(fixture.dispose);
@@ -65,7 +67,13 @@ class _Workspace {
         }
       }
       // Make this an existing workspace so the editor keeps manual-save mode.
-      await WorkspaceManager(store).load();
+      final manager = WorkspaceManager(store);
+      await manager.load();
+      final preferences = PreferencesStore(
+        File('${manager.managed.path}/preferences.json'),
+      );
+      await preferences.load();
+      await preferences.save(Preferences(cards: cards));
       await tester.pumpWidget(
         MaterialApp(
           theme: ThemeData(
@@ -163,6 +171,101 @@ class _Workspace {
 }
 
 void main() {
+  testWidgets('desktop navigation dismisses AI history before changing tabs', (
+    tester,
+  ) async {
+    final app = await _Workspace.start(tester, width: 1440);
+    final history = find.byTooltip('Conversation history');
+    Future<void> openHistory() async {
+      await app.click(
+        _tab(2),
+        () => history.hitTestable().evaluate().isNotEmpty,
+        'AI tab',
+      );
+      expect(app.scaffold.isDrawerOpen, isFalse);
+      await tester.tap(history);
+      await tester.pumpAndSettle();
+      expect(app.scaffold.isDrawerOpen, isTrue);
+    }
+
+    for (final destination in [0, 1, 3]) {
+      await openHistory();
+      await app.resize(859);
+      expect(app.scaffold.isDrawerOpen, isTrue);
+      await app.resize(860);
+      expect(app.scaffold.isDrawerOpen, isTrue);
+      await app.click(
+        _tab(destination),
+        () => history.hitTestable().evaluate().isEmpty,
+        'leaving AI',
+      );
+      expect(app.scaffold.isDrawerOpen, isFalse);
+      if (destination == 0) {
+        await app.open('beta.md');
+        await tester.binding.handlePopRoute();
+        await tester.pumpAndSettle();
+        expect(_editor, findsNothing);
+      }
+    }
+    await openHistory();
+    await tester.tap(find.byType(CloseButton).hitTestable());
+    await tester.pumpAndSettle();
+    expect(app.scaffold.isDrawerOpen, isFalse);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  for (final cards in [false, true]) {
+    testWidgets(
+      'dark file actions and per-file dirty indicator (cards=$cards)',
+      (tester) async {
+        final app = await _Workspace.start(
+          tester,
+          width: 1440,
+          brightness: Brightness.dark,
+          cards: cards,
+        );
+        await app.expandGuides();
+        await app.open('guides/alpha.md');
+        await tester.runAsync(() async {
+          app.controller.input.command(const live.InsertText('Unsaved'));
+        });
+        await tester.pump();
+        await app.open('beta.md');
+
+        Finder dirty(String path) => find.descendant(
+          of: _file(path),
+          matching: find.byTooltip('Unsaved changes'),
+        );
+        expect(dirty('guides/alpha.md'), findsOneWidget);
+        expect(dirty('beta.md'), findsNothing);
+        expect(find.text('Modified'), findsNothing);
+
+        final menus = find.byKey(const ValueKey('file-menu:beta.md'));
+        expect(menus, findsNWidgets(2));
+        for (var index = 0; index < 2; index++) {
+          final menu = menus.at(index);
+          expect(
+            tester.widget<PopupMenuButton<String>>(menu).iconColor,
+            Theme.of(tester.element(menu)).colorScheme.onSurfaceVariant,
+          );
+        }
+        final outlineHeader = find
+            .descendant(of: _outline, matching: find.byType(Row))
+            .first;
+        expect(tester.getSize(outlineHeader).height, greaterThanOrEqualTo(48));
+
+        await app.open('guides/alpha.md');
+        await app.click(
+          find.widgetWithText(FilledButton, 'Save'),
+          () => !app.controller.source.session.dirty,
+          'document save',
+        );
+        expect(dirty('guides/alpha.md'), findsNothing);
+        await tester.pumpWidget(const SizedBox());
+      },
+    );
+  }
+
   testWidgets(
     'Windows selects files directly without losing an unsaved buffer',
     (tester) async {

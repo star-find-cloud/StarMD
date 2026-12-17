@@ -22,6 +22,7 @@ class LiveDocumentController {
   final FlarkBackendLease lease;
   final live.FlarkEditor engine;
   final FenceInputController input;
+  final readingPosition = live.FlarkReadingPosition();
   // The mounted editor owns geometry and focus. A replacement controller
   // consumes this one-shot anchor after the new projection has been laid out.
   ({int offset, double y, bool focused})? Function()? readViewport;

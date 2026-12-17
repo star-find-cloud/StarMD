@@ -12,13 +12,15 @@ extension _DirectoryActions on _HomeState {
   bool documentLocked(String key) {
     final root = activeStore.root.absolute.path;
     final link = linkedDocuments[key];
-    return directoryLocked(root) ||
+    return identical(_mutatingWorktree, activeStore) ||
+        directoryLocked(root) ||
         (link == null
             ? directoryLocked(p.join(root, key))
             : !link.isContentUri && directoryLocked(link.source));
   }
 
   bool get repositoryLocked =>
+      identical(_mutatingWorktree, activeStore) ||
       directoryOverlaps(activeStore.root.absolute.path);
 
   void guardRepository() {

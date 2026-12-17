@@ -214,6 +214,7 @@ extension _FileActions on _HomeState {
     tooltip: s.get('fileActions'),
     enabled: !busy && !documentLocked(path),
     icon: const Icon(Icons.more_vert, size: 18),
+    iconColor: Theme.of(context).colorScheme.onSurfaceVariant,
     onSelected: (action) => run(() => fileAction(path, action)),
     itemBuilder: (_) => entryMenuItems(fileActionKeys(path)),
   );

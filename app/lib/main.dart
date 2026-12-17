@@ -572,6 +572,7 @@ class _HomeState extends State<Home> {
   int metadataRevision = 0;
   Future<void>? metadataRead;
   final directoryTasks = <String>{};
+  DocumentStore? _mutatingWorktree;
   final trashTasks = <String>{};
   int navigationRevision = 0;
   List<String> paths = [];

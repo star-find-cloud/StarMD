@@ -312,28 +312,54 @@ extension _RemoteViews on _HomeState {
     await completeBranchSwitch(() => git.switchBranch(target, catalog));
   }
 
-  Future<void> completeBranchSwitch(Future<void> Function() action) async {
+  Future<void> withWorktreeMutation(
+    DocumentStore workspace,
+    Future<void> Function() action,
+  ) async {
+    if (!mounted || !identical(workspace, activeStore)) return;
     guardRepository();
-    final workspace = activeStore;
-    await requireSavedDocuments();
-    if (!mounted || workspace != activeStore) return;
-    BranchStashRecovery? recovery;
+    rebuild(() => _mutatingWorktree = workspace);
     try {
+      // Apply the editor's focus and pointer exclusion before checking that
+      // the buffers are clean. Keep autosave and new edits paused until the
+      // worktree has been refreshed and the old sessions detached.
+      if (selected != null) await WidgetsBinding.instance.endOfFrame;
+      if (!mounted || !identical(workspace, activeStore)) return;
+      await requireSavedDocuments();
+      if (!mounted || !identical(workspace, activeStore)) return;
       await action();
-    } on BranchStashRecovery catch (error) {
-      recovery = error;
-    } catch (_) {
-      if (mounted && workspace == activeStore) await refresh();
-      rethrow;
+    } finally {
+      if (mounted && identical(_mutatingWorktree, workspace)) {
+        rebuild(() => _mutatingWorktree = null);
+      }
     }
-    if (!mounted || workspace != activeStore) return;
+  }
+
+  Future<bool> reloadWorktreeSessions(DocumentStore workspace) async {
+    if (!mounted || !identical(workspace, activeStore)) return false;
     await editingBackup.flush();
-    if (!mounted || workspace != activeStore) return;
+    if (!mounted || !identical(workspace, activeStore)) return false;
     rebuild(releaseSessions);
     await refresh();
-    await gitRead;
-    if (recovery != null && mounted && workspace == activeStore) {
-      await showBranchStashRecovery(recovery);
+    return mounted && identical(workspace, activeStore);
+  }
+
+  Future<void> completeBranchSwitch(Future<void> Function() action) async {
+    final workspace = activeStore;
+    BranchStashRecovery? recovery;
+    await withWorktreeMutation(workspace, () async {
+      try {
+        await action();
+      } on BranchStashRecovery catch (error) {
+        recovery = error;
+      } catch (_) {
+        if (mounted && identical(workspace, activeStore)) await refresh();
+        rethrow;
+      }
+      if (await reloadWorktreeSessions(workspace)) await gitRead;
+    });
+    if (recovery case final result? when mounted && workspace == activeStore) {
+      await showBranchStashRecovery(result);
     }
   }
 
@@ -390,26 +416,26 @@ extension _RemoteViews on _HomeState {
       }
     }
 
-    late PullOutcome outcome;
+    PullOutcome? outcome;
+    BranchStashRecovery? recovery;
     try {
       final access = await session.access(info.url, link);
       if (!mounted || store != activeStore) return;
       if (access == null) return await configure();
-      outcome = await withRemoteCancellation(
-        (token) => session.remote.pull(
-          access,
-          cancellation: token,
-          expected: settings,
-        ),
-      );
-    } on BranchStashRecovery catch (error) {
-      if (!mounted) return;
-      await editingBackup.flush();
-      if (!mounted || store != activeStore) return;
-      rebuild(releaseSessions);
-      await refresh();
-      if (mounted) await showBranchStashRecovery(error);
-      return;
+      await withWorktreeMutation(store, () async {
+        try {
+          outcome = await withRemoteCancellation(
+            (token) => session.remote.pull(
+              access,
+              cancellation: token,
+              expected: settings,
+            ),
+          );
+        } on BranchStashRecovery catch (error) {
+          recovery = error;
+        }
+        await reloadWorktreeSessions(store);
+      });
     } on AppError catch (e) {
       if (!mounted || store != activeStore) return;
       if (session.canRecover(e.code, link)) {
@@ -427,13 +453,13 @@ extension _RemoteViews on _HomeState {
       await mergeGit();
       return;
     }
-    if (!mounted) return;
-    await editingBackup.flush();
     if (!mounted || store != activeStore) return;
-    rebuild(releaseSessions);
-    await refresh();
-    if (mounted) {
-      final resultKey = switch (outcome) {
+    if (recovery case final error?) {
+      await showBranchStashRecovery(error);
+      return;
+    }
+    if (outcome case final result?) {
+      final resultKey = switch (result) {
         PullOutcome.upToDate => 'pullUpToDate',
         PullOutcome.localAhead => 'pullLocalAhead',
         PullOutcome.fastForwarded => 'pullFastForwarded',
@@ -446,15 +472,18 @@ extension _RemoteViews on _HomeState {
 
   Future<void> mergeGit() async {
     guardRepository();
+    final workspace = activeStore;
     await requireSavedDocuments();
-    if (!mounted) return;
+    if (!mounted || workspace != activeStore) return;
     final merge = MergeRepository(
-      activeStore,
+      workspace,
       MergeDraftStore(File('${workspaces.managed.path}/merges.json')),
     );
+    MergePlan? plan;
     if (!await merge.inProgress()) {
-      final plan = await merge.plan();
+      plan = await merge.plan();
       if (!mounted ||
+          workspace != activeStore ||
           !await confirm(
             s
                 .get('mergeStart')
@@ -465,12 +494,17 @@ extension _RemoteViews on _HomeState {
           )) {
         return;
       }
-      await merge.start(plan);
     }
-    if (!mounted) return;
-    await editingBackup.flush();
-    if (!mounted) return;
-    rebuild(releaseSessions);
+    var ready = false;
+    await withWorktreeMutation(workspace, () async {
+      if (plan case final reviewed?) await merge.start(reviewed);
+      if (!mounted || workspace != activeStore) return;
+      await editingBackup.flush();
+      if (!mounted || workspace != activeStore) return;
+      rebuild(releaseSessions);
+      ready = true;
+    });
+    if (!ready || !mounted || workspace != activeStore) return;
     await Navigator.of(context).push<bool>(
       MaterialPageRoute(builder: (_) => MergePage(repository: merge)),
     );

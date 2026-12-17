@@ -167,7 +167,18 @@ void runOpenCodeAppEntryTests() {
       await tap(find.text('MD'));
       await tap(find.text('note.md'));
       final editor = find.byType(LiveDocumentEditor);
-      await until(() => editor.evaluate().isNotEmpty);
+      bool editorShows(String path) =>
+          editor.evaluate().length == 1 &&
+          tester
+                  .widget<LiveDocumentEditor>(editor)
+                  .controller
+                  .source
+                  .session
+                  .path ==
+              path;
+      Future<void> waitForDocument(String path) =>
+          until(() => editorShows(path));
+      await waitForDocument('note.md');
       expect(
         tester
             .widget<LiveDocumentEditor>(editor)
@@ -257,8 +268,8 @@ void runOpenCodeAppEntryTests() {
         await tap(find.widgetWithIcon(IconButton, Icons.arrow_back));
       }
       await tap(find.text('MD'));
-      if (editor.evaluate().isEmpty) await tap(find.text('note.md'));
-      await until(() => editor.evaluate().isNotEmpty);
+      if (!editorShows('note.md')) await tap(find.text('note.md'));
+      await waitForDocument('note.md');
       expect(
         tester
             .widget<LiveDocumentEditor>(editor)
@@ -273,7 +284,7 @@ void runOpenCodeAppEntryTests() {
       }
       await tap(find.text('New folder'));
       await tap(find.text('generated.md'));
-      await until(() => editor.evaluate().isNotEmpty);
+      await waitForDocument('New folder/generated.md');
       expect(
         tester
             .widget<LiveDocumentEditor>(editor)
@@ -301,7 +312,7 @@ void runOpenCodeAppEntryTests() {
       await until(() => find.text('note.md').evaluate().isNotEmpty);
       expect(find.text('New folder'), findsNothing);
       await tap(find.text('note.md'));
-      await until(() => editor.evaluate().isNotEmpty);
+      await waitForDocument('note.md');
       if (find.text('AI').evaluate().isEmpty) {
         await tap(find.widgetWithIcon(IconButton, Icons.arrow_back));
       }
@@ -333,6 +344,7 @@ void runOpenCodeAppEntryTests() {
       }
       await tap(find.text('MD'));
       if (editor.evaluate().isNotEmpty) {
+        await waitForDocument('renamed.md');
         expect(
           tester
               .widget<LiveDocumentEditor>(editor)
@@ -345,7 +357,7 @@ void runOpenCodeAppEntryTests() {
         );
       } else {
         await tap(find.text('renamed.md'));
-        await until(() => editor.evaluate().isNotEmpty);
+        await waitForDocument('renamed.md');
       }
       if (find.text('AI').evaluate().isEmpty) {
         await tap(find.widgetWithIcon(IconButton, Icons.arrow_back));

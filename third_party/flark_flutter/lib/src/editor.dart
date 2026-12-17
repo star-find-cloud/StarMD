@@ -1,7 +1,8 @@
+import 'dart:async';
+
+import 'package:flark/flark.dart';
 import 'package:flark/session.dart';
 import 'package:flark_codemirror/flark_codemirror.dart';
-import 'dart:async';
-import 'package:flark/flark.dart';
 import 'package:flutter/cupertino.dart'
     show cupertinoTextSelectionHandleControls;
 import 'package:flutter/gestures.dart';
@@ -10,6 +11,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/semantics.dart';
+
 import 'controller.dart';
 import 'clipboard_binding_stub.dart'
     if (dart.library.js_interop) 'clipboard_binding_web.dart';
@@ -22,6 +24,12 @@ import 'resource_dialog.dart';
 import 'image_previews.dart';
 import 'theme.dart';
 import 'resource_controls.dart';
+
+/// Reading position owned by one document, even if its view is reparented.
+class FlarkReadingPosition {
+  double _pixels = 0;
+  ({int offset, double y})? _anchor;
+}
 
 /// Scrollable editing surface. All Markdown commands belong to the kernel;
 /// this widget owns platform input, focus, viewport and glyph geometry.
@@ -36,6 +44,7 @@ class FlarkEditorWidget extends StatefulWidget {
     this.onPaint,
     this.onCaretBoundsChanged,
     this.focusNode,
+    this.readingPosition,
     this.style,
     this.theme,
     this.linkPopoverBuilder,
@@ -71,6 +80,10 @@ class FlarkEditorWidget extends StatefulWidget {
   final FlarkSession? session;
   final bool autofocus, readOnly, showToolbar;
   final FocusNode? focusNode;
+
+  /// Optional per-document scroll offset in logical pixels. It is independent
+  /// of the caret and is not persisted outside the document's lifetime.
+  final FlarkReadingPosition? readingPosition;
   final TextStyle? style;
   final FlarkThemeData? theme;
   final FlarkLinkPopoverBuilder? linkPopoverBuilder;
@@ -166,7 +179,16 @@ class FlarkEditorWidgetState extends State<FlarkEditorWidget> {
 
   int? _barPointer;
   final _surfaceKey = GlobalKey();
-  final _scroll = ScrollController();
+  late ScrollController _scroll;
+
+  ScrollController _createScroll(FlarkReadingPosition? readingPosition) =>
+      ScrollController(
+        initialScrollOffset: readingPosition?._pixels ?? 0,
+        keepScrollOffset: readingPosition == null,
+        onDetach: readingPosition == null
+            ? null
+            : (position) => readingPosition._pixels = position.pixels,
+      )..addListener(_scrolled);
   late FocusNode _focus;
   (FlarkController, int, FlarkSelection)? _toolbarMenuTarget;
   late final EditorClipboardBinding _clipboardBinding;
@@ -195,7 +217,7 @@ class FlarkEditorWidgetState extends State<FlarkEditorWidget> {
   bool _scheduled = false;
   bool get _resourceDialogOpen => _resourceSession != null;
   FlarkResourceSession? _resourceSession;
-  final _popover = OverlayPortalController();
+  var _popover = OverlayPortalController();
   final _popoverFocus = FocusScopeNode(debugLabel: 'Link actions');
   InlineResource? _link;
   FlarkController? _linkController;
@@ -231,7 +253,8 @@ class FlarkEditorWidgetState extends State<FlarkEditorWidget> {
       paste: (text) => _command(Paste(text)),
     );
     c.addListener(_changed);
-    _scroll.addListener(_scrolled);
+    _scroll = _createScroll(widget.readingPosition);
+    _restoreReadingAnchor();
     // A caller can request an external focus node while automatic loading is
     // still showing its placeholder. Attach input when that focused view mounts.
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -267,6 +290,17 @@ class FlarkEditorWidgetState extends State<FlarkEditorWidget> {
       c.addListener(_changed);
       _close();
     }
+    if (old.readingPosition != widget.readingPosition) {
+      _rememberReadingAnchor(old.readingPosition);
+      final previous = _scroll..removeListener(_scrolled);
+      _scroll = _createScroll(widget.readingPosition);
+      _scrollGeneration++;
+      _popover = OverlayPortalController();
+      _restoreReadingAnchor();
+      // The keyed Scrollable detaches its old position at the end of this
+      // frame; leave its controller alive until that position is recorded.
+      WidgetsBinding.instance.addPostFrameCallback((_) => previous.dispose());
+    }
     if (old.focusNode != widget.focusNode) {
       _focus.removeListener(_focusChanged);
       // Closing the connection ends the platform's composition, so the
@@ -286,6 +320,34 @@ class FlarkEditorWidgetState extends State<FlarkEditorWidget> {
       // must not take it.
       _attach();
     }
+  }
+
+  void _rememberReadingAnchor(FlarkReadingPosition? reading) {
+    if (reading == null) return;
+    final anchor = viewportAnchor;
+    if (anchor != null) reading._anchor = (offset: anchor.offset, y: anchor.y);
+  }
+
+  void _restoreReadingAnchor() {
+    final anchor = widget.readingPosition?._anchor;
+    if (anchor == null) return;
+    final generation = _scrollGeneration;
+    final snapshot = c.editor.snapshot;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      // Explicit link, outline or external-reload navigation wins over the
+      // saved reading position if both are requested in this frame.
+      if (mounted &&
+          generation == _scrollGeneration &&
+          identical(snapshot, c.editor.snapshot)) {
+        revealSource(anchor.offset, viewportY: anchor.y);
+      }
+    });
+  }
+
+  @override
+  void deactivate() {
+    _rememberReadingAnchor(widget.readingPosition);
+    super.deactivate();
   }
 
   void _scrolled() {
@@ -2084,6 +2146,9 @@ class FlarkEditorWidgetState extends State<FlarkEditorWidget> {
                           child: Scrollbar(
                             controller: _scroll,
                             child: SingleChildScrollView(
+                              key: widget.readingPosition == null
+                                  ? null
+                                  : ObjectKey(widget.readingPosition),
                               controller: _scroll,
                               // The scroll view ignores its content's pointers
                               // while it moves, so a touch that stops a fling is
@@ -2122,7 +2187,7 @@ class FlarkEditorWidgetState extends State<FlarkEditorWidget> {
                                     viewportHeight: constraints.maxHeight,
                                     scrollOffset: _scroll.hasClients
                                         ? _scroll.offset
-                                        : 0,
+                                        : _scroll.initialScrollOffset,
                                     baseUri: widget.baseUri,
                                     imageProvider: widget.imageProvider,
                                     showImagePreviews: widget.showImagePreviews,

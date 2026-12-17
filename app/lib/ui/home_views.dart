@@ -98,6 +98,9 @@ extension _HomeViews on _HomeState {
   // Match the file row inset, including the card border.
   double get treeIconInset => cards ? 13 : 8;
   void selectHomeTab(int index) {
+    // Close the current page's drawer while it still belongs to this
+    // Scaffold, so neither its open flag nor its back entry follows the tab.
+    homeScaffold.currentState?.closeDrawer();
     _desktopFiles.currentState?.closeIfOpen();
     _desktopOutline.currentState?.closeIfOpen();
     rebuild(() {
@@ -1533,10 +1536,10 @@ extension _HomeViews on _HomeState {
     final locked = documentLocked(path);
     final session = sessions[path];
     final currentPath = selected;
+    final windows = Theme.of(context).platform == TargetPlatform.windows;
     final active =
-        Theme.of(context).platform == TargetPlatform.windows &&
-        currentPath != null &&
-        p.windows.equals(currentPath, path);
+        windows && currentPath != null && p.windows.equals(currentPath, path);
+    final unsaved = windows && session?.dirty == true;
     final previewStyle = TextStyle(
       fontSize: 14,
       height: 1.5,
@@ -1587,6 +1590,20 @@ extension _HomeViews on _HomeState {
                           ),
                         ),
                       ),
+                      if (unsaved)
+                        Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 4),
+                          child: Tooltip(
+                            message: s.get('dirty'),
+                            excludeFromSemantics: true,
+                            child: Icon(
+                              Icons.circle,
+                              size: 8,
+                              color: Theme.of(context).colorScheme.primary,
+                              semanticLabel: s.get('dirty'),
+                            ),
+                          ),
+                        ),
                       if (modified.contains(path))
                         Text(
                           s.get('documentModified'),
