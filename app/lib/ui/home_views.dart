@@ -1674,7 +1674,12 @@ extension _HomeViews on _HomeState {
             gitAction('merge', Icons.merge, () => run(mergeGit)),
             sectionLabel('remoteSync'),
             gitAction('pull', Icons.download_outlined, () => run(pullGit)),
-            gitAction('push', Icons.upload_outlined, () => run(pushGit)),
+            gitAction(
+              'push',
+              Icons.upload_outlined,
+              () => run(pushGit),
+              count: snapshot.unpushedCount,
+            ),
           ],
           if (repository != null) ...[
             row(
@@ -1709,6 +1714,7 @@ extension _HomeViews on _HomeState {
     VoidCallback action, {
     String? subtitle,
     bool writes = true,
+    int count = 0,
   }) => ListTile(
     contentPadding: const EdgeInsets.symmetric(horizontal: 8),
     leading: Icon(icon),
@@ -1717,9 +1723,51 @@ extension _HomeViews on _HomeState {
       style: const TextStyle(fontWeight: FontWeight.w600),
     ),
     subtitle: Text(subtitle ?? s.get('${key}Description')),
-    trailing: const Icon(Icons.chevron_right, size: 18),
+    trailing: count == 0
+        ? const Icon(Icons.chevron_right, size: 18)
+        : Row(
+            mainAxisSize: MainAxisSize.min,
+            spacing: 10,
+            children: [
+              _pushCount(count),
+              const Icon(Icons.chevron_right, size: 18),
+            ],
+          ),
     onTap: busy || (writes && repositoryLocked) ? null : action,
   );
+
+  Widget _pushCount(int count) {
+    final colors = GitDiffPalette.of(context);
+    final value = MaterialLocalizations.of(context).formatDecimal(count);
+    return Semantics(
+      liveRegion: true,
+      child: Container(
+        key: const ValueKey('push-badge'),
+        constraints: const BoxConstraints(minWidth: 24, minHeight: 24),
+        padding: const EdgeInsets.symmetric(horizontal: 4),
+        decoration: BoxDecoration(
+          color: colors.accent,
+          borderRadius: BorderRadius.circular(99),
+        ),
+        child: Center(
+          widthFactor: 1,
+          heightFactor: 1,
+          child: Text(
+            value,
+            key: const ValueKey('push-count'),
+            semanticsLabel: s.unpushedCommits(count, value),
+            style: TextStyle(
+              color: colors.onAccent,
+              fontSize: 13,
+              height: 1,
+              fontWeight: FontWeight.w600,
+              fontFeatures: const [FontFeature.tabularFigures()],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
 
   Widget gitTutorialPage() => page(
     ListView(

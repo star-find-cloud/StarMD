@@ -45,6 +45,23 @@ class Strings {
     return '$formatted ${count == 1 ? "line" : "lines"} ${added ? "added" : "deleted"}';
   }
 
+  String unpushedCommits(int count, String formatted) => zh
+      ? '$formatted 个待推送提交'
+      : '$formatted ${count == 1 ? "commit" : "commits"} to push';
+
+  String pushAction(int count, String formatted) => zh
+      ? '推送 $formatted 个提交'
+      : 'Push $formatted ${count == 1 ? "commit" : "commits"}';
+
+  String pushMetadata(String date, String time, int count, String formatted) =>
+      zh
+      ? '$date $time · $formatted 个文件'
+      : '$date $time · $formatted ${count == 1 ? "file" : "files"}';
+
+  String pushResult(int count, String formatted, String target) => zh
+      ? '$formatted 个提交 → $target'
+      : '$formatted ${count == 1 ? "commit" : "commits"} → $target';
+
   String headingOption(int number, String path, String title, int line) => zh
       ? '$number. $path · $title（第 $line 行）'
       : '$number. $path · $title (line $line)';
@@ -485,7 +502,24 @@ class Strings {
     'error_mergeIndexUpdateFailed': 'Result is saved, but the index update failed. The recovery draft is retained; retry after resolving the index lock or storage problem.',
     'error_mergeCleanupRequired': 'The merge commit may already exist. Repository cleanup needs recovery; inspect the parents before continuing.',
     'error_remoteRedirectRejected': 'The server redirected this request. Confirm and enter the final repository address before retrying.',
-    'pushConfirm': 'Push this committed snapshot?\nRemote: {remote}\n{url}\n{source} → {target}\nCommit: {commit}\nUnsaved and uncommitted changes are not sent.',
+    'pushTitle': 'Push',
+    'pushCredentials': 'Remote credentials',
+    'pushPreview': 'Preview commits',
+    'pushCommits': 'Commits to push',
+    'pushChanges': 'Changes by commit',
+    'pushExpand': 'Expand all',
+    'pushCollapse': 'Collapse all',
+    'pushTop': 'Back to commits',
+    'pushBack': 'Back to Git',
+    'pushRetry': 'Retry',
+    'pushToday': 'Today',
+    'pushYesterday': 'Yesterday',
+    'pushNote': 'Only commits will be pushed. Uncommitted changes stay local.',
+    'pushSending': 'Pushing…',
+    'pushNoLines': 'No text changes.',
+    'pushModeChanged': 'Mode',
+    'pushNoFiles': 'No files changed.',
+    'pushTo': 'Push to',
     'pushCompleted': 'Push completed and remote commit verified.',
     'pushUpToDate': 'The remote already has this commit.',
     'cancelRemote': 'Cancel transfer',
@@ -584,7 +618,7 @@ class Strings {
     'gitTutorialCommit': 'Make your first local commit',
     'gitTutorialCommitBody': 'Open Commit, enter your name and email, and describe what changed. Confirm to record the staged files on the current branch. Open History to find the new commit.',
     'gitTutorialSync': 'Sync with a remote',
-    'gitTutorialSyncBody': 'With an upstream configured, use Pull to bring remote changes into the current branch. If the branches diverged, review the merge result and resolve any conflicts. Use Push to share your local commits after checking the destination and branch.',
+    'gitTutorialSyncBody': 'With an upstream configured, use Pull to bring remote changes into the current branch. If the branches diverged, review the merge result and resolve any conflicts. Open Push to check the target branch, commits and file changes. Confirm the commit count at the bottom to push.',
     'initRemoteUrl': 'Remote repository URL (optional)',
     'error_gitWorkingTreeRequired': 'Choose a Git working tree. This directory contains only repository metadata.',
     'openEnclosingRepository': 'Open enclosing repository',
@@ -1163,7 +1197,24 @@ class Strings {
     'error_mergeIndexUpdateFailed': '结果已写盘，但暂存区更新失败。恢复记录已保留，请处理索引锁或存储问题后重试。',
     'error_mergeCleanupRequired': '合并提交可能已创建，但仓库状态清理需要恢复。请核对父提交后继续。',
     'error_remoteRedirectRejected': '服务器要求跳转到其他地址。请确认最终仓库地址并重新填写后再试。',
-    'pushConfirm': '推送此已提交快照？\n远端：{remote}\n{url}\n{source} → {target}\n提交：{commit}\n未保存和未提交的修改不会发送。',
+    'pushTitle': '推送',
+    'pushCredentials': '远端凭据',
+    'pushPreview': '预览提交',
+    'pushCommits': '待推送提交',
+    'pushChanges': '每次提交的改动',
+    'pushExpand': '全部展开',
+    'pushCollapse': '全部收起',
+    'pushTop': '返回提交列表',
+    'pushBack': '返回 Git',
+    'pushRetry': '重试',
+    'pushToday': '今天',
+    'pushYesterday': '昨天',
+    'pushNote': '仅推送已提交的内容，未提交的修改保留在本地。',
+    'pushSending': '正在推送…',
+    'pushNoLines': '没有文本行变化。',
+    'pushModeChanged': '类型或权限',
+    'pushNoFiles': '本次提交没有文件变化。',
+    'pushTo': '推送到',
     'pushCompleted': '推送完成，远端提交已核实。',
     'pushUpToDate': '远端已包含此提交，无需推送。',
     'cancelRemote': '取消传输',
@@ -1257,7 +1308,7 @@ class Strings {
     'gitTutorialCommitBody':
         '打开 Commit，填写姓名、邮箱和提交说明。确认后，Git 会把已暂存的改动记录在当前分支。打开「提交历史」即可查看这次提交。',
     'gitTutorialSync': '与远程仓库同步',
-    'gitTutorialSyncBody': '配置上游后，使用 Pull 将远端更新拉到当前分支。如果分支已经分叉，按提示检查合并结果并处理冲突。要分享本地提交，点击 Push，核对远端地址与目标分支后再确认。',
+    'gitTutorialSyncBody': '配置上游后，使用 Pull 将远端更新拉到当前分支。如果分支已经分叉，按提示检查合并结果并处理冲突。点击 Push，核对目标分支、待推送提交和文件改动，再点击底部带提交总数的按钮推送。',
     'initRemoteUrl': '远程仓库地址（可选）',
     'error_gitWorkingTreeRequired': '请选择包含工作文件的仓库目录。此目录只存放 Git 元数据。',
     'openEnclosingRepository': '打开所属仓库',

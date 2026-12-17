@@ -11,6 +11,7 @@ import 'remote_access.dart';
 import 'remote_cancellation.dart';
 import 'http_transport.dart';
 import 'branch_stash.dart';
+import 'repository_service.dart' show RepositoryFileChange, commitFileChanges;
 
 part 'remote_push.dart';
 
@@ -110,17 +111,49 @@ class RemoteRepositoryService {
     await PlatformSpecific.initialize();
     return _preparePushBackground(store.root.path);
   });
-  Future<PushOutcome> push(PushPlan plan, RemoteAccess access) =>
-      store.queue.run(() async {
-        await store.resolveDirectory('');
-        await PlatformSpecific.initialize();
-        return _http(
-          RemoteAddress.parse(plan.url),
-          access,
-          (transportUrl) =>
-              _pushBackground(store.root.path, plan, access, transportUrl),
-        );
-      });
+
+  /// Reads the actual destination and committed trees without fetching or
+  /// modifying the index, worktree or references.
+  Future<PushPreview> previewPush(PushPlan plan, RemoteAccess access) =>
+      _atPushTarget(plan, access, _previewPushBackground);
+
+  /// Pushes only [plan]'s commit. A reviewed preview also pins the remote
+  /// branch tip (including an absent branch) observed before confirmation.
+  Future<PushOutcome> push(
+    PushPlan plan,
+    RemoteAccess access, {
+    PushPreview? reviewed,
+  }) async {
+    if (reviewed != null && !reviewed.plan.matches(plan)) {
+      throw const AppError(AppErrorCode.pushPlanChanged);
+    }
+    return _atPushTarget(
+      plan,
+      access,
+      (root, plan, access, url) => _pushBackground(
+        root,
+        plan,
+        access,
+        url,
+        verifyRemote: reviewed != null,
+        expectedRemote: reviewed?.remoteCommit,
+      ),
+    );
+  }
+
+  Future<T> _atPushTarget<T>(
+    PushPlan plan,
+    RemoteAccess access,
+    Future<T> Function(String, PushPlan, RemoteAccess, String?) operation,
+  ) => store.queue.run(() async {
+    await store.resolveDirectory('');
+    await PlatformSpecific.initialize();
+    return _http(
+      RemoteAddress.parse(plan.url),
+      access,
+      (url) => operation(store.root.path, plan, access, url),
+    );
+  });
 }
 
 Repository _openRemoteRepository(String root) {

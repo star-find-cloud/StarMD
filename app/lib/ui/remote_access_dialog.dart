@@ -208,7 +208,7 @@ class _RemoteAccessDialogState extends State<RemoteAccessDialog> {
         widget.url == null
             ? 'gitImport'
             : widget.pushing
-            ? 'push'
+            ? 'pushCredentials'
             : 'pull',
       ),
     ),
@@ -224,7 +224,12 @@ class _RemoteAccessDialogState extends State<RemoteAccessDialog> {
             else
               Padding(
                 padding: const EdgeInsets.only(bottom: 12),
-                child: Text(widget.url!, style: const TextStyle(fontSize: 13)),
+                child: Text(
+                  widget.pushing
+                      ? RemoteAddress.parse(widget.url!).host
+                      : widget.url!,
+                  style: const TextStyle(fontSize: 13),
+                ),
               ),
             Text(
               s.get('remoteSupported'),
@@ -323,7 +328,7 @@ class _RemoteAccessDialogState extends State<RemoteAccessDialog> {
             widget.url == null
                 ? 'clone'
                 : widget.pushing
-                ? 'push'
+                ? 'pushPreview'
                 : 'pull',
           ),
         ),

@@ -1,0 +1,362 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>推送 · sc-game · StarMD</title>
+<style>
+  :root {
+    color-scheme: light;
+    --ink: #171717;
+    --secondary: #525252;
+    --muted: #6b6b6b;
+    --rule: #ddd;
+    --hairline: #ededed;
+    --paper: #fff;
+    --page: #f7f7f7;
+    --canvas: #e9e9e9;
+    --soft: #f3f3f3;
+    --accent: #000;
+    --on-accent: #fff;
+    --red: #b63547;
+    --red-fill: #fff0f1;
+    --green: #08734d;
+    --green-fill: #e6f9f0;
+    --shadow: 0 2px 5px rgb(0 0 0 / 4%);
+    --frame: 0 18px 65px rgb(0 0 0 / 13%), 0 0 0 1px rgb(0 0 0 / 6%);
+  }
+  [data-theme="dark"] {
+    color-scheme: dark;
+    --ink: #ededed;
+    --secondary: #ccc;
+    --muted: #b0b0b0;
+    --rule: #424242;
+    --hairline: #363636;
+    --paper: #212121;
+    --page: #151515;
+    --canvas: #101010;
+    --soft: #303030;
+    --accent: #fff;
+    --on-accent: #000;
+    --red: #ff9fa9;
+    --red-fill: #3f262f;
+    --green: #81e3b4;
+    --green-fill: #18392f;
+  }
+
+  * { box-sizing: border-box }
+  [hidden] { display: none !important }
+  body {
+    margin: 0;
+    background: var(--canvas);
+    color: var(--ink);
+    font: 15px/1.5 system-ui, "PingFang SC", "Microsoft YaHei", sans-serif;
+    -webkit-font-smoothing: antialiased;
+    -webkit-tap-highlight-color: transparent;
+    min-height: 100dvh;
+    display: grid;
+    place-items: center;
+  }
+  button {
+    padding: 0;
+    font: inherit;
+    color: inherit;
+    background: transparent;
+    border: 0;
+    cursor: pointer;
+    touch-action: manipulation;
+  }
+  button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px }
+  button:active { opacity: .75 }
+  svg { flex: none; display: block; width: 20px; height: 20px; fill: none;
+        stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round }
+  h1, h2, p { margin: 0 }
+  .row { display: flex; align-items: center }
+  .push { margin-left: auto }
+  .app {
+    --gutter: 18px;
+    width: 390px;
+    height: min(844px, calc(100dvh - 40px));
+    border-radius: 26px;
+    overflow: hidden;
+    box-shadow: var(--frame);
+    background: var(--page);
+    position: relative;
+    display: flex;
+    flex-direction: column;
+  }
+  header {
+    flex: none;
+    background: var(--paper);
+    border-bottom: 1px solid var(--rule);
+    padding-top: env(safe-area-inset-top);
+  }
+  .toolbar { height: 64px; padding: 4px 8px 0 6px }
+  .toolbar h1 { font-size: 21px; letter-spacing: -.4px; margin-left: 4px }
+  .icon {
+    display: grid;
+    place-items: center;
+    width: 44px;
+    height: 44px;
+    border-radius: 50%;
+  }
+  .icon svg { width: 22px; height: 22px }
+
+  .repo { margin: 0 6px 0 10px; color: var(--muted); font-size: 14px }
+  .branchbar {
+    margin: 0 var(--gutter) 15px;
+    padding: 13px 10px;
+    gap: 10px;
+    justify-content: center;
+    border-radius: 11px;
+    background: var(--soft);
+    font-size: 15px;
+    font-weight: 650;
+  }
+  .branchbar span { overflow-wrap: anywhere }
+  .branchbar svg, .branchbar b { color: var(--secondary); font-weight: 450 }
+  main { overflow-y: auto; scrollbar-width: thin; padding: 0 var(--gutter) 22px; flex: 1; min-height: 0 }
+  .heading { gap: 8px; min-height: 54px; padding-top: 5px }
+  h2 { font-size: 17px; font-weight: 650 }
+  .count { font: 600 12px/21px system-ui; background: var(--hairline); border-radius: 6px; padding: 0 7px }
+  .text { font-size: 13px; min-height: 44px; color: var(--secondary); gap: 5px }
+  .text svg { width: 16px; height: 16px }
+  article, #list {
+    border: 1px solid var(--rule);
+    box-shadow: var(--shadow);
+    background: var(--paper);
+    border-radius: 16px;
+    overflow: hidden;
+  }
+  .commit, .group, summary { width: 100%; gap: 10px; padding: 13px 14px; text-align: left }
+  .commit { position: relative; padding-block: 11px }
+  .node { width: 12px; height: 12px; background: var(--paper); border: 2px solid var(--secondary);
+          border-radius: 50%; flex: none; z-index: 1 }
+  .commit:first-child .node { background: var(--accent); border-color: var(--accent) }
+  .commit:not(:last-child)::after, .commit:not(:first-child)::before {
+    content: ""; position: absolute; background: var(--rule); width: 2px; height: 50%; left: 19px;
+  }
+  .commit::after { bottom: 0 }
+  .commit::before { top: 0 }
+  .title { flex: 1; min-width: 0; overflow-wrap: anywhere; font-weight: 600 }
+  .meta { display: block; font-size: 12px; color: var(--muted); margin-top: 3px; font-weight: 400 }
+  code, .stats, .line { font: 13px/1.65 Consolas, "SFMono-Regular", monospace }
+  code { background: var(--soft); padding: 2px 7px; border-radius: 6px; color: var(--secondary) }
+  .commit svg, summary svg { color: var(--muted); width: 16px }
+  .commit svg { margin-left: -6px }
+  article { scroll-margin-top: 12px }
+  article + article { margin-top: 14px }
+  .group { font-size: 14px; background: var(--paper); gap: 8px }
+  .group svg { width: 18px }
+  details { border-top: 1px solid var(--hairline) }
+  summary { min-height: 48px; cursor: pointer; list-style: none; font-size: 14px; padding-block: 10px; gap: 8px }
+  summary::-webkit-details-marker { display: none }
+  summary .title { font-weight: 450 }
+  details[open] summary svg { transform: rotate(90deg) }
+  .state { border-radius: 5px; font-size: 12px; font-weight: 600; padding: 2px 6px;
+           color: var(--secondary); background: var(--soft); flex: none }
+  .stats { white-space: nowrap; font-weight: 600; display: flex; gap: 8px }
+  .plus { color: var(--green) }
+  .minus { color: var(--red) }
+  .added { background: var(--green-fill); color: var(--green) }
+  .deleted { background: var(--red-fill); color: var(--red) }
+  .line { display: grid; grid-template-columns: 28px 28px 21px minmax(0,1fr);
+          padding: 4px 10px 4px 0; white-space: pre-wrap; overflow-wrap: anywhere }
+  .line span { text-align: center; font-size: 12px; user-select: none }
+  .context { color: var(--secondary); background: var(--page) }
+  #top { justify-content: center; margin: 12px auto 0 }
+  footer { background: var(--paper); padding: 10px var(--gutter) max(16px, env(safe-area-inset-bottom));
+           border-top: 1px solid var(--rule); text-align: center }
+  footer p { font-size: 12px; color: var(--secondary); margin-bottom: 9px }
+  #send { width: 100%; justify-content: center; gap: 9px; height: 48px; background: var(--accent);
+          color: var(--on-accent); border-radius: 30px; font-size: 16px; font-weight: 600 }
+  #send:disabled { opacity: .6; cursor: default }
+  #done { min-height: 100%; display: grid; place-content: center; text-align: center; gap: 10px }
+  #done svg { margin: 0 auto 8px; width: 48px; height: 48px; color: var(--green) }
+  #done p { color: var(--secondary); overflow-wrap: anywhere }
+  @media (hover:hover) {
+    .icon:hover, .commit:hover, summary:hover { background: var(--soft) }
+    .text:hover { text-decoration: underline }
+  }
+  @media (max-width:500px) {
+    .app { width: 100vw; height: 100dvh; border-radius: 0; box-shadow: none }
+  }
+  @media (max-width:365px) {
+    .app { --gutter: 12px }
+    .commit, .group, summary { gap: 6px; font-size: 14px }
+    .branchbar { gap: 6px; font-size: 14px }
+    .commit svg { margin-left: 0 }
+  }
+  @media (prefers-reduced-motion:no-preference) {
+    main { scroll-behavior: smooth }
+    summary svg { transition: transform .15s }
+  }
+</style>
+</head>
+<body>
+<div class="app">
+  <header>
+    <div class="toolbar row">
+      <button id="back" class="icon" aria-label="返回 Git">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12H4m7-7-7 7 7 7"/></svg>
+      </button>
+      <h1>推送</h1><span class="repo">sc-game</span>
+      <button id="theme" class="icon push" aria-label="深色模式" aria-pressed="false">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 13A9 9 0 0 1 11 3a8 8 0 0 0 10 10Z"/></svg>
+      </button>
+    </div>
+    <div class="branchbar row">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="5" r="2.5"/><circle cx="18" cy="5" r="2.5"/><circle cx="6" cy="19" r="2.5"/><path d="M6 8v8m12-8c0 7-12 2-12 8"/></svg>
+      <span id="local"></span>
+      <svg viewBox="0 0 24 24" role="img" aria-label="推送到"><path d="M3 12h18m-6-6 6 6-6 6"/></svg>
+      <span><b>origin: </b><span id="remote"></span></span>
+    </div>
+  </header>
+  <main>
+    <div id="preview">
+      <div class="heading row"><h2>待推送提交</h2><span id="count" class="count"></span></div>
+      <div id="list"></div>
+      <div class="heading row">
+        <h2>每次提交的改动</h2>
+        <button class="text push" id="expand">全部展开</button>
+      </div>
+      <div id="changes"></div>
+      <button class="row text" id="top">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 11l7-7 7 7m-7-7v16"/></svg>返回提交列表
+      </button>
+    </div>
+    <section id="done" hidden>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="m7 12 3 3 7-7"/></svg>
+      <h2>模拟推送完成</h2><p id="result"></p>
+    </section>
+  </main>
+  <footer>
+    <p id="note" role="status">仅推送已提交的内容，未提交的修改保留在本地。</p>
+    <button class="row" id="send">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V3m-5 5 5-5 5 5M4 15v5h16v-5"/></svg>
+      <span id="action"></span>
+    </button>
+  </footer>
+</div>
+<script>
+  // 离线示例。每个文件记录差异起始行和相对于父提交的变动。
+  const commits = [
+    { hash: '46499d1', title: '调整首领战的阶段切换', time: '今天 10:42', files: [
+      { path: '战斗/首领战.md', state: '修改', start: 18, lines: [
+        ' ## 第二阶段', '-生命值降至 30% 时进入狂暴。',
+        '+生命值降至 40% 时进入狂暴。', '+切换前显示 3 秒预警。'
+      ] },
+      { path: '战斗/技能表.md', state: '修改', start: 7, lines: [
+        ' ## 烈焰冲击', '-冷却时间为 6 秒。', '+冷却时间为 8 秒。'
+      ] }
+    ] },
+    { hash: 'bd42a7c', title: '补充弓箭手技能说明', time: '今天 09:18', files: [
+      { path: '角色/弓箭手.md', state: '新增', start: 1, lines: [
+        '+# 弓箭手', '+## 蓄力射击', '+蓄力 2 秒后，箭矢可穿透一个目标。'
+      ] },
+      { path: 'README.md', state: '修改', start: 5, lines: [
+        ' ## 角色', ' - [剑士](角色/剑士.md)', '+- [弓箭手](角色/弓箭手.md)'
+      ] }
+    ] },
+    { hash: '71ce3f2', title: '清理废弃的关卡草案', time: '昨天 18:26', files: [
+      { path: '关卡/旧港草案.md', state: '删除', start: 1, lines: [
+        '-# 旧港', '-从码头出发，经仓库进入灯塔。'
+      ] }
+    ] }
+  ];
+  const $ = selector => document.querySelector(selector);
+  const params = new URLSearchParams(location.search);
+  const branch = params.get('branch');
+  const demo = window.parent !== window && params.has('demo');
+  if (demo) {
+    const count = Number(params.get('demo'));
+    document.documentElement.dataset.theme = params.get('theme') === 'dark' ? 'dark' : 'light';
+    $('#theme').setAttribute('aria-pressed', document.documentElement.dataset.theme === 'dark');
+    if (count < commits.length) commits.splice(count);
+    for (let n = commits.length + 1; n <= count; n++) {
+      commits.unshift({
+        hash: (0x81bc900 + n).toString(16), title: `补充第 ${n} 关的设计说明`, time: '刚刚',
+        files: [{path: `关卡/第${n}关.md`, state: '新增', start: 1, lines: [`+# 第 ${n} 关`]}]
+      });
+    }
+  }
+  $('#local').textContent = $('#remote').textContent = branch || 'master';
+  $('#back').onclick = () => {
+    if (demo) window.parent.postMessage('close', '*');
+    else if (branch && history.length > 1) history.back();
+    else location.href = 'starmd-mobile-ui.html#git';
+  };
+  $('#theme').onclick = () => {
+    const dark = document.documentElement.dataset.theme !== 'dark';
+    document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+    $('#theme').setAttribute('aria-pressed', dark);
+  };
+  const chevron = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>';
+  function renderFile(file, open) {
+    let oldLine = file.start, newLine = file.start, added = 0, removed = 0;
+    const rows = file.lines.map(line => {
+      const sign = line[0];
+      if (sign === '+') added++;
+      if (sign === '-') removed++;
+      const style = sign === '+' ? 'added' : sign === '-' ? 'deleted' : 'context';
+      return `<div class="line ${style}"><span>${sign === '+' ? '' : oldLine++}</span><span>${sign === '-' ? '' : newLine++}</span><span>${sign}</span>${line.slice(1)}</div>`;
+    }).join('');
+    const badge = file.state === '新增' ? 'added' : file.state === '删除' ? 'deleted' : '';
+    return `<details ${open ? 'open' : ''}>
+      <summary class="row">${chevron}<span class="state ${badge}">${file.state}</span>
+        <span class="title">${file.path}</span>
+        <span class="stats">${added ? `<span class="plus">+${added}</span>` : ''}
+          ${removed ? `<span class="minus">−${removed}</span>` : ''}</span>
+      </summary>${rows}</details>`;
+  }
+  $('#count').textContent = commits.length;
+  $('#action').textContent = `推送 ${commits.length} 个提交`;
+  commits.forEach(({hash, title, time, files}, index) => {
+    const entry = document.createElement('button');
+    entry.className = 'row commit';
+    entry.innerHTML = `<span class="node"></span><span class="title">${title}
+      <span class="meta">${time} · ${files.length} 个文件</span></span><code>${hash}</code>${chevron}`;
+    const group = document.createElement('article');
+    group.tabIndex = -1;
+    group.innerHTML = `<div class="group row">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="5"/><path d="M2 12h5m10 0h5"/></svg>
+      <span class="title">${title}</span><code>${hash}</code></div>
+      ${files.map((file, i) => renderFile(file, !index && !i)).join('')}`;
+    entry.onclick = () => {
+      group.querySelectorAll('details').forEach(file => file.open = true);
+      group.focus({preventScroll: true});
+      group.scrollIntoView({block: 'start'});
+    };
+    $('#list').append(entry);
+    $('#changes').append(group);
+  });
+  const files = [...document.querySelectorAll('details')];
+  const allOpen = () => files.every(file => file.open);
+  files.forEach(file => file.ontoggle = () => {
+    $('#expand').textContent = allOpen() ? '全部收起' : '全部展开';
+  });
+  $('#expand').onclick = () => {
+    const open = !allOpen();
+    files.forEach(file => file.open = open);
+  };
+  $('#top').onclick = () => {
+    $('.commit').focus({preventScroll: true});
+    $('main').scrollTop = 0;
+  };
+  $('#send').onclick = () => {
+    $('#send').disabled = true;
+    $('#action').textContent = '正在推送…';
+    setTimeout(() => {
+      if (demo) window.parent.postMessage('sent', '*');
+      $('#preview').hidden = true;
+      $('#done').hidden = false;
+      $('#result').textContent = `${commits.length} 个提交 → origin: ${$('#remote').textContent}`;
+      $('#note').textContent = '原型演示，未连接远端仓库。';
+      $('#send').textContent = '返回 Git';
+      $('#send').disabled = false;
+      $('#send').onclick = $('#back').onclick;
+    }, 650);
+  };
+</script>
+</body>
+</html>

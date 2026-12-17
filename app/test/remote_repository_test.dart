@@ -692,6 +692,220 @@ void remoteTests({bool native = false}) {
     await git(root.path, ['fsck', '--full']);
   });
 
+  check('push count follows the current branch and local tracking ref without network access', () async {
+    var requests = 0;
+    final server = await http(observe: (_) => requests++);
+    addTearDown(() => server.close(force: true));
+    final path = seed.path;
+    final repository = RepositoryService(DocumentStore(seed, WorkspaceQueue()));
+    Future<int> count() async =>
+        (await repository.execute(RepositoryCommand.status)).unpushedCount;
+    expect(await count(), 0);
+    await git(path, [
+      'remote',
+      'add',
+      'publish',
+      'http://127.0.0.1:${server.port}/origin.git',
+    ]);
+    await git(path, ['config', 'branch.main.remote', 'publish']);
+    await git(path, ['config', 'branch.main.merge', 'refs/heads/release/docs']);
+    expect(await count(), 0);
+    const tracking = 'refs/remotes/publish/release/docs';
+    await git(path, ['update-ref', tracking, 'HEAD']);
+    await git(path, ['branch', 'no-tracker']);
+    await File('$path/a.md').writeAsString('change\n');
+    final stage = await repository.execute(
+      RepositoryCommand.stage,
+      path: 'a.md',
+    );
+    expect(stage.unpushedCount, 0);
+    final result = await repository.execute(
+      RepositoryCommand.commit,
+      name: 'Synthetic',
+      email: 'test@example.invalid',
+      message: 'first local',
+      reviewed: stage,
+    );
+    expect(result.unpushedCount, 1);
+    await git(path, ['commit', '--allow-empty', '-m', 'second local']);
+    expect(await count(), 2);
+    final catalog = await repository.branchCatalog();
+    await repository.switchBranch(
+      catalog.branches.singleWhere((b) => b.name == 'no-tracker'),
+      catalog,
+    );
+    expect(await count(), 0);
+    await git(path, ['switch', '--detach', 'main']);
+    expect(await count(), 0);
+    await git(path, ['switch', 'main']);
+    expect(await count(), 2);
+    await git(path, ['update-ref', tracking, 'HEAD~1']);
+    expect(await count(), 1);
+    await git(path, ['update-ref', tracking, 'HEAD']);
+    expect(await count(), 0);
+    // A broken tracking ref must not make a successful commit look failed.
+    await git(path, ['update-ref', tracking, 'HEAD:a.md']);
+    await File('$path/a.md').writeAsString('another change\n');
+    await repository.execute(RepositoryCommand.stage, path: 'a.md');
+    final committed = await repository.execute(
+      RepositoryCommand.commit,
+      name: 'Synthetic',
+      email: 'test@example.invalid',
+      message: 'local only',
+    );
+    expect(committed.unpushedCount, 0);
+    expect(await git(path, ['show', 'HEAD:a.md']), 'another change\n');
+    expect(requests, 0);
+    final empty = await Directory('${temporary.path}/unborn').create();
+    final unborn = RepositoryService(DocumentStore(empty, WorkspaceQueue()));
+    expect((await unborn.execute(RepositoryCommand.init)).unpushedCount, 0);
+  });
+
+  check('push preview follows the full merge graph and compares committed trees only', () async {
+    final server = await http();
+    addTearDown(() => server.close(force: true));
+    final root = await Directory('${temporary.path}/review').create();
+    final remote = RemoteRepositoryService(
+      DocumentStore(root, WorkspaceQueue()),
+    );
+    const access = RemoteAccess();
+    await remote.clone('http://127.0.0.1:${server.port}/origin.git', access);
+    final initial = await remote.preparePush();
+    expect((await remote.previewPush(initial, access)).commits, isEmpty);
+    final path = root.path;
+    await git(path, ['switch', '-c', 'topic']);
+    await File('$path/data.bin').writeAsBytes([0, 255, 128]);
+    await git(path, ['add', 'data.bin']);
+    await git(path, ['commit', '-m', 'binary']);
+    await git(path, ['switch', 'main']);
+    final file = File('$path/a.md');
+    await file.writeAsString('committed\nsecond\n');
+    await git(path, ['rm', 'lf.md']);
+    await git(path, ['add', 'a.md']);
+    await git(path, ['commit', '-m', 'edit', '-m', 'body']);
+    await git(path, ['merge', '--no-ff', 'topic', '-m', 'merged']);
+    await git(path, ['commit', '--allow-empty', '-m', 'empty']);
+    await file.writeAsString('staged\n');
+    await git(path, ['add', 'a.md']);
+    await file.writeAsString('working\n');
+    await File('$path/untracked.md').writeAsString('untracked');
+    final status = await git(path, ['status', '--porcelain=v1']);
+    final plan = await remote.preparePush();
+    final preview = await remote.previewPush(plan, access);
+    expect(preview.remoteCommit, initial.commit);
+    final repository = RepositoryService(remote.store);
+    Future<int> count() async =>
+        (await repository.execute(RepositoryCommand.status)).unpushedCount;
+    expect(await count(), 4);
+    final expected = (await git(path, [
+      'rev-list',
+      '${initial.commit}..HEAD',
+    ])).trim().split(RegExp(r'\s+'));
+    expect(preview.commits.map((c) => c.oid), unorderedEquals(expected));
+    final first = preview.commits.first;
+    expect(first.title, 'empty');
+    expect(first.oid, plan.commit);
+    expect(first.files, isEmpty);
+    final seconds = int.parse(
+      (await git(path, ['show', '-s', '--format=%ct', 'HEAD'])).trim(),
+    );
+    expect(first.time.millisecondsSinceEpoch, seconds * 1000);
+    final merge = preview.commits[1];
+    expect(merge.title, 'merged');
+    expect(merge.files.keys, ['data.bin']);
+    expect(merge.files['data.bin']!.binary, isTrue);
+    final edit = preview.commits.singleWhere((c) => c.title == 'edit');
+    expect(edit.files.keys, ['a.md', 'lf.md']);
+    expect(edit.files['lf.md']!.kind, FileChangeKind.deleted);
+    final change = edit.files['a.md']!;
+    expect(change.kind, FileChangeKind.modified);
+    expect(change.additions, 2);
+    expect(change.deletions, 1);
+    expect(change.lines.map((l) => l.text), ['initial', 'committed', 'second']);
+    expect(
+      await remote.push(plan, access, reviewed: preview),
+      PushOutcome.pushed,
+    );
+    expect(
+      await git(origin.path, ['show', 'main:a.md']),
+      'committed\nsecond\n',
+    );
+    expect(await git(path, ['status', '--porcelain=v1']), status);
+    expect(await git(path, ['show', ':a.md']), 'staged\n');
+    expect(await file.readAsString(), 'working\n');
+    expect(await count(), 0);
+    // Even if another client leaves the local tracker stale, a review
+    // compares the actual remote tip, without silently fetching or writing.
+    await git(path, ['update-ref', 'refs/remotes/origin/main', initial.commit]);
+    expect(await count(), 4);
+    expect((await remote.previewPush(plan, access)).commits, isEmpty);
+    expect(
+      (await git(path, ['rev-parse', '@{upstream}'])).trim(),
+      initial.commit,
+    );
+  });
+
+  check('new push target includes the root and a concurrent creation invalidates confirmation', () async {
+    final server = await http();
+    addTearDown(() => server.close(force: true));
+    final path = seed.path;
+    await git(path, [
+      'remote',
+      'add',
+      'publish',
+      'http://127.0.0.1:${server.port}/origin.git',
+    ]);
+    await git(path, ['config', 'branch.main.remote', 'publish']);
+    await git(path, ['config', 'branch.main.merge', 'refs/heads/topic/docs']);
+    final remote = RemoteRepositoryService(
+      DocumentStore(seed, WorkspaceQueue()),
+    );
+    const access = RemoteAccess();
+    final old = await remote.preparePush();
+    final root = await remote.previewPush(old, access);
+    expect(root.remoteCommit, isNull);
+    expect(root.commits.single.files['a.md']!.kind, FileChangeKind.added);
+    expect(root.commits.single.files['a.md']!.lines.single.text, 'initial');
+    await git(path, ['commit', '--allow-empty', '-m', 'new']);
+    final plan = await remote.preparePush();
+    expect(plan.remote, 'publish');
+    expect(plan.targetRef, 'refs/heads/topic/docs');
+    await expectLater(
+      remote.push(old, access, reviewed: root),
+      throwsA(failure(AppErrorCode.pushPlanChanged)),
+    );
+    await expectLater(
+      remote.push(plan, access, reviewed: root),
+      throwsA(failure(AppErrorCode.pushPlanChanged)),
+    );
+    final preview = await remote.previewPush(plan, access);
+    expect(preview.commits, hasLength(2));
+    await git(origin.path, ['branch', 'topic/docs', 'main']);
+    await expectLater(
+      remote.push(plan, access, reviewed: preview),
+      throwsA(failure(AppErrorCode.pushPlanChanged)),
+    );
+    expect(
+      (await git(origin.path, ['rev-parse', 'topic/docs'])).trim(),
+      old.commit,
+    );
+    final refreshed = await remote.previewPush(plan, access);
+    expect(refreshed.commits.single.oid, plan.commit);
+    expect(
+      await remote.push(plan, access, reviewed: refreshed),
+      PushOutcome.pushed,
+    );
+    expect(
+      (await git(origin.path, ['rev-parse', 'topic/docs'])).trim(),
+      plan.commit,
+    );
+    expect((await git(origin.path, ['rev-parse', 'main'])).trim(), old.commit);
+    expect((await git(path, ['rev-parse', '@{upstream}'])).trim(), plan.commit);
+    final snapshot = await RepositoryService(remote.store)
+        .execute(RepositoryCommand.status);
+    expect(snapshot.unpushedCount, 0);
+  });
+
   check('two clients push, pull, reject divergence and preserve changed confirmation', () async {
     final server = await http();
     addTearDown(() => server.close(force: true));
@@ -739,9 +953,18 @@ void remoteTests({bool native = false}) {
     expect((await git(origin.path, ['rev-parse', 'main'])).trim(), plan.commit);
     expect(await b.pull(const RemoteAccess()), PullOutcome.fastForwarded);
     await commit(second, 'B\n');
+    final beforeRemoteChange = await a.previewPush(plan, const RemoteAccess());
     await b.push(await b.preparePush(), const RemoteAccess());
+    await expectLater(
+      a.push(plan, const RemoteAccess(), reviewed: beforeRemoteChange),
+      throwsA(failure(AppErrorCode.pushPlanChanged)),
+    );
     await commit(first, 'local C\n');
     final before = await git(first.path, ['rev-parse', 'HEAD']);
+    await expectLater(
+      a.previewPush(await a.preparePush(), const RemoteAccess()),
+      throwsA(failure(AppErrorCode.pushNonFastForward)),
+    );
     await expectLater(
       a.push(await a.preparePush(), const RemoteAccess()),
       throwsA(failure(AppErrorCode.pushNonFastForward)),
@@ -753,6 +976,9 @@ void remoteTests({bool native = false}) {
       a.pull(const RemoteAccess()),
       throwsA(failure(AppErrorCode.branchesDiverged)),
     );
+    final diverged = await RepositoryService(a.store)
+        .execute(RepositoryCommand.status);
+    expect(diverged.unpushedCount, 1);
     expect(await git(first.path, ['rev-parse', 'HEAD']), before);
     final merge = MergeRepository(
       a.store,
@@ -800,14 +1026,28 @@ void remoteTests({bool native = false}) {
     await git(root.path, ['commit', '-m', 'publish']);
     final old = await remote.preparePush();
     await git(root.path, ['remote', 'set-url', '--push', 'origin', publishUrl]);
+    final snapshot = await RepositoryService(remote.store)
+        .execute(RepositoryCommand.status);
+    expect(snapshot.unpushedCount, 0);
+    await git(root.path, [
+      'update-ref',
+      'refs/remotes/origin/main',
+      old.commit,
+    ]);
+    await advance('fetch-only\n');
     await expectLater(
       remote.push(old, const RemoteAccess()),
       throwsA(failure(AppErrorCode.pushPlanChanged)),
     );
     final plan = await remote.preparePush();
     expect(plan.url, publishUrl);
-    expect(await remote.push(plan, const RemoteAccess()), PushOutcome.pushed);
-    expect(await git(origin.path, ['show', 'main:a.md']), 'initial\n');
+    final preview = await remote.previewPush(plan, const RemoteAccess());
+    expect(preview.commits.single.oid, old.commit);
+    expect(
+      await remote.push(plan, const RemoteAccess(), reviewed: preview),
+      PushOutcome.pushed,
+    );
+    expect(await git(origin.path, ['show', 'main:a.md']), 'fetch-only\n');
     expect(await git(publish.path, ['show', 'main:a.md']), 'publish only\n');
     expect(await remote.upstreamUrl(), fetchUrl);
   });

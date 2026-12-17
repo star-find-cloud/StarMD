@@ -44,40 +44,19 @@ extension _RemoteViews on _HomeState {
 
   Future<void> pushGit() async {
     guardRepository();
-    final remote = RemoteRepositoryService(activeStore);
-    final plan = await remote.preparePush();
-    if (!mounted ||
-        !await confirm(
-          s
-              .get('pushConfirm')
-              .replaceAll('{remote}', plan.remote)
-              .replaceAll('{url}', plan.url)
-              .replaceAll('{source}', plan.sourceRef)
-              .replaceAll('{target}', plan.targetRef)
-              .replaceAll('{commit}', plan.commit),
-        )) {
-      return;
-    }
-    if (!mounted) return;
-    final request = await showPanelDialog<RemoteRequest>(
-      context: context,
-      builder: (_) => RemoteAccessDialog(url: plan.url, pushing: true),
-    );
-    if (request == null || !mounted) return;
-    final result = await remote.push(plan, request.access);
-    if (!mounted) return;
-    await refresh();
-    if (mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            s.get(
-              result == PushOutcome.pushed ? 'pushCompleted' : 'pushUpToDate',
-            ),
-          ),
+    final workspace = activeStore;
+    final label = workspaceLabel;
+    final remote = RemoteRepositoryService(workspace);
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute(
+        builder: (_) => GitPushPage(
+          workspace: label,
+          remote: remote,
+          onTheme: (dark) => models.setDisplay(dark: dark),
         ),
-      );
-    }
+      ),
+    );
+    if (mounted && activeStore == workspace) await refresh();
   }
 
   Future<void> requireSavedDocuments() async {

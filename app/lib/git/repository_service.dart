@@ -55,6 +55,7 @@ class RepositorySnapshot implements RepositoryHead {
     this.pathDiff,
     this.stagedIdentity,
     this.ignoreCase = false,
+    this.unpushedCount = 0,
   });
   @override
   final String branch;
@@ -70,6 +71,10 @@ class RepositorySnapshot implements RepositoryHead {
   final String? pathDiff;
   final String? stagedIdentity;
   final bool ignoreCase;
+
+  /// Local commits ahead of the last known push target. Zero also hides the
+  /// badge when no matching remote-tracking reference is available.
+  final int unpushedCount;
 }
 
 class RepositoryService {
@@ -328,6 +333,7 @@ RepositorySnapshot _execute(
             : const <String, RepositoryFileChange>{};
         final full = includeDiffs && diffPaths == null;
         final ref = repo.isBranchUnborn ? null : repo.head;
+        final headId = head?.oid;
         try {
           return RepositorySnapshot(
             _branch(repo, ref),
@@ -350,7 +356,8 @@ RepositorySnapshot _execute(
             full ? _history(repo, head) : const [],
             stagedChanges: staged,
             worktreeChanges: unstaged,
-            headOid: head?.oid.sha,
+            headOid: headId?.sha,
+            unpushedCount: agent ? 0 : _unpushedCount(repo, ref, headId),
             stagedIdentity: _stagedIdentity(cached),
             ignoreCase: index.capabilities.contains(
               GitIndexCapability.ignoreCase,
@@ -361,6 +368,7 @@ RepositorySnapshot _execute(
                 : null,
           );
         } finally {
+          headId?.free();
           ref?.free();
         }
       } finally {
@@ -608,6 +616,34 @@ List<Object> _stagedEntry(DiffFile file) {
   }
 }
 
+int _unpushedCount(Repository repo, Reference? head, Oid? local) {
+  if (head == null || !head.isBranch || local == null) return 0;
+  Branch? branch;
+  Reference? tracking;
+  Remote? remote;
+  Oid? upstream;
+  try {
+    branch = Branch.lookup(repo: repo, name: head.shorthand);
+    tracking = branch.upstreamOrNull;
+    if (tracking == null || !tracking.isRemote) return 0;
+    remote = Remote.lookup(repo: repo, name: branch.upstreamRemote);
+    // A fetch from a different endpoint tells us nothing about the push tip.
+    if (remote.pushUrl.isNotEmpty && remote.pushUrl != remote.url) return 0;
+    upstream = tracking.target;
+    if (local == upstream) return 0;
+    return repo.aheadBehind(local: local, upstream: upstream).first;
+  } on LibGit2Error {
+    // A stale or unreadable upstream must not turn a local commit into a
+    // reported failure. The push page checks the actual destination.
+    return 0;
+  } finally {
+    upstream?.free();
+    remote?.free();
+    tracking?.free();
+    branch?.free();
+  }
+}
+
 String _branch(Repository repo, Reference? ref) =>
     ref?.shorthand ??
     File('${repo.path}/HEAD')
@@ -680,6 +716,37 @@ List<String> _changePaths(Diff diff) => {
   for (final delta in diff.deltas)
     if (_changedDelta(delta)) ..._deltaPaths(delta),
 }.toList();
+
+/// Copies committed changes into plain values inside the Git worker.
+/// The caller retains [repo] and [commit]. A merge is compared with its first
+/// parent, and a root commit with the empty tree.
+Map<String, RepositoryFileChange> commitFileChanges(
+  Repository repo,
+  Commit commit,
+) {
+  final parents = commit.parents;
+  Commit? parent;
+  Tree? before;
+  Tree? after;
+  Diff? diff;
+  try {
+    if (parents.isNotEmpty) {
+      parent = Commit.lookup(repo: repo, oid: parents.first);
+      before = parent.tree;
+    }
+    after = commit.tree;
+    diff = Diff.treeToTree(repo: repo, oldTree: before, newTree: after);
+    return _fileChanges(diff);
+  } finally {
+    diff?.free();
+    after?.free();
+    before?.free();
+    parent?.free();
+    for (final oid in parents) {
+      oid.free();
+    }
+  }
+}
 
 Map<String, RepositoryFileChange> _fileChanges(
   Diff diff, {

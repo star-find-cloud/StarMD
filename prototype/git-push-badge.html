@@ -1,0 +1,253 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Git · 待推送提交 · StarMD</title>
+<style>
+  :root {
+    color-scheme: light;
+    --ink: #171717;
+    --secondary: #525252;
+    --muted: #6b6b6b;
+    --rule: #ddd;
+    --hairline: #ededed;
+    --paper: #fff;
+    --canvas: #e9e9e9;
+    --soft: #f3f3f3;
+    --accent: #000;
+    --on-accent: #fff;
+    --frame: 0 18px 65px rgb(0 0 0 / 13%), 0 0 0 1px rgb(0 0 0 / 6%);
+  }
+  [data-theme="dark"] {
+    color-scheme: dark;
+    --ink: #ededed;
+    --secondary: #ccc;
+    --muted: #b0b0b0;
+    --rule: #424242;
+    --hairline: #363636;
+    --paper: #212121;
+    --canvas: #101010;
+    --soft: #303030;
+    --accent: #fff;
+    --on-accent: #000;
+  }
+
+  * { box-sizing: border-box }
+  [hidden] { display: none !important }
+  body {
+    margin: 0;
+    background: var(--canvas);
+    color: var(--ink);
+    font: 15px/1.5 system-ui, "PingFang SC", "Microsoft YaHei", sans-serif;
+    -webkit-font-smoothing: antialiased;
+    -webkit-tap-highlight-color: transparent;
+    min-height: 100dvh;
+    display: grid;
+    place-items: center;
+  }
+  button {
+    padding: 0;
+    font: inherit;
+    color: inherit;
+    background: transparent;
+    border: 0;
+    cursor: pointer;
+    touch-action: manipulation;
+  }
+  button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px }
+  button:active { opacity: .75 }
+  svg { flex: none; display: block; width: 20px; height: 20px; fill: none;
+        stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round }
+  h1, h2, p { margin: 0 }
+  .row { display: flex; align-items: center }
+  .push { margin-left: auto }
+  .app {
+    --gutter: 18px;
+    width: 390px;
+    height: min(844px, calc(100dvh - 92px));
+    border-radius: 26px;
+    overflow: hidden;
+    box-shadow: var(--frame);
+    background: var(--paper);
+    position: relative;
+    display: flex;
+    flex-direction: column;
+  }
+  header {
+    flex: none;
+    background: var(--paper);
+    border-bottom: 1px solid var(--rule);
+    padding-top: env(safe-area-inset-top);
+  }
+  .toolbar { height: 64px; padding: 4px 8px 0 6px }
+  .toolbar h1 { font-size: 21px; letter-spacing: -.4px; margin-left: 4px }
+  .icon {
+    display: grid;
+    place-items: center;
+    width: 44px;
+    height: 44px;
+    border-radius: 50%;
+  }
+  .icon svg { width: 22px; height: 22px }
+
+
+  .stage { display: grid; justify-items: center; gap: 12px }
+  .toolbar { padding: 0 11px 0 20px; gap: 6px }
+  .toolbar img { width: 29px; height: 29px; border-radius: 8px }
+  .toolbar h1 { font-size: 22px }
+  .toolbar::after { content: ""; position: absolute; top: calc(63px + env(safe-area-inset-top)); height: 2px;
+                    right: 4%; width: 64%; background: var(--accent) }
+  main { overflow-y: auto; scrollbar-width: thin; flex: 1; padding: 14px 20px 12px }
+  .branch { gap: 12px; border-radius: 12px; padding: 13px; background: var(--soft) }
+  .branch small { color: var(--muted); font-size: 13px }
+  .branch > svg:last-child { width: 16px; margin-left: -6px; transform: rotate(90deg) }
+  .actions { gap: 20px; height: 50px; padding-left: 12px; color: var(--muted); font-size: 14px }
+  .actions span { gap: 7px }
+  h2 { font-size: 14px; font-weight: 550; padding: 13px 8px 4px }
+  .item { width: 100%; padding: 10px 8px; gap: 16px; min-height: 67px; text-align: left }
+  .item > svg:first-child { width: 23px; height: 23px }
+  .item > svg:last-child { width: 17px; height: 17px; stroke-width: 2.3 }
+  .label { flex: 1; font-size: 16px; font-weight: 600; min-width: 0 }
+  .label small { display: block; font-size: 13px; line-height: 1.5; font-weight: 400;
+                 color: var(--secondary); margin-top: 2px }
+  .size { font-size: 15px; flex: 1 }
+  .badge {
+    display: inline-grid; place-items: center; flex: none; min-width: 24px; height: 24px;
+    padding-inline: 4px; border-radius: 99px; background: var(--accent); color: var(--on-accent);
+    font: 650 13px/1 system-ui; font-variant-numeric: tabular-nums; margin-right: -6px;
+  }
+  nav { flex: none; border-top: 1px solid var(--rule); display: grid; grid-template-columns: repeat(4,1fr);
+        text-align: center; font-size: 12px; padding: 9px 0 max(10px,env(safe-area-inset-bottom)) }
+  nav svg { margin: 0 auto 3px; width: 54px; height: 31px; padding: 5px; border-radius: 20px }
+  nav b svg { background: var(--accent); color: var(--on-accent) }
+  .demo { display: flex; gap: 4px; align-items: center; color: var(--secondary);
+          font-size: 13px; padding: 4px; background: var(--paper); border-radius: 25px }
+  .demo span { padding: 0 7px 0 10px }
+  .demo button { min-width: 40px; height: 36px; border-radius: 24px; font-variant-numeric: tabular-nums }
+  .demo button[aria-pressed=true] { background: var(--accent); color: var(--on-accent); font-weight: 600 }
+  .demo svg { width: 18px; margin: auto }
+  iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; background: var(--paper) }
+  #status { position: absolute; bottom: 94px; align-self: center; padding: 9px 16px; border-radius: 18px;
+            font-size: 13px; color: var(--on-accent); background: var(--accent); pointer-events: none }
+  #status:empty { display: none }
+  @media (hover:hover) {
+    button:hover { background: var(--soft); border-radius: 12px }
+  }
+  @media (max-width:500px) {
+    .stage { gap: 6px }
+    .app { width: 100vw; height: calc(100dvh - 56px); border-radius: 0; box-shadow: none }
+    .demo { margin-bottom: 6px }
+  }
+  @media (max-height:850px) {
+    .toolbar { height: 52px }
+    .toolbar::after { top: calc(51px + env(safe-area-inset-top)) }
+    main { padding-block: 8px }
+    .item { min-height: 56px; padding-block: 6px }
+    h2 { padding-top: 8px }
+    .actions { height: 38px }
+  }
+  @media (max-width:365px) {
+    main { padding-inline: 11px }
+    .item { gap: 11px }
+    .demo { gap: 0 }
+  }
+</style>
+</head>
+<body>
+<svg style="position:absolute;width:0;height:0" aria-hidden="true">
+  <defs>
+    <symbol id="branch" viewBox="0 0 24 24"><circle cx="6" cy="5" r="2.5"/><circle cx="18" cy="5" r="2.5"/><circle cx="6" cy="19" r="2.5"/><path d="M6 8v8m12-8c0 7-12 2-12 8"/></symbol>
+    <symbol id="right" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
+    <symbol id="doc" viewBox="0 0 24 24"><path d="M5 2h9l5 5v15H5zM14 2v6h5M9 13h6m-6 4h6"/></symbol>
+    <symbol id="git" viewBox="0 0 24 24"><path d="M3 3h6v6H3zM15 3h6v6h-6zM15 15h6v6h-6zM6 9v9h9M18 9v6"/></symbol>
+  </defs>
+</svg>
+<div class="stage">
+  <div class="app">
+    <header class="toolbar row">
+      <img src="../app/assets/branding/red-panda-icon.png" alt=""><h1>StarMD</h1>
+      <div class="icon push"><svg viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></svg></div>
+      <div class="icon"><svg viewBox="0 0 24 24"><path d="M2 4q5-2 10 1 5-3 10-1v16q-5-2-10 1-5-3-10-1zM12 5v16m3-13h4m-4 4h4m-4 4h4"/></svg></div>
+    </header>
+    <main>
+      <div class="row branch"><svg><use href="#branch"/></svg><strong>sc-game / master</strong><small class="push">未检查更新</small><svg><use href="#right"/></svg></div>
+      <div class="row actions">
+        <span class="row"><svg><use href="#branch"/></svg>切换分支</span>
+        <span class="row"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>新建分支</span>
+      </div>
+      <h2>工作树与暂存区</h2>
+      <div class="row item"><svg viewBox="0 0 24 24"><path d="M4 6h16M4 11h10M4 16h7m7-3v8m-4-4h8"/></svg><span class="label">Add<small>未暂存 · 0　 已暂存 · 0</small></span><svg><use href="#right"/></svg></div>
+      <button class="row item" id="commit" title="模拟新增一次本地提交">
+        <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="5"/><path d="M2 12h5m10 0h5"/></svg>
+        <span class="label">Commit<small>将已暂存的变更保存为本地提交</small></span><svg><use href="#right"/></svg>
+      </button>
+      <div class="row item"><svg viewBox="0 0 24 24"><path d="M12 21V4m-4 4 4-4 4 4M3 21l5-5m13 5-9-9"/></svg><span class="label">合并<small>处理分叉或恢复尚未完成的合并。</small></span><svg><use href="#right"/></svg></div>
+      <h2>远端操作</h2>
+      <div class="row item"><svg viewBox="0 0 24 24"><path d="M12 3v13m-5-5 5 5 5-5M4 20h16"/></svg><span class="label">Pull<small>从远端拉取更新并整合到当前分支</small></span><svg><use href="#right"/></svg></div>
+      <button class="row item" id="push">
+        <svg viewBox="0 0 24 24"><path d="M12 16V3m-5 5 5-5 5 5M4 20h16"/></svg>
+        <span class="label">Push<small>将本地提交推送到远端</small></span>
+        <span class="badge" id="badge" aria-live="polite">3</span><svg><use href="#right"/></svg>
+      </button>
+      <div class="row item"><svg><use href="#branch"/></svg><span class="size">master</span><svg><use href="#right"/></svg></div>
+      <div class="row item"><svg viewBox="0 0 24 24"><path d="M3 5v5h5M3 10a9 9 0 1 1 1 7m8-10v5l4 2"/></svg><span class="size">提交历史</span><svg><use href="#right"/></svg></div>
+    </main>
+    <nav><span><svg><use href="#doc"/></svg>MD</span><b><svg><use href="#git"/></svg>Git</b>
+      <span><svg viewBox="0 0 24 24"><path d="m10 5 2.5 7L19 14l-6.5 2.5L10 23l-2.5-6.5L1 14l6.5-2L10 5ZM19 1v7m-3.5-3.5h7"/></svg>AI</span>
+      <span><svg viewBox="0 0 24 24"><circle cx="12" cy="7" r="4"/><path d="M4 22v-2a8 6 0 0 1 16 0v2"/></svg>我的</span>
+    </nav>
+    <div id="status" role="status"></div>
+    <iframe id="preview" title="推送" hidden></iframe>
+  </div>
+  <div class="demo" aria-label="原型状态切换">
+    <span>待推送</span>
+    <button data-count="0">0</button><button data-count="1">1</button>
+    <button data-count="3">3</button><button data-count="12">12</button>
+    <button id="theme" aria-label="切换深浅主题"><svg viewBox="0 0 24 24"><path d="M21 13A9 9 0 0 1 11 3a8 8 0 0 0 10 10Z"/></svg></button>
+  </div>
+</div>
+<script>
+  const $ = s => document.querySelector(s);
+  const preview = $('#preview');
+  let count = 3, timer;
+  function update(value) {
+    count = value;
+    $('#badge').hidden = !count;
+    $('#badge').textContent = count;
+    $('#badge').setAttribute('aria-label', count + ' 个待推送提交');
+    document.querySelectorAll('[data-count]').forEach(b => b.setAttribute('aria-pressed', +b.dataset.count === count));
+  }
+  function notice(message) {
+    clearTimeout(timer);
+    $('#status').textContent = message;
+    timer = setTimeout(() => $('#status').textContent = '', 1700);
+  }
+  document.querySelectorAll('[data-count]').forEach(b => b.onclick = () => update(+b.dataset.count));
+  $('#theme').onclick = () => {
+    const root = document.documentElement;
+    root.dataset.theme = root.dataset.theme === 'dark' ? 'light' : 'dark';
+  };
+  $('#commit').onclick = () => {
+    update(count + 1);
+    notice('已模拟一次本地提交');
+  };
+  $('#push').onclick = () => {
+    if (!count) return notice('没有待推送的提交');
+    preview.src = 'git-push.html?demo=' + count + '&theme=' + (document.documentElement.dataset.theme || 'light');
+    preview.hidden = false;
+    document.querySelectorAll('header, main, nav, .demo').forEach(el => el.inert = true);
+    preview.focus();
+  };
+  window.addEventListener('message', e => {
+    if (e.source !== preview.contentWindow || !['sent', 'close'].includes(e.data)) return;
+    if (e.data === 'sent') return update(0);
+    preview.hidden = true;
+    preview.removeAttribute('src');
+    document.querySelectorAll('header, main, nav, .demo').forEach(el => el.inert = false);
+    $('#push').focus();
+  });
+  update(count);
+</script>
+</body>
+</html>
