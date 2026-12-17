@@ -6,6 +6,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 import 'package:sqlite3/sqlite3.dart';
 import 'package:starmd/ai/file_tools/opencode_turn_file_backup.dart';
+import 'package:starmd/ai/file_tools/workspace_file_image.dart';
+import 'package:starmd/ai/file_tools/workspace_file_writer.dart';
 import 'package:starmd/core/errors/app_error.dart';
 import 'package:starmd/files/document_store.dart';
 import 'package:starmd/files/workspace_file_mode.dart';
@@ -36,6 +38,36 @@ CREATE TABLE turn_file_backup (
 ) STRICT;
 CREATE INDEX turn_file_backup_path_key ON turn_file_backup(path_key);
 ''';
+
+const _portableV1Sql = '''
+CREATE TABLE turn_file_backup (
+  session_id TEXT NOT NULL CHECK (typeof(session_id) = 'text'),
+  turn_id TEXT NOT NULL CHECK (typeof(turn_id) = 'text'),
+  path_key TEXT NOT NULL CHECK (typeof(path_key) = 'text'),
+  path TEXT NOT NULL CHECK (typeof(path) = 'text'),
+  before_version TEXT NOT NULL CHECK (typeof(before_version) = 'text'),
+  before_bytes BLOB CHECK (before_bytes IS NULL OR typeof(before_bytes) = 'blob'),
+  before_mode INTEGER CHECK (
+    before_mode IS NULL OR (typeof(before_mode) = 'integer' AND before_mode BETWEEN 0 AND 511)
+  ),
+  before_name TEXT CHECK (before_name IS NULL OR typeof(before_name) = 'text'),
+  after_version TEXT CHECK (after_version IS NULL OR typeof(after_version) = 'text'),
+  attempt_version TEXT CHECK (attempt_version IS NULL OR typeof(attempt_version) = 'text'),
+  attempt_id TEXT CHECK (attempt_id IS NULL OR typeof(attempt_id) = 'text'),
+  stage_intent TEXT CHECK (stage_intent IS NULL OR typeof(stage_intent) = 'text'),
+  PRIMARY KEY (session_id, turn_id, path_key),
+  CHECK ((before_bytes IS NULL) = (before_version = 'missing')),
+  CHECK (before_bytes IS NOT NULL OR (before_mode IS NULL AND before_name IS NULL)),
+  CHECK ((attempt_id IS NULL) = (attempt_version IS NULL)),
+  CHECK (turn_id = '' OR stage_intent IS NULL)
+);
+CREATE INDEX turn_file_backup_path_key ON turn_file_backup(path_key);
+''';
+
+typedef _Prepared = ({
+  OpencodeTurnFileMutation attempt,
+  WorkspaceFileImage original,
+});
 
 class _Fixture {
   _Fixture(this.temp, this.workspace, this.privateDirectory);
@@ -74,53 +106,66 @@ class _Fixture {
 
   File file(String path) => File(p.join(workspace.root.path, path));
 
-  Future<OpencodeTurnFileMutation> begin(String turn, String path) =>
-      journal.begin(sessionId: _session, turnId: turn, paths: [path]);
+  late final writer = WorkspaceFileWriter(workspace);
 
-  Future<void> write(String turn, String path, List<int> data) async {
-    final attempt = await begin(turn, path);
-    try {
-      await physicalWrite(attempt, path, data);
-      await attempt.recordApplied(
-        path,
-        expected: OpencodeTurnFileResult.bytes(data),
-      );
-    } finally {
-      await attempt.finish();
-    }
-  }
-
-  Future<void> physicalWrite(
-    OpencodeTurnFileMutation attempt,
-    String path,
-    List<int> data,
-  ) async {
-    await workspace.replaceWorkspaceBytes(
-      path,
-      data,
-      createParents: false,
-      existed: await file(path).exists(),
-      check: () => attempt.checkBeforeWrite(path),
-      dispatch: () {},
+  Future<_Prepared> begin(String turn, String path) async {
+    final original = await writer.capture(path);
+    final attempt = await journal.begin(
+      sessionId: _session,
+      turnId: turn,
+      originals: {path: original},
     );
+    return (attempt: attempt, original: original);
   }
 
-  Future<void> remove(String turn, String path) async {
-    final attempt = await begin(turn, path);
+  Future<void> write(
+    String turn,
+    String path,
+    List<int> data, {
+    bool recallable = true,
+  }) => _apply(turn, path, data, recallable: recallable);
+
+  Future<void> remove(String turn, String path) => _apply(turn, path, null);
+
+  Future<void> _apply(
+    String turn,
+    String path,
+    List<int>? data, {
+    bool recallable = true,
+  }) async {
+    final prepared = await begin(turn, path);
     try {
-      await workspace.removeWorkspaceFile(
-        path,
-        check: () => attempt.checkBeforeWrite(path),
-        dispatch: () {},
-      );
-      await attempt.recordApplied(
-        path,
-        expected: const OpencodeTurnFileResult.missing(),
+      await physicalWrite(prepared, path, data);
+      expect(
+        await prepared.attempt.recordApplied(
+          path,
+          expected: data == null
+              ? const OpencodeTurnFileResult.missing()
+              : OpencodeTurnFileResult.bytes(
+                  data,
+                  identity: writer.landedIdentity(path),
+                ),
+        ),
+        recallable,
       );
     } finally {
-      await attempt.finish();
+      expect(await prepared.attempt.finish(), isTrue);
     }
   }
+
+  // Separate the physical effect from the receipt to simulate a process exit.
+  Future<void> physicalWrite(
+    _Prepared prepared,
+    String path,
+    List<int>? data,
+  ) => writer.apply(
+    path,
+    prepared.original,
+    data,
+    createParents: false,
+    dispatch: () => prepared.attempt.markDispatched(path),
+    applied: (_) async {},
+  );
 
   Future<OpencodeTurnFileReport> stage(List<String> turns) =>
       journal.stage(sessionId: _session, turnIds: turns);
@@ -140,7 +185,7 @@ void main() {
   });
 
   test(
-    'portable v1 distinguishes empty bytes and rejects malformed journal rows',
+    'portable v2 distinguishes empty bytes and rejects malformed journal rows',
     () async {
       const empty = 'empty.md', created = 'new.md';
       await fixture.file(empty).create();
@@ -159,7 +204,7 @@ void main() {
           definition,
           isNot(matches(RegExp(r'\)\s+STRICT\b', caseSensitive: false))),
         );
-        expect(db.userVersion, 1);
+        expect(db.userVersion, 2);
         final emptyRow = db.select(
           'SELECT before_bytes FROM turn_file_backup WHERE path = ?',
           [empty],
@@ -178,6 +223,7 @@ void main() {
           ('before_bytes', 'text instead of a blob'),
           ('before_mode', 420.5),
           ('before_mode', 512),
+          ('external_change', 2),
           ('before_name', blob),
           ('path', blob),
           ('before_version', 'missing'),
@@ -210,45 +256,102 @@ void main() {
     },
   );
 
-  test(
-    'an existing STRICT v1 journal reopens and keeps its recorded effects',
-    () async {
-      final legacy = await _Fixture.create();
-      addTearDown(legacy.dispose);
-      final db = sqlite3.open(legacy.journalPath);
-      try {
-        db.execute(_previousJournalSql);
-        db.userVersion = 1;
-      } finally {
-        db.close();
-      }
-      await legacy.reopen();
-      await legacy.file('legacy.md').writeAsString('prior version');
-      await legacy.write('previous', 'legacy.md', utf8.encode('later version'));
-      await legacy.reopen();
-      final recovered = await legacy.stage(['previous']);
-      expect(recovered.restored, ['legacy.md']);
-      expect(await legacy.file('legacy.md').readAsString(), 'prior version');
+  for (final (kind, sql) in [
+    ('portable', _portableV1Sql),
+    ('STRICT', _previousJournalSql),
+  ]) {
+    test(
+      'upgrade a populated $kind v1 journal and restore its recorded effect',
+      () async {
+        const path = 'legacy.md';
+        final legacy = await _Fixture.create();
+        addTearDown(legacy.dispose);
+        final file = legacy.file(path);
+        await file.writeAsString('prior version');
+        final before = await legacy.writer.capture(path);
+        await file.writeAsString('later version');
+        final after = await legacy.writer.capture(path);
+        final db = sqlite3.open(legacy.journalPath);
+        try {
+          db.execute(sql);
+          db.execute(
+            'INSERT INTO turn_file_backup (session_id, turn_id, path_key, path, '
+            'before_version, before_bytes, before_mode, before_name, after_version) '
+            'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+            [
+              _session,
+              'previous',
+              path,
+              path,
+              before.version,
+              before.bytes,
+              before.mode,
+              before.name,
+              after.version,
+            ],
+          );
+          db.userVersion = 1;
+        } finally {
+          db.close();
+        }
+        await legacy.reopen();
+        final upgraded = sqlite3.open(legacy.journalPath);
+        try {
+          expect(upgraded.userVersion, 2);
+          expect(
+            upgraded
+                .select('SELECT external_change FROM turn_file_backup')
+                .single['external_change'],
+            0,
+          );
+          if (kind == 'STRICT') {
+            expect(
+              upgraded
+                  .select(
+                    "SELECT sql FROM sqlite_schema WHERE name = 'turn_file_backup'",
+                  )
+                  .single['sql'],
+              contains(') STRICT'),
+            );
+          }
+        } finally {
+          upgraded.close();
+        }
+        await legacy.reopen();
+        final recovered = await legacy.stage(['previous']);
+        expect(recovered.restored, [path]);
+        expect(await file.readAsString(), 'prior version');
+        expect((await legacy.journal.clear(_session)).restored, [path]);
+        expect(await file.readAsString(), 'later version');
+      },
+      skip: kind == 'STRICT' && sqlite3.version.versionNumber < 3037000
+          ? 'This engine could never have created a STRICT v1 journal'
+          : false,
+    );
+  }
 
-      final reopened = sqlite3.open(legacy.journalPath);
-      try {
-        expect(reopened.userVersion, 1);
-        final definition =
-            reopened
-                    .select(
-                      "SELECT sql FROM sqlite_schema WHERE name = 'turn_file_backup'",
-                    )
-                    .single['sql']
-                as String;
-        expect(definition, contains(') STRICT'));
-      } finally {
-        reopened.close();
-      }
-    },
-    skip: sqlite3.version.versionNumber < 3037000
-        ? 'This engine could never have created a STRICT v1 journal'
-        : false,
-  );
+  test('an outside edit allows later writes but prevents same-turn recall after restart', () async {
+    const path = 'shared.md';
+    final file = fixture.file(path);
+    await file.writeAsString('before');
+    await fixture.write('t1', path, utf8.encode('first'));
+    await file.writeAsString('outside edit');
+    await fixture.write(
+      't1',
+      path,
+      utf8.encode('outside edit plus agent text'),
+      recallable: false,
+    );
+    await fixture.write('t1', path, utf8.encode('final'), recallable: false);
+    await fixture.write('t1', 'safe.md', utf8.encode('safe'));
+    expect(await file.readAsString(), 'final');
+    await fixture.reopen();
+    final report = await fixture.stage(['t1']);
+    expect(report.failures, {path: AppErrorCode.fileChangedExternally});
+    expect(report.restored, ['safe.md']);
+    expect(await fixture.file('safe.md').exists(), isFalse);
+    expect(await file.readAsString(), 'final');
+  });
 
   test('stage and clear after reopen preserve exact markup, empty files and absence', () async {
     const original = [0xef, 0xbb, 0xbf, 0x41, 0x0d, 0x0a, 0x42, 0x0a, 0x43];
@@ -314,6 +417,30 @@ void main() {
     },
   );
 
+  test(
+    'reopen protects the move destination after unacknowledged source deletion',
+    () async {
+      await fixture.file('a.md').writeAsString('source');
+      await fixture.write('t1', 'b.md', utf8.encode('moved'));
+      final original = await fixture.writer.capture('a.md');
+      final attempt = await fixture.journal.begin(
+        sessionId: _session,
+        turnId: 't1',
+        originals: {'a.md': original},
+        movedTo: 'b.md',
+      );
+      await fixture.physicalWrite(
+        (attempt: attempt, original: original),
+        'a.md',
+        null,
+      );
+      await fixture.reopen();
+      final report = await fixture.stage(['t1']);
+      expect(report.failures.keys, unorderedEquals(['a.md', 'b.md']));
+      expect(await fixture.file('b.md').readAsString(), 'moved');
+    },
+  );
+
   test('restore exact move endpoints, not a source left untouched after partial failure', () async {
     final source = fixture.file('source.md'),
         target = fixture.file('target.md');
@@ -321,7 +448,7 @@ void main() {
     await target.writeAsString('prior target');
     await fixture.write('t1', 'target.md', await source.readAsBytes());
     final refused = await fixture.begin('t1', 'source.md');
-    await refused.finish(); // Source was never physically removed.
+    await refused.attempt.finish(); // Source was never physically removed.
     await fixture.reopen();
     expect((await fixture.stage(['t1'])).restored, ['target.md']);
     expect(await source.readAsString(), 'source');
@@ -380,18 +507,50 @@ void main() {
     () async {
       final file = fixture.file('note.md');
       await file.writeAsString('original');
-      final attempt = await fixture.begin('t1', 'note.md');
+      final prepared = await fixture.begin('t1', 'note.md');
       await file.writeAsString('manual external update');
       await expectLater(
-        fixture.physicalWrite(attempt, 'note.md', utf8.encode('agent intent')),
+        fixture.physicalWrite(prepared, 'note.md', utf8.encode('agent intent')),
         throwsA(_appError(AppErrorCode.fileChangedExternally)),
       );
-      await attempt.finish();
+      expect(await prepared.attempt.finish(), isTrue);
       await fixture.reopen();
+      final result = await fixture.stage(['t1']);
+      expect(result.restored, isEmpty);
+      expect(result.failures, isEmpty);
+      expect(await file.readAsString(), 'manual external update');
+    },
+  );
+
+  test(
+    'an edit between dispatch and receipt is not attributed to AI on restart',
+    () async {
+      final file = fixture.file('note.md');
+      await file.writeAsString('before');
+      final prepared = await fixture.begin('t1', 'note.md');
+      final bytes = utf8.encode('agent');
+      await fixture.physicalWrite(prepared, 'note.md', bytes);
+      final identity = fixture.writer.landedIdentity('note.md');
+      await file.writeAsString('outside');
+      expect(
+        await prepared.attempt.recordApplied(
+          'note.md',
+          expected: OpencodeTurnFileResult.bytes(bytes, identity: identity),
+        ),
+        isFalse,
+      );
+      expect(await prepared.attempt.finish(), isFalse);
+      await fixture.reopen();
+      final evidence = await fixture.journal.assessRestart(
+        sessionId: _session,
+        turnId: 't1',
+      );
+      expect(evidence.confirmed, isEmpty);
+      expect(evidence.ambiguous, ['note.md']);
       expect((await fixture.stage(['t1'])).failures, {
         'note.md': AppErrorCode.fileChangedExternally,
       });
-      expect(await file.readAsString(), 'manual external update');
+      expect(await file.readAsString(), 'outside');
     },
   );
 
@@ -400,14 +559,24 @@ void main() {
     final confirmed = await fixture.begin('t1', 'confirmed.md');
     final bytes = utf8.encode('new data');
     await fixture.physicalWrite(confirmed, 'confirmed.md', bytes);
-    await confirmed.recordApplied(
+    await confirmed.attempt.recordApplied(
       'confirmed.md',
-      expected: OpencodeTurnFileResult.bytes(bytes),
+      expected: OpencodeTurnFileResult.bytes(
+        bytes,
+        identity: fixture.writer.landedIdentity('confirmed.md'),
+      ),
     );
     final unknown = await fixture.begin('t1', 'unknown.md');
     await fixture.physicalWrite(unknown, 'unknown.md', bytes);
     await fixture.reopen(); // The second attempt did not publish a result.
 
+    final evidence = await fixture.journal.assessRestart(
+      sessionId: _session,
+      turnId: 't1',
+    );
+    expect(evidence.confirmed, ['confirmed.md']);
+    expect(evidence.ambiguous, ['unknown.md']);
+    expect(evidence.unchanged, isEmpty);
     final staged = await fixture.stage(['t1']);
     expect(staged.restored, ['confirmed.md']);
     expect(staged.failures, {'unknown.md': AppErrorCode.fileChangedExternally});
@@ -567,14 +736,17 @@ void main() {
         createParents: false,
         existed: true,
         mode: after,
-        check: () => mutation.checkBeforeWrite(path),
-        dispatch: () {},
-        applied: () => mutation.recordApplied(
+        check: () => fixture.writer.validate(path, mutation.original),
+        dispatch: () => mutation.attempt.markDispatched(path),
+        applied: () => mutation.attempt.recordApplied(
           path,
-          expected: OpencodeTurnFileResult.bytes(bytes),
+          expected: OpencodeTurnFileResult.bytes(
+            bytes,
+            identity: fixture.writer.landedIdentity(path),
+          ),
         ),
       );
-      await mutation.finish();
+      await mutation.attempt.finish();
       expect((await file.stat()).mode & 511, after);
       await fixture.reopen();
 
@@ -628,19 +800,24 @@ void main() {
       );
       final bytes = utf8.encode('after');
       await fixture.write('t1', source, bytes);
+      final original = await fixture.writer.capture(source);
       final rename = await fixture.journal.begin(
         sessionId: _session,
         turnId: 't1',
-        paths: [source, target],
+        originals: {source: original, target: original},
       );
       await fixture.workspace.renameWorkspaceFileCase(
         source,
         target,
-        check: () => rename.checkBeforeWrite(source),
-        dispatch: () {},
+        check: () => fixture.writer.validate(source, original),
+        dispatch: () => rename.markDispatched(source),
         applied: () => rename.recordApplied(
           target,
-          expected: OpencodeTurnFileResult.bytes(bytes, basename: target),
+          expected: OpencodeTurnFileResult.bytes(
+            bytes,
+            identity: fixture.writer.landedIdentity(target),
+            basename: target,
+          ),
         ),
       );
       await rename.finish();

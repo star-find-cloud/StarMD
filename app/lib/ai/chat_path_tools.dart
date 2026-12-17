@@ -10,23 +10,24 @@ import '../files/document_store.dart';
 import 'chat_session.dart';
 import 'file_tools/opencode_file_mutation.dart';
 import 'file_tools/opencode_file_workspace.dart';
-import 'file_tools/opencode_turn_file_backup.dart';
+import 'file_tools/file_tool_execution.dart';
+import 'file_tools/workspace_file_image.dart';
+import 'file_tools/workspace_file_writer.dart';
 import 'session/session_runner.dart';
-import 'session/session_store.dart';
 import 'session/session_tool_registry.dart';
 
 final class ChatPathTools {
   ChatPathTools(
     this.workspace,
-    this.sessions,
-    this.journal,
+    this.execution,
     this.locks, {
     required this.onPathChange,
-  });
+    void Function(String)? checkPath,
+  }) : writer = WorkspaceFileWriter(workspace.documents, checkPath: checkPath);
 
   final OpenCodeFileWorkspace workspace;
-  final OpenCodeSessionStore sessions;
-  final OpencodeTurnFileBackup journal;
+  final FileToolExecution execution;
+  final WorkspaceFileWriter writer;
   final OpenCodeFileLocks locks;
   final void Function(SessionToolInvocation, ChatPathChange) onPathChange;
 
@@ -79,6 +80,8 @@ final class ChatPathTools {
     bool directory,
   ) async {
     final applied = <String>[];
+    // Landed paths whose recall record could not be confirmed.
+    final recall = <String>{};
     try {
       final input = call.call.recordInput;
       final from = workspace.canonical(input['path'] as String);
@@ -167,20 +170,21 @@ final class ChatPathTools {
         workspace.assertCurrentScope(call, 'edit', affected.toList());
       }
 
-      final owner = sessions.fileMutationOwner(
-        call.sessionId,
-        call.assistantMessageId,
-      );
-      if (owner == null) throw const AppError(AppErrorCode.invalidInput);
-
       await locks.run(affected, () async {
         dispatch();
-        final change = await journal.begin(
-          sessionId: owner.sessionId,
-          turnId: owner.turnId,
-          paths: affected.map(workspace.relative),
-        );
+        final originals = <String, WorkspaceFileImage>{};
+        for (final path in affected) {
+          final relative = workspace.relative(path);
+          originals[relative] = await writer.capture(relative);
+        }
+        void checkPaths() {
+          for (final path in originals.keys) {
+            writer.checkPath?.call(path);
+          }
+        }
+
         Future<void> verify() async {
+          checkPaths();
           if (operation != 'create') {
             final fresh = await currentTree();
             if (fresh.length != tree.length ||
@@ -189,21 +193,29 @@ final class ChatPathTools {
                 )) {
               throw const AppError(AppErrorCode.fileChangedExternally);
             }
-          }
-          for (final path in affected) {
-            await change.checkBeforeWrite(workspace.relative(path));
+            for (final path in tree.keys) {
+              final relative = workspace.relative(path);
+              await writer.validate(relative, originals[relative]!);
+            }
+            // The store checked for collisions before awaiting this callback.
+            // Recheck the destination last, after the source tree traversal.
+            if (target != null) {
+              await writer.validate(target, originals[target]!);
+            }
+          } else if (originals[source]!.bytes != null) {
+            throw const AppError(AppErrorCode.pathAlreadyExists);
           }
         }
 
-        Future<void> record(
-          String path,
-          OpencodeTurnFileResult expected,
-        ) async {
-          applied.add(path);
-          await change.recordApplied(path, expected: expected);
-        }
+        await execution.run(call, originals, recall, (effects) async {
+          void dispatchChange() {
+            dispatch();
+            checkPaths();
+            for (final path in originals.keys) {
+              effects.dispatch(path);
+            }
+          }
 
-        try {
           if (operation == 'create') {
             final kind = await workspace.inspect(from);
             if (kind != FileSystemEntityType.notFound) {
@@ -213,24 +225,33 @@ final class ChatPathTools {
               await workspace.documents.createDirectory(
                 source,
                 check: verify,
-                beforeWrite: dispatch,
-                applied: () =>
-                    record(source, const OpencodeTurnFileResult.directory()),
+                beforeWrite: dispatchChange,
+                applied: () {
+                  applied.add(source);
+                  return effects.directory(
+                    source,
+                    writer.landedIdentity(source, directory: true),
+                  );
+                },
               );
             } else {
               await workspace.documents.resolveDirectory(
                 p.posix.dirname(source) == '.' ? '' : p.posix.dirname(source),
               );
               final bytes = utf8.encode(input['content'] as String? ?? '');
-              await workspace.documents.replaceWorkspaceBytes(
+              if (originals[source]!.bytes != null) {
+                throw const AppError(AppErrorCode.pathAlreadyExists);
+              }
+              await writer.apply(
                 source,
+                originals[source]!,
                 bytes,
                 createParents: false,
-                existed: false,
-                check: verify,
-                dispatch: dispatch,
-                applied: () =>
-                    record(source, OpencodeTurnFileResult.bytes(bytes)),
+                dispatch: dispatchChange,
+                applied: (identity) {
+                  applied.add(source);
+                  return effects.file(source, bytes, identity: identity);
+                },
               );
             }
           } else if (to != null) {
@@ -241,7 +262,7 @@ final class ChatPathTools {
                 next,
                 const [],
                 check: verify,
-                beforeWrite: dispatch,
+                beforeWrite: dispatchChange,
                 applied: () async {
                   onPathChange(call, (
                     source: source,
@@ -260,7 +281,7 @@ final class ChatPathTools {
                       applied.add(entry.key);
                     }
                   }
-                  await change.recordMoves(movedPaths);
+                  await effects.moved(movedPaths);
                 },
               );
             } else {
@@ -272,7 +293,7 @@ final class ChatPathTools {
                   next,
                   allowCaseOnly: true,
                   check: verify,
-                  beforeWrite: dispatch,
+                  beforeWrite: dispatchChange,
                   applied: () async {
                     onPathChange(call, (
                       source: source,
@@ -281,7 +302,7 @@ final class ChatPathTools {
                     ));
                     applied.add(next);
                     if (!p.equals(from, to)) applied.add(source);
-                    await change.recordMoves({source: next});
+                    await effects.moved({source: next});
                   },
                 );
               } finally {
@@ -293,38 +314,53 @@ final class ChatPathTools {
               ..sort((a, b) => b.key.length.compareTo(a.key.length));
             for (final entry in entries) {
               final relative = workspace.relative(entry.key);
-              Future<void> verifyOne() => change.checkBeforeWrite(relative);
+              Future<void> verifyOne() async {
+                await writer.validate(relative, originals[relative]!);
+              }
+
+              void dispatchOne() {
+                dispatch();
+                writer.checkPath?.call(relative);
+                effects.dispatch(relative);
+              }
+
               Future<void> removed() async {
                 onPathChange(call, (
                   source: relative,
                   destination: null,
                   directory: entry.value == FileSystemEntityType.directory,
                 ));
-                await record(relative, const OpencodeTurnFileResult.missing());
+                applied.add(relative);
+                await effects.file(relative, null, identity: null);
               }
 
               if (entry.value == FileSystemEntityType.directory) {
                 await workspace.documents.removeWorkspaceDirectory(
                   relative,
                   check: verifyOne,
-                  dispatch: dispatch,
+                  dispatch: dispatchOne,
                   applied: removed,
                 );
               } else {
                 await workspace.documents.removeWorkspaceFile(
                   relative,
                   check: verifyOne,
-                  dispatch: dispatch,
+                  dispatch: dispatchOne,
                   applied: removed,
                 );
               }
             }
           }
-        } finally {
-          await change.finish();
-        }
+        });
       }, cancellation: call.cancellation);
-      return SessionLocalToolResult(output: (value: {'applied': applied}));
+      return SessionLocalToolResult(
+        output: (
+          value: {
+            'applied': applied,
+            if (recall.isNotEmpty) 'recallUnconfirmed': recall.toList(),
+          },
+        ),
+      );
     } catch (error) {
       final failure = workspace.failure(
         error,
@@ -332,14 +368,15 @@ final class ChatPathTools {
       );
       if (failure == null) rethrow;
       if (applied.isEmpty) return failure;
+      final partial = {
+        'applied': applied,
+        if (recall.isNotEmpty) 'recallUnconfirmed': recall.toList(),
+      };
       return SessionLocalToolResult(
-        error: failure.error,
-        metadata: {'applied': applied},
+        error: {...?failure.error, ...partial},
+        metadata: partial,
         content: [
-          {
-            'type': 'text',
-            'text': jsonEncode({'applied': applied}),
-          },
+          {'type': 'text', 'text': jsonEncode(partial)},
         ],
       );
     }

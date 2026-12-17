@@ -1,4 +1,4 @@
-// The file identity is independent of its contents and path. A fresh
+// Native identity is shared by the writer and the recall journal. A fresh
 // replacement with the same bytes must not be mistaken for our old file.
 import 'dart:ffi';
 import 'dart:io';
@@ -6,9 +6,19 @@ import 'dart:typed_data';
 
 import 'package:ffi/ffi.dart';
 
+/// Stable part of a regular file's identity during a single rename. Windows
+/// can carry a deleted destination's creation time onto the newly installed
+/// file. Compare only volume and file ID there. Persist the full version.
+String? workspaceFileEntryId(String? identity) {
+  if (identity == null) return null;
+  final fields = identity.split(':');
+  final timestamps = fields.first == 'windows' ? 3 : 2;
+  return fields.take(fields.length - timestamps).join(':');
+}
+
 /// Directory identity excludes change/write times: those change whenever a
 /// child is created or removed. Children carry their own checked versions.
-String? opencodeTurnFileIdentity(String path, {bool directory = false}) {
+String? workspaceFileIdentity(String path, {bool directory = false}) {
   if (Platform.isLinux || Platform.isAndroid) {
     return _linuxIdentity(path, directory);
   }
@@ -41,33 +51,47 @@ String? _linuxIdentity(String path, bool directory) {
   final statx = _statx;
   if (statx == null) return null;
   return using((arena) {
-    // linux/include/uapi/linux/stat.h: lstat semantics, 256-byte statx
-    // ABI. Require type, inode, birth, change and data modification time.
+    // linux/include/uapi/linux/stat.h: lstat semantics, 256-byte statx ABI.
     const mask = 0x000009c1;
     final buffer = arena<Uint8>(256);
     if (statx(-100, path.toNativeUtf8(allocator: arena), 0x100, mask, buffer) !=
         0) {
       return null;
     }
-    final data = ByteData.sublistView(buffer.asTypedList(256));
-    int read32(int offset) => data.getUint32(offset, Endian.host);
-    String time(int offset) =>
-        '${data.getInt64(offset, Endian.host)}.${read32(offset + 8)}';
-    if ((read32(0) & mask) != mask ||
-        (data.getUint16(28, Endian.host) & 0xf000) !=
-            (directory ? 0x4000 : 0x8000)) {
-      return null;
-    }
-    return [
-      'linux',
-      read32(136), // containing device
-      read32(140),
-      data.getUint64(32, Endian.host), // inode
-      time(80), // birth
-      if (!directory) time(96), // inode change
-      if (!directory) time(112), // data write
-    ].join(':');
+    return statxFileIdentity(
+      ByteData.sublistView(buffer.asTypedList(256)),
+      directory: directory,
+    );
   });
+}
+
+/// Decode a native statx buffer while retaining the original full version
+/// format. Some Android file systems omit STATX_BTIME even when requested.
+String? statxFileIdentity(ByteData data, {required bool directory}) {
+  int read32(int offset) => data.getUint32(offset, Endian.host);
+  String time(int offset) =>
+      '${data.getInt64(offset, Endian.host)}.${read32(offset + 8)}';
+  final mask = read32(0);
+  const typeAndInode = 0x101, changeAndWrite = 0xc0, birth = 0x800;
+  final requiredFields = typeAndInode | (directory ? 0 : changeAndWrite);
+  if ((mask & requiredFields) != requiredFields ||
+      (data.getUint16(28, Endian.host) & 0xf000) !=
+          (directory ? 0x4000 : 0x8000)) {
+    return null;
+  }
+  final hasBirth = (mask & birth) != 0;
+  return [
+    // A directory without birth time has only a reusable inode. Its child
+    // changes prevent using ctime/mtime as an additional version check.
+    if (directory && !hasBirth) 'weak',
+    'linux',
+    read32(136), // containing device
+    read32(140),
+    data.getUint64(32, Endian.host), // inode
+    hasBirth ? time(80) : '-',
+    if (!directory) time(96), // inode change
+    if (!directory) time(112), // data write
+  ].join(':');
 }
 
 typedef _CreateNative = IntPtr Function(
@@ -130,7 +154,7 @@ String? _windowsIdentity(String path, bool directory) {
       final change = data.getInt64(24, Endian.little);
       if ((attrs & 0x410) != (directory ? 0x10 : 0) ||
           creation == 0 ||
-          change == 0) {
+          (!directory && change == 0)) {
         return null;
       }
       return [

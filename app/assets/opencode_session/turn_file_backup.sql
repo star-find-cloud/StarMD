@@ -11,6 +11,12 @@
 -- action so a process restart does not infer success from intended contents.
 -- stage_intent is the opaque identity of a staged chat revert; only a matching
 -- committed event may retire its finished records after a process restart.
+-- external_change (schema v2) is 1 once this turn observed a state of the
+-- path that the journal did not record, either an outside edit between two
+-- tool actions or a landed write whose result could not be confirmed. The
+-- write itself is never refused for it; recall keeps the current file and
+-- reports a conflict. Patch destinations are also protected while their
+-- source deletion is unsettled. Rows upgraded from v1 start at 0.
 -- Windows winsqlite3 3.34.1 predates STRICT tables. Check the stored classes
 -- after ordinary SQLite affinity instead, keeping existing v1 rows readable.
 CREATE TABLE turn_file_backup (
@@ -28,6 +34,9 @@ CREATE TABLE turn_file_backup (
   attempt_version TEXT CHECK (attempt_version IS NULL OR typeof(attempt_version) = 'text'),
   attempt_id TEXT CHECK (attempt_id IS NULL OR typeof(attempt_id) = 'text'),
   stage_intent TEXT CHECK (stage_intent IS NULL OR typeof(stage_intent) = 'text'),
+  external_change INTEGER NOT NULL DEFAULT 0 CHECK (
+    typeof(external_change) = 'integer' AND external_change IN (0, 1)
+  ),
   PRIMARY KEY (session_id, turn_id, path_key),
   CHECK ((before_bytes IS NULL) = (before_version = 'missing')),
   CHECK (before_bytes IS NOT NULL OR (before_mode IS NULL AND before_name IS NULL)),

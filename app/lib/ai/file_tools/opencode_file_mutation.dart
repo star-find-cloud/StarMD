@@ -9,14 +9,15 @@ import 'package:path/path.dart' as p;
 
 import '../../core/errors/app_error.dart';
 import '../session/session_runner.dart';
-import '../session/session_store.dart';
 import '../session/session_tool_permission.dart';
 import '../session/session_tool_registry.dart';
 import 'opencode_file_edit.dart';
 import 'opencode_file_diff.dart';
 import 'opencode_file_patch.dart';
 import 'opencode_file_workspace.dart';
-import 'opencode_turn_file_backup.dart';
+import 'file_tool_execution.dart';
+import 'workspace_file_image.dart';
+import 'workspace_file_writer.dart';
 
 typedef _Bytes = List<int>;
 
@@ -70,15 +71,15 @@ final class OpenCodeFileLocks {
 final class OpenCodeFileMutations {
   OpenCodeFileMutations({
     required this.workspace,
-    required this.sessions,
-    required this.backup,
+    required this.execution,
     required this.locks,
     this.onPathChange,
-  });
+    void Function(String)? checkPath,
+  }) : writer = WorkspaceFileWriter(workspace.documents, checkPath: checkPath);
 
   final OpenCodeFileWorkspace workspace;
-  final OpenCodeSessionStore sessions;
-  final OpencodeTurnFileBackup backup;
+  final FileToolExecution execution;
+  final WorkspaceFileWriter writer;
   final OpenCodeFileLocks locks;
   final void Function(SessionToolInvocation, String, String?)? onPathChange;
 
@@ -92,31 +93,25 @@ final class OpenCodeFileMutations {
     String assistantId, {
     required SessionToolScope Function(String sessionId) scopeForSession,
   }) async {
-    final owner = sessions.fileMutationOwner(sessionId, assistantId);
-    if (owner == null) return null;
-    return backup.assessRestart(
-      sessionId: owner.sessionId,
-      turnId: owner.turnId,
-      allowed: (relative) {
-        try {
-          final path = workspace.canonical(relative);
-          final access = workspace.permissions.evaluate(
-            SessionToolPermissionRequest(
-              sessionId: sessionId,
-              messageId: assistantId,
-              callId: 'restart-evidence',
-              action: 'read',
-              scope: scopeForSession(sessionId),
-              resources: [path],
-              targets: [SessionToolFileTarget(path)],
-            ),
-          );
-          return access == SessionPermissionEffect.allow;
-        } on AppError {
-          return false;
-        }
-      },
-    );
+    return execution.restartEvidence(sessionId, assistantId, (relative) {
+      try {
+        final path = workspace.canonical(relative);
+        final access = workspace.permissions.evaluate(
+          SessionToolPermissionRequest(
+            sessionId: sessionId,
+            messageId: assistantId,
+            callId: 'restart-evidence',
+            action: 'read',
+            scope: scopeForSession(sessionId),
+            resources: [path],
+            targets: [SessionToolFileTarget(path)],
+          ),
+        );
+        return access == SessionPermissionEffect.allow;
+      } on AppError {
+        return false;
+      }
+    });
   }
 
   List<SessionToolDefinition> get tools => [
@@ -176,15 +171,14 @@ final class OpenCodeFileMutations {
     'required': requiredFields.keys.toList(),
   };
 
-  Future<_Bytes?> _current(String path) async {
-    final type = await workspace.inspect(path);
-    if (type == FileSystemEntityType.notFound) return null;
-    if (type != FileSystemEntityType.file) {
+  Future<WorkspaceFileImage> _original(String path) async {
+    final image = await writer.capture(workspace.relative(path));
+    if (image.directory) {
       throw FormatException(
         'Path is not a regular file: ${workspace.relative(path)}',
       );
     }
-    return File(path).readAsBytes();
+    return image;
   }
 
   static bool _bom(_Bytes? bytes) =>
@@ -216,77 +210,56 @@ final class OpenCodeFileMutations {
     ];
   }
 
-  Future<OpencodeTurnFileMutation> _begin(
-    SessionToolInvocation call,
-    Iterable<String> paths,
-  ) {
-    final owner = sessions.fileMutationOwner(
-      call.sessionId,
-      call.assistantMessageId,
-    );
-    if (owner == null) throw const AppError(AppErrorCode.invalidInput);
-    return backup.begin(
-      sessionId: owner.sessionId,
-      turnId: owner.turnId,
-      paths: paths.map(workspace.relative),
-    );
-  }
-
-  Future<void> _apply(
+  Future<String?> _apply(
     SessionToolInvocation call,
     String path,
-    _Bytes? expected,
+    WorkspaceFileImage original,
     _Bytes? output,
     void Function() checkGrant, {
     void Function()? onLanded,
+    ({String path, WorkspaceFileImage image})? destination,
+    required Set<String> recall,
   }) async {
-    if (listEquals(expected, output) && output == null) return;
+    if (original.bytes == null && output == null) return null;
     final relative = workspace.relative(path);
-    final mutation = await _begin(call, [path]);
-    Future<void> validate() async {
-      if (!listEquals(await _current(path), expected)) {
-        throw const AppError(AppErrorCode.fileChangedExternally);
-      }
-      await mutation.checkBeforeWrite(relative);
-    }
-
-    void dispatch() {
-      call.cancellation.check();
-      checkGrant();
-    }
-
-    Future<void> applied() async {
-      onLanded?.call();
-      await mutation.recordApplied(
+    String? landed;
+    await execution.run(
+      call,
+      {relative: original},
+      recall,
+      (effects) => writer.apply(
         relative,
-        expected: output == null
-            ? const OpencodeTurnFileResult.missing()
-            : OpencodeTurnFileResult.bytes(output),
-      );
-    }
+        original,
+        output,
+        destination: destination,
+        dispatch: () {
+          call.cancellation.check();
+          checkGrant();
+          effects.dispatch(relative);
+        },
+        applied: (identity) async {
+          landed = identity;
+          onLanded?.call();
+          await effects.file(relative, output, identity: identity);
+        },
+      ),
+      movedTo: destination?.path,
+    );
+    return landed;
+  }
 
-    try {
-      if (output == null) {
-        await workspace.documents.removeWorkspaceFile(
-          relative,
-          check: validate,
-          dispatch: dispatch,
-          applied: applied,
-        );
-      } else {
-        await workspace.documents.replaceWorkspaceBytes(
-          relative,
-          output,
-          createParents: true,
-          existed: expected != null,
-          check: validate,
-          dispatch: dispatch,
-          applied: applied,
-        );
-      }
-    } finally {
-      await mutation.finish();
+  Future<WorkspaceFileImage> _installedFile(
+    String path,
+    _Bytes output,
+    String? installed,
+  ) async {
+    final image = await _original(path);
+    if (!listEquals(image.bytes, output) ||
+        (installed != null || image.reliable) &&
+            !image.matchesIdentity(installed)) {
+      throw const AppError(AppErrorCode.fileChangedExternally);
     }
+    return image;
   }
 
   Future<void> _recase(
@@ -294,35 +267,46 @@ final class OpenCodeFileMutations {
     String from,
     String to,
     _Bytes output,
-    void Function() checkGrant,
-  ) async {
+    void Function() checkGrant, {
+    required String? installed,
+    required Set<String> recall,
+  }) async {
     final before = workspace.relative(from);
     final after = workspace.relative(to);
-    final mutation = await _begin(call, [from, to]);
-    try {
-      await workspace.documents.renameWorkspaceFileCase(
+    final original = await _installedFile(from, output, installed);
+    await execution.run(
+      call,
+      {before: original},
+      recall,
+      (effects) => workspace.documents.renameWorkspaceFileCase(
         before,
         after,
-        check: () => mutation.checkBeforeWrite(before),
+        check: () => writer.validate(before, original),
         dispatch: () {
           call.cancellation.check();
           checkGrant();
+          writer.checkPath?.call(before);
+          writer.checkPath?.call(after);
+          effects.dispatch(before);
         },
         applied: () async {
+          final identity = writer.installedIdentity(after, original.entryId);
           onPathChange?.call(call, before, after);
-          await mutation.recordApplied(
+          await effects.file(
             after,
-            expected: OpencodeTurnFileResult.bytes(
-              output,
-              basename: p.basename(to),
-            ),
+            output,
+            identity: identity,
+            basename: p.basename(to),
           );
         },
-      );
-    } finally {
-      await mutation.finish();
-    }
+      ),
+    );
   }
+
+  /// Keep a successful physical write distinct from uncertain recall.
+  static String _recallNote(Set<String> recall) => recall.isEmpty
+      ? ''
+      : '\n\nChanges were applied, but safe recall is unconfirmed for: ${(recall.toList()..sort()).join(', ')}.';
 
   Future<SessionLocalToolResult> _run(
     SessionToolInvocation call,
@@ -350,19 +334,24 @@ final class OpenCodeFileMutations {
     return locks.run([path], () async {
       final grant = await workspace.authorize(call, 'edit', [path]);
       grant.checkBeforeDispatch();
-      final before = await _current(path);
+      final original = await _original(path);
+      final before = original.bytes;
       final after = _encode(
         input['content'] as String,
         preserveBom: _bom(before),
       );
-      await _apply(call, path, before, after, () {
+      final recall = <String>{};
+      await _apply(call, path, original, after, () {
         grant.checkBeforeDispatch();
         workspace.assertCurrentScope(call, 'edit', [path]);
-      });
+      }, recall: recall);
       return SessionLocalToolResult(
+        metadata: recall.isEmpty
+            ? null
+            : {'recallUnconfirmed': recall.toList()},
         output: (
           value:
-              '${before == null ? 'Created' : 'Wrote'} file successfully: ${workspace.relative(path)}',
+              '${before == null ? 'Created' : 'Wrote'} file successfully: ${workspace.relative(path)}${_recallNote(recall)}',
         ),
       );
     }, cancellation: call.cancellation);
@@ -418,7 +407,8 @@ final class OpenCodeFileMutations {
       }
 
       checkDispatch();
-      final before = await _current(path);
+      final original = await _original(path);
+      final before = original.bytes;
       if (before == null) {
         throw FormatException('File not found: ${workspace.relative(path)}');
       }
@@ -467,7 +457,8 @@ final class OpenCodeFileMutations {
               if (_bom(before)) ...[239, 187, 191],
               ...utf8.encode(next),
             ];
-      await _apply(call, path, before, bytes, checkDispatch);
+      final recall = <String>{};
+      await _apply(call, path, original, bytes, checkDispatch, recall: recall);
       return SessionLocalToolResult(
         metadata: {
           'files': [
@@ -479,10 +470,11 @@ final class OpenCodeFileMutations {
                   : utf8.decode(utf8.encode(change.text)),
             ),
           ],
+          if (recall.isNotEmpty) 'recallUnconfirmed': recall.toList(),
         },
         output: (
           value:
-              'Edited ${workspace.relative(path)} (${change.matches} replacement${change.matches == 1 ? '' : 's'})',
+              'Edited ${workspace.relative(path)} (${change.matches} replacement${change.matches == 1 ? '' : 's'})${_recallNote(recall)}',
         ),
       );
     }, cancellation: call.cancellation);
@@ -565,6 +557,7 @@ final class OpenCodeFileMutations {
 
       checkDispatch();
       final states = <String, _Bytes?>{};
+      final originals = <String, WorkspaceFileImage>{};
       final prepared =
           <
             ({
@@ -582,7 +575,9 @@ final class OpenCodeFileMutations {
       Future<_Bytes?> current(String path) async {
         final key = stateKey(path);
         if (states.containsKey(key)) return states[key];
-        final bytes = await _current(path);
+        final image = await _original(path);
+        originals[key] = image;
+        final bytes = image.bytes;
         states[key] = bytes;
         return bytes;
       }
@@ -643,7 +638,7 @@ final class OpenCodeFileMutations {
             } else {
               // A selected patch never reads or modifies beyond its approved
               // range. Preserve exact bytes outside that editor slice.
-              final original = await _current(source);
+              final original = originals[stateKey(source)]!.bytes;
               if (original == null ||
                   !listEquals(selectionEditor!.baselineBytes, original) ||
                   selectionEditor.text != _decode(original)) {
@@ -680,16 +675,34 @@ final class OpenCodeFileMutations {
         if (move && !caseAlias) states[stateKey(source)] = null;
         states[stateKey(target)] = result;
       }
+      // Repeated hunks can consume a preceding hunk's output. Only the
+      // first physical change uses the original captured during planning.
+      Future<WorkspaceFileImage> takeOriginal(
+        String path,
+        _Bytes? expected,
+      ) async {
+        final image = originals.remove(stateKey(path)) ?? await _original(path);
+        if (!listEquals(image.bytes, expected)) {
+          throw const AppError(AppErrorCode.fileChangedExternally);
+        }
+        return image;
+      }
+
       final completed = <String>[];
       final landed = <Map<String, String>>[];
+      final recall = <String>{};
       for (final step in prepared) {
         try {
-          await _apply(
+          final installed = await _apply(
             call,
             step.caseAlias ? step.source : step.target,
-            step.caseAlias ? step.beforeSource : step.beforeTarget,
+            await takeOriginal(
+              step.caseAlias ? step.source : step.target,
+              step.caseAlias ? step.beforeSource : step.beforeTarget,
+            ),
             step.after,
             checkDispatch,
+            recall: recall,
             onLanded: step.after == null
                 ? () => onPathChange?.call(
                     call,
@@ -713,6 +726,8 @@ final class OpenCodeFileMutations {
                 step.target,
                 step.after!,
                 checkDispatch,
+                installed: installed,
+                recall: recall,
               );
               landed.add({
                 'path': workspace.relative(step.target),
@@ -722,12 +737,24 @@ final class OpenCodeFileMutations {
             }
           } else if (step.source != step.target) {
             try {
+              // This decision belongs to the writer. A journal failure
+              // cannot veto removal, but a lost or replaced target must.
+              final target = await _installedFile(
+                step.target,
+                step.after!,
+                installed,
+              );
               await _apply(
                 call,
                 step.source,
-                step.beforeSource,
+                await takeOriginal(step.source, step.beforeSource),
                 null,
                 checkDispatch,
+                destination: (
+                  path: workspace.relative(step.target),
+                  image: target,
+                ),
+                recall: recall,
                 onLanded: () => onPathChange?.call(
                   call,
                   workspace.relative(step.source),
@@ -751,15 +778,15 @@ final class OpenCodeFileMutations {
           }
         } on FormatException catch (error) {
           throw FormatException(
-            '${error.message}${completed.isEmpty ? '' : '. Completed before failure: ${completed.join(', ')}'}',
+            '${error.message}${completed.isEmpty ? '' : '. Completed before failure: ${completed.join(', ')}'}${_recallNote(recall)}',
           );
         } on FileSystemException {
           throw FormatException(
-            "Failed to ${step.after == null ? 'delete' : 'write'} ${step.target}${completed.isEmpty ? '' : '. Completed before failure: ${completed.join(', ')}'}",
+            "Failed to ${step.after == null ? 'delete' : 'write'} ${step.target}${completed.isEmpty ? '' : '. Completed before failure: ${completed.join(', ')}'}${_recallNote(recall)}",
           );
         } on AppError catch (error) {
           throw FormatException(
-            'Unable to apply patch at ${step.target} (${error.code.name})${completed.isEmpty ? '' : '. Completed before failure: ${completed.join(', ')}'}',
+            'Unable to apply patch at ${step.target} (${error.code.name})${completed.isEmpty ? '' : '. Completed before failure: ${completed.join(', ')}'}${_recallNote(recall)}',
           );
         }
         completed.add(workspace.relative(step.target));
@@ -768,6 +795,7 @@ final class OpenCodeFileMutations {
         output: (value: const <String, Object?>{}),
         metadata: {
           'applied': landed,
+          if (recall.isNotEmpty) 'recallUnconfirmed': recall.toList(),
           'files': [
             for (final step in prepared)
               openCodeFileDiff(
@@ -787,11 +815,13 @@ final class OpenCodeFileMutations {
         content: [
           {
             'type': 'text',
-            'text': [
-              'Success. Updated the following files:',
-              for (final step in prepared)
-                '${step.status} ${workspace.relative(step.target)}',
-            ].join('\n'),
+            'text':
+                [
+                  'Success. Updated the following files:',
+                  for (final step in prepared)
+                    '${step.status} ${workspace.relative(step.target)}',
+                ].join('\n') +
+                _recallNote(recall),
           },
         ],
       );

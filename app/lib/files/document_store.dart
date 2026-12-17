@@ -9,6 +9,7 @@ import 'package:path/path.dart' as p;
 import '../core/errors/app_error.dart';
 import 'platform_files.dart' show filesChannel;
 import 'workspace_file_mode.dart';
+import 'workspace_move.dart';
 
 part 'linked_documents.dart';
 
@@ -400,7 +401,7 @@ class DocumentStore {
       }
       if (check != null) await check();
       beforeWrite?.call();
-      await original.rename(target);
+      await moveWorkspaceEntry(original, target);
       if (applied != null) await applied();
       final affected = sessions.where((session) {
         return validRelativePath(session.path) &&
@@ -441,7 +442,7 @@ class DocumentStore {
       }
       if (check != null) await check();
       beforeWrite?.call();
-      await original.rename(destination.path);
+      await moveWorkspaceEntry(original, destination.path);
       session._renamed(target);
       if (applied != null) await applied();
     } on FileSystemException {
@@ -563,6 +564,7 @@ class DocumentStore {
     int? mode,
     required Future<void> Function() check,
     required void Function() dispatch,
+    void Function(String physicalPath)? prepared,
     Future<void> Function()? applied,
   }) => queue.run(() async {
     final target = File(
@@ -588,12 +590,14 @@ class DocumentStore {
       setWorkspaceFileMode(temporary.path, permissions);
       await check();
       dispatch();
+      prepared?.call(temporary.path);
       if (existed) {
         await replace(temporary, target);
-      } else {
+      } else if (!tryExclusiveWorkspaceMove(temporary.path, target.path)) {
         // Exclusive creation cannot replace a file that appeared after the
         // absence check. A failed write can leave an uncertain physical effect.
         await target.create(exclusive: true);
+        prepared?.call(target.path);
         if (bytes.isNotEmpty) {
           final output = await target.open(mode: FileMode.append);
           try {

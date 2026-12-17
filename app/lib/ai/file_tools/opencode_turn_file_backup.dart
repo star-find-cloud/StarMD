@@ -14,7 +14,8 @@ import 'package:sqlite3/sqlite3.dart';
 import '../../core/errors/app_error.dart';
 import '../../files/document_backups.dart';
 import '../../files/document_store.dart';
-import 'opencode_turn_file_backup_identity.dart';
+import 'workspace_file_identity.dart';
+import 'workspace_file_image.dart';
 
 typedef OpencodeTurnFileLock = Future<T> Function<T>(
   Iterable<String> paths,
@@ -24,16 +25,29 @@ typedef OpencodeTurnFileLock = Future<T> Function<T>(
 /// Expected result reported by the writer only after a physical action
 /// succeeded. The journal independently reads actual contents and identity.
 final class OpencodeTurnFileResult {
-  OpencodeTurnFileResult.bytes(List<int> bytes, {this.basename})
-    : _digest = sha256.convert(bytes).toString();
+  OpencodeTurnFileResult.bytes(
+    List<int> bytes, {
+    required this.identity,
+    this.basename,
+  }) : _digest = sha256.convert(bytes).toString();
 
-  const OpencodeTurnFileResult.missing() : _digest = null, basename = null;
+  const OpencodeTurnFileResult.missing()
+    : _digest = null,
+      basename = null,
+      identity = null;
 
-  const OpencodeTurnFileResult.directory()
+  const OpencodeTurnFileResult.directory(this.identity)
     : _digest = _directory,
       basename = null;
 
   final String? _digest;
+  final String? identity;
+
+  bool matches(WorkspaceFileImage actual) {
+    if (_digest != actual.digest) return false;
+    if (_digest == null) return actual.version == _missing;
+    return actual.matchesIdentity(identity);
+  }
 
   /// Exact leaf spelling expected after a checked physical case-only rename.
   final String? basename;
@@ -53,6 +67,10 @@ final class OpencodeTurnFileReport {
   bool get complete => failures.isEmpty;
 }
 
+/// Recall journal handle for one tool call. It only keeps recall evidence:
+/// the writer owns authorization, concurrency checks, the physical effect and
+/// whether that effect succeeded. Recording never reports a landed write as
+/// failed; it only answers whether the change remains safely recallable.
 final class OpencodeTurnFileMutation {
   OpencodeTurnFileMutation._(
     this._owner,
@@ -60,129 +78,195 @@ final class OpencodeTurnFileMutation {
     this._turn,
     this._id,
     this._paths,
+    this._unsafe,
+    this._protectedTarget,
   );
 
   final OpencodeTurnFileBackup _owner;
   final String _session, _turn, _id;
   final Map<String, String> _paths;
+  final Set<String> _unsafe;
+  final String? _protectedTarget;
+  final _dispatched = <String>{};
 
-  /// Call again immediately before replacement or unlink, under the same
-  /// per-path lock used at capture. A concurrently changed path is not touched.
-  Future<void> checkBeforeWrite(String path) async {
-    final canonical = _path(path);
-    final row = _owner._row(_session, _turn, canonical);
-    if (row?['attempt_id'] != _id) throw _conflict;
-    if ((await _owner._capture(canonical)).version != row!['attempt_version']) {
-      throw _conflict;
+  // Only undo the temporary protection this attempt actually installed.
+  // A pre-existing conflict on the target must survive a successful move.
+  void _releaseTarget() {
+    if (_protectedTarget == null) return;
+    _owner._write(
+      'UPDATE turn_file_backup SET external_change = 0 '
+      'WHERE session_id = ? AND turn_id = ? AND path_key = ?',
+      [_session, _turn, _protectedTarget],
+    );
+  }
+
+  /// The writer calls this immediately before a physical action that may
+  /// change [path]. Attempts never marked here are known to be untouched.
+  void markDispatched(String path) => _dispatched.add(_key(_path(path)));
+
+  /// Journal both sides of a physical rename together. A directory rename
+  /// changes every listed entry in the same native operation. Returns false
+  /// when the result cannot be confirmed as this call's own move; recall then
+  /// keeps the current files and reports a conflict for those paths.
+  Future<bool> recordMoves(Map<String, String> moves) async {
+    final actual = <String, (WorkspaceFileImage?, bool)>{};
+    for (final entry in moves.entries) {
+      final from = entry.key, to = entry.value;
+      // Reverting only the destination would discard the user's intervening
+      // edits that travelled with a source we can no longer restore.
+      if (_unsafe.contains(_key(from))) _unsafe.add(_key(to));
+      Object? before;
+      try {
+        before = _owner._row(_session, _turn, _path(from))?['attempt_version'];
+      } on AppError {
+        before = null;
+      }
+      final after = await _actual(to);
+      final moved =
+          before is String &&
+          before != _missing &&
+          WorkspaceFileImage.reliableVersion(before) &&
+          after != null &&
+          after.version != _missing &&
+          _sameEntry(before, after.version) &&
+          (after.name == null || p.posix.basename(to) == after.name);
+      actual[to] = (after, moved);
+      if (_key(from) != _key(to)) {
+        final removed = await _actual(from);
+        actual[from] = (removed, removed?.version == _missing);
+      }
+    }
+    var complete = true;
+    try {
+      _owner._transaction(() {
+        for (final entry in actual.entries) {
+          final (image, verified) = entry.value;
+          if (!_record(entry.key, image, verified: verified)) complete = false;
+        }
+      });
+    } on AppError {
+      return false;
+    }
+    return complete;
+  }
+
+  static bool _sameEntry(String before, String after) {
+    try {
+      return _entry(before) == _entry(after);
+    } on AppError {
+      return false;
     }
   }
 
-  /// Synchronous final check after async validation of a multi-path move.
-  void checkAuthority(String path) => _owner._checkAuthority(_path(path));
-
-  /// Journal both sides of a physical rename together. A directory rename
-  /// changes every listed entry in the same native operation.
-  Future<void> recordMoves(Map<String, String> moves) async {
-    final actual = <String, _FileImage>{};
-    for (final entry in moves.entries) {
-      final from = entry.key, to = entry.value;
-      final source = _owner._row(_session, _turn, _path(from));
-      if (source?['attempt_id'] != _id) throw _conflict;
-      final before = source!['attempt_version'] as String;
-      final after = await _owner._capture(_path(to), checkAuthority: false);
-      if (before == _missing ||
-          after.version == _missing ||
-          _entry(before) != _entry(after.version) ||
-          (after.name != null && p.posix.basename(to) != after.name)) {
-        throw _conflict;
-      }
-      actual[to] = after;
-      if (_key(from) != _key(to)) {
-        final removed = await _owner._capture(
-          _path(from),
-          checkAuthority: false,
-        );
-        if (removed.version != _missing) throw _conflict;
-        actual[from] = removed;
-      }
-    }
-    _owner._transaction(() {
-      for (final entry in actual.entries) {
-        _record(entry.key, entry.value, notify: false);
-      }
-    });
-    for (final path in actual.keys) {
-      _owner._onApplied?.call(_session, _turn, path);
+  Future<WorkspaceFileImage?> _actual(String path) async {
+    try {
+      return await _owner._capture(_path(path), checkAuthority: false);
+    } on AppError {
+      return null;
+    } on FileSystemException {
+      return null;
     }
   }
 
   static String _entry(String version) {
     final parts = version.split('|');
     if (parts.length != 4) throw _storage;
-    final identity = parts.first.split(':');
-    if (!version.startsWith(_directoryPrefix)) {
-      // File versions end with the two native time fields (change, write).
-      identity.removeRange(identity.length - 2, identity.length);
-    }
-    return '${identity.join(':')}|${parts[1]}|${parts[2]}';
+    final identity = version.startsWith(_directoryPrefix)
+        ? parts.first
+        : workspaceFileEntryId(parts.first);
+    return '$identity|${parts[1]}|${parts[2]}';
   }
 
-  /// Publish each completed physical effect before cancelling or releasing
-  /// the lock. A move can publish its target even if removing its source fails.
-  Future<void> recordApplied(
+  /// Record the actual state after the writer's physical effect landed.
+  /// Never throws: returns true only when the recorded state is exactly the
+  /// writer's expected result. Otherwise the path is marked so that recall
+  /// keeps the current file and reports a conflict instead of guessing.
+  Future<bool> recordApplied(
     String path, {
     required OpencodeTurnFileResult expected,
   }) async {
-    final canonical = _path(path);
-    final actual = await _owner._capture(canonical, checkAuthority: false);
-    if (expected._digest != actual.digest ||
-        (expected.basename != null &&
-            expected.basename != (actual.name ?? p.posix.basename(path)))) {
-      throw _conflict;
+    final actual = await _actual(path);
+    final verified =
+        actual != null &&
+        expected.matches(actual) &&
+        (expected.basename == null ||
+            expected.basename == (actual.name ?? p.posix.basename(path)));
+    try {
+      return _owner._transactionResult<bool>(
+        () => _record(path, actual, verified: verified),
+      );
+    } on AppError {
+      return false;
     }
-    _record(path, actual);
   }
 
-  void _record(String path, _FileImage actual, {bool notify = true}) {
+  /// Never attribute an intervening external edit to this write on restart.
+  bool _record(
+    String path,
+    WorkspaceFileImage? actual, {
+    required bool verified,
+  }) {
+    final key = _key(path);
+    if (actual == null || !verified) {
+      _owner._write(
+        'UPDATE turn_file_backup SET external_change = 1 WHERE session_id = ? '
+        'AND turn_id = ? AND path_key = ? AND attempt_id = ?',
+        [_session, _turn, key, _id],
+      );
+      return false;
+    }
+    final safe = !_unsafe.contains(key);
     _owner._write(
       'UPDATE turn_file_backup SET after_version = ?, attempt_version = NULL, '
-      'attempt_id = NULL WHERE session_id = ? AND turn_id = ? AND path_key = ? '
-      'AND attempt_id = ?',
-      [actual.version, _session, _turn, _key(path), _id],
+      'attempt_id = NULL, external_change = MAX(external_change, ?) '
+      'WHERE session_id = ? AND turn_id = ? AND path_key = ? AND attempt_id = ?',
+      [actual.version, safe ? 0 : 1, _session, _turn, key, _id],
     );
-    if (_owner._db.updatedRows != 1) throw _conflict;
-    if (notify) _owner._onApplied?.call(_session, _turn, path);
+    final confirmed = _owner._db.updatedRows == 1 && safe;
+    if (confirmed) _releaseTarget();
+    return confirmed;
   }
 
-  /// Retire only untouched attempts. An uncertain effect remains visible to
+  /// Retire attempts the writer never dispatched, and dispatched attempts
+  /// whose path is provably unchanged. An uncertain effect remains visible to
   /// recovery after process loss or an I/O error; it is never inferred from
-  /// the proposed contents alone.
-  Future<void> finish() async {
+  /// the proposed contents alone. Never throws, so it cannot turn a landed
+  /// write into a reported failure; returns false if cleanup was incomplete.
+  Future<bool> finish() async {
+    var complete = true;
     for (final path in _paths.values) {
-      final row = _owner._row(_session, _turn, path);
-      if (row?['attempt_id'] != _id) continue;
-      _FileImage current;
       try {
-        current = await _owner._capture(path, checkAuthority: false);
+        final row = _owner._row(_session, _turn, path);
+        if (row?['attempt_id'] != _id) continue;
+        if (_dispatched.contains(_key(path))) {
+          final current = await _actual(path);
+          if (current?.version != row!['attempt_version']) {
+            complete = false;
+            continue;
+          }
+        }
+        _owner._transaction(() {
+          _owner._write(
+            'UPDATE turn_file_backup SET attempt_version = NULL, '
+            'attempt_id = NULL WHERE session_id = ? AND turn_id = ? '
+            'AND path_key = ? AND attempt_id = ?',
+            [_session, _turn, _key(path), _id],
+          );
+          if (_owner._db.updatedRows == 1) _releaseTarget();
+          // A row that never recorded an effect or an outside change holds
+          // no recall evidence. Marked rows stay so recall reports them.
+          _owner._write(
+            'DELETE FROM turn_file_backup WHERE session_id = ? AND turn_id = ? '
+            'AND path_key = ? AND after_version IS NULL AND attempt_id IS NULL '
+            'AND external_change = 0',
+            [_session, _turn, _key(path)],
+          );
+        });
       } on AppError {
-        continue;
-      } on FileSystemException {
-        continue;
-      }
-      if (current.version != row!['attempt_version']) continue;
-      _owner._write(
-        'UPDATE turn_file_backup SET attempt_version = NULL, attempt_id = NULL '
-        'WHERE session_id = ? AND turn_id = ? AND path_key = ? AND attempt_id = ?',
-        [_session, _turn, _key(path), _id],
-      );
-      if (row['after_version'] == null) {
-        _owner._write(
-          'DELETE FROM turn_file_backup WHERE session_id = ? AND turn_id = ? '
-          'AND path_key = ? AND after_version IS NULL AND attempt_id IS NULL',
-          [_session, _turn, _key(path)],
-        );
+        complete = false;
       }
     }
+    return complete;
   }
 
   String _path(String path) => _paths[_key(path)] ?? (throw _invalid);
@@ -191,6 +275,8 @@ final class OpencodeTurnFileMutation {
 /// One private journal per workspace. [sessionId] and [turnId] are ownership
 /// keys from the session store, not tool arguments. The caller holds the
 /// mutation lock from [begin] through physical effects and their recording.
+/// The journal neither notifies the workspace of tool effects nor decides
+/// whether a write succeeded; the writer does both.
 final class OpencodeTurnFileBackup {
   OpencodeTurnFileBackup._(
     this._workspace,
@@ -198,15 +284,12 @@ final class OpencodeTurnFileBackup {
     this._hasUnsavedChanges,
     this._canAccess,
     this._withPaths,
-    this._onApplied,
   );
 
   final DocumentStore _workspace;
   final Database _db;
   final bool Function(String)? _hasUnsavedChanges, _canAccess;
   final OpencodeTurnFileLock? _withPaths;
-  final void Function(String sessionId, String turnId, String relativePath)?
-  _onApplied;
 
   /// Use the app's backups owner, or pass a directory that the owner of the
   /// test/host has already prepared as private storage. It cannot overlap the
@@ -218,10 +301,6 @@ final class OpencodeTurnFileBackup {
     bool Function(String)? hasUnsavedChanges,
     bool Function(String)? canAccess,
     OpencodeTurnFileLock? withPaths,
-    // Notify the workspace of each verified tool effect, including partial
-    // writes and subagents. Stage and clear return their own path reports.
-    void Function(String sessionId, String turnId, String relativePath)?
-    onApplied,
   }) async {
     if ((backups == null) == (privateDirectory == null)) throw _invalid;
     await workspace.inspectWorkspacePath('');
@@ -262,16 +341,22 @@ final class OpencodeTurnFileBackup {
         hasUnsavedChanges,
         canAccess,
         withPaths,
-        onApplied,
       );
-      if (connection.userVersion != 1) {
+      if (connection.userVersion != _schemaVersion) {
         journal._transaction(() {
-          if (connection.userVersion != 0 ||
-              connection.select('SELECT name FROM sqlite_schema').isNotEmpty) {
-            throw _storage;
+          switch (connection.userVersion) {
+            case 0
+                when connection
+                    .select('SELECT name FROM sqlite_schema')
+                    .isEmpty:
+              connection.execute(schema);
+            case 1:
+              connection.execute(_upgradeToVersion2);
+            default:
+              // Unknown or newer journals are never written by this build.
+              throw _storage;
           }
-          connection.execute(schema);
-          connection.userVersion = 1;
+          connection.userVersion = _schemaVersion;
         });
       }
       return journal;
@@ -286,27 +371,30 @@ final class OpencodeTurnFileBackup {
 
   void close() => _db.close();
 
+  /// Save each path's original state before the writer's first change in
+  /// this turn. Fails only if the original cannot be captured or stored, in
+  /// which case the writer must not overwrite the file. Earlier recall
+  /// records never refuse a write: an outside change since the last recorded
+  /// state is marked so recall later keeps the current file and reports it.
   Future<OpencodeTurnFileMutation> begin({
     required String sessionId,
     required String turnId,
-    required Iterable<String> paths,
+    required Map<String, WorkspaceFileImage> originals,
+    String? movedTo,
   }) async {
     if (sessionId.isEmpty || turnId.isEmpty) throw _invalid;
     final canonical = <String, String>{};
-    for (final path in paths) {
+    for (final path in originals.keys) {
       if (!DocumentStore.validRelativePath(path)) throw _invalid;
-      _checkAuthority(path);
       canonical.putIfAbsent(_key(path), () => path);
     }
-    final versions = <String, _FileImage>{};
-    await Future.wait([
-      for (final path in canonical.values)
-        _capture(path).then((image) => versions[path] = image),
-    ]);
+    final unsafe = <String>{};
+    String? protectedTarget;
     final id = _operationId();
     _transaction(() {
       for (final path in canonical.values) {
-        final image = versions[path]!;
+        final image = originals[path]!;
+        if (!image.reliable) unsafe.add(_key(path));
         final row = _row(sessionId, turnId, path);
         if (row == null) {
           _write(
@@ -332,15 +420,44 @@ final class OpencodeTurnFileBackup {
             row['attempt_version'] ??
             row['after_version'] ??
             row['before_version'];
-        if (previous != image.version) throw _conflict;
+        if (previous != image.version || row['external_change'] != 0) {
+          unsafe.add(_key(path));
+        }
         _write(
-          'UPDATE turn_file_backup SET attempt_version = ?, attempt_id = ? '
+          'UPDATE turn_file_backup SET attempt_version = ?, attempt_id = ?, '
+          'external_change = MAX(external_change, ?) '
           'WHERE session_id = ? AND turn_id = ? AND path_key = ?',
-          [image.version, id, sessionId, turnId, _key(path)],
+          [
+            image.version,
+            id,
+            previous == image.version ? 0 : 1,
+            sessionId,
+            turnId,
+            _key(path),
+          ],
         );
       }
+      // Patch moves write the target first. Until source deletion is known
+      // to be safe (or never happened), the target may be the only copy.
+      if (movedTo != null) {
+        _write(
+          'UPDATE turn_file_backup SET external_change = 1 '
+          'WHERE session_id = ? AND turn_id = ? AND path_key = ? '
+          'AND external_change = 0 AND attempt_id IS NULL',
+          [sessionId, turnId, _key(movedTo)],
+        );
+        if (_db.updatedRows == 1) protectedTarget = _key(movedTo);
+      }
     });
-    return OpencodeTurnFileMutation._(this, sessionId, turnId, id, canonical);
+    return OpencodeTurnFileMutation._(
+      this,
+      sessionId,
+      turnId,
+      id,
+      canonical,
+      unsafe,
+      protectedTarget,
+    );
   }
 
   /// Reads existing journal evidence only. A matching fingerprint confirms
@@ -483,10 +600,13 @@ final class OpencodeTurnFileBackup {
     if (turns.isEmpty) return _clearPath(sessionId, path);
     final current = await _capture(path);
     final head = previous?['before_version'] ?? current.version;
-    _FileImage? desired;
+    WorkspaceFileImage? desired;
     Object? latest;
     for (var i = 0; i < turns.length; i++) {
       final row = turns[i];
+      // An outside edit or unconfirmed result inside this turn: restoring the
+      // original would silently discard it, so keep the current file.
+      if (row['external_change'] != 0) throw _conflict;
       final baseline = row['before_version'] as String;
       if (latest != null && latest != baseline) throw _conflict;
       final next = i + 1 == turns.length
@@ -528,8 +648,8 @@ final class OpencodeTurnFileBackup {
   Future<bool> _restore(
     String sessionId,
     String path,
-    _FileImage current,
-    _FileImage desired,
+    WorkspaceFileImage current,
+    WorkspaceFileImage desired,
     Row? staged, {
     bool clearing = false,
     String? intentId,
@@ -580,13 +700,27 @@ final class OpencodeTurnFileBackup {
       }
     }
 
-    Future<void> record() async {
-      final actual = await _capture(desiredPath, checkAuthority: false);
+    // A content replacement installs a new entry. A case-only rename must
+    // retain that entry, or the original one if no replacement was needed.
+    var expectedEntry = current.entryId;
+    final verifyEntry =
+        desired.bytes != null && (!desired.directory || current.directory);
+    Future<WorkspaceFileImage> restoredImage(
+      String relative,
+      String? name,
+    ) async {
+      final actual = await _capture(relative, checkAuthority: false);
       if (actual.digest != desired.digest ||
           actual.mode != desired.mode ||
-          actual.name != desired.name) {
+          actual.name != name ||
+          (verifyEntry && actual.entryId != expectedEntry)) {
         throw _conflict;
       }
+      return actual;
+    }
+
+    Future<void> record() async {
+      final actual = await restoredImage(desiredPath, desired.name);
       _transaction(() {
         if (_row(sessionId, '', path)?['attempt_id'] != id) throw _conflict;
         // Only a verified restoration can rebase an exact historical stamp
@@ -676,20 +810,14 @@ final class OpencodeTurnFileBackup {
           mode: desired.mode,
           check: verify,
           dispatch: checkAliases,
+          prepared: (path) =>
+              expectedEntry = workspaceFileEntryId(workspaceFileIdentity(path)),
           applied: recase
               ? () async {
                   // The bytes are already restored even if the separate
                   // same-file rename fails. Keep that exact intermediate
                   // version and retain the unsettled stage/clear intent.
-                  final actual = await _capture(
-                    actualPath,
-                    checkAuthority: false,
-                  );
-                  if (actual.digest != desired.digest ||
-                      actual.mode != desired.mode ||
-                      actual.name != current.name) {
-                    throw _conflict;
-                  }
+                  final actual = await restoredImage(actualPath, current.name);
                   _write(
                     "UPDATE turn_file_backup SET after_version = ?, attempt_version = ? "
                     "WHERE session_id = ? AND turn_id = '' AND path_key = ? "
@@ -791,65 +919,31 @@ final class OpencodeTurnFileBackup {
     }
   }
 
-  Future<_FileImage> _capture(String path, {bool checkAuthority = true}) async {
-    if (!DocumentStore.validRelativePath(path)) throw _invalid;
-    if (checkAuthority) _checkAuthority(path);
-    final type = await _workspace.inspectWorkspacePath(path);
-    if (type == FileSystemEntityType.notFound) {
-      if (checkAuthority) _checkAuthority(path);
-      return const _FileImage.missing();
-    }
-    final directory = type == FileSystemEntityType.directory;
-    if (!directory && type != FileSystemEntityType.file) throw _invalid;
-    Future<FileSystemEntity> resolve() => directory
-        ? _workspace.resolveDirectory(path)
-        : _workspace.resolve(path, markdownOnly: false);
-    final file = await resolve();
-    final identity = opencodeTurnFileIdentity(file.path, directory: directory);
-    if (identity == null) throw _conflict;
-    final name = Platform.isWindows ? await _windowsBasename(file) : null;
-    final bytes = directory ? Uint8List(0) : await (file as File).readAsBytes();
-    // Read permissions inside the same native identity/version bracket as
-    // the original bytes; a later chmod must not be folded into this image.
-    final mode = Platform.isWindows ? null : (await file.stat()).mode & 0x1ff;
-    final checked = await resolve();
-    if (identity !=
-            opencodeTurnFileIdentity(checked.path, directory: directory) ||
-        (name != null && await _windowsBasename(checked) != name)) {
-      throw _conflict;
-    }
-    if (checkAuthority) {
-      _checkAuthority(path);
-      if (name != null) _checkAuthority(_withName(path, name));
-    }
-    return _FileImage.existing(identity, bytes, mode, name, directory);
+  Future<WorkspaceFileImage> _capture(
+    String path, {
+    bool checkAuthority = true,
+  }) async {
+    final image = await WorkspaceFileImage.capture(
+      _workspace,
+      path,
+      checkPath: checkAuthority ? _checkAuthority : null,
+    );
+    // Contents alone cannot prove that an identically named replacement
+    // belongs to this turn. Never restore or confirm it without identity.
+    if (!image.reliable) throw _conflict;
+    return image;
   }
 
-  /// Windows lookups by alias keep the spelling provided by the caller.
-  /// Read the actual leaf spelling from its parent and verify it is the same
-  /// regular file. Ambiguous names on a case-sensitive Windows directory are
-  /// not coalesced in the journal.
-  static Future<String> _windowsBasename(FileSystemEntity file) async {
-    final requested = p.basename(file.path);
-    String? found;
-    await for (final entry in file.parent.list(followLinks: false)) {
-      final candidate = p.basename(entry.path);
-      if (!p.equals(candidate, requested)) continue;
-      if (found != null ||
-          (file is Directory ? entry is! Directory : entry is! File) ||
-          !DocumentStore.validRelativePath(candidate) ||
-          !await FileSystemEntity.identical(file.path, entry.path)) {
-        throw _conflict;
-      }
-      found = candidate;
+  Row? _row(String session, String turn, String path) {
+    try {
+      return _db.select(
+        'SELECT * FROM turn_file_backup WHERE session_id = ? AND turn_id = ? AND path_key = ?',
+        [session, turn, _key(path)],
+      ).singleOrNull;
+    } on SqliteException {
+      throw _storage;
     }
-    return found ?? (throw _conflict);
   }
-
-  Row? _row(String session, String turn, String path) => _db.select(
-    'SELECT * FROM turn_file_backup WHERE session_id = ? AND turn_id = ? AND path_key = ?',
-    [session, turn, _key(path)],
-  ).singleOrNull;
 
   ResultSet _rows(String session, String turn) => _db.select(
     'SELECT * FROM turn_file_backup WHERE session_id = ? AND turn_id = ? ORDER BY path_key',
@@ -860,7 +954,7 @@ final class OpencodeTurnFileBackup {
     for (final row in _rows(session, '')) row['path_key'] as String: row,
   };
 
-  static _FileImage _before(Row row) {
+  static WorkspaceFileImage _before(Row row) {
     final version = row['before_version'] as String;
     final bytes = row['before_bytes'] as Uint8List?;
     final mode = row['before_mode'] as int?;
@@ -876,10 +970,10 @@ final class OpencodeTurnFileBackup {
             (name.contains('/') || !DocumentStore.validRelativePath(name))) ||
         (bytes == null
             ? version != _missing
-            : !version.endsWith(_versionContent(mode, digest, name)))) {
+            : !version.endsWith(fileVersionContent(mode, digest, name)))) {
       throw _storage;
     }
-    return _FileImage(version, bytes, digest, mode, name);
+    return WorkspaceFileImage(version, bytes, digest, mode, name);
   }
 
   void _write(String sql, List<Object?> args) {
@@ -890,52 +984,19 @@ final class OpencodeTurnFileBackup {
     }
   }
 
-  void _transaction(void Function() action) {
+  void _transaction(void Function() action) => _transactionResult(action);
+
+  T _transactionResult<T>(T Function() action) {
     _write('BEGIN IMMEDIATE', []);
     try {
-      action();
+      final result = action();
       _write('COMMIT', []);
+      return result;
     } catch (_) {
       _write('ROLLBACK', []);
       rethrow;
     }
   }
-}
-
-final class _FileImage {
-  const _FileImage(this.version, this.bytes, this.digest, this.mode, this.name);
-
-  const _FileImage.missing() : this(_missing, null, null, null, null);
-
-  factory _FileImage.existing(
-    String identity,
-    Uint8List bytes,
-    int? mode,
-    String? name,
-    bool directory,
-  ) {
-    final digest = directory ? _directory : sha256.convert(bytes).toString();
-    return _FileImage(
-      (directory ? _directoryPrefix : '') +
-          identity +
-          _versionContent(mode, digest, name),
-      bytes,
-      digest,
-      mode,
-      name,
-    );
-  }
-
-  final String version;
-  final Uint8List? bytes;
-  final String? digest, name;
-  final int? mode;
-  bool get directory => digest == _directory;
-}
-
-String _versionContent(int? mode, String? digest, String? name) {
-  final encoded = name == null ? '' : base64Url.encode(utf8.encode(name));
-  return '|$mode|$digest|$encoded';
 }
 
 String _withName(String path, String? name) =>
@@ -949,6 +1010,12 @@ String _operationId() {
 }
 
 const _missing = 'missing';
+const _schemaVersion = 2;
+// v2 adds external_change; existing v1 rows keep their meaning with 0.
+const _upgradeToVersion2 =
+    'ALTER TABLE turn_file_backup ADD COLUMN external_change INTEGER NOT NULL '
+    "DEFAULT 0 CHECK (typeof(external_change) = 'integer' "
+    'AND external_change IN (0, 1))';
 // v1 stores an empty blob for an existing directory. The explicit kind in
 // its version distinguishes it from the SHA-256 digest of an empty file.
 const _directory = 'directory';

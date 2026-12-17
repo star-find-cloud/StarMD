@@ -3,10 +3,12 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
+import 'package:starmd/ai/file_tools/file_tool_execution.dart';
 import 'package:starmd/ai/file_tools/opencode_file_mutation.dart';
 import 'package:starmd/ai/file_tools/opencode_file_queries.dart';
 import 'package:starmd/ai/file_tools/opencode_file_workspace.dart';
 import 'package:starmd/ai/file_tools/opencode_turn_file_backup.dart';
+import 'package:starmd/ai/file_tools/workspace_file_writer.dart';
 import 'package:starmd/ai/session/session_runner.dart';
 import 'package:starmd/ai/session/session_store.dart';
 import 'package:starmd/ai/session/session_tool_permission.dart';
@@ -73,6 +75,7 @@ void main() {
         });
       }
 
+      final writer = WorkspaceFileWriter(documents);
       Future<void> priorWrite(
         String path,
         String output, {
@@ -80,10 +83,11 @@ void main() {
         bool write = true,
       }) async {
         await file(path).writeAsString('before $path');
+        final original = await writer.capture(path);
         final mutation = await journal.begin(
           sessionId: id,
           turnId: first.id,
-          paths: [path],
+          originals: {path: original},
         );
         if (!write) return;
         final bytes = utf8.encode(output);
@@ -92,12 +96,15 @@ void main() {
           bytes,
           createParents: false,
           existed: true,
-          check: () => mutation.checkBeforeWrite(path),
-          dispatch: () {},
+          check: () => writer.validate(path, original),
+          dispatch: () => mutation.markDispatched(path),
           applied: receipt
               ? () => mutation.recordApplied(
                   path,
-                  expected: OpencodeTurnFileResult.bytes(bytes),
+                  expected: OpencodeTurnFileResult.bytes(
+                    bytes,
+                    identity: writer.landedIdentity(path),
+                  ),
                 )
               : null,
         );
@@ -162,8 +169,7 @@ void main() {
       );
       final mutationTools = OpenCodeFileMutations(
         workspace: workspace,
-        sessions: store,
-        backup: journal,
+        execution: FileToolExecution(store, journal),
         locks: OpenCodeFileLocks(),
       );
       final runtime = SessionToolRuntime(

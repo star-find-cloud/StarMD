@@ -3,6 +3,9 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
+import 'package:sqlite3/sqlite3.dart';
+import 'package:starmd/ai/chat_path_tools.dart';
+import 'package:starmd/ai/file_tools/file_tool_execution.dart';
 import 'package:starmd/ai/file_tools/opencode_file_mutation.dart';
 import 'package:starmd/ai/file_tools/opencode_file_queries.dart';
 import 'package:starmd/ai/file_tools/opencode_file_revert.dart';
@@ -14,6 +17,7 @@ import 'package:starmd/ai/session/session_store.dart';
 import 'package:starmd/ai/session/session_tool_permission.dart';
 import 'package:starmd/ai/session/session_tool_registry.dart';
 import 'package:starmd/ai/session/session_tool_runtime.dart';
+import 'package:starmd/core/errors/app_error.dart';
 import 'package:starmd/files/document_store.dart';
 import 'package:starmd/files/workspace_file_mode.dart';
 import 'package:starmd/models/model_config.dart';
@@ -22,6 +26,55 @@ import 'support/model_server.dart';
 import 'support/opencode_session_responses_fixture.dart';
 
 class _LoopbackHttp extends HttpOverrides {}
+
+class _RenameStore extends DocumentStore {
+  _RenameStore(super.root, super.queue, {required super.replace});
+
+  Future<void> Function()? beforeRenameCheck;
+  void Function()? afterRenameCheck;
+  void Function(String to)? afterCaseRename;
+
+  @override
+  Future<void> renameWorkspaceFileCase(
+    String from,
+    String to, {
+    required Future<void> Function() check,
+    required void Function() dispatch,
+    Future<void> Function()? applied,
+  }) => super.renameWorkspaceFileCase(
+    from,
+    to,
+    check: check,
+    dispatch: dispatch,
+    applied: () async {
+      afterCaseRename?.call(to);
+      await applied?.call();
+    },
+  );
+
+  @override
+  Future<void> rename(
+    DocumentSession session,
+    String target, {
+    bool allowCaseOnly = false,
+    Future<void> Function()? check,
+    void Function()? beforeWrite,
+    Future<void> Function()? applied,
+  }) => super.rename(
+    session,
+    target,
+    allowCaseOnly: allowCaseOnly,
+    check: () async {
+      await beforeRenameCheck?.call();
+      await check?.call();
+    },
+    beforeWrite: () {
+      beforeWrite?.call();
+      afterRenameCheck?.call();
+    },
+    applied: applied,
+  );
+}
 
 const _session = 'real-files';
 const _finish = SessionModelFinish(reason: 'stop');
@@ -45,7 +98,15 @@ void main() {
   SessionToolSelection? selection;
   var selectionOnly = false;
   Future<void> Function(File target)? beforeReplacement;
+  void Function(File target)? afterReplacement;
   File file(String name) => File(p.join(root.path, name));
+
+  File displaced() => File(p.join(tmp.path, 'displaced.md'));
+  void replaceWithCopy(File target) {
+    final original = target.renameSync(displaced().path);
+    original.copySync(target.path);
+    setWorkspaceFileMode(target.path, original.statSync().mode);
+  }
 
   setUp(() async {
     tmp = await Directory.systemTemp.createTemp('starmd-real-file-tools-');
@@ -55,12 +116,14 @@ void main() {
     sessions = await OpenCodeSessionStore.open(transcript);
     sessions.create(sessionId: _session, workspaceId: 'test');
     beforeReplacement = null;
-    final documents = DocumentStore(
+    afterReplacement = null;
+    final documents = _RenameStore(
       root,
       WorkspaceQueue(),
       replace: (staging, target) async {
         await beforeReplacement?.call(target);
         await staging.rename(target.path);
+        afterReplacement?.call(target);
       },
     );
     permissions = SessionToolPermission(
@@ -108,18 +171,24 @@ void main() {
     Stream<SessionStreamEvent> Function(int step) script, {
     String model = 'fixture',
     SessionModelStream? transportStream,
+    void Function(String sessionId, String turnId, String path)? onApplied,
   }) {
     var step = 0;
     final mutations = OpenCodeFileMutations(
       workspace: workspace,
-      sessions: sessions,
-      backup: journal,
+      execution: FileToolExecution(sessions, journal, onApplied: onApplied),
       locks: locks,
     );
     final runtime = SessionToolRuntime(
       registry: SessionToolRegistry([
         ...openCodeFileQueries(workspace, sessions: sessions),
         ...mutations.tools,
+        ...ChatPathTools(
+          workspace,
+          mutations.execution,
+          locks,
+          onPathChange: (_, _) {},
+        ).definitions,
       ]),
       permissions: permissions,
       accessFor: (_, _) =>
@@ -165,6 +234,320 @@ void main() {
       await Future<void>.delayed(const Duration(milliseconds: 5));
     }
   }
+
+  for (final atDispatch in [false, true]) {
+    test(
+      'rename preserves a newly created target (at dispatch $atDispatch)',
+      () async {
+        await file('a.md').writeAsString('source');
+        final store = workspace.documents as _RenameStore;
+        if (atDispatch) {
+          store.afterRenameCheck = () =>
+              file('b.md').writeAsStringSync('outside');
+        } else {
+          store.beforeRenameCheck = () async {
+            await file('b.md').writeAsString('outside');
+          };
+        }
+        bind((step) async* {
+          if (step == 1) {
+            yield tool('rename', 'rename_file', {
+              'path': 'a.md',
+              'new_name': 'b.md',
+            });
+          }
+          yield _finish;
+        });
+        await admit();
+        await coordinator.run(_session);
+        expect(records(SessionEventKind.toolFailed), hasLength(1));
+        expect(await file('a.md').readAsString(), 'source');
+        expect(await file('b.md').readAsString(), 'outside');
+      },
+    );
+  }
+
+  for (final duringReplace in [false, true]) {
+    test(
+      'a same-byte replacement does not belong to the turn (during replace $duringReplace)',
+      () async {
+        final target = file('note.md');
+        await target.writeAsString('original');
+        void swap(File target) {
+          target.renameSync(file('saved.md').path);
+          target.writeAsStringSync('new');
+        }
+
+        if (duringReplace) afterReplacement = swap;
+        bind((step) async* {
+          if (step == 1) {
+            yield tool('write', 'write', {'path': 'note.md', 'content': 'new'});
+          }
+          yield _finish;
+        }, onApplied: duringReplace ? null : (_, _, _) => swap(target));
+        final turn = await admit();
+        await coordinator.run(_session);
+        expect(records(SessionEventKind.toolSuccess), hasLength(1));
+        expect(
+          records(SessionEventKind.toolSuccess).single.data['metadata'],
+          containsPair('recallUnconfirmed', ['note.md']),
+        );
+        final report = await journal.stage(
+          sessionId: _session,
+          turnIds: [turn.id],
+        );
+        expect(report.failures.keys, ['note.md']);
+        expect(await target.readAsString(), 'new');
+      },
+    );
+  }
+
+  test(
+    'stage and clear protect a same-byte replacement during restore',
+    () async {
+      final target = file('note.md');
+      await target.writeAsString('original');
+      bind((step) async* {
+        if (step == 1) {
+          yield tool('write', 'write', {'path': 'note.md', 'content': 'new'});
+        }
+        yield _finish;
+      });
+      final turn = await admit();
+      await coordinator.run(_session);
+      expect(await target.readAsString(), 'new');
+      afterReplacement = replaceWithCopy;
+      final staged = await journal.stage(
+        sessionId: _session,
+        turnIds: [turn.id],
+      );
+      afterReplacement = null;
+      expect(await displaced().readAsString(), 'original');
+      expect(await target.readAsString(), 'original');
+      final cleared = await journal.clear(_session);
+      expect(await target.readAsString(), 'original');
+      expect(staged.failures, {'note.md': AppErrorCode.fileChangedExternally});
+      expect(cleared.restored, isEmpty);
+    },
+  );
+
+  for (final effect in ['removed', 'replaced', 'receipt failed', 'confirmed']) {
+    test(
+      'patch move handles target or source interruption ($effect)',
+      () async {
+        final source = file('a.md'), target = file('b.md');
+        await source.writeAsString('source\n');
+        if (effect == 'receipt failed') {
+          final db = sqlite3.open(
+            p.join(transcript.parent.path, 'turn-file-recovery.sqlite3'),
+          );
+          try {
+            db.execute("""
+            CREATE TRIGGER fail_source BEFORE UPDATE OF after_version ON turn_file_backup
+            WHEN OLD.path = 'a.md' BEGIN SELECT RAISE(ABORT, 'source receipt'); END;
+          """);
+          } finally {
+            db.close();
+          }
+        }
+        bind(
+          (step) async* {
+            if (step == 1) {
+              yield tool('move', 'patch', {
+                'patchText': '*** Begin Patch\n*** Update File: a.md\n*** Move to: b.md\n@@\n-source\n+result\n*** End Patch',
+              });
+            }
+            yield _finish;
+          },
+          model: 'gpt-5-fixture',
+          onApplied: (_, _, path) {
+            if (path != 'b.md') return;
+            if (effect == 'removed') target.deleteSync();
+            if (effect == 'replaced') {
+              target.renameSync(file('saved.md').path);
+              target.writeAsStringSync('result\n');
+            }
+          },
+        );
+        final turn = await admit();
+        await coordinator.run(_session);
+        if (effect == 'removed' || effect == 'replaced') {
+          expect(
+            records(SessionEventKind.toolFailed).single.data.toString(),
+            contains('but failed to remove'),
+          );
+          expect(await source.readAsString(), 'source\n');
+          return;
+        }
+        expect(records(SessionEventKind.toolSuccess), hasLength(1));
+        expect(await source.exists(), isFalse);
+        final report = await journal.stage(
+          sessionId: _session,
+          turnIds: [turn.id],
+        );
+        if (effect == 'receipt failed') {
+          expect(report.failures.keys, unorderedEquals(['a.md', 'b.md']));
+          expect(await target.readAsString(), 'result\n');
+        } else {
+          expect(report.failures, isEmpty);
+          expect(await source.readAsString(), 'source\n');
+          expect(await target.exists(), isFalse);
+        }
+      },
+    );
+  }
+
+  for (final viaPatch in [false, true]) {
+    test(
+      'recall protects outside text carried by a move (patch $viaPatch)',
+      () async {
+        final source = file('a.md'), target = file('b.md');
+        await source.writeAsString('original');
+        bind((step) async* {
+          if (step == 1) {
+            yield tool('save', 'patch', {
+              'patchText': '*** Begin Patch\n*** Update File: a.md\n@@\n-original\n+first\n*** End Patch',
+            });
+          } else if (step == 2) {
+            await source.writeAsString('outside\nold line\n');
+            if (viaPatch) {
+              yield tool('move', 'patch', {
+                'patchText': [
+                  '*** Begin Patch',
+                  '*** Update File: a.md',
+                  '*** Move to: b.md',
+                  '@@',
+                  '-old line',
+                  '+new line',
+                  '*** End Patch',
+                ].join('\n'),
+              });
+            } else {
+              yield tool('move', 'move_file', {
+                'path': 'a.md',
+                'destination': 'b.md',
+              });
+            }
+          }
+          yield _finish;
+        }, model: 'gpt-5-fixture');
+        final turn = await admit();
+        await coordinator.run(_session);
+        expect(records(SessionEventKind.toolFailed), isEmpty);
+        expect(await source.exists(), isFalse);
+        final report = await journal.stage(
+          sessionId: _session,
+          turnIds: [turn.id],
+        );
+        expect(report.failures.keys, unorderedEquals(['a.md', 'b.md']));
+        expect(await target.readAsString(), startsWith('outside\n'));
+      },
+    );
+  }
+
+  void failBackup({required bool afterWrite}) {
+    final db = sqlite3.open(
+      p.join(transcript.parent.path, 'turn-file-recovery.sqlite3'),
+    );
+    try {
+      final event = afterWrite ? 'UPDATE OF after_version' : 'INSERT';
+      db.execute('''
+        CREATE TRIGGER fail_backup BEFORE $event ON turn_file_backup
+        BEGIN SELECT RAISE(ABORT, 'backup unavailable'); END;
+      ''');
+    } finally {
+      db.close();
+    }
+  }
+
+  for (final afterWrite in [false, true]) {
+    test(
+      afterWrite
+          ? 'failed recall registration preserves write success and notification'
+          : 'failed initial backup prevents replacement and notification',
+      () async {
+        final target = file('note.md');
+        await target.writeAsString('original');
+        failBackup(afterWrite: afterWrite);
+        final applied = <(String, String, String)>[];
+        bind(
+          (step) async* {
+            if (step == 1) {
+              yield tool('save', 'write', {
+                'path': 'note.md',
+                'content': 'new',
+              });
+            }
+            yield _finish;
+          },
+          onApplied: (session, turn, path) =>
+              applied.add((session, turn, path)),
+        );
+        final turn = await admit();
+        await coordinator.run(_session);
+        expect(lifecycle, isEmpty);
+        if (!afterWrite) {
+          expect(records(SessionEventKind.toolSuccess), isEmpty);
+          expect(
+            records(SessionEventKind.toolFailed).single.data.toString(),
+            contains('draftStorageFailed'),
+          );
+          expect(applied, isEmpty);
+          expect(await target.readAsString(), 'original');
+          return;
+        }
+        expect(records(SessionEventKind.toolFailed), isEmpty);
+        final success = records(SessionEventKind.toolSuccess).single.data;
+        expect(
+          success['metadata'],
+          containsPair('recallUnconfirmed', ['note.md']),
+        );
+        expect(applied, [(_session, turn.id, 'note.md')]);
+        expect(await target.readAsString(), 'new');
+      },
+    );
+  }
+
+  test(
+    'a fresh edit after an outside change succeeds but cannot be recalled',
+    () async {
+      final target = file('note.md');
+      await target.writeAsString('original');
+      bind((step) async* {
+        if (step == 1) {
+          yield tool('first', 'write', {'path': 'note.md', 'content': 'first'});
+        } else if (step == 2) {
+          await target.writeAsString('outside text');
+          yield tool('second', 'edit', {
+            'path': 'note.md',
+            'oldString': 'text',
+            'newString': 'edited',
+          });
+        }
+        yield _finish;
+      });
+      final turn = await admit();
+      await coordinator.run(_session);
+      expect(records(SessionEventKind.toolFailed), isEmpty);
+      expect(records(SessionEventKind.toolSuccess).map((e) => e.data['id']), [
+        'first',
+        'second',
+      ]);
+      expect(await target.readAsString(), 'outside edited');
+      expect(
+        records(SessionEventKind.toolSuccess).last.data['metadata'],
+        containsPair('recallUnconfirmed', ['note.md']),
+      );
+      final report = await OpenCodeFileRevert(
+        sessions,
+        journal,
+      ).stage(_session, turn.id);
+      expect(report.restored, isEmpty);
+      expect(report.failures.keys, ['note.md']);
+      expect(sessions.stagedBoundary(_session), isNull);
+      expect(await target.readAsString(), 'outside edited');
+    },
+  );
 
   test('complete writes survive drop, incomplete call does not run, staged revert restores bytes', () async {
     final original = [239, 187, 191, ...'before\r\n'.codeUnits];
@@ -621,32 +1004,96 @@ void main() {
     },
     skip: Platform.isWindows ? 'POSIX permission bits' : false,
   );
+  Future<SessionAdmission> runCaseOnlyPatch() async {
+    await file('same.md').writeAsString('before\n');
+    bind((step) async* {
+      if (step == 1) {
+        yield tool('case', 'patch', {
+          'patchText': [
+            '*** Begin Patch',
+            '*** Update File: same.md',
+            '*** Move to: Same.md',
+            '@@',
+            '-before',
+            '+after',
+            '*** End Patch',
+          ].join('\n'),
+        });
+      }
+      yield _finish;
+    }, model: 'gpt-5-fixture');
+    final turn = await admit();
+    await coordinator.run(_session);
+    expect(records(SessionEventKind.toolSuccess), hasLength(1));
+    expect(await root.list().map((e) => p.basename(e.path)).toList(), [
+      'Same.md',
+    ]);
+    expect(await file('Same.md').readAsString(), 'after\n');
+    return turn;
+  }
+
   test(
-    'case-only patch move preserves native spelling and restores original path',
+    'case-only patch move protects a same-byte replacement before receipt',
     () async {
-      await file('same.md').writeAsString('before\n');
-      bind((step) async* {
-        if (step == 1) {
-          yield tool('case', 'patch', {
-            'patchText': [
-              '*** Begin Patch',
-              '*** Update File: same.md',
-              '*** Move to: Same.md',
-              '@@',
-              '-before',
-              '+after',
-              '*** End Patch',
-            ].join('\n'),
-          });
-        }
-        yield _finish;
-      }, model: 'gpt-5-fixture');
-      final turn = await admit();
-      await coordinator.run(_session);
+      final store = workspace.documents as _RenameStore;
+      store.afterCaseRename = (to) => replaceWithCopy(file(to));
+      final turn = await runCaseOnlyPatch();
+      store.afterCaseRename = null;
+      expect(await displaced().readAsString(), 'after\n');
+      final report = await journal.stage(
+        sessionId: _session,
+        turnIds: [turn.id],
+      );
+      expect(await file('Same.md').readAsString(), 'after\n');
       expect(await root.list().map((e) => p.basename(e.path)).toList(), [
         'Same.md',
       ]);
-      expect(await file('Same.md').readAsString(), 'after\n');
+      expect(report.failures.values, [AppErrorCode.fileChangedExternally]);
+      expect(
+        records(SessionEventKind.toolSuccess).single.data['metadata'],
+        containsPair(
+          'recallUnconfirmed',
+          contains(equalsIgnoringCase('same.md')),
+        ),
+      );
+    },
+    skip: Platform.isWindows ? false : 'Windows case-only rename',
+  );
+
+  for (final afterRename in [false, true]) {
+    test(
+      'restore protects a same-byte replacement during recase (after rename $afterRename)',
+      () async {
+        final turn = await runCaseOnlyPatch();
+        final store = workspace.documents as _RenameStore;
+        if (afterRename) {
+          store.afterCaseRename = (to) => replaceWithCopy(file(to));
+        } else {
+          afterReplacement = replaceWithCopy;
+        }
+        final report = await journal.stage(
+          sessionId: _session,
+          turnIds: [turn.id],
+        );
+        store.afterCaseRename = null;
+        afterReplacement = null;
+        expect(report.failures.values, [AppErrorCode.fileChangedExternally]);
+        expect((await journal.clear(_session)).restored, isEmpty);
+        final expectedName = afterRename ? 'same.md' : 'Same.md';
+        expect(await root.list().map((e) => p.basename(e.path)).toList(), [
+          expectedName,
+        ]);
+        expect(await file(expectedName).readAsString(), 'before\n');
+        expect(await displaced().readAsString(), 'before\n');
+      },
+      skip: Platform.isWindows ? false : 'Windows case-only rename',
+    );
+  }
+
+  test(
+    'case-only patch move preserves native spelling and restores original path',
+    () async {
+      final turn = await runCaseOnlyPatch();
       final report = await OpenCodeFileRevert(
         sessions,
         journal,

@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:git2dart/git2dart.dart';
 import 'package:path/path.dart' as p;
+import 'package:starmd/ai/file_tools/file_tool_execution.dart';
 import 'package:starmd/ai/file_tools/opencode_file_mutation.dart';
 import 'package:starmd/ai/file_tools/opencode_file_queries.dart';
 import 'package:starmd/ai/file_tools/opencode_file_revert.dart';
@@ -114,8 +115,7 @@ void main() {
     );
     final mutations = OpenCodeFileMutations(
       workspace: workspace,
-      sessions: sessions,
-      backup: journal,
+      execution: FileToolExecution(sessions, journal),
       locks: locks,
     );
     final git = OpenCodeGitTools(

@@ -4,6 +4,9 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 import 'package:sqlite3/sqlite3.dart';
+import 'package:starmd/ai/file_tools/file_tool_execution.dart';
+import 'package:starmd/ai/file_tools/workspace_file_image.dart';
+import 'package:starmd/ai/file_tools/workspace_file_writer.dart';
 import 'package:starmd/ai/file_tools/opencode_file_mutation.dart';
 import 'package:starmd/ai/file_tools/opencode_file_revert.dart';
 import 'package:starmd/ai/file_tools/opencode_file_workspace.dart';
@@ -69,8 +72,7 @@ void main() {
     );
     final files = OpenCodeFileMutations(
       workspace: workspace,
-      sessions: sessions,
-      backup: journal,
+      execution: FileToolExecution(sessions, journal),
       locks: locks,
     );
     late SessionToolRuntime runtime;
@@ -434,15 +436,22 @@ void main() {
         'input': {'path': _file, 'content': 'planned'},
         'executed': false,
       });
+      final documents = DocumentStore(root, WorkspaceQueue());
       final mutation = await journal.begin(
         sessionId: _parent,
         turnId: turn.id,
-        paths: [_file, 'uncertain.md', 'private.md'],
+        originals: {
+          for (final path in [_file, 'uncertain.md', 'private.md'])
+            path: await WorkspaceFileImage.capture(documents, path),
+        },
       );
       await note.writeAsString('recorded');
       await mutation.recordApplied(
         _file,
-        expected: OpencodeTurnFileResult.bytes('recorded'.codeUnits),
+        expected: OpencodeTurnFileResult.bytes(
+          'recorded'.codeUnits,
+          identity: WorkspaceFileWriter(documents).landedIdentity(_file),
+        ),
       );
       await uncertain.writeAsString('unconfirmed');
       await hidden.writeAsString('not model-visible');

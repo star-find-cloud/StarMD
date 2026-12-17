@@ -20,6 +20,7 @@ import 'chat_business_tools.dart';
 import 'chat_path_tools.dart';
 import 'chat_session.dart';
 import 'conversation_note.dart';
+import 'file_tools/file_tool_execution.dart';
 import 'file_tools/opencode_file_mutation.dart';
 import 'file_tools/opencode_file_queries.dart';
 import 'file_tools/opencode_file_revert.dart';
@@ -93,6 +94,30 @@ final class ChatRuntime {
 
   Future<void> open() => _opened ??= _open();
 
+  /// Writer-side final check before a tool changes a workspace path. The
+  /// recall journal keeps its own checks for restoring.
+  void _checkWritable(String path) {
+    if (!isCurrent() || !canAccess(path)) {
+      throw const AppError(AppErrorCode.invalidPath);
+    }
+    final open = document(path);
+    if (open?.source.session.dirty == true || open?.input.composing == true) {
+      throw const AppError(AppErrorCode.unsavedDocuments);
+    }
+  }
+
+  /// A tool's physical effect landed, whether or not recall recorded it.
+  void _applied(String session, String turn, String path) {
+    final run = _byTurn[(session, turn)];
+    run?.recordApplied?.call(path);
+    run?.changed.add(path);
+    // This sequences only presentation refreshes, not tool execution.
+    final previous = _refreshes;
+    _refreshes = previous
+        .then((_) => onChanges({path}))
+        .catchError(reportFailure);
+  }
+
   Future<void> _open() async {
     final location = await backups.turnRecoveryDirectory(_root);
     sessions = await OpenCodeSessionStore.open(
@@ -131,16 +156,6 @@ final class ChatRuntime {
         canAccess: (path) => isCurrent() && canAccess(path),
         withPaths: <T>(paths, action) =>
             _locks.run(paths.map(files.canonical), action),
-        onApplied: (session, turn, path) {
-          final run = _byTurn[(session, turn)];
-          run?.recordApplied?.call(path);
-          run?.changed.add(path);
-          // This sequences only presentation refreshes, not tool execution.
-          final previous = _refreshes;
-          _refreshes = previous
-              .then((_) => onChanges({path}))
-              .catchError(reportFailure);
-        },
       );
     } catch (_) {
       sessions.close();
@@ -148,9 +163,9 @@ final class ChatRuntime {
     }
     mutations = OpenCodeFileMutations(
       workspace: files,
-      sessions: sessions,
-      backup: journal,
+      execution: FileToolExecution(sessions, journal, onApplied: _applied),
       locks: _locks,
+      checkPath: _checkWritable,
       onPathChange: (call, source, target) => _pathLanded(call, (
         source: source,
         destination: target,
@@ -380,10 +395,10 @@ final class ChatRuntime {
       if (allowFiles && request.folder != null && request.selections.isEmpty)
         ...ChatPathTools(
           files,
-          sessions,
-          journal,
+          mutations.execution,
           _locks,
           onPathChange: _pathLanded,
+          checkPath: _checkWritable,
         ).definitions,
       if (allowFiles && request.folder == '' && request.selections.isEmpty)
         ...git.tools,
