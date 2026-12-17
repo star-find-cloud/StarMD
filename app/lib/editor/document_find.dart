@@ -1,0 +1,611 @@
+import 'dart:convert';
+import 'dart:isolate';
+import 'dart:math' as math;
+
+import 'package:flark/flark.dart';
+import 'package:flark/render_model.dart' show RenderModel, RunKind;
+import 'package:flutter/foundation.dart' show listEquals;
+
+import 'document_find_matcher.dart';
+import 'fence_input_controller.dart';
+import 'source_text_controller.dart';
+
+export 'document_find_matcher.dart' show DocumentFindIssue;
+
+/// One match of the editor projection. Coordinates are logical UTF-16, not
+/// raw byte offsets; hidden inline Markdown may lie between the endpoints.
+final class DocumentFindMatch {
+  DocumentFindMatch._(this._run, this._hit)
+    : text = _run.text.substring(_hit.start, _hit.end),
+      start = _run.sourceOffset(_hit.start, end: false),
+      end = _run.sourceOffset(_hit.end, end: true);
+
+  final _FindRun _run;
+  final DocumentFindHit _hit;
+  final int start, end;
+  final String text;
+}
+
+final class DocumentFindResult {
+  const DocumentFindResult._({
+    this.matches = const [],
+    this.issue,
+    this.skippedEmpty = false,
+  });
+
+  final List<DocumentFindMatch> matches;
+  final DocumentFindIssue? issue;
+  final bool skippedEmpty;
+}
+
+/// A refusal leaves the editor, its history and the saved revision untouched.
+enum DocumentReplaceIssue { stale, composing, structure, tooLarge }
+
+typedef DocumentReplaceResult = ({
+  int count,
+  DocumentReplaceIssue? issue,
+  int? nextOffset,
+});
+
+/// Shared find/replace state for one live document. The interface can cancel
+/// when changing documents or closing search, and rescan after each edit.
+final class DocumentFindController {
+  DocumentFindController(this._source, this._input, this._parser) {
+    _input.addListener(_changed);
+    _source.addListener(_changed);
+  }
+
+  final SourceTextController _source;
+  final FenceInputController _input;
+  final FlarkParseBackend _parser;
+  final _matcher = DocumentFindMatcher();
+  final _replacementGroups = <int>{};
+  _FindDocument? _indexed;
+  DocumentFindResult? _result;
+  ({int revision, String path, String text})? _stamp;
+  int _generation = 0;
+  int _current = 0;
+
+  FlarkEditor get _editor => _input.editor;
+  bool get _currentDocument =>
+      _stamp ==
+          (
+            revision: _source.session.revision,
+            path: _source.session.path,
+            text: _editor.source,
+          ) &&
+      !_input.composing;
+
+  DocumentFindResult? get result => _currentDocument ? _result : null;
+  int? get currentIndex => result?.matches.isNotEmpty == true ? _current : null;
+  DocumentFindMatch? get current =>
+      currentIndex == null ? null : _result!.matches[_current];
+
+  DocumentFindMatch? move(int delta) {
+    final matches = result?.matches;
+    if (matches == null || matches.isEmpty) return null;
+    _current = (_current + delta) % matches.length;
+    return matches[_current];
+  }
+
+  void _changed() {
+    if (_stamp != null && !_currentDocument) cancel();
+    if (_indexed?.projection.source != _editor.source) _indexed = null;
+  }
+
+  void cancel() {
+    _matcher.cancel();
+    _generation++;
+    _stamp = null;
+    _result = null;
+    _current = 0;
+  }
+
+  void dispose() {
+    cancel();
+    _indexed = null;
+    _source.removeListener(_changed);
+    _input.removeListener(_changed);
+  }
+
+  /// Returns null for a superseded scan, a changed document, or active IME.
+  /// [from] is a logical UTF-16 offset at which to start (wrapping at the end).
+  Future<DocumentFindResult?> scan(
+    String query, {
+    bool caseSensitive = false,
+    bool regex = false,
+    bool composing = false,
+    int? from,
+  }) async {
+    cancel();
+    if (composing || _input.composing) return null;
+    _stamp = (
+      revision: _source.session.revision,
+      path: _source.session.path,
+      text: _editor.source,
+    );
+    if (query.isEmpty) return _result = const DocumentFindResult._();
+    final generation = _generation;
+    final _FindDocument indexed;
+    try {
+      indexed = _indexed ??= _FindDocument(switch (_editor.snapshot) {
+        FlarkLiveSnapshot(:final source) when _input.parser.draft == source =>
+          Projection.of(
+            _parser.parse(source),
+            source,
+            options: _editor.options,
+          ),
+        FlarkLiveSnapshot(:final projection) => projection,
+        FlarkSourceSnapshot(:final source) => Projection.of(
+          _parser.parse(source),
+          source,
+          options: _editor.options,
+        ),
+      });
+    } on FlarkParseException {
+      return _result = const DocumentFindResult._(
+        issue: DocumentFindIssue.unavailable,
+      );
+    }
+    final ({
+      List<DocumentFindHit> hits,
+      DocumentFindIssue? issue,
+      bool skippedEmpty,
+    })?
+    found;
+    try {
+      found = await _matcher.scan(
+        indexed.texts,
+        query,
+        caseSensitive: caseSensitive,
+        regex: regex,
+      );
+    } on Object catch (error) {
+      if (error is! RemoteError &&
+          error is! IsolateSpawnException &&
+          error is! UnsupportedError) {
+        rethrow;
+      }
+      if (generation != _generation || !_currentDocument) return null;
+      return _result = const DocumentFindResult._(
+        issue: DocumentFindIssue.unavailable,
+      );
+    }
+    if (found == null || generation != _generation || !_currentDocument) {
+      return null;
+    }
+    final matches = [
+      for (final hit in found.hits)
+        DocumentFindMatch._(indexed.runs[hit.run], hit),
+    ];
+    if (from != null) {
+      final next = matches.indexWhere((match) => match.start >= from);
+      _current = next < 0 ? 0 : next;
+    }
+    return _result = DocumentFindResult._(
+      matches: List.unmodifiable(matches),
+      issue: found.issue,
+      skippedEmpty: found.skippedEmpty,
+    );
+  }
+
+  String? preview(String replacement) {
+    final match = current;
+    if (match == null) return null;
+    return expandDocumentReplacement(
+      replacement,
+      match._hit.groups,
+      limit: _editor.sourceLimit,
+    );
+  }
+
+  /// Applies current matches to unsaved editor text, not to disk. A caller
+  /// must honor its workspace's existing read-only/write-in-progress gate.
+  /// Use `nextOffset` to rescan after Replace One.
+  DocumentReplaceResult replaceOne(
+    String replacement, {
+    bool composing = false,
+  }) => _replace(replacement, all: false, composing: composing);
+
+  DocumentReplaceResult replaceAll(
+    String replacement, {
+    bool composing = false,
+  }) => _replace(replacement, all: true, composing: composing);
+
+  DocumentReplaceResult _replace(
+    String replacement, {
+    required bool all,
+    required bool composing,
+  }) {
+    if (composing || _input.composing) {
+      return _refused(DocumentReplaceIssue.composing);
+    }
+    final found = result;
+    final indexed = _indexed;
+    if (found == null || found.issue != null) {
+      return _refused(DocumentReplaceIssue.stale);
+    }
+    if (indexed == null || found.matches.isEmpty) return _refused(null);
+    final selected = all ? found.matches : [found.matches[_current]];
+    final limit = _editor.sourceLimit;
+    if (replacement.length > limit) {
+      return _refused(DocumentReplaceIssue.tooLarge);
+    }
+    final targets = <(DocumentFindMatch, String)>[];
+    var inserted = 0;
+    for (final match in selected) {
+      final output = expandDocumentReplacement(
+        replacement,
+        match._hit.groups,
+        limit: limit,
+      );
+      if (output == null) return _refused(DocumentReplaceIssue.tooLarge);
+      if (output == match.text) continue;
+      if (_lineBreak.hasMatch(output) || output.contains('\u0000')) {
+        return _refused(DocumentReplaceIssue.structure);
+      }
+      inserted += output.length;
+      if (inserted > limit) return _refused(DocumentReplaceIssue.tooLarge);
+      targets.add((match, output));
+    }
+    if (targets.isEmpty) return _refused(null);
+
+    final original = indexed.projection;
+    final raw = _source.session.text;
+    final expectedRows = _expectedRows(targets);
+    _FindEdit? edit;
+    var exceedsLimit = false;
+    // Try the literal splice first. If punctuation reparses as Markdown, retry
+    // with text escapes. A pipe in a table cell always needs its table escape.
+    for (final escape in [false, true]) {
+      final edits = _makeEdits(original.model, targets, escape: escape);
+      if (edits == null) return _refused(DocumentReplaceIssue.structure);
+      final candidate = _applyEdits(raw, edits);
+      final normalized = logicalLines(candidate.text);
+      if (normalized.length > limit || utf8.encode(normalized).length > limit) {
+        exceedsLimit = true;
+        continue;
+      }
+      if (!_source.canPreserveRawHistory(candidate.text) ||
+          !_sameStructure(original, normalized, expectedRows)) {
+        continue;
+      }
+      edit = (
+        raw: candidate.text,
+        logical: normalized,
+        first: edits.first.start,
+        lastEnd: candidate.lastEnd,
+      );
+      break;
+    }
+    final accepted = edit;
+    if (accepted == null) {
+      return _refused(
+        exceedsLimit
+            ? DocumentReplaceIssue.tooLarge
+            : DocumentReplaceIssue.structure,
+      );
+    }
+    // One exact kernel splice records one normal undo step, publishing the raw
+    // text once through SourceTextController. Unchanged separators stay intact.
+    final end = targets.last.$1.end;
+    final delta = accepted.logical.length - original.source.length;
+    final applied = _source.withRawText(
+      accepted.raw,
+      () => _editor.replaceSourceRange(
+        accepted.first,
+        end,
+        accepted.logical.substring(accepted.first, end + delta),
+        expectedRevision: _editor.revision,
+      ),
+    );
+    if (!applied) return _refused(DocumentReplaceIssue.structure);
+    final undo = _editor.history.undoTarget;
+    if (undo != null) {
+      // Flark preserves group IDs when undo/redo recreates their snapshots.
+      _replacementGroups.add(undo.group);
+      if (_replacementGroups.length > _editor.history.maxEntries) {
+        _replacementGroups.remove(_replacementGroups.first);
+      }
+    }
+    return (count: targets.length, issue: null, nextOffset: accepted.lastEnd);
+  }
+
+  bool get canUndoReplacement {
+    final entry = _editor.history.undoTarget;
+    return !_input.composing &&
+        entry != null &&
+        _replacementGroups.contains(entry.group);
+  }
+
+  bool undoReplacement() => canUndoReplacement && _input.command(const Undo());
+
+  static DocumentReplaceResult _refused(DocumentReplaceIssue? issue) =>
+      (count: 0, issue: issue, nextOffset: null);
+
+  bool _sameStructure(
+    Projection before,
+    String next,
+    Map<int, _FindRowText> expectedRows,
+  ) {
+    try {
+      final after = Projection.of(
+        _parser.parse(next),
+        next,
+        options: _editor.options,
+      );
+      // Deleting the only text between a bare CR and a bare LF would fuse
+      // them into one CRLF separator even though the splice omits both.
+      if (before.model.lineCount != after.model.lineCount) return false;
+      final rows = after.rows
+          .where((row) => row.kind != RowKind.blank)
+          .iterator;
+      for (final row in before.rows) {
+        if (row.kind == RowKind.blank) continue;
+        final expected = expectedRows[row.index];
+        final text = expected?.text ?? row.text;
+        if (row.kind == RowKind.paragraph && text.isEmpty) continue;
+        if (!rows.moveNext()) return false;
+        final actual = rows.current;
+        if (_shape(row) != _shape(actual) ||
+            text != actual.text ||
+            !listEquals(expected?.styles ?? _styles(row), _styles(actual)) ||
+            !listEquals(
+              row.shells.map(_shell).toList(),
+              actual.shells.map(_shell).toList(),
+            )) {
+          return false;
+        }
+      }
+      return !rows.moveNext();
+    } on FlarkParseException {
+      return false;
+    }
+  }
+}
+
+final _lineBreak = RegExp(r'[\r\n\u0085\u2028\u2029]');
+
+final class _FindDocument {
+  _FindDocument(this.projection) {
+    for (final row in projection.rows) {
+      switch (row.kind) {
+        case RowKind.paragraph:
+        case RowKind.heading:
+        case RowKind.tableCell:
+        case RowKind.codeBlock:
+          if (row.kind == RowKind.tableCell && row.tableRowBlock < 0) continue;
+          var first = 0;
+          final parts = row.segments;
+          for (var i = 0; i <= parts.length; i++) {
+            if (i < parts.length && !_boundary(parts[i])) continue;
+            if (first < i) runs.add(_FindRun(row, first, i));
+            first = i + 1;
+          }
+        default:
+          break;
+      }
+    }
+  }
+
+  final Projection projection;
+  final runs = <_FindRun>[];
+  late final List<String> texts = [for (final run in runs) run.text];
+
+  // Like the prototype's paragraphs and table cells, row text is not joined
+  // across line breaks or visible non-text objects. Hidden link destinations,
+  // fence markers, images, and rendered HTML are not editable search text.
+  static bool _boundary(Segment part) =>
+      part.lineBreak ||
+      part.displayStart == part.displayEnd ||
+      part.sourceStart == part.sourceEnd ||
+      part.styles & (Style.image | Style.htmlInline | Style.footnoteRef) != 0;
+}
+
+final class _FindRun {
+  _FindRun(this.row, this.first, this.end)
+    : displayStart = row.segments[first].displayStart,
+      text = row.text.substring(
+        row.segments[first].displayStart,
+        row.segments[end - 1].displayEnd,
+      );
+
+  final ProjectedRow row;
+  final int first, end, displayStart;
+  final String text;
+
+  int segmentAt(int offset) {
+    var low = first, high = end;
+    while (low < high) {
+      final mid = (low + high) ~/ 2;
+      if (row.segments[mid].displayEnd <= offset) {
+        low = mid + 1;
+      } else {
+        high = mid;
+      }
+    }
+    return low;
+  }
+
+  int sourceOffset(int offset, {required bool end}) {
+    final display = displayStart + offset;
+    final segment = row.segments[segmentAt(end ? display - 1 : display)];
+    return _sourceOffset(segment, display, end: end);
+  }
+}
+
+int _sourceOffset(Segment part, int offset, {required bool end}) => part.exact
+    ? part.sourceStart + offset - part.displayStart
+    : end
+    ? part.sourceEnd
+    : part.sourceStart;
+
+typedef _SourceEdit = ({int start, int end, String value});
+typedef _Target = (DocumentFindMatch, String);
+
+typedef _StyleSpan = ({int length, int style});
+typedef _FindRowText = ({String text, List<_StyleSpan> styles});
+
+void _addStyle(List<_StyleSpan> styles, int length, int style) {
+  if (length == 0) return;
+  if (styles.isNotEmpty && styles.last.style == style) {
+    styles[styles.length - 1] = (
+      length: styles.last.length + length,
+      style: style,
+    );
+  } else {
+    styles.add((length: length, style: style));
+  }
+}
+
+List<_StyleSpan> _styles(ProjectedRow row) {
+  final styles = <_StyleSpan>[];
+  for (final segment in row.segments) {
+    _addStyle(styles, segment.displayLength, segment.styles);
+  }
+  return styles;
+}
+
+Map<int, _FindRowText> _expectedRows(List<_Target> targets) {
+  final changed = <int, _FindRowText>{};
+  var position = 0;
+  while (position < targets.length) {
+    final row = targets[position].$1._run.row;
+    final text = StringBuffer();
+    final styles = <_StyleSpan>[];
+    var cursor = 0, segment = 0;
+    void copyStyles(int end, {required bool keep}) {
+      while (segment < row.segments.length && cursor < end) {
+        final part = row.segments[segment];
+        final stop = math.min(end, part.displayEnd);
+        if (keep) _addStyle(styles, stop - cursor, part.styles);
+        if (stop == part.displayEnd) segment++;
+        cursor = stop;
+      }
+    }
+
+    do {
+      final (match, output) = targets[position++];
+      final run = match._run;
+      final from = run.displayStart + match._hit.start;
+      final to = run.displayStart + match._hit.end;
+      text.write(row.text.substring(cursor, from));
+      text.write(output);
+      copyStyles(from, keep: true);
+      _addStyle(
+        styles,
+        output.length,
+        row.segments[run.segmentAt(from)].styles,
+      );
+      copyStyles(to, keep: false);
+    } while (position < targets.length &&
+        targets[position].$1._run.row.index == row.index);
+    text.write(row.text.substring(cursor));
+    copyStyles(row.text.length, keep: true);
+    changed[row.index] = (text: text.toString(), styles: styles);
+  }
+  return changed;
+}
+
+List<_SourceEdit>? _makeEdits(
+  RenderModel model,
+  List<_Target> targets, {
+  required bool escape,
+}) {
+  final edits = <_SourceEdit>[];
+  for (final (match, output) in targets) {
+    final run = match._run;
+    final start = run.displayStart + match._hit.start;
+    final end = run.displayStart + match._hit.end;
+    for (var i = run.segmentAt(start); i < run.end; i++) {
+      final part = run.row.segments[i];
+      if (part.displayStart >= end) break;
+      final from = math.max(part.displayStart, start);
+      final to = math.min(part.displayEnd, end);
+      if (!part.exact && (from != part.displayStart || to != part.displayEnd)) {
+        // A decoded entity/escape is one source owner. Do not replace half.
+        return null;
+      }
+      var sourceStart = _sourceOffset(part, from, end: false);
+      if (part.run >= 0 && from == part.displayStart) {
+        final owner = model.runParent(part.run);
+        if (owner >= 0 &&
+            owner < model.runCount &&
+            model.runKind(owner) == RunKind.escape &&
+            sourceStart == model.runContentStart(owner)) {
+          // An ordinary backslash escape has a hidden prefix and an exact
+          // child segment. The two belong to the same visible character.
+          sourceStart = model.runStart(owner);
+        }
+      }
+      final sourceEnd = _sourceOffset(part, to, end: true);
+      if (edits.isNotEmpty && edits.last.end > sourceStart) return null;
+      edits.add((
+        start: sourceStart,
+        end: sourceEnd,
+        value: from == start ? _encode(output, run.row, part, escape) : '',
+      ));
+    }
+  }
+  return edits;
+}
+
+String _encode(String text, ProjectedRow row, Segment part, bool escape) {
+  final table = row.kind == RowKind.tableCell;
+  if (!escape || part.styles & Style.code != 0) {
+    return table ? text.replaceAll('|', r'\|') : text;
+  }
+  return text.replaceAllMapped(_punctuation, (match) => '\\${match[0]}');
+}
+
+final _punctuation = RegExp(r'[!-/:-@\[-`{-~]');
+
+/// Sorted UTF-16 source edits walk the raw text once. Repeatedly converting
+/// each hit with rawOffsetForLogical would rescan the entire prefix per hit.
+({String text, int lastEnd}) _applyEdits(String raw, List<_SourceEdit> edits) {
+  var logical = 0, physical = 0, written = 0, delta = 0;
+  final buffer = StringBuffer();
+  int rawAt(int target) {
+    while (logical < target) {
+      if (raw.codeUnitAt(physical++) == 13 &&
+          physical < raw.length &&
+          raw.codeUnitAt(physical) == 10) {
+        physical++;
+      }
+      logical++;
+    }
+    return physical;
+  }
+
+  for (final edit in edits) {
+    final from = rawAt(edit.start);
+    buffer.write(raw.substring(written, from));
+    buffer.write(edit.value);
+    written = rawAt(edit.end);
+    delta += edit.value.length - (edit.end - edit.start);
+  }
+  buffer.write(raw.substring(written));
+  return (text: buffer.toString(), lastEnd: edits.last.end + delta);
+}
+
+typedef _FindEdit = ({String raw, String logical, int first, int lastEnd});
+
+Object _shape(ProjectedRow row) => (
+  row.kind,
+  row.firstLine,
+  row.lineCount,
+  row.headingLevel,
+  row.fenced,
+  row.column,
+  row.header,
+  row.alignment,
+);
+
+Object _shell(Shell shell) => (
+  shell.kind,
+  shell.ordered,
+  shell.start,
+  shell.task,
+  shell.checked,
+  shell.itemIndex,
+);

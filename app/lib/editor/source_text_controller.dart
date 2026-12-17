@@ -86,8 +86,10 @@ class SourceTextController extends TextEditingController {
     _history[view] = raw;
     _historyUnits += view.length + raw.length;
     if (_retainedHistory != null) return;
-    // Bound optional byte-preserving undo snapshots, including for long files.
-    while (_history.length > 32 || _historyUnits > 2 * 1024 * 1024) {
+    // Keep the current raw baseline even if CRLF makes a single large
+    // snapshot exceed the optional history budget before the first edit.
+    while (_history.length > 1 &&
+        (_history.length > 32 || _historyUnits > 2 * 1024 * 1024)) {
       final key = _history.keys.first;
       _historyUnits -= key.length + _history.remove(key)!.length;
     }

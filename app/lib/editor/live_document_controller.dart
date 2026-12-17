@@ -3,6 +3,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flark_flutter/flark_flutter_legacy.dart' as live;
 import 'package:flark_flutter/code.dart';
 
+import 'document_find.dart';
 import 'source_text_controller.dart';
 import 'fence_input_controller.dart';
 import '../core/errors/app_error.dart';
@@ -23,6 +24,9 @@ class LiveDocumentController {
   final FlarkBackendLease lease;
   final live.FlarkEditor engine;
   final FenceInputController input;
+  DocumentFindController? _find;
+  DocumentFindController get find =>
+      _find ??= DocumentFindController(source, input, lease.backend);
   final readingPosition = live.FlarkReadingPosition();
   final _readingHeading = ValueNotifier<int?>(null);
 
@@ -152,6 +156,7 @@ class LiveDocumentController {
   }
 
   void dispose() {
+    _find?.dispose();
     inputStateChanged = null;
     source.removeListener(_fromSource);
     input.removeListener(_fromLive);
