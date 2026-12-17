@@ -6,6 +6,8 @@ class _DocumentSearchUi extends ChangeNotifier {
   _DocumentSearchUi() {
     query.addListener(_queryChanged);
     replacement.addListener(_replacementChanged);
+    queryFocus.addListener(_rememberInputFocus);
+    replacementFocus.addListener(_rememberInputFocus);
   }
 
   final query = TextEditingController();
@@ -13,6 +15,24 @@ class _DocumentSearchUi extends ChangeNotifier {
   final queryFocus = FocusNode(debugLabel: 'Document find');
   final replacementFocus = FocusNode(debugLabel: 'Document replace');
   final resultsFocus = FocusScopeNode(debugLabel: 'Document find results');
+  FocusNode? _lastInputFocus;
+
+  FocusNode? get focusedInput => queryFocus.hasFocus
+      ? queryFocus
+      : replacementFocus.hasFocus
+      ? replacementFocus
+      : null;
+
+  FocusNode get lastInputFocus =>
+      replacing && identical(_lastInputFocus, replacementFocus)
+      ? replacementFocus
+      : queryFocus;
+
+  void _rememberInputFocus() {
+    if (!active) return;
+    if (focusedInput case final field?) _lastInputFocus = field;
+  }
+
   final highlights = ValueNotifier(const live.FlarkSearchHighlights());
   LiveDocumentController? document;
   ValueChanged<int>? reveal;
@@ -75,12 +95,15 @@ class _DocumentSearchUi extends ChangeNotifier {
       resultsOpen = showResults;
     }
     if (showReplacement) replacing = true;
-    if (!newSearch) return;
     final selection = seedSelection ? doc.input.selectedText : '';
-    if (selection.isNotEmpty && !selection.contains('\n')) {
+    final seed = selection.isNotEmpty && !selection.contains('\n');
+    if (!newSearch && !seed) return;
+    if (seed) {
       _changingFields = true;
       query.text = selection;
       _changingFields = false;
+      _shortcutGroup = null;
+      feedback = null;
     }
     _rememberQuery();
     _schedule(jump: true, immediate: true, from: doc.engine.selection.start);
@@ -98,6 +121,7 @@ class _DocumentSearchUi extends ChangeNotifier {
     reveal = null;
     _view = null;
     _lineIndex = null;
+    _lastInputFocus = null;
     _undoViews.clear();
     _currentOffset = null;
     working = false;
@@ -330,7 +354,16 @@ class _DocumentSearchUi extends ChangeNotifier {
     final restored = doc.find.undoReplacement();
     _applying = false;
     if (!restored) return;
-    _shortcutGroup = null;
+    // A contiguous replacement may take the next Ctrl+Z too. Do not
+    // reinstate interception after an input field was edited, or skip over
+    // a regular document edit.
+    final previous = doc.engine.history.undoTarget?.group;
+    _shortcutGroup =
+        _shortcutGroup == target &&
+            doc.find.canUndoReplacement &&
+            _undoViews.containsKey(previous)
+        ? previous
+        : null;
     feedback = (s) => s.findUndone;
     _undoViews.remove(target);
     _schedule(jump: false, immediate: true, from: view?.$1 ?? _currentOffset);
@@ -462,6 +495,34 @@ extension _DocumentFindWorkspace on _HomeState {
     );
   }
 
+  void focusDocumentFindAfterLayout(
+    _DocumentWorkspaceLayout layout,
+    FocusNode focus, {
+    bool selectAll = false,
+  }) {
+    final doc = _documentSearch.document;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted ||
+          !documentFindActive ||
+          !identical(doc, _documentSearch.document) ||
+          documentFindSheetOpen(layout) ||
+          !focus.canRequestFocus) {
+        return;
+      }
+      if (selectAll) {
+        final field = identical(focus, _documentSearch.replacementFocus)
+            ? _documentSearch.replacement
+            : _documentSearch.query;
+        if (!field.value.composing.isCollapsed) return;
+        field.selection = TextSelection(
+          baseOffset: 0,
+          extentOffset: field.text.length,
+        );
+      }
+      focus.requestFocus();
+    });
+  }
+
   void openDocumentFind(
     _DocumentWorkspaceLayout layout, {
     bool replace = false,
@@ -477,38 +538,39 @@ extension _DocumentFindWorkspace on _HomeState {
     homeScaffold.currentState?.closeDrawer();
     _desktopFiles.currentState?.closeIfOpen();
     _desktopOutline.currentState?.closeIfOpen();
+    final fromEditor =
+        editorKey.currentState?.widget.focusNode?.hasFocus == true;
+    final shouldSeed =
+        seedSelection && (documentFindActive ? !replace && fromEditor : true);
     rebuild(() {
       if (documentFindSheetOpen(layout)) _documentSearch.resultsOpen = false;
       _documentSearch.open(
         doc,
         showResults: findResultsInSidebar(layout),
         showReplacement: replace,
-        seedSelection:
-            seedSelection &&
-            !_documentSearch.queryFocus.hasFocus &&
-            !_documentSearch.replacementFocus.hasFocus,
+        seedSelection: shouldSeed,
         onReveal: (offset) {
           WidgetsBinding.instance.addPostFrameCallback((_) {
             if (!mounted ||
                 !documentFindActive ||
-                !identical(doc, _documentSearch.document) ||
-                doc.find.current?.start != offset) {
+                !identical(doc, _documentSearch.document)) {
               return;
             }
-            editorKey.currentState?.revealSearchMatch(offset);
+            final match = doc.find.current;
+            if (match == null || match.start != offset) return;
+            editorKey.currentState?.revealSearchMatch(
+              offset,
+              endOffset: match.end,
+            );
           });
         },
       );
     });
-    final focus = replace
-        ? _documentSearch.replacementFocus
-        : _documentSearch.queryFocus;
-    final field = replace ? _documentSearch.replacement : _documentSearch.query;
-    field.selection = TextSelection(
-      baseOffset: 0,
-      extentOffset: field.text.length,
+    focusDocumentFindAfterLayout(
+      layout,
+      replace ? _documentSearch.replacementFocus : _documentSearch.queryFocus,
+      selectAll: true,
     );
-    focus.requestFocus();
   }
 
   void closeDocumentFind() {
@@ -541,17 +603,10 @@ extension _DocumentFindWorkspace on _HomeState {
       _documentSearch.queryFocus.unfocus();
       _documentSearch.replacementFocus.unfocus();
     }
-    final wasSheet = documentFindSheetOpen(layout);
-    rebuild(() => _documentSearch.resultsOpen = !_documentSearch.resultsOpen);
-    if (wasSheet && Theme.of(context).platform == TargetPlatform.windows) {
-      final focus = _documentSearch.replacing
-          ? _documentSearch.replacementFocus
-          : _documentSearch.queryFocus;
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted && documentFindActive && !documentFindSheetOpen(layout)) {
-          focus.requestFocus();
-        }
-      });
+    final closing = _documentSearch.resultsOpen;
+    rebuild(() => _documentSearch.resultsOpen = !closing);
+    if (closing && Theme.of(context).platform == TargetPlatform.windows) {
+      focusDocumentFindAfterLayout(layout, _documentSearch.lastInputFocus);
     }
   }
 

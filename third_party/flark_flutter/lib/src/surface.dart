@@ -1613,19 +1613,42 @@ class RenderFlarkSurface extends RenderBox
     return (0, 0);
   }
 
-  void revealSearchHorizontally(int source) {
+  void revealSearchHorizontally(int start, int end) {
     _prepareRows();
-    final index = _display(source).$1;
+    final (index, first) = _display(start);
     if (index < 0 || index >= _rows.length) return;
-    final bar = _rows[index].overflow;
+    final layout = _rows[index];
+    final bar = layout.overflow;
     if (bar == null) return;
-    final caret = _laidOutCaretRectAt(source);
-    final shift = caret.left < bar.track.left + 4
-        ? caret.left - bar.track.left - 4
-        : caret.right > bar.track.right - 4
-        ? caret.right - bar.track.right + 4
-        : 0.0;
-    if (shift == 0) return;
+    final row = layout.row;
+    final last =
+        row?.displayForSource(math.min(end, row.sourceEnd)).$1 ??
+        (end - layout.sourceStart).clamp(0, layout.text.length);
+    final boxes = layout.boxes(first, last);
+    final caret = _laidOutCaretRectAt(start);
+    var left = caret.left, right = caret.right;
+    if (boxes.isNotEmpty) {
+      left = boxes.map((box) => box.left).reduce(math.min) + layout.origin.dx;
+      right = boxes.map((box) => box.right).reduce(math.max) + layout.origin.dx;
+    }
+    final track = bar.track;
+    final padding = math.min(4.0, track.width / 4);
+    final min = track.left + padding, max = track.right - padding;
+    final double shift;
+    if (right - left > max - min && boxes.isNotEmpty) {
+      // A visually oversized match cannot fit. Show its logical beginning,
+      // accounting for the first box's direction rather than forcing LTR.
+      final firstBox = boxes.first;
+      shift = firstBox.direction == TextDirection.rtl
+          ? firstBox.right + layout.origin.dx - max
+          : firstBox.left + layout.origin.dx - min;
+    } else if (left < min) {
+      shift = left - min;
+    } else if (right > max) {
+      shift = right - max;
+    } else {
+      return;
+    }
     bar.scrollTo(bar.offset + shift);
     markNeedsPaint();
   }

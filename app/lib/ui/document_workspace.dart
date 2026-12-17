@@ -241,13 +241,13 @@ extension _DesktopDocumentWorkspace on _HomeState {
   void toggleDesktopFocus(_DocumentWorkspaceLayout layout) {
     final session = sessions[selected];
     if (session == null || layout.usesOutlineDrawer) return;
+    final wasSheet = documentFindSheetOpen(layout);
+    final focus = _documentSearch.focusedInput;
     rebuild(() => _desktopFocusMode = !_desktopFocusMode);
     if (documentFindActive) {
       if (!documentFindSheetOpen(layout) && !_documentSearch.fieldComposing) {
-        final focus = _documentSearch.replacing
-            ? _documentSearch.replacementFocus
-            : _documentSearch.queryFocus;
-        focus.requestFocus();
+        final restore = wasSheet ? _documentSearch.lastInputFocus : focus;
+        if (restore != null) focusDocumentFindAfterLayout(layout, restore);
       }
     } else if (_desktopFocusMode && !documentLocked(session.path)) {
       editorKey.currentState?.widget.focusNode?.requestFocus();

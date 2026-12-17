@@ -168,7 +168,7 @@ class FlarkEditorWidgetState extends State<FlarkEditorWidget> {
     int utf16Offset, {
     double viewportY = 16,
     bool restoringFocus = false,
-    bool revealHorizontally = false,
+    int? horizontalMatchEnd,
   }) {
     final surface = _surface;
     if (surface == null || !_scroll.hasClients) return;
@@ -179,7 +179,9 @@ class FlarkEditorWidgetState extends State<FlarkEditorWidget> {
     final snapshot = c.editor.snapshot;
     if (restoringFocus) surface.keepViewportOnFocus();
     _scroll.jumpTo(target());
-    if (revealHorizontally) surface.revealSearchHorizontally(utf16Offset);
+    if (horizontalMatchEnd != null) {
+      surface.revealSearchHorizontally(utf16Offset, horizontalMatchEnd);
+    }
     // A distant row initially only has a height estimate. Once shaped,
     // align the actual line inside a wrapped paragraph or multiline fence.
     final generation = ++_scrollGeneration;
@@ -192,7 +194,9 @@ class FlarkEditorWidgetState extends State<FlarkEditorWidget> {
         return;
       final exact = target();
       if ((exact - _scroll.offset).abs() > .5) _scroll.jumpTo(exact);
-      if (revealHorizontally) surface.revealSearchHorizontally(utf16Offset);
+      if (horizontalMatchEnd != null) {
+        surface.revealSearchHorizontally(utf16Offset, horizontalMatchEnd);
+      }
     });
   }
 
@@ -202,10 +206,10 @@ class FlarkEditorWidgetState extends State<FlarkEditorWidget> {
 
   /// Reveal a match without moving focus or the editing selection. In raw
   /// mode a distant result borrows the bounded viewport, not the input page.
-  void revealSearchMatch(int utf16Offset) {
+  void revealSearchMatch(int utf16Offset, {int? endOffset}) {
     final source = c.editor;
     if (!source.sourceMode) {
-      revealSource(utf16Offset, revealHorizontally: true);
+      revealSource(utf16Offset, horizontalMatchEnd: endOffset ?? utf16Offset);
       return;
     }
     final caret = SourceWindow.at(c.text, source.selection.extent);

@@ -331,6 +331,167 @@ void main() {
     await tester.pumpWidget(const SizedBox());
   });
 
+  testWidgets('F8 keeps the actual find input, not the expanded replace row', (
+    tester,
+  ) async {
+    final app = await _FindWorkspace.open(
+      tester,
+      platform: TargetPlatform.windows,
+      width: 1510,
+    );
+    final doc = app.document;
+    await _key(tester, LogicalKeyboardKey.keyH, control: true);
+    await tester.enterText(_find('query'), 'km');
+    await tester.enterText(_find('replacement'), '公里');
+    await app.until(() => doc.find.result?.matches.length == 3);
+    await tester.tap(
+      find.descendant(of: _find('results'), matching: find.byType(IconButton)),
+      kind: PointerDeviceKind.mouse,
+    );
+    await tester.pumpAndSettle();
+    expect(_find('results'), findsNothing);
+    final replacement = tester.widget<TextField>(_find('replacement'));
+    expect(replacement.focusNode!.hasFocus, isTrue);
+    await _key(tester, LogicalKeyboardKey.keyF, control: true);
+    await tester.pumpAndSettle();
+    final query = tester.widget<TextField>(_find('query'));
+    expect(query.focusNode!.hasFocus, isTrue);
+    await _key(tester, LogicalKeyboardKey.f8);
+    await tester.pumpAndSettle();
+    expect(query.focusNode!.hasFocus, isTrue);
+    await _key(tester, LogicalKeyboardKey.enter);
+    expect(doc.find.currentIndex, 1);
+    expect(doc.source.session.text, _original);
+    await tester.tap(_find('replacement'), kind: PointerDeviceKind.mouse);
+    await tester.pumpAndSettle();
+    await _key(tester, LogicalKeyboardKey.f8);
+    await tester.pumpAndSettle();
+    expect(replacement.focusNode!.hasFocus, isTrue);
+    await _key(tester, LogicalKeyboardKey.enter);
+    expect(doc.source.session.text, '# Route\r\n\r\n8 km, 6 公里, 7 km\r\n');
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('Ctrl+F searches a fresh body selection; Ctrl+H does not', (
+    tester,
+  ) async {
+    final app = await _FindWorkspace.open(
+      tester,
+      platform: TargetPlatform.windows,
+      width: 1510,
+    );
+    final doc = app.document;
+    final body = tester.widget<live.FlarkEditorWidget>(_surface).focusNode!;
+    final km = doc.engine.source.indexOf('km');
+    body.requestFocus();
+    doc.input.command(live.SetSelection(km, km + 2));
+    await tester.pump();
+    await _key(tester, LogicalKeyboardKey.keyF, control: true);
+    await app.until(() => doc.find.result?.matches.length == 3);
+    await _key(tester, LogicalKeyboardKey.f3);
+    expect(doc.find.currentIndex, 1);
+
+    final title = doc.engine.source.indexOf('Route');
+    body.requestFocus();
+    doc.input.command(live.SetSelection(title, title + 5));
+    await tester.pump();
+    expect(body.hasFocus, isTrue);
+    expect(doc.input.selectedText, 'Route');
+    await _key(tester, LogicalKeyboardKey.keyH, control: true);
+    expect(doc.find.currentIndex, 1);
+    expect(tester.widget<TextField>(_find('query')).controller!.text, 'km');
+
+    body.requestFocus();
+    await tester.pump();
+    await _key(tester, LogicalKeyboardKey.keyF, control: true);
+    await app.until(() => doc.find.result?.matches.length == 1);
+    expect(tester.widget<TextField>(_find('query')).controller!.text, 'Route');
+    expect(doc.input.selectedText, 'Route');
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('Windows Ctrl+F closes the narrow sheet and resumes typing', (
+    tester,
+  ) async {
+    final app = await _FindWorkspace.open(
+      tester,
+      platform: TargetPlatform.windows,
+      width: 340,
+    );
+    await _key(tester, LogicalKeyboardKey.keyF, control: true);
+    await tester.enterText(_find('query'), 'km');
+    await app.until(() => app.document.find.result?.matches.length == 3);
+    await tester.tap(_find('count'), kind: PointerDeviceKind.mouse);
+    await tester.pumpAndSettle();
+    expect(_find('results'), findsOneWidget);
+    await _key(tester, LogicalKeyboardKey.keyF, control: true);
+    await tester.pumpAndSettle();
+    expect(_find('results'), findsNothing);
+    final query = tester.widget<TextField>(_find('query'));
+    expect(query.focusNode!.hasFocus, isTrue);
+    expect(
+      query.controller!.selection,
+      const TextSelection(baseOffset: 0, extentOffset: 2),
+    );
+    tester.testTextInput.updateEditingValue(
+      const TextEditingValue(
+        text: 'Route',
+        selection: TextSelection.collapsed(offset: 5),
+      ),
+    );
+    await app.until(() => app.document.find.result?.matches.length == 1);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('Windows Ctrl+Z continues only through contiguous replacements', (
+    tester,
+  ) async {
+    final app = await _FindWorkspace.open(
+      tester,
+      platform: TargetPlatform.windows,
+      width: 1510,
+    );
+    final doc = app.document;
+    final body = tester.widget<live.FlarkEditorWidget>(_surface).focusNode!;
+    await _key(tester, LogicalKeyboardKey.keyH, control: true);
+    await tester.enterText(_find('query'), 'km');
+    await tester.enterText(_find('replacement'), '公里');
+    await app.until(() => doc.find.result?.matches.length == 3);
+    await _key(tester, LogicalKeyboardKey.f3);
+    await _key(tester, LogicalKeyboardKey.enter);
+    await app.until(() => doc.find.result?.matches.length == 2);
+    await _key(tester, LogicalKeyboardKey.enter);
+    await app.until(() => doc.find.result?.matches.length == 1);
+    expect(doc.source.session.text, '# Route\r\n\r\n8 km, 6 公里, 7 公里\r\n');
+
+    await _key(tester, LogicalKeyboardKey.keyZ, control: true);
+    await app.until(() => doc.find.result?.matches.length == 2);
+    expect(doc.source.session.text, '# Route\r\n\r\n8 km, 6 公里, 7 km\r\n');
+    await _key(tester, LogicalKeyboardKey.keyZ, control: true);
+    await app.until(() => doc.find.result?.matches.length == 3);
+    expect(doc.source.session.text, _original);
+    expect(doc.find.currentIndex, 1);
+    final replacement = tester.widget<TextField>(_find('replacement'));
+    expect(replacement.controller!.text, '公里');
+
+    await _key(tester, LogicalKeyboardKey.enter);
+    await app.until(() => doc.find.result?.matches.length == 2);
+    final once = doc.source.session.text;
+    final end = doc.engine.source.length;
+    doc.input.command(live.SetSelection(end, end));
+    doc.input.command(const live.InsertText('ordinary'));
+    await app.until(() => doc.find.result?.matches.length == 2);
+    expect(doc.source.session.text, '${once}ordinary');
+    await _key(tester, LogicalKeyboardKey.keyZ, control: true);
+    expect(doc.source.session.text, '${once}ordinary');
+
+    body.requestFocus();
+    await tester.pump();
+    await _key(tester, LogicalKeyboardKey.keyZ, control: true);
+    expect(doc.source.session.text, once);
+    await tester.pumpWidget(const SizedBox());
+  });
+
   testWidgets('phone search respects the IME and results back order', (
     tester,
   ) async {

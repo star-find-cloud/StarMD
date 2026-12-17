@@ -142,55 +142,80 @@ void main() {
     await tester.pumpWidget(const SizedBox());
   });
 
-  testWidgets('search reveals the last cell of an overflowing table', (
-    tester,
-  ) async {
-    const marker = 'needle';
-    final text = [
-      '| ${List.generate(18, (i) => 'H$i').join(' | ')} |',
-      '| ${List.filled(18, '---').join(' | ')} |',
-      '| ${[...List.generate(17, (i) => 'C$i'), marker].join(' | ')} |',
-    ].join('\n');
-    final document = await openEditor(tester, text);
-    final key = GlobalKey<live.FlarkEditorWidgetState>();
-    final start = text.indexOf(marker);
-    final hits = ValueNotifier(
-      live.FlarkSearchHighlights(
-        ranges: [(start: start, end: start + marker.length)],
-        active: 0,
-      ),
-    );
-    addTearDown(hits.dispose);
-    live.FlarkPaintObservation? frame;
-    await tester.pumpWidget(
-      MaterialApp(
-        home: Scaffold(
-          body: Center(
-            child: SizedBox(
-              width: 340,
-              height: 300,
-              child: live.FlarkEditorWidget(
-                key: key,
-                controller: document.input,
-                showToolbar: false,
-                searchHighlights: hits,
-                activeSearchHighlightColor: active,
-                onPaint: (value) => frame = value,
+  for (final width in [320.0, 340.0]) {
+    testWidgets(
+      'search fully reveals the last cell of an overflowing table at $width px',
+      (tester) async {
+        const marker = 'needle';
+        final text = [
+          '| ${List.generate(18, (i) => 'H$i').join(' | ')} |',
+          '| ${List.filled(18, '---').join(' | ')} |',
+          '| ${[...List.generate(17, (i) => 'C$i'), marker].join(' | ')} |',
+        ].join('\n');
+        final document = await openEditor(tester, text);
+        final key = GlobalKey<live.FlarkEditorWidgetState>();
+        final start = text.indexOf(marker);
+        final hits = ValueNotifier(
+          live.FlarkSearchHighlights(
+            ranges: [(start: start, end: start + marker.length)],
+            active: 0,
+          ),
+        );
+        addTearDown(hits.dispose);
+        live.FlarkPaintObservation? frame;
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: Center(
+                child: SizedBox(
+                  width: width,
+                  height: 300,
+                  child: live.FlarkEditorWidget(
+                    key: key,
+                    controller: document.input,
+                    showToolbar: false,
+                    searchHighlights: hits,
+                    activeSearchHighlightColor: active,
+                    onPaint: (value) => frame = value,
+                  ),
+                ),
               ),
             ),
           ),
-        ),
-      ),
+        );
+        final selection = document.engine.selection;
+        expect(frame!.rows, isNot(contains(marker)));
+        key.currentState!.revealSearchMatch(
+          start,
+          endOffset: start + marker.length,
+        );
+        await tester.pumpAndSettle();
+        expect(frame!.rows, contains(marker));
+        Rect? clip;
+        final painted = <(Rect, Rect)>[];
+        expect(
+          tester.renderObject(surface),
+          paints..everything((method, args) {
+            if (method == #clipRect) clip = args.first as Rect;
+            if (method == #drawRect &&
+                (args[1] as Paint).color.toARGB32() == active.toARGB32() &&
+                clip != null) {
+              painted.add((args.first as Rect, clip!));
+            }
+            return true;
+          }),
+        );
+        expect(painted, hasLength(marker.length));
+        for (final (rect, clip) in painted) {
+          expect(rect.left, greaterThanOrEqualTo(clip.left));
+          expect(rect.right, lessThanOrEqualTo(clip.right));
+        }
+        expect(document.engine.selection, selection);
+        expect(document.source.text, text);
+        await tester.pumpWidget(const SizedBox());
+      },
     );
-    final selection = document.engine.selection;
-    expect(frame!.rows, isNot(contains(marker)));
-    key.currentState!.revealSearchMatch(start);
-    await tester.pumpAndSettle();
-    expect(frame!.rows, contains(marker));
-    expect(document.engine.selection, selection);
-    expect(document.source.text, text);
-    await tester.pumpWidget(const SizedBox());
-  });
+  }
 
   testWidgets(
     'off-page raw hit keeps selection and focus on the original input',
