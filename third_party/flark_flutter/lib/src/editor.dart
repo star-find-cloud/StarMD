@@ -168,6 +168,7 @@ class FlarkEditorWidgetState extends State<FlarkEditorWidget> {
     int utf16Offset, {
     double viewportY = 16,
     bool restoringFocus = false,
+    bool revealHorizontally = false,
   }) {
     final surface = _surface;
     if (surface == null || !_scroll.hasClients) return;
@@ -178,6 +179,7 @@ class FlarkEditorWidgetState extends State<FlarkEditorWidget> {
     final snapshot = c.editor.snapshot;
     if (restoringFocus) surface.keepViewportOnFocus();
     _scroll.jumpTo(target());
+    if (revealHorizontally) surface.revealSearchHorizontally(utf16Offset);
     // A distant row initially only has a height estimate. Once shaped,
     // align the actual line inside a wrapped paragraph or multiline fence.
     final generation = ++_scrollGeneration;
@@ -190,6 +192,7 @@ class FlarkEditorWidgetState extends State<FlarkEditorWidget> {
         return;
       final exact = target();
       if ((exact - _scroll.offset).abs() > .5) _scroll.jumpTo(exact);
+      if (revealHorizontally) surface.revealSearchHorizontally(utf16Offset);
     });
   }
 
@@ -202,20 +205,16 @@ class FlarkEditorWidgetState extends State<FlarkEditorWidget> {
   void revealSearchMatch(int utf16Offset) {
     final source = c.editor;
     if (!source.sourceMode) {
-      revealSource(utf16Offset);
+      revealSource(utf16Offset, revealHorizontally: true);
       return;
     }
     final caret = SourceWindow.at(c.text, source.selection.extent);
     final target = SourceWindow.at(c.text, utf16Offset);
     final preview = target.start == caret.start ? null : target.start;
+    if (_scroll.hasClients) _preSearchPageScroll ??= _scroll.offset;
     if (_searchPageOffset == preview) {
       revealSource(utf16Offset);
       return;
-    }
-    if (_searchPageOffset == null && preview != null && _scroll.hasClients) {
-      _preSearchPageScroll = _scroll.offset;
-    } else if (preview == null) {
-      _preSearchPageScroll = null;
     }
     final generation = ++_searchRevealGeneration;
     final snapshot = source.snapshot;
@@ -229,6 +228,46 @@ class FlarkEditorWidgetState extends State<FlarkEditorWidget> {
     });
   }
 
+  /// Capture the visible result before replacement. The callback is valid
+  /// once undo restores the same source on the same mounted editor.
+  VoidCallback captureSearchViewport() {
+    final controller = c;
+    final source = c.text;
+    final raw = c.editor.sourceMode;
+    final page = _searchPageOffset;
+    final previous = _preSearchPageScroll;
+    final pixels = _scroll.hasClients ? _scroll.offset : null;
+    final anchor = raw ? null : viewportAnchor;
+    return () {
+      if (!mounted ||
+          !identical(c, controller) ||
+          c.text != source ||
+          c.editor.sourceMode != raw)
+        return;
+      final generation = ++_searchRevealGeneration;
+      if (raw && _searchPageOffset != page) {
+        setState(() => _searchPageOffset = page);
+      }
+      if (raw) _preSearchPageScroll = previous;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted ||
+            !identical(c, controller) ||
+            c.text != source ||
+            generation != _searchRevealGeneration ||
+            !_scroll.hasClients)
+          return;
+        if (anchor != null) {
+          revealSource(anchor.offset, viewportY: anchor.y);
+        } else if (pixels != null) {
+          final position = _scroll.position;
+          _scroll.jumpTo(
+            pixels.clamp(position.minScrollExtent, position.maxScrollExtent),
+          );
+        }
+      });
+    };
+  }
+
   /// Return a borrowed source viewport to the editing page.
   void clearSearchPreview() => _clearSearchPreview(restore: true);
 
@@ -236,9 +275,8 @@ class FlarkEditorWidgetState extends State<FlarkEditorWidget> {
     final generation = ++_searchRevealGeneration;
     final previous = _preSearchPageScroll;
     _preSearchPageScroll = null;
-    if (_searchPageOffset == null) return;
     final snapshot = c.editor.snapshot;
-    setState(() => _searchPageOffset = null);
+    if (_searchPageOffset != null) setState(() => _searchPageOffset = null);
     if (!restore || previous == null) return;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted ||
@@ -345,7 +383,9 @@ class FlarkEditorWidgetState extends State<FlarkEditorWidget> {
   @override
   void didUpdateWidget(FlarkEditorWidget old) {
     super.didUpdateWidget(old);
-    if (old.searchHighlights != null && widget.searchHighlights == null) {
+    if (old.searchHighlights != null &&
+        widget.searchHighlights == null &&
+        _searchPageOffset != null) {
       _searchRevealGeneration++;
       _searchPageOffset = null;
       _preSearchPageScroll = null;

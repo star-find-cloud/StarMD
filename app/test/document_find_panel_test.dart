@@ -1,3 +1,6 @@
+import 'dart:ui' show PointerDeviceKind;
+
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:starmd/editor/document_find_panel.dart';
@@ -11,7 +14,9 @@ void main() {
     final queryFocus = FocusNode();
     final replacementFocus = FocusNode();
     void nothing() {}
-    var exits = 0, replacements = 0, submitted = 0;
+    var exits = 0, replacements = 0, submitted = 0, replacedOne = 0;
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
     for (final width in [320.0, 360.0, 390.0, 900.0]) {
       for (final brightness in Brightness.values) {
         await tester.pumpWidget(
@@ -47,7 +52,7 @@ void main() {
                     onToggleResults: nothing,
                     onPrevious: nothing,
                     onNext: () => submitted++,
-                    onReplace: nothing,
+                    onReplace: () => replacedOne++,
                     onReplaceAll: () => replacements++,
                     onUndo: nothing,
                   ),
@@ -78,6 +83,88 @@ void main() {
     replacement.clear();
     await tester.pump();
     expect(find.text('Delete all'), findsOneWidget);
+    final replaceField = find.byKey(
+      const ValueKey('document-find-replacement'),
+    );
+    await tester.tap(replaceField);
+    await tester.pump();
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    expect(replacedOne, 0);
+    expect(replacementFocus.hasFocus, isTrue);
+    await tester.tap(find.byKey(const ValueKey('document-find-replace')));
+    expect(replacedOne, 1); // Explicit deletion still works.
+
+    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+    await tester.pumpWidget(const SizedBox.shrink());
+    // Rebuild the actual panel with Windows platform behavior, rather than
+    // reusing the platform-specific EditableText created above.
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: DocumentFindPanel(
+            query: query,
+            replacement: replacement,
+            queryFocus: queryFocus,
+            replacementFocus: replacementFocus,
+            compact: false,
+            caseSensitive: false,
+            regex: false,
+            replacing: true,
+            resultsOpen: false,
+            working: false,
+            count: 3,
+            index: 0,
+            notice: null,
+            preview: null,
+            canReplace: true,
+            canReplaceAll: true,
+            canUndo: false,
+            onClose: nothing,
+            onToggleCase: nothing,
+            onToggleRegex: nothing,
+            onToggleReplace: nothing,
+            onToggleResults: nothing,
+            onPrevious: nothing,
+            onNext: () => submitted++,
+            onReplace: () => replacedOne++,
+            onReplaceAll: () => replacements++,
+            onUndo: nothing,
+          ),
+        ),
+      ),
+    );
+    await tester.tap(replaceField, kind: PointerDeviceKind.mouse);
+    await tester.pump();
+    for (final value in ['ni', '你hao']) {
+      final composing = TextEditingValue(
+        text: value,
+        selection: TextSelection.collapsed(offset: value.length),
+        composing: TextRange(start: value == 'ni' ? 0 : 1, end: value.length),
+      );
+      tester.testTextInput.updateEditingValue(composing);
+      await tester.pump();
+      await tester.testTextInput.receiveAction(TextInputAction.done);
+      await tester.pump();
+      expect(replacement.value, composing);
+      expect(replacementFocus.hasFocus, isTrue);
+      tester.testTextInput.updateEditingValue(
+        composing.copyWith(
+          text: value == 'ni' ? '你' : '你好',
+          selection: TextSelection.collapsed(offset: value == 'ni' ? 1 : 2),
+          composing: TextRange.empty,
+        ),
+      );
+      await tester.pump();
+    }
+    expect(replacedOne, 1); // Desktop platform completion is not another Enter.
+    expect(replacement.text, '你好');
+    await tester.tap(
+      find.byKey(const ValueKey('document-find-replace-all')),
+      kind: PointerDeviceKind.mouse,
+    );
+    await tester.pump();
+    expect(replacementFocus.hasFocus, isTrue);
+    expect(replacements, 9);
     await tester.pumpWidget(const SizedBox.shrink());
     query.dispose();
     replacement.dispose();

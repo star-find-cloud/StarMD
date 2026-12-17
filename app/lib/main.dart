@@ -1161,22 +1161,26 @@ class _HomeState extends State<Home> {
       final focusMode = windows && desktopFocusActive(layout);
       final rail =
           windows && layout != _DocumentWorkspaceLayout.compact && !focusMode;
+      final findSheet = documentFindSheetOpen(layout);
       final workspace = Stack(
         fit: StackFit.expand,
         children: [
-          Row(
-            children: [
-              if (rail)
-                DesktopWorkspaceNavigation(
-                  labels: ['MD', 'Git', 'AI', s.get('me')],
-                  selected: selected == null ? tab : 0,
-                  onSelect: selectHomeTab,
+          ExcludeFocus(
+            excluding: findSheet,
+            child: Row(
+              children: [
+                if (rail)
+                  DesktopWorkspaceNavigation(
+                    labels: ['MD', 'Git', 'AI', s.get('me')],
+                    selected: selected == null ? tab : 0,
+                    onSelect: selectHomeTab,
+                  ),
+                Expanded(
+                  key: const ValueKey('home-main-content'),
+                  child: buildHome(layout, android: android, windows: windows),
                 ),
-              Expanded(
-                key: const ValueKey('home-main-content'),
-                child: buildHome(layout, android: android, windows: windows),
-              ),
-            ],
+              ],
+            ),
           ),
           if (windows && layout.usesOutlineDrawer && sessions[selected] != null)
             _DesktopWorkspaceDrawer(
@@ -1191,10 +1195,7 @@ class _HomeState extends State<Home> {
               key: _desktopOutline,
               buildDrawer: (close) => outlineDrawer(controller, close),
             ),
-          if (documentFindActive &&
-              _documentSearch.resultsOpen &&
-              !findResultsInSidebar(layout))
-            Positioned.fill(child: documentFindSheet(layout)),
+          if (findSheet) Positioned.fill(child: documentFindSheet(layout)),
         ],
       );
       return windows

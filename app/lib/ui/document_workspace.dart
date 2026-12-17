@@ -242,13 +242,23 @@ extension _DesktopDocumentWorkspace on _HomeState {
     final session = sessions[selected];
     if (session == null || layout.usesOutlineDrawer) return;
     rebuild(() => _desktopFocusMode = !_desktopFocusMode);
-    if (_desktopFocusMode && !documentLocked(session.path)) {
+    if (documentFindActive) {
+      if (!documentFindSheetOpen(layout) && !_documentSearch.fieldComposing) {
+        final focus = _documentSearch.replacing
+            ? _documentSearch.replacementFocus
+            : _documentSearch.queryFocus;
+        focus.requestFocus();
+      }
+    } else if (_desktopFocusMode && !documentLocked(session.path)) {
       editorKey.currentState?.widget.focusNode?.requestFocus();
     }
   }
 
   void quickFindDesktopFile(_DocumentWorkspaceLayout layout) {
     final navigation = navigationRevision;
+    if (documentFindActive && _documentSearch.resultsOpen) {
+      rebuild(() => _documentSearch.resultsOpen = false);
+    }
     if (layout.usesOutlineDrawer) {
       if (sessions[selected] == null) {
         _desktopFileHeader.currentState?.openSearch(selectQuery: true);
@@ -311,7 +321,10 @@ extension _DesktopDocumentWorkspace on _HomeState {
     }
 
     final session = sessions[selected];
-    if (session != null && composing(session)) return KeyEventResult.ignored;
+    if (_documentSearch.fieldComposing ||
+        session != null && composing(session)) {
+      return KeyEventResult.ignored;
+    }
     if (keys.isControlPressed &&
         event.logicalKey == LogicalKeyboardKey.keyP &&
         (session != null || tab == 0 && detail == null)) {

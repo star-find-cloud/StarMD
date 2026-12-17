@@ -1613,6 +1613,23 @@ class RenderFlarkSurface extends RenderBox
     return (0, 0);
   }
 
+  void revealSearchHorizontally(int source) {
+    _prepareRows();
+    final index = _display(source).$1;
+    if (index < 0 || index >= _rows.length) return;
+    final bar = _rows[index].overflow;
+    if (bar == null) return;
+    final caret = _laidOutCaretRectAt(source);
+    final shift = caret.left < bar.track.left + 4
+        ? caret.left - bar.track.left - 4
+        : caret.right > bar.track.right - 4
+        ? caret.right - bar.track.right + 4
+        : 0.0;
+    if (shift == 0) return;
+    bar.scrollTo(bar.offset + shift);
+    markNeedsPaint();
+  }
+
   // Geometry-driven editor commands target the editing page, never the
   // transient page borrowed by an off-page search result.
   void returnToEditingPage() {
@@ -2171,8 +2188,10 @@ class RenderFlarkSurface extends RenderBox
     final bottom = visible.bottom - layout.origin.dy + padding;
     TextRange lineAt(double y) =>
         painter.getLineBoundary(painter.getPositionForOffset(Offset(0, y)));
-    final first = top <= 0 ? 0 : layout.displayOffset(lineAt(top).start);
-    final last = bottom >= painter.height
+    final first = row == null || top <= 0
+        ? 0
+        : layout.displayOffset(lineAt(top).start);
+    final last = row == null || bottom >= painter.height
         ? layout.text.length
         : layout.displayOffset(lineAt(bottom).end);
     final start =

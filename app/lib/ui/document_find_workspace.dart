@@ -12,6 +12,7 @@ class _DocumentSearchUi extends ChangeNotifier {
   final replacement = TextEditingController();
   final queryFocus = FocusNode(debugLabel: 'Document find');
   final replacementFocus = FocusNode(debugLabel: 'Document replace');
+  final resultsFocus = FocusScopeNode(debugLabel: 'Document find results');
   final highlights = ValueNotifier(const live.FlarkSearchHighlights());
   LiveDocumentController? document;
   ValueChanged<int>? reveal;
@@ -19,7 +20,8 @@ class _DocumentSearchUi extends ChangeNotifier {
   int _request = 0;
   bool _changingFields = false;
   bool _applying = false;
-  bool _afterReplacement = false;
+  int? _shortcutGroup;
+  final _undoViews = <int, (int?, VoidCallback?)>{};
   bool caseSensitive = false;
   bool regex = false;
   bool replacing = false;
@@ -73,6 +75,7 @@ class _DocumentSearchUi extends ChangeNotifier {
       resultsOpen = showResults;
     }
     if (showReplacement) replacing = true;
+    if (!newSearch) return;
     final selection = seedSelection ? doc.input.selectedText : '';
     if (selection.isNotEmpty && !selection.contains('\n')) {
       _changingFields = true;
@@ -95,6 +98,7 @@ class _DocumentSearchUi extends ChangeNotifier {
     reveal = null;
     _view = null;
     _lineIndex = null;
+    _undoViews.clear();
     _currentOffset = null;
     working = false;
     replacing = false;
@@ -102,7 +106,7 @@ class _DocumentSearchUi extends ChangeNotifier {
     caseSensitive = false;
     regex = false;
     feedback = null;
-    _afterReplacement = false;
+    _shortcutGroup = null;
     _changingFields = true;
     // Retain the last query when closing on the same document, as in the
     // prototype. Navigation calls resetQuery before showing another file.
@@ -140,7 +144,7 @@ class _DocumentSearchUi extends ChangeNotifier {
     }
     _rememberQuery();
     feedback = null;
-    _afterReplacement = false;
+    _shortcutGroup = null;
     _schedule(jump: true);
   }
 
@@ -153,7 +157,7 @@ class _DocumentSearchUi extends ChangeNotifier {
     }
     _replacementText = replacement.text;
     _replacementComposing = composing;
-    _afterReplacement = false;
+    _shortcutGroup = null;
     notifyListeners();
   }
 
@@ -165,7 +169,6 @@ class _DocumentSearchUi extends ChangeNotifier {
     _view = view;
     if (_applying) return;
     final offset = _currentOffset;
-    _afterReplacement = false;
     feedback = null;
     _schedule(jump: false, from: offset);
   }
@@ -264,10 +267,21 @@ class _DocumentSearchUi extends ChangeNotifier {
 
   bool get canUndo =>
       !fieldComposing && document?.find.canUndoReplacement == true;
-  bool get replacementUndoShortcut =>
-      _afterReplacement && replacementFocus.hasFocus && canUndo;
+  bool get replacementUndoShortcut {
+    final group = _shortcutGroup;
+    if (group == null ||
+        !canUndo ||
+        group != document?.engine.history.undoTarget?.group ||
+        resultsFocus.hasFocus) {
+      return false;
+    }
+    final focused = FocusManager.instance.primaryFocus;
+    return queryFocus.hasFocus ||
+        replacementFocus.hasFocus ||
+        focused?.context?.findAncestorWidgetOfExactType<EditableText>() == null;
+  }
 
-  void replace({required bool all}) {
+  void replace({required bool all, VoidCallback? restoreViewport}) {
     final doc = document;
     if (doc == null || fieldComposing || doc.input.composing) return;
     final before = _currentOffset;
@@ -291,7 +305,14 @@ class _DocumentSearchUi extends ChangeNotifier {
       if (!all) move(1);
       return;
     }
-    _afterReplacement = true;
+    final group = doc.engine.history.undoTarget?.group;
+    _shortcutGroup = group;
+    if (group != null) {
+      final history = doc.engine.history.checkpoint();
+      final pending = {for (final entry in history.undo) entry.group};
+      _undoViews.removeWhere((key, _) => !pending.contains(key));
+      _undoViews[group] = (before, restoreViewport);
+    }
     feedback = (s) => s.findApplied(applied.count);
     _schedule(
       jump: !all,
@@ -303,12 +324,17 @@ class _DocumentSearchUi extends ChangeNotifier {
   void undo() {
     if (!canUndo) return;
     _applying = true;
-    final restored = document!.find.undoReplacement();
+    final doc = document!;
+    final target = doc.engine.history.undoTarget?.group;
+    final view = _undoViews[target];
+    final restored = doc.find.undoReplacement();
     _applying = false;
     if (!restored) return;
-    _afterReplacement = false;
+    _shortcutGroup = null;
     feedback = (s) => s.findUndone;
-    _schedule(jump: false, immediate: true, from: _currentOffset);
+    _undoViews.remove(target);
+    _schedule(jump: false, immediate: true, from: view?.$1 ?? _currentOffset);
+    view?.$2?.call();
   }
 
   String? notice(Strings strings) {
@@ -397,6 +423,7 @@ class _DocumentSearchUi extends ChangeNotifier {
     replacement.dispose();
     queryFocus.dispose();
     replacementFocus.dispose();
+    resultsFocus.dispose();
     highlights.dispose();
     super.dispose();
   }
@@ -422,17 +449,36 @@ extension _DocumentFindWorkspace on _HomeState {
       !layout.usesOutlineDrawer &&
       !desktopFocusActive(layout);
 
+  bool documentFindSheetOpen(_DocumentWorkspaceLayout layout) =>
+      documentFindActive &&
+      _documentSearch.resultsOpen &&
+      !findResultsInSidebar(layout);
+
+  void replaceDocumentMatch({required bool all}) {
+    if (!documentFindCanEdit) return;
+    _documentSearch.replace(
+      all: all,
+      restoreViewport: editorKey.currentState?.captureSearchViewport(),
+    );
+  }
+
   void openDocumentFind(
     _DocumentWorkspaceLayout layout, {
     bool replace = false,
     bool seedSelection = true,
   }) {
     final doc = liveControllers[selected];
-    if (doc == null || !documentFindCanEdit || doc.input.composing) return;
+    if (doc == null ||
+        !documentFindCanEdit ||
+        doc.input.composing ||
+        _documentSearch.fieldComposing) {
+      return;
+    }
     homeScaffold.currentState?.closeDrawer();
     _desktopFiles.currentState?.closeIfOpen();
     _desktopOutline.currentState?.closeIfOpen();
     rebuild(() {
+      if (documentFindSheetOpen(layout)) _documentSearch.resultsOpen = false;
       _documentSearch.open(
         doc,
         showResults: findResultsInSidebar(layout),
@@ -495,7 +541,18 @@ extension _DocumentFindWorkspace on _HomeState {
       _documentSearch.queryFocus.unfocus();
       _documentSearch.replacementFocus.unfocus();
     }
+    final wasSheet = documentFindSheetOpen(layout);
     rebuild(() => _documentSearch.resultsOpen = !_documentSearch.resultsOpen);
+    if (wasSheet && Theme.of(context).platform == TargetPlatform.windows) {
+      final focus = _documentSearch.replacing
+          ? _documentSearch.replacementFocus
+          : _documentSearch.queryFocus;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && documentFindActive && !documentFindSheetOpen(layout)) {
+          focus.requestFocus();
+        }
+      });
+    }
   }
 
   Widget documentFindPanel(_DocumentWorkspaceLayout layout) =>
@@ -526,12 +583,8 @@ extension _DocumentFindWorkspace on _HomeState {
           onToggleResults: () => toggleFindResults(layout),
           onPrevious: () => _documentSearch.move(-1),
           onNext: () => _documentSearch.move(1),
-          onReplace: () {
-            if (documentFindCanEdit) _documentSearch.replace(all: false);
-          },
-          onReplaceAll: () {
-            if (documentFindCanEdit) _documentSearch.replace(all: true);
-          },
+          onReplace: () => replaceDocumentMatch(all: false),
+          onReplaceAll: () => replaceDocumentMatch(all: true),
           onUndo: () {
             if (documentFindCanEdit) _documentSearch.undo();
           },
@@ -555,32 +608,36 @@ extension _DocumentFindWorkspace on _HomeState {
         ),
       );
 
-  Widget documentFindSheet(_DocumentWorkspaceLayout layout) => Stack(
-    children: [
-      ModalBarrier(
-        dismissible: true,
-        onDismiss: () => toggleFindResults(layout),
-        semanticsLabel: s.findCloseResults,
-        color: Theme.of(context).colorScheme.scrim.withValues(alpha: .26),
-      ),
-      Align(
-        alignment: Alignment.bottomCenter,
-        child: FractionallySizedBox(
-          heightFactor: .58,
-          widthFactor: 1,
-          child: Theme(
-            data: panelTheme(context),
-            child: Material(
-              borderRadius: const BorderRadius.vertical(
-                top: Radius.circular(18),
+  Widget documentFindSheet(_DocumentWorkspaceLayout layout) => FocusScope(
+    node: _documentSearch.resultsFocus,
+    autofocus: true,
+    child: Stack(
+      children: [
+        ModalBarrier(
+          dismissible: true,
+          onDismiss: () => toggleFindResults(layout),
+          semanticsLabel: s.findCloseResults,
+          color: Theme.of(context).colorScheme.scrim.withValues(alpha: .26),
+        ),
+        Align(
+          alignment: Alignment.bottomCenter,
+          child: FractionallySizedBox(
+            heightFactor: .58,
+            widthFactor: 1,
+            child: Theme(
+              data: panelTheme(context),
+              child: Material(
+                borderRadius: const BorderRadius.vertical(
+                  top: Radius.circular(18),
+                ),
+                clipBehavior: Clip.antiAlias,
+                child: SafeArea(top: false, child: documentFindResults(layout)),
               ),
-              clipBehavior: Clip.antiAlias,
-              child: SafeArea(top: false, child: documentFindResults(layout)),
             ),
           ),
         ),
-      ),
-    ],
+      ],
+    ),
   );
 
   bool documentFindDismiss(_DocumentWorkspaceLayout layout) {
@@ -625,7 +682,9 @@ extension _DocumentFindWorkspace on _HomeState {
             key == LogicalKeyboardKey.numpadEnter) &&
         !keys.isShiftPressed &&
         _documentSearch.replacementFocus.hasFocus) {
-      if (documentFindCanEdit) _documentSearch.replace(all: false);
+      if (_documentSearch.replacement.text.isNotEmpty) {
+        replaceDocumentMatch(all: false);
+      }
       return KeyEventResult.handled;
     }
     return KeyEventResult.ignored;

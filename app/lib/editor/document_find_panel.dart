@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/material.dart';
 
 import '../l10n/document_find_strings.dart';
@@ -93,6 +94,9 @@ class DocumentFindPanel extends StatelessWidget {
     final s = _strings(context);
     final material = MaterialLocalizations.of(context);
     final accent = context.documentFindAccent;
+    final usePlatformSubmit =
+        defaultTargetPlatform == TargetPlatform.android ||
+        defaultTargetPlatform == TargetPlatform.iOS;
 
     Widget icon(
       String key,
@@ -143,15 +147,21 @@ class DocumentFindPanel extends StatelessWidget {
           focusedBorder: InputBorder.none,
           contentPadding: const EdgeInsets.symmetric(vertical: 9),
         ),
+        // Desktop Enter is handled by the workspace. A non-null onSubmitted
+        // also makes Flutter restart the IME connection on a completion action.
         onEditingComplete: () {},
-        onSubmitted: (_) {
-          final composing = control.value.composing;
-          if (!composing.isValid || composing.isCollapsed) submit();
-        },
+        onSubmitted: usePlatformSubmit
+            ? (_) {
+                final composing = control.value.composing;
+                if (!composing.isValid || composing.isCollapsed) submit();
+              }
+            : null,
       ),
     );
 
-    return Material(
+    // Pointer-down on these controls is part of field interaction, not
+    // outside-click dismissal. Keyboard traversal remains unchanged.
+    final panel = Material(
       key: const ValueKey('document-find-panel'),
       color: context.surfaceColor,
       child: Padding(
@@ -227,7 +237,9 @@ class DocumentFindPanel extends StatelessWidget {
                                   ? '${s.findReplacement} · \$1'
                                   : s.findReplacement,
                               () {
-                                if (canReplace) onReplace();
+                                if (canReplace && replacement.text.isNotEmpty) {
+                                  onReplace();
+                                }
                               },
                             ),
                             if (preview case final value?)
@@ -384,6 +396,7 @@ class DocumentFindPanel extends StatelessWidget {
         ),
       ),
     );
+    return TextFieldTapRegion(child: panel);
   }
 
   Widget action(

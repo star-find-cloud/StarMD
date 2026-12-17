@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:ui' show PointerDeviceKind;
 
 import 'package:flark_flutter/flark_flutter_legacy.dart' as live;
 import 'package:flutter/material.dart';
@@ -88,12 +89,24 @@ Future<void> _key(
   LogicalKeyboardKey key, {
   bool control = false,
   bool shift = false,
+  bool realIo = false,
 }) async {
-  if (control) await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
-  if (shift) await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
-  await tester.sendKeyEvent(key);
-  if (shift) await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
-  if (control) await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+  Future<void> sendKeys() async {
+    if (control) await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    if (shift) await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+    await tester.sendKeyEvent(key);
+    if (shift) await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+    if (control) await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+  }
+
+  // Native filesystem writes may spawn more work after the document clears
+  // its dirty flag. Start saves in real time so that work isn't stranded in
+  // the widget test's fake clock while waiting for the busy UI.
+  if (realIo) {
+    await tester.runAsync(sendKeys);
+  } else {
+    await sendKeys();
+  }
   await tester.pump();
 }
 
@@ -166,12 +179,18 @@ void main() {
 
     await _key(tester, LogicalKeyboardKey.keyH, control: true);
     expect(_find('replacement'), findsOneWidget);
+    expect(doc.find.currentIndex, 2);
+    await _key(tester, LogicalKeyboardKey.enter);
+    expect(doc.source.session.text, _original);
+    expect(doc.find.currentIndex, 2);
     await tester.tap(_find('regex'));
     await tester.enterText(_find('query'), r'(\d+) km');
     await tester.enterText(_find('replacement'), r'$1 公里');
     await app.until(() => doc.find.result?.matches.length == 3);
     expect(find.text('8 km → 8 公里'), findsOneWidget);
-    await tester.tap(_find('replace-all'));
+    await _key(tester, LogicalKeyboardKey.f3);
+    expect(doc.find.currentIndex, 1);
+    await tester.tap(_find('replace-all'), kind: PointerDeviceKind.mouse);
     await tester.pump();
     expect(doc.source.session.text, '# Route\r\n\r\n8 公里, 6 公里, 7 公里\r\n');
     expect(doc.source.session.revision, 1);
@@ -179,9 +198,7 @@ void main() {
     await app.until(() => doc.find.result?.matches.isEmpty == true);
     final file = File('${app.fixture.store.root.path}/route.md');
     expect(await tester.runAsync(file.readAsString), _original);
-    await tester.tap(_find('replacement'));
-    await tester.pump();
-    await _key(tester, LogicalKeyboardKey.keyS, control: true);
+    await _key(tester, LogicalKeyboardKey.keyS, control: true, realIo: true);
     await app.until(
       () =>
           !doc.source.session.dirty &&
@@ -195,7 +212,9 @@ void main() {
     await _key(tester, LogicalKeyboardKey.keyZ, control: true);
     expect(doc.source.session.text, _original);
     expect(doc.source.session.dirty, isTrue);
-    await _key(tester, LogicalKeyboardKey.keyS, control: true);
+    await app.until(() => doc.find.result?.matches.length == 3);
+    expect(doc.find.currentIndex, 1);
+    await _key(tester, LogicalKeyboardKey.keyS, control: true, realIo: true);
     await app.until(
       () =>
           !doc.source.session.dirty &&
@@ -208,6 +227,107 @@ void main() {
     expect(_find('panel'), findsNothing);
     expect(tester.state<live.FlarkEditorWidgetState>(_surface), same(surface));
     expect(focus.hasFocus, isTrue);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('Windows F8 results sheet blocks editor input', (tester) async {
+    final app = await _FindWorkspace.open(
+      tester,
+      platform: TargetPlatform.windows,
+      width: 1510,
+    );
+    final doc = app.document;
+    final surface = tester.widget<live.FlarkEditorWidget>(_surface);
+    surface.focusNode!.requestFocus();
+    await tester.pump();
+    await _key(tester, LogicalKeyboardKey.keyF, control: true);
+    await tester.enterText(_find('query'), 'km');
+    await app.until(() => doc.find.result?.matches.length == 3);
+    expect(_find('results'), findsOneWidget);
+    await _key(tester, LogicalKeyboardKey.f8);
+    await tester.pumpAndSettle();
+    expect(_find('results'), findsOneWidget);
+    expect(surface.focusNode!.hasFocus, isFalse);
+    surface.focusNode!.requestFocus();
+    await tester.pump();
+    expect(surface.focusNode!.hasFocus, isFalse);
+    await _key(tester, LogicalKeyboardKey.keyX);
+    expect(doc.source.session.text, _original);
+    await _key(tester, LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(_find('results'), findsNothing);
+    expect(_find('panel'), findsOneWidget);
+    expect(
+      tester.widget<TextField>(_find('query')).focusNode!.hasFocus,
+      isTrue,
+    );
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('Windows Ctrl+P opens file filter when split results show', (
+    tester,
+  ) async {
+    final app = await _FindWorkspace.open(
+      tester,
+      platform: TargetPlatform.windows,
+      width: 1190,
+    );
+    await _key(tester, LogicalKeyboardKey.keyF, control: true);
+    await tester.enterText(_find('query'), 'km');
+    await app.until(() => app.document.find.result?.matches.length == 3);
+    expect(_find('results'), findsOneWidget);
+    expect(find.byKey(const ValueKey('desktop-file-column')), findsNothing);
+    await _key(tester, LogicalKeyboardKey.keyP, control: true);
+    await tester.pumpAndSettle();
+    expect(_find('results'), findsNothing);
+    expect(find.byKey(const ValueKey('desktop-file-column')), findsOneWidget);
+    expect(find.byType(TextField), findsNWidgets(2));
+    final fileField = tester.widget<TextField>(
+      find.descendant(
+        of: find.byKey(const ValueKey('desktop-file-column')),
+        matching: find.byType(TextField),
+      ),
+    );
+    expect(fileField.focusNode!.hasFocus, isTrue);
+    expect(app.document.source.session.text, _original);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('Windows undo restores active ordinal and reading position', (
+    tester,
+  ) async {
+    final text = [
+      for (var i = 0; i < 205; i++)
+        'Paragraph ${i == 22 || i == 110 || i == 190 ? 'needle' : i}',
+    ].join('\n\n');
+    final app = await _FindWorkspace.open(
+      tester,
+      platform: TargetPlatform.windows,
+      width: 1510,
+      original: text,
+    );
+    final doc = app.document;
+    final editor = tester.state<live.FlarkEditorWidgetState>(_surface);
+    await _key(tester, LogicalKeyboardKey.keyH, control: true);
+    await tester.enterText(_find('query'), 'needle');
+    await app.until(() => doc.find.result?.matches.length == 3);
+    await _key(tester, LogicalKeyboardKey.f3);
+    await tester.pumpAndSettle();
+    expect(doc.find.currentIndex, 1);
+    final reading = editor.viewportAnchor!;
+    await tester.enterText(_find('replacement'), 'changed');
+    await tester.tap(_find('replace'), kind: PointerDeviceKind.mouse);
+    await app.until(() => doc.find.result?.matches.length == 2);
+    await tester.pumpAndSettle();
+    expect(doc.source.session.text, isNot(text));
+    expect(editor.viewportAnchor!.offset, greaterThan(reading.offset + 500));
+    await _key(tester, LogicalKeyboardKey.keyZ, control: true);
+    await app.until(() => doc.find.result?.matches.length == 3);
+    await tester.pumpAndSettle();
+    expect(doc.find.currentIndex, 1);
+    expect(doc.source.session.text, text);
+    expect(editor.viewportAnchor!.offset, reading.offset);
+    expect(editor.viewportAnchor!.y, closeTo(reading.y, 1));
     await tester.pumpWidget(const SizedBox());
   });
 
