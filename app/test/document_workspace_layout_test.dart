@@ -11,6 +11,110 @@ import 'package:starmd/main.dart';
 import 'support/isolated_workspace.dart';
 
 void main() {
+  testWidgets('resizing an open outline does not affect Back or AI history', (
+    tester,
+  ) async {
+    final fixture = (await tester.runAsync(IsolatedWorkspace.create))!;
+    addTearDown(fixture.dispose);
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final outline = find.byKey(const ValueKey('document-outline'));
+    final outlineButton = find.byTooltip('Document outline');
+    final editor = find.byType(LiveDocumentEditor);
+    final surface = find.byType(live.FlarkEditorWidget);
+    final home = find
+        .descendant(of: find.byType(Home), matching: find.byType(Scaffold))
+        .first;
+    ScaffoldState scaffold() => tester.state<ScaffoldState>(home);
+
+    Future<void> resize(double width) async {
+      await tester.binding.setSurfaceSize(Size(width, 760));
+      await tester.pumpAndSettle();
+    }
+
+    Future<void> tapAndWait(Finder finder) async {
+      await tester.runAsync(() async {
+        await tester.tap(finder);
+        await Future<void>.delayed(const Duration(milliseconds: 350));
+      });
+      await tester.pumpAndSettle();
+    }
+
+    await resize(859);
+    await tester.runAsync(() async {
+      await fixture.store.import(
+        'note.md',
+        utf8.encode('# Heading\\n\\nDraft'),
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: ThemeData(platform: TargetPlatform.windows),
+          home: Home(store: fixture.store, onLocale: (_) {}),
+        ),
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 350));
+    });
+    await tester.pumpAndSettle();
+    await tapAndWait(find.text('note.md').hitTestable());
+    final editorState = tester.state<live.FlarkEditorWidgetState>(surface);
+
+    for (var pass = 0; pass < 2; pass++) {
+      await tester.tap(outlineButton);
+      await tester.pumpAndSettle();
+      expect(outline.hitTestable(), findsOneWidget);
+      await resize(860);
+      expect(outline, findsNothing);
+      expect(scaffold().isDrawerOpen, isFalse);
+      expect(
+        tester.state<live.FlarkEditorWidgetState>(surface),
+        same(editorState),
+      );
+      await resize(859);
+      expect(outline, findsNothing);
+    }
+
+    // Narrow Back only closes the outline. After widening, one Back exits
+    // the document as before instead of getting trapped in stale drawer state.
+    await tester.tap(outlineButton);
+    await tester.pumpAndSettle();
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(outline, findsNothing);
+    expect(editor, findsOneWidget);
+    await tester.tap(outlineButton);
+    await tester.pumpAndSettle();
+    await resize(860);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(editor, findsNothing);
+    expect(find.text('note.md').hitTestable(), findsOneWidget);
+
+    await tapAndWait(find.text('note.md').hitTestable());
+    await tester.tap(outlineButton);
+    await tester.pumpAndSettle();
+    expect(outline, findsOneWidget);
+    await resize(859);
+    expect(outline, findsNothing);
+    await tester.tap(outlineButton);
+    await tester.pumpAndSettle();
+    expect(outline, findsOneWidget);
+    await resize(860);
+    expect(outline, findsOneWidget); // The inline pin survives the drawer.
+    await tapAndWait(find.byTooltip('Back'));
+    expect(editor, findsNothing);
+
+    await tapAndWait(find.text('AI').hitTestable());
+    expect(scaffold().isDrawerOpen, isFalse);
+    final history = find.byTooltip('Conversation history');
+    expect(history.hitTestable(), findsOneWidget);
+    await tester.tap(history);
+    await tester.pumpAndSettle();
+    expect(scaffold().isDrawerOpen, isTrue);
+    await tester.tap(find.byType(CloseButton).hitTestable());
+    await tester.pumpAndSettle();
+    expect(scaffold().isDrawerOpen, isFalse);
+    await tester.pumpWidget(const SizedBox());
+  });
+
   for (final platform in [TargetPlatform.windows, TargetPlatform.android]) {
     final desktop = platform == TargetPlatform.windows;
     testWidgets('document panes and edit state survive resizing on $platform', (
@@ -34,7 +138,7 @@ void main() {
       }
 
       Future<void> until(bool Function() condition) async {
-        for (var step = 0; step < 100; step++) {
+        for (var step = 0; step < 200; step++) {
           await tester.runAsync(
             () => Future<void>.delayed(const Duration(milliseconds: 30)),
           );
@@ -44,10 +148,11 @@ void main() {
             final content = tester.widget<SnackBar>(error.first).content;
             fail('Workspace action failed: ${(content as Text).data}');
           }
-          if (condition()) {
-            await tester.pumpAndSettle();
-            return;
-          }
+          // Real file I/O can outlast the visible state change (e.g. the
+          // session becomes clean before the previous version is pruned).
+          // Let the I/O complete between frames instead of fast-forwarding a
+          // progress indicator with pumpAndSettle.
+          if (condition() && !tester.binding.hasScheduledFrame) return;
         }
         fail('Document workspace did not settle');
       }

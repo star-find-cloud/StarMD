@@ -576,6 +576,7 @@ class _HomeState extends State<Home> {
   List<String> paths = [];
   bool showEmptyFolders = false;
   bool _outlinePinned = false;
+  final _desktopOutline = GlobalKey<_DesktopOutlineDrawerState>();
   final homeScaffold = GlobalKey<ScaffoldState>();
   final editorKey = GlobalKey<live.FlarkEditorWidgetState>();
   List<String> directories = [];
@@ -1101,12 +1102,24 @@ class _HomeState extends State<Home> {
   Widget build(BuildContext context) => LayoutBuilder(
     builder: (context, constraints) {
       final android = Theme.of(context).platform == TargetPlatform.android;
-      return buildHome(
-        _DocumentWorkspaceLayout.forWidth(
-          constraints.maxWidth,
-          android: android,
-        ),
+      final layout = _DocumentWorkspaceLayout.forWidth(
+        constraints.maxWidth,
         android: android,
+      );
+      final controller = liveControllers[selected];
+      return Stack(
+        fit: StackFit.expand,
+        children: [
+          buildHome(layout, android: android),
+          if (!android &&
+              layout.usesOutlineDrawer &&
+              controller != null &&
+              !controller.engine.sourceMode)
+            _DesktopOutlineDrawer(
+              key: _desktopOutline,
+              buildDrawer: (close) => outlineDrawer(controller, close),
+            ),
+        ],
       );
     },
   );

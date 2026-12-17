@@ -49,6 +49,13 @@ extension _DocumentOutline on _HomeState {
     }
   }
 
+  Widget outlineDrawer(LiveDocumentController controller, VoidCallback close) =>
+      Drawer(
+        backgroundColor: context.panelColor,
+        surfaceTintColor: Colors.transparent,
+        child: SafeArea(child: outline(controller, close, closeOnJump: true)),
+      );
+
   Widget outline(
     LiveDocumentController controller,
     VoidCallback close, {
@@ -136,4 +143,37 @@ extension _DocumentOutline on _HomeState {
       ),
     );
   }
+}
+
+/// Desktop resizing can remove this drawer while it is open. Keep its
+/// controller outside the Scaffold so dismissal cannot leak into AI history.
+class _DesktopOutlineDrawer extends StatefulWidget {
+  const _DesktopOutlineDrawer({super.key, required this.buildDrawer});
+
+  final Widget Function(VoidCallback close) buildDrawer;
+
+  @override
+  State<_DesktopOutlineDrawer> createState() => _DesktopOutlineDrawerState();
+}
+
+class _DesktopOutlineDrawerState extends State<_DesktopOutlineDrawer> {
+  final _drawer = GlobalKey<DrawerControllerState>();
+  bool _open = false;
+
+  void open() => _drawer.currentState?.open();
+
+  bool closeIfOpen() {
+    if (!_open) return false;
+    _drawer.currentState?.close();
+    return true;
+  }
+
+  @override
+  Widget build(BuildContext context) => DrawerController(
+    key: _drawer,
+    alignment: DrawerAlignment.start,
+    enableOpenDragGesture: false,
+    drawerCallback: (open) => _open = open,
+    child: widget.buildDrawer(closeIfOpen),
+  );
 }

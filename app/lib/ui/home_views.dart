@@ -150,7 +150,9 @@ extension _HomeViews on _HomeState {
     return PopScope(
       canPop: !nested,
       onPopInvokedWithResult: (didPop, _) {
-        if (didPop) return;
+        if (didPop || _desktopOutline.currentState?.closeIfOpen() == true) {
+          return;
+        }
         final scaffold = homeScaffold.currentState;
         if (scaffold != null && scaffold.isDrawerOpen) {
           scaffold.closeDrawer();
@@ -162,19 +164,10 @@ extension _HomeViews on _HomeState {
         key: homeScaffold,
         drawer: showChatControls
             ? chatHistoryDrawer()
-            : overlay && controller != null && !controller.engine.sourceMode
-            ? Drawer(
-                backgroundColor: context.panelColor,
-                surfaceTintColor: Colors.transparent,
-                child: SafeArea(
-                  child: Builder(
-                    builder: (ctx) => outline(
-                      controller,
-                      () => Scaffold.of(ctx).closeDrawer(),
-                      closeOnJump: true,
-                    ),
-                  ),
-                ),
+            : android && controller != null && !controller.engine.sourceMode
+            ? outlineDrawer(
+                controller,
+                () => homeScaffold.currentState?.closeDrawer(),
               )
             : null,
         appBar: showingChanges
@@ -272,8 +265,11 @@ extension _HomeViews on _HomeState {
                                         ),
                                         icon: const Icon(Icons.toc),
                                         onPressed: () {
-                                          if (overlay) {
+                                          if (android) {
                                             Scaffold.of(ctx).openDrawer();
+                                          } else if (overlay) {
+                                            _desktopOutline.currentState
+                                                ?.open();
                                           } else {
                                             rebuild(
                                               () => _outlinePinned =
