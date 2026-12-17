@@ -74,6 +74,7 @@ part 'ui/document_saving.dart';
 part 'ui/backup_hub.dart';
 part 'ui/document_outline.dart';
 part 'ui/document_header.dart';
+part 'ui/document_workspace.dart';
 part 'ui/remote_views.dart';
 part 'ui/branch_picker.dart';
 part 'ui/file_actions.dart';
@@ -574,7 +575,7 @@ class _HomeState extends State<Home> {
   int navigationRevision = 0;
   List<String> paths = [];
   bool showEmptyFolders = false;
-  bool outlineOpen = false;
+  bool _outlinePinned = false;
   final homeScaffold = GlobalKey<ScaffoldState>();
   final editorKey = GlobalKey<live.FlarkEditorWidgetState>();
   List<String> directories = [];
@@ -1097,5 +1098,16 @@ class _HomeState extends State<Home> {
 
   void rebuild(VoidCallback action) => setState(action);
   @override
-  Widget build(BuildContext context) => buildHome();
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, constraints) {
+      final android = Theme.of(context).platform == TargetPlatform.android;
+      return buildHome(
+        _DocumentWorkspaceLayout.forWidth(
+          constraints.maxWidth,
+          android: android,
+        ),
+        android: android,
+      );
+    },
+  );
 }

@@ -134,12 +134,14 @@ extension _HomeViews on _HomeState {
     );
   }
 
-  Widget buildHome() {
+  Widget buildHome(_DocumentWorkspaceLayout layout, {required bool android}) {
     final session = selected == null ? null : sessions[selected];
     final nested = selected != null || detail != null;
 
     final controller = liveControllers[selected];
-    final overlay = Theme.of(context).platform == TargetPlatform.android;
+    final overlay = layout.usesOutlineDrawer;
+    final documentWidth = android ? 860.0 : double.infinity;
+    final showingDocuments = session != null || !nested && tab == 0;
     final showChatControls = !nested && tab == 2;
     final showingChanges = selected == null && detail == 'changes';
     final title =
@@ -169,6 +171,7 @@ extension _HomeViews on _HomeState {
                     builder: (ctx) => outline(
                       controller,
                       () => Scaffold.of(ctx).closeDrawer(),
+                      closeOnJump: true,
                     ),
                   ),
                 ),
@@ -182,7 +185,9 @@ extension _HomeViews on _HomeState {
                   bottom: false,
                   child: Center(
                     child: ConstrainedBox(
-                      constraints: const BoxConstraints(maxWidth: 860),
+                      constraints: BoxConstraints(
+                        maxWidth: showingDocuments ? documentWidth : 860,
+                      ),
                       child: Container(
                         height: nested ? 56 : 64,
                         padding: EdgeInsets.symmetric(
@@ -261,7 +266,7 @@ extension _HomeViews on _HomeState {
                                     ? const SizedBox.shrink()
                                     : IconButton(
                                         tooltip: s.get(
-                                          !overlay && outlineOpen
+                                          !overlay && _outlinePinned
                                               ? 'closeOutline'
                                               : 'outline',
                                         ),
@@ -271,7 +276,8 @@ extension _HomeViews on _HomeState {
                                             Scaffold.of(ctx).openDrawer();
                                           } else {
                                             rebuild(
-                                              () => outlineOpen = !outlineOpen,
+                                              () => _outlinePinned =
+                                                  !_outlinePinned,
                                             );
                                           }
                                         },
@@ -353,13 +359,22 @@ extension _HomeViews on _HomeState {
               child: RevealPage(
                 tab: tab,
                 detail: selected ?? detail,
-                pages: [documents, gitPage, aiPage, settings],
+                pages: [
+                  () => documents(width: documentWidth),
+                  gitPage,
+                  aiPage,
+                  settings,
+                ],
                 detailPage: session != null
                     ? ExcludeFocus(
                         excluding: documentLocked(session.path),
                         child: AbsorbPointer(
                           absorbing: documentLocked(session.path),
-                          child: editor(session),
+                          child: editor(
+                            session,
+                            width: documentWidth,
+                            layout: layout,
+                          ),
                         ),
                       )
                     : switch (detail) {
@@ -900,33 +915,18 @@ extension _HomeViews on _HomeState {
     );
   });
 
-  Widget documents() => page(
-    Column(
-      children: [
-        _DocumentHeader(
-          key: ValueKey(workspaces.activeId),
-          strings: s,
-          initialQuery: search,
-          onSearch: (value) => rebuild(() => search = value),
-          onImport: busy ? null : importDocument,
-        ),
-        const SizedBox(height: 4),
-        Expanded(
-          child: LayoutBuilder(
-            builder: (context, constraints) {
-              final collection = browser;
-              return collection == null
-                  ? documentList(constraints.maxWidth, null)
-                  : ListenableBuilder(
-                      listenable: collection,
-                      builder: (context, _) =>
-                          documentList(constraints.maxWidth, collection),
-                    );
-            },
-          ),
-        ),
-      ],
+  Widget documents({required double width}) => page(
+    _DocumentBrowserPane(
+      header: _DocumentHeader(
+        key: ValueKey(workspaces.activeId),
+        strings: s,
+        initialQuery: search,
+        onSearch: (value) => rebuild(() => search = value),
+        onImport: busy ? null : importDocument,
+      ),
+      tree: _WorkspaceFileTree(browser: browser, buildList: documentList),
     ),
+    width: width,
     side: 20,
   );
 
@@ -1137,7 +1137,7 @@ extension _HomeViews on _HomeState {
         );
       }
       for (final entry in entries) {
-        rows.add(workspaceRoot(entry, project: project));
+        rows.add(workspaceRoot(entry, width: width, project: project));
         if (entry.id == workspaces.activeId &&
             !directoryLocked(activeStore.root.absolute.path) &&
             (workspaceRootExpanded || search.isNotEmpty)) {
@@ -1152,7 +1152,11 @@ extension _HomeViews on _HomeState {
     );
   }
 
-  Widget workspaceRoot(WorkspaceEntry entry, {required bool project}) {
+  Widget workspaceRoot(
+    WorkspaceEntry entry, {
+    required double width,
+    required bool project,
+  }) {
     final rootIndent = project ? _treeIndent : 0.0;
     final active = entry.id == workspaces.activeId;
     final open = active && (workspaceRootExpanded || search.isNotEmpty);
@@ -1187,9 +1191,7 @@ extension _HomeViews on _HomeState {
           children: [
             if (project && active && repository != null)
               ConstrainedBox(
-                constraints: BoxConstraints(
-                  maxWidth: MediaQuery.sizeOf(context).width * .26,
-                ),
+                constraints: BoxConstraints(maxWidth: width * .26),
                 child: Text(
                   repository!.branch,
                   maxLines: 1,
@@ -2100,116 +2102,117 @@ extension _HomeViews on _HomeState {
     child: Text(s.get('saveDocumentCopy')),
   );
 
-  Widget editor(DocumentSession session) => page(
-    Row(
-      children: [
-        if (outlineOpen &&
-            Theme.of(context).platform != TargetPlatform.android &&
-            liveControllers[session.path]?.engine.sourceMode == false)
-          SizedBox(
-            width: (MediaQuery.sizeOf(context).width * .32).clamp(100.0, 238.0),
-            child: outline(
-              liveControllers[session.path]!,
-              () => rebuild(() => outlineOpen = false),
+  Widget editor(
+    DocumentSession session, {
+    required double width,
+    required _DocumentWorkspaceLayout layout,
+  }) {
+    final controller = liveControllers[session.path];
+    return page(
+      Row(
+        children: [
+          if (_outlinePinned &&
+              !layout.usesOutlineDrawer &&
+              controller != null &&
+              !controller.engine.sourceMode)
+            SizedBox(
+              width: 238,
+              child: outline(
+                controller,
+                () => rebuild(() => _outlinePinned = false),
+              ),
+            ),
+          Expanded(
+            key: const ValueKey('document-content-pane'),
+            child: _DocumentEditorPane(
+              editor: documentEditor(session),
+              notices: [
+                if (externalStates.containsKey(session))
+                  externalBanner(session),
+                if (showSaveFailure(session))
+                  Text(
+                    "${s.get('saveFailed')} · ${s.error(saveFailures[session]!)}",
+                    style: TextStyle(
+                      color: Theme.of(context).colorScheme.error,
+                    ),
+                  ),
+              ],
+              actions: documentActions(session),
             ),
           ),
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              if (externalStates.containsKey(session)) externalBanner(session),
-              if (showSaveFailure(session))
-                Text(
-                  "${s.get('saveFailed')} · ${s.error(saveFailures[session]!)}",
-                  style: TextStyle(color: Theme.of(context).colorScheme.error),
-                ),
-              Expanded(
-                child: liveControllers[session.path] == null
-                    ? TextField(
-                        key: ValueKey(session.path),
-                        controller: controllers[session.path],
-                        expands: true,
-                        minLines: null,
-                        maxLines: null,
-                        keyboardType: TextInputType.multiline,
-                        enableSuggestions: true,
-                        autocorrect: false,
-                        style: const TextStyle(fontSize: 16, height: 1.65),
-                        decoration: const InputDecoration(
-                          border: InputBorder.none,
-                        ),
-                      )
-                    : LiveDocumentEditor(
-                        key: ObjectKey(liveControllers[session.path]),
-                        controller: liveControllers[session.path]!,
-                        surfaceKey: editorKey,
-                        onOpenLink: (destination) =>
-                            run(() => followLink(session, destination)),
-                        onPreviewHtml:
-                            kDebugMode &&
-                                (Platform.isWindows || Platform.isAndroid)
-                            ? (html) => Navigator.of(context).push<void>(
-                                MaterialPageRoute(
-                                  builder: (_) => HtmlPreviewPage(html: html),
-                                ),
-                              )
-                            : null,
-                      ),
-              ),
-              const SizedBox(height: 8),
-              Wrap(
-                spacing: 8,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                children: [
-                  if (session.dirty)
-                    Text(
-                      s.get('dirty'),
-                      style: TextStyle(
-                        fontSize: 13,
-                        color: context.secondaryText,
-                      ),
+        ],
+      ),
+      width: width,
+    );
+  }
+
+  Widget documentEditor(DocumentSession session) {
+    final controller = liveControllers[session.path];
+    return controller == null
+        ? TextField(
+            key: ValueKey(session.path),
+            controller: controllers[session.path],
+            expands: true,
+            minLines: null,
+            maxLines: null,
+            keyboardType: TextInputType.multiline,
+            enableSuggestions: true,
+            autocorrect: false,
+            style: const TextStyle(fontSize: 16, height: 1.65),
+            decoration: const InputDecoration(border: InputBorder.none),
+          )
+        : LiveDocumentEditor(
+            key: ObjectKey(controller),
+            controller: controller,
+            surfaceKey: editorKey,
+            onOpenLink: (destination) =>
+                run(() => followLink(session, destination)),
+            onPreviewHtml:
+                kDebugMode && (Platform.isWindows || Platform.isAndroid)
+                ? (html) => Navigator.of(context).push<void>(
+                    MaterialPageRoute(
+                      builder: (_) => HtmlPreviewPage(html: html),
                     ),
-                  if (editingBackup.failureFor(session) case final error?)
-                    Text(
-                      s.error(error),
-                      style: TextStyle(
-                        color: Theme.of(context).colorScheme.error,
-                      ),
-                    ),
-                  TextButton(
-                    onPressed: busy
-                        ? null
-                        : () => run(() => compareDocument(session)),
-                    child: Text(s.get('compareDisk')),
-                  ),
-                  if (!session.path.startsWith(LinkedDocument.keyPrefix) &&
-                      controllers[session.path]?.selection.isValid == true &&
-                      controllers[session.path]?.selection.isCollapsed == false)
-                    TextButton(
-                      onPressed:
-                          busy ||
-                              browser?.discovered != true ||
-                              browser?.files.contains(session.path) != true
-                          ? null
-                          : () => referenceSelection(session),
-                      child: Text(s.get('aiReferenceSelection')),
-                    ),
-                  if (showSaveFailure(session)) saveCopyButton(session),
-                  FilledButton(
-                    onPressed: busy
-                        ? null
-                        : () => run(() => saveDocument(session)),
-                    child: Text(
-                      s.get(showSaveFailure(session) ? 'retrySave' : 'save'),
-                    ),
-                  ),
-                ],
-              ),
-            ],
-          ),
+                  )
+                : null,
+          );
+  }
+
+  Widget documentActions(DocumentSession session) => Wrap(
+    spacing: 8,
+    crossAxisAlignment: WrapCrossAlignment.center,
+    children: [
+      if (session.dirty)
+        Text(
+          s.get('dirty'),
+          style: TextStyle(fontSize: 13, color: context.secondaryText),
         ),
-      ],
-    ),
-    width: outlineOpen ? 1100 : 860,
+      if (editingBackup.failureFor(session) case final error?)
+        Text(
+          s.error(error),
+          style: TextStyle(color: Theme.of(context).colorScheme.error),
+        ),
+      TextButton(
+        onPressed: busy ? null : () => run(() => compareDocument(session)),
+        child: Text(s.get('compareDisk')),
+      ),
+      if (!session.path.startsWith(LinkedDocument.keyPrefix) &&
+          controllers[session.path]?.selection.isValid == true &&
+          controllers[session.path]?.selection.isCollapsed == false)
+        TextButton(
+          onPressed:
+              busy ||
+                  browser?.discovered != true ||
+                  browser?.files.contains(session.path) != true
+              ? null
+              : () => referenceSelection(session),
+          child: Text(s.get('aiReferenceSelection')),
+        ),
+      if (showSaveFailure(session)) saveCopyButton(session),
+      FilledButton(
+        onPressed: busy ? null : () => run(() => saveDocument(session)),
+        child: Text(s.get(showSaveFailure(session) ? 'retrySave' : 'save')),
+      ),
+    ],
   );
 }

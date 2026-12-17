@@ -49,8 +49,11 @@ extension _DocumentOutline on _HomeState {
     }
   }
 
-  Widget outline(LiveDocumentController controller, VoidCallback close) {
-    final overlay = Theme.of(context).platform == TargetPlatform.android;
+  Widget outline(
+    LiveDocumentController controller,
+    VoidCallback close, {
+    bool closeOnJump = false,
+  }) {
     return Material(
       key: const ValueKey('document-outline'),
       color: context.panelColor,
@@ -113,7 +116,7 @@ extension _DocumentOutline on _HomeState {
                         ),
                       ),
                       onTap: () {
-                        if (overlay) close();
+                        if (closeOnJump) close();
                         if (engine.sourceMode ||
                             engine.revision != revision ||
                             liveControllers[selected] != controller) {
