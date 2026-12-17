@@ -1,0 +1,901 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<title>Windows 文档工作区 · StarMD 交互原型</title>
+<style>
+:root {
+  --paper:#fff; --ink:#171717; --secondary:#525252; --muted:#686868; --line:#ddd;
+  --panel:#f5f5f5; --hover:#ebebeb; --strong:#000; --on-strong:#fff;
+  --canvas:#eff0f1; --edge:#00000012; --shadow:0 12px 40px #17231e0e,0 2px 6px #00000008;
+  --match:#ffeb9d; --current:#ffb347; --underline:#a05108; --mark-ink:#211807;
+  --error:#b63547; --code:#086761; --current-ink:#211807;
+  --overlay:#fff; --overlay-ink:#171717; --overlay-secondary:#525252; --overlay-line:#ddd; --overlay-hover:#f5f5f5;
+  color-scheme:light;
+}
+[data-theme="dark"] {
+  --paper:#17191d; --ink:#ededf0; --secondary:#ccc; --muted:#acb1b9; --line:#40434b;
+  --panel:#21242a; --hover:#30343a; --strong:#fff; --on-strong:#17191d;
+  --canvas:#101114; --edge:#ffffff1c; --shadow:0 12px 40px #0003;
+  --match:#756024; --current:#ffc05e; --underline:#ffde96; --mark-ink:#fff5cf;
+  --error:#ff9fa9; --code:#91ded5;
+  color-scheme:dark;
+}
+* { box-sizing:border-box }
+[hidden] { display:none !important }
+body { margin:0; color:var(--ink); background:var(--canvas); font:14px/1.5 "Segoe UI","PingFang SC","Microsoft YaHei",sans-serif; -webkit-tap-highlight-color:transparent }
+button,input { font:inherit; color:inherit; background:none; border:none; padding:0 }
+button { display:inline-flex; flex:none; gap:6px; align-items:center; justify-content:center; cursor:pointer; border-radius:9px; touch-action:manipulation }
+button:disabled { opacity:.32; cursor:default }
+button:focus-visible { outline:2px solid currentColor; outline-offset:-2px }
+button:active:not(:disabled) { opacity:.7 }
+@media(hover:hover) {
+  button:hover:not(:disabled) { background:var(--hover) }
+  .popup button:hover:not(:disabled) { background:var(--overlay-hover) }
+}
+svg.icon { width:21px; height:21px; display:block; flex:none; fill:none; stroke:currentColor; stroke-width:1.85; stroke-linecap:round; stroke-linejoin:round }
+.row { display:flex; align-items:center }
+.push { margin-left:auto }
+.square { width:38px; height:38px }
+
+:root { --accent:#14786d; --tint:#deefeb; --folder:#93734a; --soft:#fafafa; --current-ink:#211807 }
+[data-theme=dark] { --accent:#83d8c9; --tint:#25403e; --folder:#d5b488; --soft:#1e2126 }
+body { height:100dvh; display:flex; flex-direction:column; overflow:hidden }
+button { border-radius:7px; min-width:0 }
+button:disabled { opacity:.45 }
+button[aria-pressed=true] { color:var(--accent); background:var(--tint) }
+button svg.icon,.icon { width:18px; height:18px }
+button { height:32px; padding:0 9px }
+button.square { width:33px; padding:0; height:33px }
+input { min-width:0; width:100%; outline:none }
+input::placeholder { color:var(--muted) }
+.row { gap:6px }
+.cut { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; min-width:0 }
+.lab { background:var(--canvas); border-bottom:1px solid var(--line); display:grid; grid-template-columns:1fr auto 1fr; align-items:center; height:54px; flex:none; padding:0 16px }
+.brand { font-size:16px; font-weight:700; gap:9px }
+.brand img { width:26px; border-radius:7px }
+.brand span { margin-left:5px; padding-left:14px; border-left:1px solid var(--line); font-size:13px; font-weight:400; color:var(--secondary) }
+.switch { background:var(--edge); padding:3px; border-radius:9px; gap:1px }
+.switch button { height:29px; font-size:13px; padding:0 16px; color:var(--secondary) }
+.switch button[aria-pressed=true] { background:var(--paper); color:var(--ink); box-shadow:0 1px 3px var(--edge); font-weight:600 }
+#measure { color:var(--secondary); font-size:12px; font-variant-numeric:tabular-nums; margin-right:8px }
+#guide { font-size:13px }
+#frame { position:relative; flex:1; min-height:0; overflow:hidden }
+#app { position:absolute; inset:0; transform-origin:top left; display:flex; background:var(--paper); --head:54px; --left:clamp(236px,19vw,318px); --right:clamp(230px,18vw,300px) }
+#app.preview { --left:318px; --right:300px }
+#app.preview #aux.compare { width:680px }
+#preview { font-size:12px }
+#rail { width:62px; flex:none; display:flex; flex-direction:column; align-items:center; padding:12px 0; gap:9px; border-right:1px solid var(--edge); background:var(--soft) }
+#rail button { width:44px; height:53px; flex-direction:column; gap:2px; font-size:11px; color:var(--secondary); border-radius:10px }
+#rail .icon { width:21px; height:21px }
+#rail .here { color:var(--on-strong); background:var(--strong) }
+#rail button:last-child { margin-top:auto }
+#files,#aux,.editor { min-width:0; display:flex; flex-direction:column; position:relative }
+#files { width:var(--left); background:var(--panel); border-right:1px solid var(--line); flex:none }
+#aux { width:var(--right); background:var(--soft); border-left:1px solid var(--line); flex:none }
+.editor { flex:1; container-type:inline-size }
+.head { height:var(--head); flex:none; padding:0 14px; gap:3px; border-bottom:1px solid var(--edge) }
+#files .head { padding-left:19px; border:0 }
+.head strong { font-size:18px; font-weight:650 }
+#files .field { margin:1px 14px 12px; background:var(--paper) }
+.field { border:1px solid var(--line); border-radius:8px; padding:0 5px 0 10px; height:35px; flex:none; gap:7px }
+.field .icon { width:16px; color:var(--muted) }
+.field:focus-within { border-color:var(--secondary) }
+.field button { padding:0; height:26px; width:26px }
+.field kbd { flex:none; color:var(--muted); font:11px "Segoe UI",sans-serif; white-space:nowrap; margin-right:5px }
+#tree,#list,#scroll,#snapshot { min-height:0; flex:1; overflow:auto; scrollbar-width:thin; scrollbar-color:var(--line) transparent; overscroll-behavior:contain }
+#tree { padding:0 10px 16px }
+#tree button { display:flex; width:100%; justify-content:flex-start; gap:8px; padding-left:calc(7px + var(--level) * 17px); height:35px; margin:1px 0; font-size:14px }
+#tree button .icon { color:var(--muted); width:16px }
+#tree .folder { font-weight:550; gap:6px }
+#tree .folder .icon:last-of-type { color:var(--folder); width:17px }
+#tree .folder .icon:first-child { width:14px }
+#tree .file { padding-left:calc(27px + var(--level) * 17px) }
+#tree [aria-current] { color:var(--accent); background:var(--tint); font-weight:600 }
+#tree [aria-current] .icon { color:inherit }
+#tree .changed::after,#dirty { content:""; flex:none; background:var(--accent); width:6px; height:6px; border-radius:50%; margin-left:auto }
+#dirty { margin:0 4px }
+#crumb { margin-left:6px; color:var(--muted); font-size:13px; min-width:0 }
+#crumb span:first-child { flex-shrink:4 }
+#crumb b { font-weight:600; color:var(--ink); font-size:14px }
+#crumb .icon { width:13px }
+.tools { gap:3px }
+.sep { height:17px; width:1px; background:var(--line); margin:0 5px }
+#width { font-size:13px }
+#width .icon { width:17px }
+#find { padding:8px 18px; border-bottom:1px solid var(--edge); flex:none; gap:4px }
+#find .field { flex:1; min-width:0; background:var(--panel) }
+#counter { font-size:13px; font-variant-numeric:tabular-nums; min-width:60px; text-align:center }
+#counter.none { color:var(--error) }
+#exit .icon { width:22px; height:22px }
+.foot { border-top:1px solid var(--edge); min-height:49px; padding:6px 15px; font-size:13px; flex:none; color:var(--secondary) }
+#save { margin-left:6px; padding:0 19px; color:var(--on-strong); background:var(--strong); height:31px }
+#state { gap:6px; margin-left:4px; font-size:12px }
+#state .icon { width:15px; color:var(--accent) }
+#aux .head { gap:10px; padding-left:18px }
+#aux .tab { padding:0 4px; height:100%; border-radius:0; border-bottom:2px solid transparent; color:var(--muted); font-size:14px }
+#aux .tab[aria-selected=true] { font-weight:600; color:var(--ink); border-color:var(--ink) }
+#list { padding:16px 12px }
+#list button { display:block; text-align:left; width:100%; height:auto; padding:9px 12px; margin-bottom:3px; overflow-wrap:anywhere; line-height:1.55 }
+#list .sub { padding-left:26px; color:var(--secondary); position:relative }
+#list .sub::before { content:""; width:1px; background:var(--line); position:absolute; left:12px; top:-2px; bottom:-2px }
+#list button.active { background:var(--tint); color:var(--accent); font-weight:600 }
+#list button.active::before { background:var(--accent); top:9px; bottom:9px; width:2px }
+#list .root { font-weight:600; margin-bottom:7px }
+#list small { display:block; color:var(--muted); font-size:12px; font-weight:400; margin-bottom:4px }
+#list .line { display:block; white-space:pre }
+#progress { padding:17px 20px; font-size:12px; color:var(--muted); border-top:1px solid var(--edge) }
+.track { background:var(--line); height:3px; border-radius:2px; margin-top:10px }
+#bar { background:var(--accent); height:100%; border-radius:2px }
+.handle { position:absolute; width:9px; top:0; bottom:0; height:auto; padding:0; z-index:3; cursor:col-resize; touch-action:none }
+#leftGrip { right:-5px }
+#rightGrip { left:-5px }
+.handle::after { content:""; display:block; height:100%; width:3px }
+button.handle:hover:not(:disabled) { background:none }
+.handle:is(:hover,:focus-visible,.drag)::after { background:var(--accent) }
+body.dragging { cursor:col-resize; user-select:none }
+mark { background:var(--match); color:var(--mark-ink) }
+::highlight(found) { background:var(--match); color:var(--mark-ink) }
+.active mark,::highlight(active) { background:var(--current); color:var(--current-ink); text-decoration:underline 2px var(--underline) }
+article { max-width:calc(58em + 2 * var(--pad)); --pad:clamp(22px,4.9cqw,72px); margin:auto; padding:32px var(--pad) 100px; outline:none; font-size:17px; line-height:1.85; overflow-wrap:anywhere; caret-color:var(--ink) }
+article h1,article h2 { font-weight:700; line-height:1.4; letter-spacing:-.5px }
+article h1 { margin:0 0 6px; font-size:32px }
+article h2 { margin:30px 0 10px; font-size:23px }
+article p { margin:10px 0 }
+article .meta { color:var(--muted); font-size:14px; margin:0 0 18px }
+figure { margin:0 0 20px; overflow:hidden; border-radius:10px; user-select:none }
+figure svg { display:block; width:100%; aspect-ratio:760/184 }
+blockquote { margin:16px 0; padding:4px 16px; border-left:3px solid var(--line); color:var(--secondary) }
+table { border-collapse:collapse; width:100%; margin:16px 0; font-size:15px }
+td,th { padding:7px 12px; border:1px solid var(--line); text-align:left }
+th,pre,code { background:var(--panel) }
+pre { border-radius:8px; padding:14px; white-space:pre-wrap; overflow-wrap:anywhere }
+code { color:var(--code); font:14px/1.7 Consolas,monospace }
+
+article { min-height:100% }
+article h1 { font-size:clamp(26px,4cqw,36px) }
+figure svg { aspect-ratio:760/179; max-height:290px; min-height:125px }
+article pre { overflow:auto; white-space:pre; border:1px solid var(--edge) }
+article h2 { font-size:23px }
+#app.full:not(.legacy) article { max-width:none; --pad:clamp(16px,1.6cqw,30px) }
+#snapshot { padding:17px; background:var(--panel); white-space:pre-wrap; font-size:14px; line-height:1.85; overflow-wrap:anywhere }
+#aux.compare { width:min(40vw,680px) }
+#notice { position:absolute; bottom:68px; left:50%; transform:translateX(-50%); background:var(--strong); color:var(--on-strong); border-radius:9px; padding:9px 15px; width:max-content; max-width:90%; z-index:9; font-size:13px; pointer-events:none }
+.empty { color:var(--muted); padding:30px 8px; text-align:center; font-size:13px }
+dialog { border:1px solid var(--overlay-line); border-radius:16px; padding:20px 25px; width:min(92vw,530px); background:var(--overlay); color:var(--overlay-ink); line-height:1.8; box-shadow:var(--shadow); --hover:var(--overlay-hover) }
+dialog h2 { font-size:19px; margin:0 }
+dialog p { margin:12px 0; color:var(--overlay-secondary) }
+dialog strong { color:var(--overlay-ink) }
+#shade,dialog::backdrop { background:#0004 }
+#shade { position:absolute; inset:0; z-index:4 }
+#app.legacy { justify-content:center }
+.legacy .editor,.legacy #files { max-width:860px; background:var(--paper); border:0 }
+.legacy #files { width:100%; padding:0 10px }
+.legacy .editor>.head { height:56px; border:0 }
+.legacy #crumb b { font-size:21px }
+.legacy #crumb span,.legacy #crumb svg,.legacy #width,.legacy .tools .sep,.legacy #focus,.legacy #toggleFiles,.legacy #openFind,.legacy #state,.legacy #stats,.legacy #toggleAux,.legacy .handle { display:none }
+.legacy .foot { justify-content:center; border:0; padding-bottom:24px }
+.legacy #compare { margin-left:0 }
+#app.legacy article { max-width:none; padding:12px 16px 80px; font-size:16px }
+#app.legacy.hasOutline .editor { max-width:862px }
+.legacy #aux { order:-1; width:238px; max-width:32%; border-left:0 }
+.legacy #aux .tab:last-of-type,.legacy #findTab,.legacy #progress { display:none }
+#app.compact:not(.legacy) #files,#app.compact #aux { position:absolute; z-index:5; top:0; bottom:0; max-width:90%; width:min(88vw,332px); box-shadow:var(--shadow); background:var(--overlay); color:var(--overlay-ink); --paper:var(--overlay); --secondary:var(--overlay-secondary); --muted:var(--overlay-secondary); --line:var(--overlay-line); --hover:var(--overlay-hover); --panel:var(--overlay-hover); --tint:#deefeb; --accent:#14786d; --match:#ffeb9d; --mark-ink:#211807; --edge:#0001 }
+#app.compact #aux { right:0 }
+#app.compact.legacy #files { position:relative; width:100%; max-width:none; background:var(--paper); z-index:auto; box-shadow:none }
+.compact .handle,.compare .handle { display:none }
+@container (max-width:665px) {
+  #crumb span,#crumb svg,#width span,.tools .sep,#stats { display:none }
+  .head { padding:0 8px }
+  article { font-size:16px; padding-top:22px }
+  article h2 { font-size:21px }
+  #find { padding:7px; gap:1px }
+}
+@container (max-width:490px) {
+  #focus,#width { display:none }
+  #crumb { margin-left:0 }
+  #crumb b { font-size:14px }
+  .foot { padding:5px 9px }
+  .tools { gap:0 }
+  #find .field>.icon { display:none }
+  #find input { font-size:16px }
+  #counter { min-width:49px; font-size:12px }
+  #find .field { padding-left:6px; gap:1px }
+  table { font-size:14px }
+  th,td { padding:6px }
+}
+@media(max-width:1120px) { .brand span,#measure { display:none } }
+@media(max-width:780px) { #preview span { display:none } }
+@media(max-width:580px) {
+  .lab { height:47px; padding:0 7px; grid-template-columns:1fr auto auto; gap:6px }
+  #preview { padding:0 5px }
+  .lab .brand { font-size:0 }
+  .lab .brand img { width:23px }
+  #guide span { display:none }
+  #guide { padding:0 5px }
+  .switch button { padding:0 8px; font-size:12px }
+  .lab .push { gap:0 }
+}
+</style>
+</head>
+<body>
+<svg xmlns="http://www.w3.org/2000/svg" width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-desktop" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8m-4 0v-4"/></symbol>
+  <symbol id="i-phone" viewBox="0 0 24 24"><rect x="5" y="2" width="14" height="20" rx="3"/><path d="M11 19h2"/></symbol>
+  <symbol id="i-moon" viewBox="0 0 24 24"><path d="M21 12.8A9 9 0 1 1 11.2 3 7.2 7.2 0 0 0 21 12.8Z"/></symbol>
+  <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.4 1.4m11.2 11.2L19 19M5 19l1.4-1.4M17.6 6.4L19 5"/></symbol>
+  <symbol id="i-reset" viewBox="0 0 24 24"><path d="M3 4v6h6M3.5 10a9 9 0 1 1 1 7"/></symbol>
+  <symbol id="i-help" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9.5"/><path d="M9.3 9a2.8 2.8 0 1 1 4 2.6A2 2 0 0 0 12 14m0 3v.1"/></symbol>
+  <symbol id="i-back" viewBox="0 0 24 24"><path d="M20 12H4m7-7-7 7 7 7"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="7"/><path d="m16 16 5 5"/></symbol>
+  <symbol id="i-search-x" viewBox="0 0 24 24"><circle cx="10" cy="10" r="7.5"/><path d="m15.5 15.5 5.5 5.5M7.6 7.6l4.8 4.8m0-4.8-4.8 4.8"/></symbol>
+  <symbol id="i-list" viewBox="0 0 24 24"><path d="M4 6h.4M4 12h.4M4 18h.4M9 6h11M9 12h11M9 18h11" stroke-width="2.2"/></symbol>
+  <symbol id="i-more" viewBox="0 0 24 24"><path d="M12 5v.1M12 12v.1M12 19v.1" stroke-width="3.5"/></symbol>
+  <symbol id="i-clear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10" fill="currentColor" stroke="none"/><path d="m9 9 6 6m0-6-6 6" stroke="var(--panel)"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+  <symbol id="i-up" viewBox="0 0 24 24"><path d="m6 15 6-6 6 6"/></symbol>
+  <symbol id="i-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+  <symbol id="i-results" viewBox="0 0 24 24"><rect x="2.5" y="4" width="19" height="16" rx="2"/><path d="M9.5 4v16M5.5 8h1m-1 4h1m-1 4h1"/></symbol>
+  <symbol id="i-file" viewBox="0 0 24 24"><path d="M5 3a1 1 0 0 1 1-1h8l5 5v14a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1zM13 2v6h6M9 12h6m-6 4h4"/></symbol>
+  <symbol id="i-folder" viewBox="0 0 24 24"><path d="M2 6q0-2 2-2h5l3 3h8q2 0 2 2v9q0 2-2 2H4q-2 0-2-2zM2 10h20"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 4v16M4 12h16"/></symbol>
+  <symbol id="i-right" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
+  <symbol id="i-aux" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M15 4v16"/></symbol>
+  <symbol id="i-split" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M12 4v16"/></symbol>
+  <symbol id="i-focus" viewBox="0 0 24 24"><path d="M3 9V4h5m8 0h5v5M3 15v5h5m8 0h5v-5"/></symbol>
+  <symbol id="i-width" viewBox="0 0 24 24"><path d="M2 5v14M22 5v14M5 12h14m-3-3 3 3-3 3m-8-6-3 3 3 3"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="m4 12 5 5L20 6"/></symbol>
+  <symbol id="i-ai" viewBox="0 0 24 24"><path d="m10 4 2.7 6.3L19 13l-6.3 2.7L10 22l-2.7-6.3L1 13l6.3-2.7zM19 2v6m-3-3h6"/></symbol>
+  <symbol id="i-git" viewBox="0 0 24 24"><circle cx="6" cy="5" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="6" cy="19" r="2.5"/><path d="M6 8v8M18 9q0 5-6 5t-6 3"/></symbol>
+  <symbol id="i-user" viewBox="0 0 24 24"><circle cx="12" cy="7" r="4"/><path d="M4 21a8 7 0 1 1 16 0Z"/></symbol>
+</svg>
+<div class="lab" aria-label="原型控制">
+  <div class="brand row"><img src="../app/assets/branding/red-panda-icon.png" alt="" onerror="this.hidden=true">StarMD<span>Windows 文档工作区</span></div>
+  <div class="switch row"><button id="newLayout">自适应布局</button><button id="oldLayout">现有布局</button></div>
+  <div class="row push"><span id="measure"></span><button id="preview" data-icon="desktop" title="切换 1920 像素宽屏预览"><span>宽屏预览</span></button><button id="theme" class="square" data-icon="moon" title="切换明暗主题"></button><button id="guide" data-icon="help" title="方案说明"><span>方案说明</span></button></div>
+</div>
+<div id="frame">
+<main id="app">
+  <nav id="rail">
+    <button class="here" data-icon="file" id="md" title="显示或收起文件树">MD</button>
+    <button data-icon="git">Git</button><button data-icon="ai">AI</button><button data-icon="user">我的</button>
+  </nav>
+  <div id="shade" hidden></div>
+  <aside id="files" aria-label="文档文件树">
+    <div class="head row">
+      <strong>文档</strong>
+      <button class="square push" id="newFile" data-icon="plus" title="新建示例文档"></button>
+      <button class="square" id="closeFiles" data-icon="x" title="收起文件树"></button>
+    </div>
+    <div class="field row"><svg class="icon"><use href="#i-search"/></svg><input id="filter" placeholder="搜索文件名" aria-label="搜索文件名" autocomplete="off"><kbd>Ctrl P</kbd></div>
+    <div id="tree"></div>
+    <div class="foot row"><svg class="icon"><use href="#i-folder"/></svg><span>本地工作区</span></div>
+    <button id="leftGrip" class="handle" title="拖动调整文件树宽度，双击重置" aria-label="文件树宽度，用左右方向键调整"></button>
+  </aside>
+  <section class="editor" id="editor">
+    <div class="head row">
+      <button id="back" class="square" data-icon="back" title="返回文档列表"></button>
+      <button id="toggleFiles" class="square" data-icon="results" title="切换文件树 (Ctrl + B)"></button>
+      <div id="crumb" class="row"><span class="cut" id="path"></span><svg class="icon"><use href="#i-right"/></svg><b class="cut" id="filename"></b><i id="dirty" hidden></i></div>
+      <div class="tools row push">
+        <button id="openFind" class="square" data-icon="search" title="在文档中查找 (Ctrl + F)"></button>
+        <span class="sep"></span>
+        <button id="width" data-icon="width" title="切换舒适行宽与铺满宽度"><span>舒适行宽</span></button>
+        <button id="focus" class="square" data-icon="focus" title="专注模式 (F8)"></button>
+        <button id="toggleAux" class="square" data-icon="aux" title="切换右侧栏"></button>
+        <button id="oldOutline" class="square" data-icon="list" title="文档大纲"></button>
+      </div>
+    </div>
+    <div class="row" id="find" hidden>
+      <button id="exit" class="square" data-icon="search-x" title="退出查找"></button>
+      <div class="field row">
+        <input id="query" placeholder="在文档中查找" aria-label="在文档中查找" spellcheck="false" autocomplete="off">
+        <button id="clear" data-icon="clear" title="清空关键词"></button>
+        <button id="case" title="区分大小写" aria-pressed="false">Aa</button>
+      </div>
+      <button id="counter" aria-live="polite" title="展开或收起查找结果"></button>
+      <button id="prev" class="square" data-icon="up" title="上一处 (Shift + Enter)"></button>
+      <button id="next" class="square" data-icon="down" title="下一处 (Enter)"></button>
+    </div>
+    <div id="scroll">
+      <article id="doc" contenteditable="true" role="textbox" aria-multiline="true" aria-label="示例文档正文，可直接编辑" spellcheck="false">
+            <h1>平潭岛骑行手记</h1>
+            <p class="meta">2026 年 5 月 16 日　·　福建，平潭　·　晴</p>
+            <figure contenteditable="false" role="img" aria-label="沿海山坡上的红顶白色灯塔与远处的帆船">
+              <svg viewBox="0 0 760 184" preserveAspectRatio="xMidYMid slice" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+                <defs>
+                  <linearGradient id="sky" x2="0" y2="1"><stop stop-color="#95c8d4"/><stop offset="1" stop-color="#ffe9c6"/></linearGradient>
+                  <linearGradient id="sea" x2=".15" y2="1"><stop stop-color="#65b3b9"/><stop offset="1" stop-color="#1b7185"/></linearGradient>
+                  <pattern id="waves" width="137" height="25" patternUnits="userSpaceOnUse"><path d="M8 3h32m7 1h11M102 7h25M61 18h30m8 1h7M7 22h13" stroke="#fffbe3" stroke-width="1" opacity=".48"/></pattern>
+                  <filter id="grain"><feTurbulence type="fractalNoise" baseFrequency=".71" numOctaves="3" stitchTiles="stitch"/></filter>
+                </defs>
+                <path fill="url(#sky)" d="M0 0h760v107H0z"/>
+                <circle cx="235" cy="60" r="31" fill="#fff4cc"/>
+                <path d="M0 42q42-3 62 3 12-12 43-4 29 3 51 4H0M394 38l36-4q19-12 59 2l24 2M134 63l52-3 47 4M640 22h120v-7l-30-4q-39-4-52 7" fill="#fffae8" opacity=".76"/>
+                <path fill="#96b7b5" d="M0 68l72 1 30 8 45 6 29 10 39 6H0m287 0 48-6 35-12 20 3 29-12 16 2 23-9 100 27v14"/>
+                <path fill="#63959a" d="M0 72l56 5 27 10 35 3 49 13H0m319-2 56-7 18-6 22 2 6-3 37-5 51-19 100 36"/>
+                <path fill="url(#sea)" d="M0 98h760v86H0z"/><path fill="url(#waves)" d="M0 98h760v86H0z"/>
+                <path stroke="#fff2c6" stroke-linecap="round" opacity=".9" d="M205 99h58m-46 3h27m-26 3h35m-48 4h21m8 2h30m-42 6h31m-44 5h27m6 1h8m-32 8h38m-29 7h10m9 5h16"/>
+                <path fill="#305a61" d="M0 78l54 8 19 13 27 4 24 11H0z"/>
+                <path fill="#386c70" d="M760 70l-99 8-46 13-76 3-46 15-44 3-32 10-40 4-39 6h422"/>
+                <path fill="#fcf7de" d="M145 131l14-23v23zm17-18 7 18h-7zM319 112l7-12v12z"/>
+                <path fill="#243e43" d="M141 133h31l-6 4h-20zm176-20h14l-3 2h-9z"/>
+                <g fill="none" stroke="#234458" stroke-linecap="round" stroke-width="1.8">
+                  <path d="M321 44q7-2 11 3 2-6 9-7m8-12q5-1 8 3 3-5 7-5m-63 8q5 0 7 3 1-4 5-5"/>
+                </g>
+                <g transform="translate(552 18)">
+                  <path fill="#fff9e4" d="M-9 31h18l8 67h-34z"/>
+                  <path fill="#bad0c8" d="M3 31h6l8 67H7z"/>
+                  <path fill="#cc4930" d="M-11 51h22l2 15h-26z"/>
+                  <path fill="#243c44" d="M-14 27h28l-4 6h-20zM-9 13H9v14H-9zM-3 77h6v14h-6zm1-38h4v6h-4z"/>
+                  <path fill="#ffe8a3" d="M-6 16H6v8H-6z"/>
+                  <path d="M0 16v8M0 0v8M-15 28v-6h30v6" stroke="#324955" stroke-width="1.5" fill="none"/>
+                  <path fill="#c64329" d="M-13 14 0 5l13 9z"/>
+                  <path fill="#ffedcd" d="M12 80h38v14H12zM-47 83h25v14h-25z"/>
+                  <path fill="#c34d30" d="M10 81l8-9h27l8 9zm-60 3 6-7h18l6 7z"/>
+                  <path d="M21 84h5v8h-5zm14 0h6v5h-6zm-74 3h5v7h-5z" fill="#234458"/>
+                </g>
+                <path fill="#87994b" d="M360 141l51-16 22-1 34-9 74-10 67 3 58-20 94 6v90H423z"/>
+                <path fill="#dfc68a" d="M760 131l-81-12-58 3-37-8-38-6 55 4 22 4 63-4 74 9z"/>
+                <path fill="#4a6759" d="M271 184l51-18 14-16 44-14 21 1 35-11 70-3 37 15 55 7 102-27 60-2v68"/>
+                <path fill="#203f44" d="M260 184l40-9 13-9 46-7 25-16 34-4 20 11 47-9 33 14 51-3 17-5 28 1 24-11 30-7 18-15 19-1 15-13 3 6 37-17v94"/>
+                <path fill="#d8a85d" d="M324 168l20-18 35-10-18 11zm72-24 37-15 47-4-32 6-25 11zm72 16 35-13 38 10-28-1z"/>
+                <path fill="#739049" d="M0 128l45 1 51 13 27 20 79 22H0zm504 56 54-10 60-26 50-5 37-18 55-6v65z"/>
+                <path fill="#2c5141" d="M0 130l20 8 24-2 39 25 26-4 23 12 26 1 44 14H0zm560 54 53-11 22-14 31 1 25-13 26-1 43-16v54z"/>
+                <path fill="#f5c15d" d="M36 149h5v5h-5zm33 19h4v5h-4zm10-5h5v4h-5zm571 0h6v5h-6zm30-7h4v4h-4zm30-6h6v5h-6zm22-11h4v5h-4z"/>
+                <path filter="url(#grain)" opacity=".11" d="M0 0h760v184H0z"/>
+              </svg>
+            </figure>
+            <p>清晨六点，从北港村出发。沿着环岛路一路向北，拐过第三个弯，白色的灯塔从山坡后露了出来。海面上还留着一层薄雾，渔船刚刚出港。</p>
+            <h2>第一站 · 长江澳</h2>
+            <p>风车的影子扫过沙滩，我们把自行车停在木栈道旁。回头望去，灯塔已经小得像一枚白色的图钉。</p>
+            <blockquote>如果时间充裕，记得走一趟靠海的小路。那里能同时拍到风车、灯塔和退潮后的浅滩。</blockquote>
+            <h2>第二站 · 北部生态长廊</h2>
+            <p>沿海的上坡比想象中长。过了观景台，路旁有个小卖部，门口的长椅正好对着海。</p>
+            <p>店主翻出一张旧照片，照片里的灯塔还是灰色的，山坡上也没有现在这条公路。</p>
+            <h2>午后 · 山海之间</h2>
+            <p>我们在岔路口分开。阿岚去村里买水，我沿着石阶走到灯塔下，给她发了一个定位。这里几乎听不见公路上的车声。</p>
+            <p>整理照片时，最喜欢的还是那张逆光的剪影。相机里给这一组照片取了个英文名字，<strong>Lighthouse</strong>。</p>
+            <h2>骑行路线</h2>
+            <table><thead><tr><th>路段</th><th>里程</th><th>沿途看点</th></tr></thead>
+              <tbody><tr><td>北港村 → 长江澳</td><td>8 km</td><td>风车、沙滩</td></tr>
+              <tr><td>长江澳 → 观景台</td><td>6 km</td><td>灯塔、海湾</td></tr>
+              <tr><td>观景台 → 渔港</td><td>7 km</td><td>礁石、渔船</td></tr></tbody>
+            </table>
+            <h2>照片归档</h2>
+            <p>按拍摄地点建了三个相册，回家后把照片和骑行轨迹放在一起。</p>
+            <pre><code>albums = ["北港村", "灯塔", "渔港"]
+cover = "lighthouse.jpg"</code></pre>
+            <h2>傍晚 · 返程</h2>
+            <p>太阳落山后，海面一点点变成深蓝色。等到灯塔亮起第一束光，我们才骑回村子。</p>
+            <p>下次想在这里多住几天，把南边的路也骑完。</p>
+          </article>
+    </div>
+    <div class="foot row">
+      <span id="state" class="row"></span>
+      <span id="stats"></span>
+      <button id="compare" class="push" data-icon="split">对照磁盘版本</button>
+      <button id="save">保存</button>
+    </div>
+  </section>
+  <aside id="aux" aria-label="文档辅助栏">
+    <div class="head row">
+      <button id="outlineTab" class="tab">文档大纲</button>
+      <button id="findTab" class="tab">查找</button>
+      <b id="compareLabel" hidden>上次保存的示例正文</b>
+      <button id="closeAux" class="square push" data-icon="x" title="收起右侧栏"></button>
+    </div>
+    <div id="list"></div>
+    <div id="snapshot" hidden></div>
+    <div id="progress"><div class="row">阅读进度<span id="percent" class="push"></span></div><div class="track"><div id="bar"></div></div></div>
+    <button id="rightGrip" class="handle" title="拖动调整辅助栏宽度，双击重置" aria-label="辅助栏宽度，用左右方向键调整"></button>
+  </aside>
+  <div id="notice" hidden role="status"></div>
+</main>
+</div>
+<dialog id="info" aria-labelledby="infoTitle">
+  <div class="row"><h2 id="infoTitle">Windows 文档工作区</h2><button class="square push" id="dismiss" data-icon="x" title="关闭"></button></div>
+  <p><strong>在同一篇文档上比较布局</strong>　顶部切换可对照当前居中布局与建议方案。点显示器图标预览 1920 像素宽的工作区，再点一次恢复。现有布局按项目宽度约束模拟，点返回箭头可查看文件列表。</p>
+  <p><strong>随可用窗口宽度调整</strong>　建议从 1200 逻辑像素起平铺文件树、正文和辅助栏。860 至 1199 时两侧栏轮流占用一列。低于 860 时切换为抽屉。窗口变大后恢复侧栏。</p>
+  <p><strong>按内容调整阅读宽度</strong>　默认每行约 58 个汉字以内。点「舒适行宽」切换到「铺满宽度」查看宽表格。拖动栏间分隔线可调整宽度，双击恢复默认。</p>
+  <p><strong>常用操作</strong>　Ctrl + P 搜文件，Ctrl + F 查找正文，Ctrl + B 切换文件树。F8 进入或退出专注模式。点「对照磁盘版本」并排核对上次保存的文字。</p>
+  <p>顶部比较条仅供原型评审。示例文档可编辑，保存仅在内存中生效。刷新后重置。其他业务模块未接入。</p>
+</dialog>
+<dialog id="savedDialog"><div class="row"><strong>上次保存的示例正文</strong><button class="square push" id="dismissSaved" data-icon="x" title="关闭"></button></div><div id="oldSaved" style="white-space:pre-wrap"></div></dialog>
+<script>
+const $ = id => document.getElementById(id);
+const icon = name => '<svg class="icon" aria-hidden="true"><use href="#i-' + name + '"/></svg>';
+for (const b of document.querySelectorAll('[data-icon]')) {
+  b.insertAdjacentHTML('afterbegin',icon(b.dataset.icon));
+  if (b.title) b.setAttribute('aria-label',b.title);
+}
+const press = (id,value) => $(id).setAttribute('aria-pressed',value);
+const app = $('app'), doc = $('doc'), query = $('query'), scrollBox = $('scroll');
+let timer;
+function notice(message) {
+  clearTimeout(timer);
+  $('notice').textContent = message;
+  $('notice').hidden = false;
+  timer = setTimeout(()=> $('notice').hidden = true,2100);
+}
+
+const files = [];
+function add(group,name,html) {
+  files.push({group,name:name+'.md',html,top:0,dirty:false});
+}
+add('旅行手记 / 福建','平潭岛骑行手记',doc.innerHTML);
+add('旅行手记 / 福建','环岛路线规划','<h1>环岛路线规划</h1><p class="meta">福建 · 平潭　｜　自北向南，分两天骑行</p><h2>北线</h2><p>早上六点从北港村出发，在长江澳看风车，然后沿海岸线骑向灯塔。</p><h2>南线</h2><p>从龙王头出发，沿途经过坛南湾和大福湾。预留两小时在沙滩上散步。</p><h2>返程</h2><p>傍晚在县城还车，取行李后去车站。</p>');
+add('旅行手记 / 福建','泉州古城散步','<h1>泉州古城散步</h1><p class="meta">2026 年 5 月 19 日</p><h2>清晨的西街</h2><p>趁街边的铺子还没开门，从钟楼一路走到开元寺。红砖墙上留下细碎的榕树影子。</p><h2>午后</h2><p>在花巷找了一家茶铺，把刚洗出来的照片写成了明信片。</p>');
+add('旅行手记 / 浙江','东极岛观星','<h1>东极岛观星</h1><p>涨潮的晚上，灯塔和星星轮流闪烁。</p><h2>设备</h2><p>带上脚架、快门线和一只红光手电。</p>');
+add('旅行手记 / 云南','洱海西岸','<h1>洱海西岸</h1><p>沿生态廊道向北，经龙龛码头抵达喜洲。</p><h2>沿途停留</h2><p>村口的老树、稻田和白族民居。</p>');
+add('旅行手记','年度旅行计划','<h1>年度旅行计划</h1><h2>五月</h2><p>去福建看海，骑行平潭岛。</p><h2>十月</h2><p>沿洱海西岸骑行，整理沿线的村庄照片。</p>');
+add('骑行资料','装备清单','<h1>装备清单</h1><h2>随车工具</h2><ul><li>备用内胎和撬胎棒</li><li>便携打气筒</li><li>组合工具</li></ul><h2>摄影</h2><p>相机、电池、读卡器。</p>');
+add('骑行资料','行程预算','<h1>行程预算</h1><p class="meta">平潭岛 · 两天一夜</p><h2>费用明细</h2><table><tr><th>项目</th><th>日期</th><th>单价</th><th>数量</th><th>小计</th><th>备注</th></tr><tr><td>自行车</td><td>5 月 16 日</td><td>80</td><td>2</td><td>160</td><td>含头盔与车锁</td></tr><tr><td>住宿</td><td>5 月 16 日</td><td>260</td><td>1</td><td>260</td><td>北港村海边民宿</td></tr></table><h2>合计</h2><p>420 元，不含交通及餐费。</p>');
+add('摄影笔记','海边取景点','<h1>海边取景点</h1><h2>早晨</h2><p>从木栈道拍远处的灯塔，等第一艘渔船出港。</p><h2>傍晚</h2><p>潮水退去后，沙滩会映出风车的倒影。</p>');
+add('摄影笔记','照片整理流程','<h1>照片整理流程</h1><p>先按日期建目录，再挑选封面。</p><pre><code>photos/2026-05-16/pingtan/lighthouse.jpg</code></pre>');
+let file=files[0];
+file.saved=doc.innerText;
+const folded=new Set(['旅行手记 / 浙江','旅行手记 / 云南','摄影笔记']);
+let legacy=false, oldHome=false, oldOutline=false, focusMode=false, full=false;
+let left=true, right=true, middle='files', drawer='', compare=false;
+let searching=false, sensitive=false, current=0, results=[], composing=false;
+let headings=[], leftSize=0, rightSize=0;
+let preview=false, scale=1;
+const small=()=>app.clientWidth<860;
+const wide=()=>app.clientWidth>=1200;
+function button(label,fn) {
+  const b=document.createElement('button');
+  b.textContent=label;
+  b.onclick=fn;
+  return b;
+}
+function renderTree() {
+  const tree=$('tree'), term=$('filter').value.toLowerCase();
+  tree.replaceChildren();
+  function group(path,level) {
+    const children=files.filter(f=>(f.group===path || f.group.startsWith(path ? path+' / ' : '')) && f.name.toLowerCase().includes(term));
+    const folders=new Set(children.filter(f=>f.group!==path).map(f=>f.group.split(' / ')[level]));
+    for (const title of folders) {
+      const key=path ? path+' / '+title : title;
+      const expanded=!!term || !folded.has(key);
+      const row=button(title,()=>{
+        if (term) { $('filter').value=''; folded.delete(key) }
+        else if (expanded) folded.add(key); else folded.delete(key);
+        renderTree();
+      });
+      row.insertAdjacentHTML('afterbegin',icon(expanded?'down':'right')+icon('folder'));
+      row.className='folder';
+      row.style.setProperty('--level',level);
+      row.setAttribute('aria-expanded',expanded);
+      tree.append(row);
+      if (expanded) group(key,level+1);
+    }
+    for (const f of children.filter(f=>f.group===path)) {
+      const row=button('',()=>selectFile(f));
+      row.className='file'+(f.dirty?' changed':'');
+      row.innerHTML=icon('file')+'<span class="cut"></span>';
+      row.lastChild.textContent=f.name;
+      row.style.setProperty('--level',level);
+      row.title=f.name;
+      if (f===file) row.setAttribute('aria-current','true');
+      tree.append(row);
+    }
+  }
+  group('',0);
+  if (!tree.childElementCount) tree.innerHTML='<div class="empty">没有匹配的文档</div>';
+}
+function selectFile(f) {
+  if(!oldHome)file.top=scrollBox.scrollTop;
+  oldHome=false;
+  drawer='';
+  $('editor').hidden=false;
+  if(f!==file) {
+    file.html=doc.innerHTML;
+    file=f;
+    doc.innerHTML=file.html;
+    file.saved ??= doc.innerText;
+    results=[];
+    current=0;
+    query.value='';
+    compare=false;
+    searching=false;
+    paint();
+    scrollBox.scrollTop=file.top;
+  }
+  status();
+  renderTree();
+  layout();
+  scrollBox.scrollTop=file.top;
+}
+function status() {
+  const text=doc.innerText;
+  file.dirty=text!==file.saved;
+  $('path').textContent=file.group;
+  $('filename').textContent=file.name;
+  $('dirty').hidden=!file.dirty;
+  $('stats').textContent=' · '+Array.from(text.replace(/\s/g,'')).length+' 字符';
+  $('state').innerHTML=file.dirty?'有未保存更改':icon('check')+'已保存';
+  $('snapshot').textContent=file.saved;
+  $('tree').querySelector('[aria-current]')?.classList.toggle('changed',file.dirty);
+}
+
+function layout() {
+  const compact=small(), three=wide();
+  const focused=focusMode && !compact;
+  const roomForTree=!compare || app.clientWidth>=1500;
+  const showLeft=legacy?oldHome:compact?drawer==='files':!focused && roomForTree && (three?left:middle==='files');
+  const showRight=legacy?!oldHome && oldOutline:compact?drawer==='aux':compare || (!focused && (three?right:middle==='aux'));
+  const overlay=compact && (legacy?showRight:!!drawer);
+  app.classList.toggle('compact',compact);
+  app.classList.toggle('legacy',legacy);
+  app.classList.toggle('full',full);
+  app.classList.toggle('hasOutline',legacy && showRight);
+  $('shade').hidden=!overlay;
+  $('editor').inert=overlay;
+  $('rail').hidden=legacy || focused || compact;
+  $('files').hidden=!showLeft;
+  $('closeFiles').hidden=legacy;
+  $('aux').hidden=!showRight;
+  $('editor').hidden=legacy && oldHome;
+  $('back').hidden=$('oldOutline').hidden=!legacy;
+  $('find').hidden=legacy || !searching;
+  $('width').querySelector('span').textContent=full?'铺满宽度':'舒适行宽';
+  $('measure').textContent=app.clientWidth+' px · '+(legacy?'居中布局':compact?'单栏':focused?'专注模式':['单栏','双栏','三栏'][+showLeft + +showRight]);
+  for (const [id,on] of Object.entries({oldLayout:legacy,newLayout:!legacy,focus:focused,toggleFiles:showLeft,toggleAux:showRight,openFind:searching,compare,width:full})) press(id,on);
+  sizePanels();
+  renderAux();
+}
+function sizePanels() {
+  const w=app.clientWidth;
+  const cap=wide()?Math.min(420,Math.floor((w-62-590)/2)):Math.min(385,w-62-530);
+  for (const [name,value] of [['left',leftSize],['right',rightSize]]) {
+    if (value && !small()) app.style.setProperty('--'+name,Math.min(cap,value)+'px');
+    else app.style.removeProperty('--'+name);
+  }
+}
+function toggle(which) {
+  if(legacy){oldOutline=!oldOutline;layout();return}
+  const visible=!$(which).hidden;
+  focusMode=false;
+  compare=false;
+  if(small()) drawer=visible?'':which;
+  else if(!wide()) middle=visible?'':which;
+  else if(which==='files') left=!visible;
+  else right=!visible;
+  layout();
+}
+function dismissDrawer() {
+  drawer='';
+  compare=false;
+  if(legacy) oldOutline=false;
+  layout();
+}
+function chooseLayout(old) {
+  if(old===legacy) return;
+  legacy=old;
+  oldHome=oldOutline=compare=false;
+  drawer='';
+  if(old) CSS.highlights.clear();
+  layout();
+  if(!old && searching) {
+    find(true);
+    reveal(results[current]?.range);
+  }
+}
+function renderAux() {
+  const find=searching && !legacy;
+  $('aux').classList.toggle('compare',compare);
+  $('outlineTab').hidden=$('findTab').hidden=$('list').hidden=compare;
+  $('snapshot').hidden=$('compareLabel').hidden=!compare;
+  $('outlineTab').setAttribute('aria-selected',!find);
+  $('findTab').setAttribute('aria-selected',find);
+  $('findTab').textContent=find?'查找 · '+results.length:'查找';
+  $('progress').hidden=find || compare;
+  if(compare) return;
+  const list=$('list');
+  list.replaceChildren();
+  headings=[];
+  if(find) {
+    results.forEach(({run,start,end,range},i)=>{
+      const row=button('',()=>{
+        if(small())dismissDrawer();
+        jump(i);
+      });
+      const title=document.createElement('small');
+      title.className='cut';
+      title.textContent=(i+1)+'　'+run.section;
+      const line=document.createElement('span');
+      line.className='cut line';
+      const mark=document.createElement('mark');
+      mark.textContent=range.toString();
+      const before=Array.from(run.text.slice(0,start).split('\n').at(-1));
+      line.append((before.length>5?'…':'')+before.slice(-5).join(''),mark,run.text.slice(end).split('\n')[0]);
+      row.append(title,line);
+      row.classList.toggle('active',i===current);
+      list.append(row);
+    });
+    list.querySelector('.active')?.scrollIntoView({block:'nearest'});
+  } else {
+    headings=Array.from(doc.querySelectorAll('h1,h2,h3,h4,h5,h6'));
+    for (const h of headings) {
+      const b=button(h.textContent,()=>{
+        if(small())dismissDrawer();
+        scrollBox.scrollTop+=(h.getBoundingClientRect().top-scrollBox.getBoundingClientRect().top)/scale-18;
+      });
+      b.className=h.tagName==='H1'?'root':'sub';
+      list.append(b);
+    }
+  }
+  if(!list.childElementCount) {
+    const message=document.createElement('div');
+    message.className='empty';
+    message.textContent=find?(query.value?'未找到匹配内容':'输入关键词查找'):'暂无标题';
+    list.append(message);
+  }
+  progress();
+}
+function progress() {
+  const max=scrollBox.scrollHeight-scrollBox.clientHeight;
+  const ratio=max>0?Math.min(100,Math.round(scrollBox.scrollTop*100/max)):100;
+  $('percent').textContent=$('bar').style.width=ratio+'%';
+  if(!headings.length) return;
+  const top=scrollBox.getBoundingClientRect().top;
+  let index=headings.findLastIndex(h=>h.getBoundingClientRect().top<top+48*scale);
+  if(max>0 && scrollBox.scrollTop>=max-1) index=headings.length-1;
+  Array.from($('list').children).forEach((b,i)=>b.classList.toggle('active',i===Math.max(0,index)));
+}
+scrollBox.onscroll=progress;
+function textRuns() {
+  const runs = [];
+  let section = '正文', run;
+  function visit(node) {
+    if (node.nodeType === Node.TEXT_NODE) {
+      if (!run && !node.data.trim() && node.parentNode === doc) return;
+      if (!run) {
+        run = {text:'', nodes:[], section};
+        runs.push(run);
+      }
+      run.nodes.push({node, start:run.text.length});
+      run.text += node.data;
+      return;
+    }
+    if (node.nodeType !== Node.ELEMENT_NODE || node.matches('figure,svg')) return;
+    const split = node.matches('h1,h2,h3,h4,h5,h6,p,div,li,td,th,pre,blockquote,br');
+    if (split) run = null;
+    if (node.matches('h1,h2,h3,h4,h5,h6')) section = node.textContent || '正文';
+    node.childNodes.forEach(visit);
+    if (split) run = null;
+  }
+  visit(doc);
+  return runs;
+}
+function findMatches(term) {
+  if (!term) return [];
+  const pattern = new RegExp(term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), sensitive ? 'gu' : 'giu');
+  const matches = [];
+  for (const run of textRuns()) {
+    for (const match of run.text.matchAll(pattern)) {
+      const start = match.index, end = start + match[0].length;
+      const a = run.nodes.findLast(n => n.start <= start);
+      const b = run.nodes.findLast(n => n.start < end);
+      const range = new Range();
+      range.setStart(a.node,start - a.start);
+      range.setEnd(b.node,end - b.start);
+      matches.push({range, run, start, end});
+    }
+  }
+  return matches;
+}
+function paint() {
+  CSS.highlights.delete('active');
+  CSS.highlights.delete('found');
+  if (!results.length) return;
+  const rest = new Highlight();
+  results.forEach((result,i) => { if (i !== current) rest.add(result.range) });
+  CSS.highlights.set('found',rest);
+  CSS.highlights.set('active',new Highlight(results[current].range));
+}
+
+function reveal(range) {
+  if(!range)return;
+  const box=scrollBox.getBoundingClientRect(), r=range.getBoundingClientRect();
+  if(r.top<box.top+8 || r.bottom>box.bottom-8) scrollBox.scrollTop+=(r.top-box.top-box.height*.4)/scale;
+}
+function find(editing=false) {
+  const old=results[current]?.range;
+  results=findMatches(query.value);
+  current=0;
+  if(editing && old && results.length) {
+    const i=results.findIndex(r=>r.range.compareBoundaryPoints(Range.START_TO_START,old)>=0);
+    current=i<0?results.length-1:i;
+  }
+  $('clear').hidden=!query.value;
+  $('prev').disabled=$('next').disabled=!results.length;
+  $('counter').classList.toggle('none',!results.length && !!query.value);
+  jump(current,editing);
+}
+function jump(i,editing=false) {
+  const n=results.length;
+  current=n?(i+n)%n:0;
+  $('counter').textContent=n?(current+1)+' / '+n:query.value?'无结果':'0 / 0';
+  paint();
+  renderAux();
+  if(!editing)reveal(results[current]?.range);
+}
+let beforeSearch;
+function startFind() {
+  const sel=getSelection();
+  const text=doc.contains(sel.anchorNode) && doc.contains(sel.focusNode)?sel.toString():'';
+  if(text && !/[\r\n]/.test(text))query.value=text;
+  if(!searching) beforeSearch={middle,right};
+  searching=true;
+  compare=false;
+  drawer='';
+  if(!focusMode) { middle='aux'; right=true }
+  layout();
+  find();
+  query.focus();
+  query.select();
+}
+function closeFind(outline=false) {
+  if(!searching)return;
+  searching=false;
+  if(!outline){ ({middle,right}=beforeSearch); drawer='' }
+  results=[];
+  paint();
+  layout();
+  if(!drawer) doc.focus({preventScroll:true});
+}
+function focusEditor() {
+  if(legacy || small())return;
+  compare=false;
+  focusMode=!focusMode;
+  layout();
+}
+function filterFiles() {
+  if(legacy){file.top=scrollBox.scrollTop;oldHome=true;oldOutline=false}
+  else {
+    focusMode=false;
+    compare=false;
+    if(small())drawer='files';
+    else if(wide())left=true;
+    else middle='files';
+  }
+  layout();
+  $('filter').focus();
+  $('filter').select();
+}
+function compareSaved() {
+  if(legacy) {
+    $('oldSaved').textContent=file.saved;
+    $('savedDialog').showModal();
+    return;
+  }
+  if(compare){ compare=false;drawer=''; }
+  else {focusMode=false;compare=true;if(small())drawer='aux'}
+  layout();
+}
+function save() {
+  file.saved=doc.innerText;
+  status();
+  notice('示例已保存，仅本页有效');
+}
+$('md').onclick=$('toggleFiles').onclick=$('closeFiles').onclick=()=>toggle('files');
+$('toggleAux').onclick=$('oldOutline').onclick=$('closeAux').onclick=()=>{
+  if(compare)compareSaved();else toggle('aux');
+};
+$('shade').onclick=dismissDrawer;
+$('back').onclick=()=>{file.top=scrollBox.scrollTop;oldHome=true;oldOutline=false;layout()};
+$('newLayout').onclick=()=>chooseLayout(false);
+$('oldLayout').onclick=()=>chooseLayout(true);
+$('filter').oninput=renderTree;
+$('newFile').onclick=()=>{
+  const name='未命名文档 '+(files.length+1);
+  add('旅行手记',name,'<h1>'+name+'</h1><p>开始写作…</p>');
+  $('filter').value='';
+  folded.delete('旅行手记');
+  selectFile(files.at(-1));
+  doc.focus();
+  getSelection().selectAllChildren(doc.firstElementChild);
+};
+$('width').onclick=()=>{full=!full;layout()};
+$('focus').onclick=focusEditor;
+$('compare').onclick=compareSaved;
+$('save').onclick=save;
+$('openFind').onclick=$('findTab').onclick=startFind;
+$('outlineTab').onclick=()=>closeFind(true);
+$('exit').onclick=()=>closeFind();
+$('counter').onclick=()=>{compare=false;toggle('aux')};
+$('prev').onclick=()=>jump(current-1);
+$('next').onclick=()=>jump(current+1);
+$('case').onclick=()=>{sensitive=!sensitive;press('case',sensitive);find()};
+$('clear').onclick=()=>{query.value='';find();query.focus()};
+for(const id of ['prev','next','case'])$(id).onmousedown=e=>{if(document.activeElement===query)e.preventDefault()};
+for(const field of [doc,query]) {
+  const update=()=>{
+    if(field===doc)status();
+    if(searching && !legacy)find(field===doc);
+    else renderAux();
+  };
+  field.oncompositionstart=()=>composing=true;
+  field.oncompositionend=()=>{composing=false;update()};
+  field.oninput=e=>{if(!composing && !e.isComposing)update()};
+}
+doc.onpaste=e=>{e.preventDefault();document.execCommand('insertText',false,e.clipboardData.getData('text/plain'))};
+doc.ondrop=e=>e.preventDefault();
+document.addEventListener('keydown',e=>{
+  if(e.isComposing || composing || document.querySelector('dialog[open]'))return;
+  const key=e.key.toLowerCase(), ctrl=e.ctrlKey||e.metaKey;
+  if(ctrl && key==='p')filterFiles();
+  else if(ctrl && key==='s' && !oldHome)save();
+  else if(ctrl && key==='b' && !legacy)toggle('files');
+  else if(ctrl && key==='f' && !legacy)startFind();
+  else if(key==='f8')focusEditor();
+  else if(!legacy && searching && (key==='f3' || (key==='enter' && e.target===query)))jump(current+(e.shiftKey?-1:1));
+  else if(key==='escape'){
+    if(drawer || (legacy && oldOutline))dismissDrawer();
+    else if(compare)compareSaved();
+    else if(searching && !legacy)closeFind();
+    else if(focusMode)focusEditor();
+    else return;
+  } else return;
+  e.preventDefault();
+});
+for(const name of ['left','right']){
+  const grip=$(name+'Grip'), sign=name==='left'?1:-1;
+  let origin,initial;
+  function adjust(value) {
+    if(name==='left')leftSize=value?Math.max(210,value):0;
+    else rightSize=value?Math.max(208,value):0;
+    sizePanels();
+    progress();
+  }
+  grip.onpointerdown=e=>{
+    grip.setPointerCapture(e.pointerId);
+    origin=e.clientX;
+    initial=grip.parentElement.offsetWidth;
+    document.body.classList.add('dragging');
+    grip.classList.add('drag');
+  };
+  grip.onpointermove=e=>{if(grip.hasPointerCapture(e.pointerId))adjust(initial+sign*(e.clientX-origin)/scale)};
+  grip.onlostpointercapture=()=>{document.body.classList.remove('dragging');grip.classList.remove('drag')};
+  grip.ondblclick=()=>adjust(0);
+  grip.onkeydown=e=>{
+    if(e.key==='ArrowLeft'||e.key==='ArrowRight') {
+      e.preventDefault();
+      adjust(grip.parentElement.offsetWidth+sign*(e.key==='ArrowLeft'?-16:16));
+    }
+  };
+}
+$('theme').onclick=()=>{
+  const dark=document.documentElement.dataset.theme!=='dark';
+  document.documentElement.dataset.theme=dark?'dark':'light';
+  $('theme').innerHTML=icon(dark?'sun':'moon');
+};
+$('guide').onclick=()=>$('info').showModal();
+$('dismiss').onclick=()=>$('info').close();
+$('dismissSaved').onclick=()=>$('savedDialog').close();
+for(const b of document.querySelectorAll('#rail button:not(#md)'))b.onclick=()=>notice('当前原型仅演示 MD 工作区');
+function resizeWorkspace() {
+  scale=preview?$('frame').clientWidth/1920:1;
+  app.classList.toggle('preview',preview);
+  app.style.width=preview?'1920px':'';
+  app.style.height=preview?$('frame').clientHeight/scale+'px':'';
+  app.style.transform=preview?'scale('+scale+')':'';
+  press('preview',preview);
+  $('preview').querySelector('span').textContent=preview?'恢复窗口':'宽屏预览';
+  drawer=small() && compare?'aux':'';
+  if(small())focusMode=false;
+  layout();
+  if(searching&&!legacy)reveal(results[current]?.range);
+}
+$('preview').onclick=()=>{preview=!preview;resizeWorkspace()};
+window.onresize=resizeWorkspace;
+query.value='灯塔';
+status();
+renderTree();
+resizeWorkspace();
+</script>
+</body>
+</html>
