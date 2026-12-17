@@ -105,9 +105,10 @@ class DocumentFindPanel extends StatelessWidget {
       VoidCallback? action, {
       bool selected = false,
       double width = 34,
+      double height = 40,
     }) => SizedBox(
       width: width,
-      height: 40,
+      height: height,
       child: IconButton(
         key: ValueKey('document-find-$key'),
         tooltip: label,
@@ -169,6 +170,25 @@ class DocumentFindPanel extends StatelessWidget {
         child: LayoutBuilder(
           builder: (context, constraints) {
             final phone = compact || constraints.maxWidth < 610;
+            final scaler = MediaQuery.textScalerOf(context);
+            // Keep the approved layout at normal text sizes. At larger
+            // scales give text controls and the preview their own space.
+            final largeText = scaler.scale(16) > 20;
+            final stackToolbar = phone || largeText;
+            final textButtonWidth = largeText ? scaler.scale(26) + 8 : 34.0;
+            final textButtonHeight = largeText ? scaler.scale(19) + 8 : 40.0;
+
+            Widget previewLabel(String value) => Tooltip(
+              message: value,
+              child: Text(
+                value,
+                key: const ValueKey('document-find-preview'),
+                maxLines: largeText ? 2 : 1,
+                overflow: TextOverflow.ellipsis,
+                textAlign: TextAlign.end,
+                style: TextStyle(color: accent, fontSize: 12),
+              ),
+            );
             final queryRow = Row(
               children: [
                 field(
@@ -199,6 +219,8 @@ class DocumentFindPanel extends StatelessWidget {
                   const Text('Aa'),
                   onToggleCase,
                   selected: caseSensitive,
+                  width: textButtonWidth,
+                  height: textButtonHeight,
                 ),
                 icon(
                   'regex',
@@ -209,6 +231,8 @@ class DocumentFindPanel extends StatelessWidget {
                   ),
                   onToggleRegex,
                   selected: regex,
+                  width: textButtonWidth,
+                  height: textButtonHeight,
                 ),
               ],
             );
@@ -226,7 +250,7 @@ class DocumentFindPanel extends StatelessWidget {
                     if (replacing) ...[
                       Divider(height: 1, color: context.ruleColor),
                       SizedBox(
-                        height: 41,
+                        height: largeText ? null : 41,
                         child: Row(
                           children: [
                             field(
@@ -242,28 +266,19 @@ class DocumentFindPanel extends StatelessWidget {
                                 }
                               },
                             ),
-                            if (preview case final value?)
-                              Expanded(
-                                child: Tooltip(
-                                  message: value,
-                                  child: Text(
-                                    value,
-                                    key: const ValueKey(
-                                      'document-find-preview',
-                                    ),
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    textAlign: TextAlign.end,
-                                    style: TextStyle(
-                                      color: accent,
-                                      fontSize: 12,
-                                    ),
-                                  ),
-                                ),
-                              ),
+                            if (!largeText && preview != null)
+                              Expanded(child: previewLabel(preview!)),
                           ],
                         ),
                       ),
+                      if (largeText && preview != null)
+                        Align(
+                          alignment: AlignmentDirectional.centerEnd,
+                          child: Padding(
+                            padding: const EdgeInsets.only(bottom: 6),
+                            child: previewLabel(preview!),
+                          ),
+                        ),
                     ],
                   ],
                 ),
@@ -281,87 +296,102 @@ class DocumentFindPanel extends StatelessWidget {
               const Icon(Icons.keyboard_arrow_up),
               onToggleReplace,
             );
-            final toolbar = Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Flexible(
-                  child: Tooltip(
-                    message: resultsOpen ? s.findCloseResults : s.findResults,
-                    child: TextButton(
-                      key: const ValueKey('document-find-count'),
-                      onPressed: onToggleResults,
-                      style: TextButton.styleFrom(
-                        padding: const EdgeInsets.symmetric(horizontal: 4),
-                        minimumSize: const Size(0, 36),
-                        foregroundColor: context.secondaryText,
-                      ),
-                      child: ValueListenableBuilder(
-                        valueListenable: query,
-                        builder: (context, value, _) => Text(
-                          working
-                              ? s.findWorking
-                              : count == 0 && value.text.isNotEmpty
-                              ? s.findNoResults
-                              : '${material.formatDecimal(index == null ? 0 : index! + 1)} / ${material.formatDecimal(count)}',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ),
-                    ),
+            final countButton = Tooltip(
+              message: resultsOpen ? s.findCloseResults : s.findResults,
+              child: TextButton(
+                key: const ValueKey('document-find-count'),
+                onPressed: onToggleResults,
+                style: TextButton.styleFrom(
+                  padding: const EdgeInsets.symmetric(horizontal: 4),
+                  minimumSize: const Size(0, 36),
+                  foregroundColor: context.secondaryText,
+                ),
+                child: ValueListenableBuilder(
+                  valueListenable: query,
+                  builder: (context, value, _) => Text(
+                    working
+                        ? s.findWorking
+                        : count == 0 && value.text.isNotEmpty
+                        ? s.findNoResults
+                        : '${material.formatDecimal(index == null ? 0 : index! + 1)} / ${material.formatDecimal(count)}',
+                    maxLines: largeText ? null : 1,
+                    overflow: largeText
+                        ? TextOverflow.clip
+                        : TextOverflow.ellipsis,
                   ),
                 ),
-                icon(
-                  'previous',
-                  s.findPrevious,
-                  const Icon(Icons.keyboard_arrow_up),
-                  !working && count > 0 ? onPrevious : null,
-                  width: 31,
-                ),
-                icon(
-                  'next',
-                  s.findNext,
-                  const Icon(Icons.keyboard_arrow_down),
-                  !working && count > 0 ? onNext : null,
-                  width: 31,
-                ),
-                const SizedBox(width: 6),
-                if (replacing) ...[
-                  icon(
-                    'undo',
-                    s.findUndo,
-                    const Icon(Icons.undo),
-                    canUndo ? onUndo : null,
-                    width: 31,
-                  ),
-                  ValueListenableBuilder(
-                    valueListenable: replacement,
-                    builder: (context, value, _) => action(
-                      phone,
-                      'replace',
-                      value.text.isEmpty ? s.findDeleteOne : s.findReplace,
-                      canReplace ? onReplace : null,
-                    ),
-                  ),
-                  const SizedBox(width: 4),
-                  ValueListenableBuilder(
-                    valueListenable: replacement,
-                    builder: (context, value, _) => action(
-                      phone,
-                      'replace-all',
-                      value.text.isEmpty ? s.findDeleteAll : s.findReplaceAll,
-                      canReplaceAll ? onReplaceAll : null,
-                      primary: true,
-                    ),
-                  ),
-                ] else
-                  action(
-                    phone,
-                    'toggle-replace',
-                    s.findReplace,
-                    onToggleReplace,
-                  ),
-              ],
+              ),
             );
+            final controls = <Widget>[
+              icon(
+                'previous',
+                s.findPrevious,
+                const Icon(Icons.keyboard_arrow_up),
+                !working && count > 0 ? onPrevious : null,
+                width: 31,
+              ),
+              icon(
+                'next',
+                s.findNext,
+                const Icon(Icons.keyboard_arrow_down),
+                !working && count > 0 ? onNext : null,
+                width: 31,
+              ),
+              if (!largeText) const SizedBox(width: 6),
+              if (replacing) ...[
+                icon(
+                  'undo',
+                  s.findUndo,
+                  const Icon(Icons.undo),
+                  canUndo ? onUndo : null,
+                  width: 31,
+                ),
+                ValueListenableBuilder(
+                  valueListenable: replacement,
+                  builder: (context, value, _) => action(
+                    phone,
+                    'replace',
+                    value.text.isEmpty ? s.findDeleteOne : s.findReplace,
+                    canReplace ? onReplace : null,
+                    largeText: largeText,
+                  ),
+                ),
+                if (!largeText) const SizedBox(width: 4),
+                ValueListenableBuilder(
+                  valueListenable: replacement,
+                  builder: (context, value, _) => action(
+                    phone,
+                    'replace-all',
+                    value.text.isEmpty ? s.findDeleteAll : s.findReplaceAll,
+                    canReplaceAll ? onReplaceAll : null,
+                    primary: true,
+                    largeText: largeText,
+                  ),
+                ),
+              ] else
+                action(
+                  phone,
+                  'toggle-replace',
+                  s.findReplace,
+                  onToggleReplace,
+                  largeText: largeText,
+                ),
+            ];
+            final toolbar = largeText
+                ? Wrap(
+                    alignment: WrapAlignment.end,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    spacing: 4,
+                    runSpacing: 2,
+                    children: [countButton, ...controls],
+                  )
+                : Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Flexible(child: countButton),
+                      ...controls,
+                    ],
+                  );
             return Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -374,7 +404,7 @@ class DocumentFindPanel extends StatelessWidget {
                       children: [close, if (replacing) fold],
                     ),
                     Expanded(child: fields),
-                    if (!phone) ...[const SizedBox(width: 8), toolbar],
+                    if (!stackToolbar) ...[const SizedBox(width: 8), toolbar],
                   ],
                 ),
                 if (notice case final text?)
@@ -388,7 +418,7 @@ class DocumentFindPanel extends StatelessWidget {
                       ),
                     ),
                   ),
-                if (phone)
+                if (stackToolbar)
                   Align(alignment: Alignment.centerRight, child: toolbar),
               ],
             );
@@ -405,16 +435,16 @@ class DocumentFindPanel extends StatelessWidget {
     String title,
     VoidCallback? invoke, {
     bool primary = false,
+    bool largeText = false,
   }) {
     final style = TextButton.styleFrom(
       padding: EdgeInsets.symmetric(horizontal: compact ? 7 : 12),
       minimumSize: const Size(0, 36),
       textStyle: TextStyle(fontSize: compact ? 12 : 13),
     );
-    final child = FittedBox(
-      fit: BoxFit.scaleDown,
-      child: Text(title, maxLines: 1),
-    );
+    final child = largeText
+        ? Text(title, textAlign: TextAlign.center)
+        : FittedBox(fit: BoxFit.scaleDown, child: Text(title, maxLines: 1));
     final valueKey = ValueKey('document-find-$key');
     final button = primary
         ? FilledButton(
@@ -429,7 +459,9 @@ class DocumentFindPanel extends StatelessWidget {
             style: style,
             child: child,
           );
-    return compact ? SizedBox(width: primary ? 77 : 60, child: button) : button;
+    return compact && !largeText
+        ? SizedBox(width: primary ? 77 : 60, child: button)
+        : button;
   }
 }
 

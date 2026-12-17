@@ -2,6 +2,7 @@ import 'dart:ui' show PointerDeviceKind;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:starmd/editor/document_find_panel.dart';
 
@@ -11,6 +12,9 @@ void main() {
     final replacement = TextEditingController(text: 'next');
     final queryFocus = FocusNode();
     final replacementFocus = FocusNode();
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
     void nothing() {}
     var exits = 0, replacements = 0, submitted = 0, replacedOne = 0;
     debugDefaultTargetPlatformOverride = TargetPlatform.android;
@@ -19,8 +23,10 @@ void main() {
       for (final width in [320.0, 360.0, 390.0])
         for (final scale in [1.0, 2.0]) (width, scale),
       (900.0, 1.0),
+      (900.0, 2.0),
     ]) {
       for (final brightness in Brightness.values) {
+        tester.view.physicalSize = Size(width, 800);
         await tester.pumpWidget(
           MaterialApp(
             theme: ThemeData(brightness: brightness),
@@ -29,6 +35,7 @@ void main() {
                   .copyWith(textScaler: TextScaler.linear(scale)),
               child: page!,
             ),
+            themeAnimationDuration: Duration.zero,
             home: Scaffold(
               body: Align(
                 alignment: Alignment.topLeft,
@@ -45,10 +52,10 @@ void main() {
                     replacing: true,
                     resultsOpen: false,
                     working: false,
-                    count: 1234,
-                    index: 0,
+                    count: 3,
+                    index: 1,
                     notice: 'Skipped zero-width matches.',
-                    preview: 'needle → next',
+                    preview: '6 km → 6 公里',
                     canReplace: true,
                     canReplaceAll: true,
                     canUndo: true,
@@ -68,8 +75,68 @@ void main() {
             ),
           ),
         );
+        await tester.pumpAndSettle();
         final scenario = 'width=$width, scale=$scale, brightness=$brightness';
         expect(tester.takeException(), isNull, reason: scenario);
+        final panel = find.byKey(const ValueKey('document-find-panel'));
+        final panelContext = tester.element(panel);
+        expect(tester.getSize(panel).width, width, reason: scenario);
+        expect(Theme.of(panelContext).brightness, brightness, reason: scenario);
+        expect(
+          MediaQuery.textScalerOf(panelContext).scale(12),
+          12 * scale,
+          reason: scenario,
+        );
+        // Keep the approved single-line layout at normal text sizes. Check
+        // actual glyph bounds in the reflowed layout, not just button clicks.
+        if (scale > 1) {
+          for (final (text, control) in [
+            ('2 / 3', 'count'),
+            ('Aa', 'case'),
+            ('6 km → 6 公里', 'preview'),
+          ]) {
+            final owner = find.byKey(ValueKey('document-find-$control'));
+            final label = find.text(text);
+            expect(owner, findsOneWidget, reason: scenario);
+            expect(label, findsOneWidget, reason: scenario);
+            final paragraph = tester.renderObject<RenderParagraph>(label);
+            expect(
+              paragraph.didExceedMaxLines,
+              isFalse,
+              reason: '$text, $scenario',
+            );
+            final bounds = tester.getRect(owner).inflate(0.5);
+            final boxes = paragraph.getBoxesForSelection(
+              TextSelection(baseOffset: 0, extentOffset: text.length),
+            );
+            expect(boxes, isNotEmpty, reason: '$text, $scenario');
+            for (final box in boxes) {
+              final rect = box.toRect();
+              final topLeft = paragraph.localToGlobal(rect.topLeft);
+              final bottomRight = paragraph.localToGlobal(rect.bottomRight);
+              expect(
+                topLeft.dx,
+                greaterThanOrEqualTo(bounds.left),
+                reason: '$text, $scenario',
+              );
+              expect(
+                bottomRight.dx,
+                lessThanOrEqualTo(bounds.right),
+                reason: '$text, $scenario',
+              );
+              expect(
+                topLeft.dy,
+                greaterThanOrEqualTo(bounds.top),
+                reason: '$text, $scenario',
+              );
+              expect(
+                bottomRight.dy,
+                lessThanOrEqualTo(bounds.bottom),
+                reason: '$text, $scenario',
+              );
+            }
+          }
+        }
         for (final control in [
           'exit',
           'query',
@@ -114,8 +181,8 @@ void main() {
         );
       }
     }
-    expect(exits, 14);
-    expect(replacements, 14);
+    expect(exits, 16);
+    expect(replacements, 16);
     await tester.tap(find.byKey(const ValueKey('document-find-query')));
     await tester.pump();
     await tester.testTextInput.receiveAction(TextInputAction.done);
@@ -205,7 +272,7 @@ void main() {
     );
     await tester.pump();
     expect(replacementFocus.hasFocus, isTrue);
-    expect(replacements, 15);
+    expect(replacements, 17);
     await tester.pumpWidget(const SizedBox.shrink());
     query.dispose();
     replacement.dispose();
