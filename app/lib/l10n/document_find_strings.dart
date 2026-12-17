@@ -12,6 +12,7 @@ extension DocumentFindStrings on Strings {
   String get findFold => zh ? '收起替换' : 'Collapse replace';
   String get findDeleteOne => zh ? '删除本处' : 'Delete';
   String get findDeleteAll => zh ? '全部删除' : 'Delete all';
+  String get findAll => zh ? '全部' : 'All';
   String get findReplaceAll => zh ? '全部替换' : 'Replace all';
   String get findReplacement => zh ? '替换为' : 'Replace with';
   String get findUndo => zh ? '撤销替换' : 'Undo replacement';

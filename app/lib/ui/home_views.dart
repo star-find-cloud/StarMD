@@ -427,12 +427,15 @@ extension _HomeViews on _HomeState {
             : header,
         body: LayoutBuilder(
           builder: (context, constraints) {
-            // Scaffold has already subtracted the keyboard from this height.
+            // The Scaffold body is already above the keyboard. Very short
+            // screens may also need the compact dock at large text sizes
+            // after the keyboard closes.
+            final largeText = MediaQuery.textScalerOf(context).scale(16) > 20;
+            final height = constraints.maxHeight;
             final shortFind =
                 findActive &&
                 !desktopWorkspace &&
-                keyboardOpen &&
-                constraints.maxHeight < 430;
+                (keyboardOpen && height < 520 || largeText && height < 600);
             return Column(
               children: [
                 if (findActive && !desktopWorkspace)

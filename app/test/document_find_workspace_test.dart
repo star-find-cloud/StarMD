@@ -695,6 +695,8 @@ void main() {
     testWidgets(
       'phone replace leaves editor visible above keyboard at ${width.toInt()}×${height.toInt()}',
       (tester) async {
+        tester.platformDispatcher.textScaleFactorTestValue = 2;
+        addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
         tester.view.devicePixelRatio = 1;
         tester.view.physicalSize = Size(width, height);
         addTearDown(tester.view.resetPhysicalSize);
@@ -714,6 +716,10 @@ void main() {
 
         void expectUsable(Iterable<String> names, double inset) {
           expect(tester.takeException(), isNull);
+          if (_find('panel').evaluate().isNotEmpty) {
+            final context = tester.element(_find('panel'));
+            expect(MediaQuery.textScalerOf(context).scale(12), 24);
+          }
           final editor = tester.getRect(_surface);
           expect(editor.height, greaterThanOrEqualTo(48));
           expect(editor.bottom, lessThanOrEqualTo(height - inset));
@@ -747,6 +753,10 @@ void main() {
         final regex = height == 568;
         await tester.tap(_find('open'));
         await tester.pumpAndSettle();
+        expect(
+          MediaQuery.textScalerOf(tester.element(_find('panel'))).scale(12),
+          24,
+        );
         if (regex) await tester.tap(_find('regex'));
         await tester.enterText(_find('query'), regex ? r'(\d) km' : 'km');
         await app.until(() => doc.find.result?.matches.length == 3);
@@ -758,6 +768,37 @@ void main() {
         expectActivePainted();
         await tester.tap(_find('toggle-replace'));
         await tester.pumpAndSettle();
+        expectUsable(['exit', 'replace', 'replace-all'], keyboard);
+        final delete = _find('replace');
+        final deleteAll = _find('replace-all');
+        final deleteIcon = tester.widget<Icon>(
+          find.descendant(of: delete, matching: find.byType(Icon)),
+        );
+        final deleteAllIcon = tester.widget<Icon>(
+          find.descendant(of: deleteAll, matching: find.byType(Icon)),
+        );
+        expect(deleteIcon.icon, Icons.delete_outline);
+        expect(deleteAllIcon.icon, Icons.delete_sweep_outlined);
+        expect(
+          find.descendant(of: delete, matching: find.text('1')),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(of: deleteAll, matching: find.text('All')),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(of: delete, matching: find.byTooltip('Delete')),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(
+            of: deleteAll,
+            matching: find.byTooltip('Delete all'),
+          ),
+          findsOneWidget,
+        );
+        expect(doc.source.session.revision, 0);
         await tester.enterText(
           _find('replacement'),
           regex ? r'$1 mi' : 'kilometres',
@@ -808,6 +849,127 @@ void main() {
       },
     );
   }
+
+  testWidgets('far last match remains completely visible during phone relayout', (
+    tester,
+  ) async {
+    const width = 320.0, height = 640.0;
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(width, height);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetViewInsets);
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    final original =
+        '# Route\n\n${List.generate(220, (i) => 'Route line $i\n\n').join()}last needle\n';
+    final app = await _FindWorkspace.open(
+      tester,
+      platform: TargetPlatform.android,
+      width: width,
+      height: height,
+      original: original,
+    );
+    final doc = app.document;
+    void expectFullMatch(String phase) {
+      expect(tester.takeException(), isNull);
+      final hit = doc.find.current!;
+      expect(hit.start, original.lastIndexOf('needle'));
+      final painted = tester.renderObject<RenderFlarkSurface>(
+        find.byType(FlarkSurface),
+      );
+      final visible = tester.getRect(_surface).inflate(1);
+      for (final offset in [hit.start, hit.end]) {
+        final caret = painted.caretRectAt(offset);
+        final start = painted.localToGlobal(caret.topLeft);
+        final end = painted.localToGlobal(caret.bottomRight);
+        expect(
+          visible.contains(start) && visible.contains(end),
+          isTrue,
+          reason: '$phase: caret $start–$end outside $visible',
+        );
+      }
+    }
+
+    await tester.tap(_find('open'));
+    await tester.pumpAndSettle();
+    await tester.enterText(_find('query'), 'needle');
+    await app.until(() => doc.find.result?.matches.length == 1);
+    await tester.pumpAndSettle();
+    expectFullMatch('find');
+    await tester.tap(_find('toggle-replace'));
+    await tester.pumpAndSettle();
+    expectFullMatch('replace opened');
+    tester.view.viewInsets = const FakeViewPadding(bottom: 300);
+    await tester.pumpAndSettle();
+    expectFullMatch('keyboard shown');
+    tester.platformDispatcher.textScaleFactorTestValue = 2;
+    await tester.pumpAndSettle();
+    expect(
+      MediaQuery.textScalerOf(tester.element(_find('panel'))).scale(12),
+      24,
+    );
+    expectFullMatch('font enlarged');
+    tester.view.resetViewInsets();
+    await tester.pumpAndSettle();
+    expectFullMatch('keyboard hidden');
+    expect(doc.source.session.revision, 0);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('Windows font changes keep the last match and body selection', (
+    tester,
+  ) async {
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    final original = [
+      for (var i = 0; i < 220; i++) 'Paragraph $i',
+      'last needle',
+    ].join('\n\n');
+    final app = await _FindWorkspace.open(
+      tester,
+      platform: TargetPlatform.windows,
+      width: 1150,
+      original: original,
+    );
+    final doc = app.document;
+    doc.input.command(const live.SetSelection(0, 9));
+    final selection = doc.engine.selection;
+    await _key(tester, LogicalKeyboardKey.keyF, control: true);
+    await tester.enterText(_find('query'), 'needle');
+    await app.until(
+      () => doc.find.current?.start == original.lastIndexOf('needle'),
+    );
+
+    void expectVisible() {
+      final match = doc.find.current!;
+      final render = tester.renderObject<RenderFlarkSurface>(
+        find.byType(FlarkSurface),
+      );
+      final viewport = tester.getRect(_surface).inflate(1);
+      for (final offset in [match.start, match.end]) {
+        final caret = render.caretRectAt(offset);
+        expect(viewport.contains(render.localToGlobal(caret.topLeft)), isTrue);
+        expect(
+          viewport.contains(render.localToGlobal(caret.bottomRight)),
+          isTrue,
+        );
+      }
+      expect(doc.engine.selection, selection);
+    }
+
+    await tester.pumpAndSettle();
+    expectVisible();
+    await _key(tester, LogicalKeyboardKey.keyH, control: true);
+    await tester.pumpAndSettle();
+    expectVisible();
+    tester.platformDispatcher.textScaleFactorTestValue = 2;
+    await tester.pumpAndSettle();
+    expect(
+      MediaQuery.textScalerOf(tester.element(_find('panel'))).scale(12),
+      24,
+    );
+    expectVisible();
+    await tester.pumpWidget(const SizedBox());
+  });
 
   testWidgets('syntax and structural refusals appear without editing source', (
     tester,

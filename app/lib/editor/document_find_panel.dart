@@ -96,6 +96,8 @@ class DocumentFindPanel extends StatelessWidget {
     final s = _strings(context);
     final material = MaterialLocalizations.of(context);
     final accent = context.documentFindAccent;
+    final scaler = MediaQuery.textScalerOf(context);
+    final largeText = scaler.scale(16) > 20;
     final usePlatformSubmit =
         defaultTargetPlatform == TargetPlatform.android ||
         defaultTargetPlatform == TargetPlatform.iOS;
@@ -108,6 +110,7 @@ class DocumentFindPanel extends StatelessWidget {
       bool selected = false,
       double width = 34,
       double height = 40,
+      Color? foreground,
     }) => SizedBox(
       width: width,
       height: height,
@@ -121,7 +124,8 @@ class DocumentFindPanel extends StatelessWidget {
         iconSize: 19,
         icon: child,
         style: IconButton.styleFrom(
-          foregroundColor: selected ? accent : context.foreground,
+          foregroundColor:
+              foreground ?? (selected ? accent : context.foreground),
           backgroundColor: selected ? accent.withValues(alpha: .12) : null,
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
         ),
@@ -148,7 +152,9 @@ class DocumentFindPanel extends StatelessWidget {
           border: InputBorder.none,
           enabledBorder: InputBorder.none,
           focusedBorder: InputBorder.none,
-          contentPadding: const EdgeInsets.symmetric(vertical: 9),
+          contentPadding: EdgeInsets.symmetric(
+            vertical: shortView || largeText ? 2 : 9,
+          ),
         ),
         // Desktop Enter is handled by the workspace. A non-null onSubmitted
         // also makes Flutter restart the IME connection on a completion action.
@@ -168,18 +174,20 @@ class DocumentFindPanel extends StatelessWidget {
       key: const ValueKey('document-find-panel'),
       color: context.surfaceColor,
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(6, 6, 8, 4),
+        padding: shortView
+            ? const EdgeInsets.fromLTRB(6, 3, 8, 2)
+            : const EdgeInsets.fromLTRB(6, 6, 8, 4),
         child: LayoutBuilder(
           builder: (context, constraints) {
             final phone = compact || constraints.maxWidth < 610;
-            final scaler = MediaQuery.textScalerOf(context);
             // Keep the approved layout at normal text sizes. At larger
             // scales give text controls and the preview their own space.
-            final largeText = scaler.scale(16) > 20;
             final stackToolbar = phone || largeText || shortView;
             final overflowTheme = shortView ? panelTheme(context) : null;
             final textButtonWidth = largeText ? scaler.scale(26) + 8 : 34.0;
-            final textButtonHeight = largeText ? scaler.scale(19) + 8 : 40.0;
+            final textButtonHeight = largeText
+                ? scaler.scale(19) + (shortView ? 2 : 8)
+                : 40.0;
 
             Widget previewLabel(String value) => Tooltip(
               message: value,
@@ -317,8 +325,9 @@ class DocumentFindPanel extends StatelessWidget {
                         : count == 0 && value.text.isNotEmpty
                         ? s.findNoResults
                         : '${material.formatDecimal(index == null ? 0 : index! + 1)} / ${material.formatDecimal(count)}',
-                    maxLines: largeText ? null : 1,
-                    overflow: largeText
+                    style: shortView ? const TextStyle(fontSize: 12) : null,
+                    maxLines: largeText && !shortView ? null : 1,
+                    overflow: largeText && !shortView
                         ? TextOverflow.clip
                         : TextOverflow.ellipsis,
                   ),
@@ -380,6 +389,41 @@ class DocumentFindPanel extends StatelessWidget {
                   largeText: largeText,
                 ),
             ];
+            Widget shortReplace(TextEditingValue value, {required bool all}) {
+              final key = all ? 'replace-all' : 'replace';
+              final invoke = all
+                  ? (canReplaceAll ? onReplaceAll : null)
+                  : (canReplace ? onReplace : null);
+              if (value.text.isNotEmpty) {
+                return icon(
+                  key,
+                  all ? s.findReplaceAll : s.findReplace,
+                  Icon(all ? Icons.playlist_add_check : Icons.find_replace),
+                  invoke,
+                );
+              }
+              return icon(
+                key,
+                all ? s.findDeleteAll : s.findDeleteOne,
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      all ? Icons.delete_sweep_outlined : Icons.delete_outline,
+                    ),
+                    const SizedBox(width: 2),
+                    Text(
+                      all ? s.findAll : material.formatDecimal(1),
+                      style: const TextStyle(fontSize: 9),
+                    ),
+                  ],
+                ),
+                invoke,
+                width: all ? 78 : 48,
+                foreground: Theme.of(context).colorScheme.error,
+              );
+            }
+
             final toolbar = shortView
                 ? Row(
                     mainAxisAlignment: MainAxisAlignment.end,
@@ -388,26 +432,13 @@ class DocumentFindPanel extends StatelessWidget {
                       if (replacing)
                         ValueListenableBuilder(
                           valueListenable: replacement,
-                          builder: (context, value, _) => icon(
-                            'replace',
-                            value.text.isEmpty
-                                ? s.findDeleteOne
-                                : s.findReplace,
-                            const Icon(Icons.find_replace),
-                            canReplace ? onReplace : null,
-                          ),
+                          builder: (context, value, _) =>
+                              shortReplace(value, all: false),
                         ),
                       ValueListenableBuilder(
                         valueListenable: replacement,
                         builder: (context, value, _) => replacing
-                            ? icon(
-                                'replace-all',
-                                value.text.isEmpty
-                                    ? s.findDeleteAll
-                                    : s.findReplaceAll,
-                                const Icon(Icons.playlist_add_check),
-                                canReplaceAll ? onReplaceAll : null,
-                              )
+                            ? shortReplace(value, all: true)
                             : icon(
                                 'toggle-replace',
                                 s.findReplace,
@@ -433,11 +464,12 @@ class DocumentFindPanel extends StatelessWidget {
                               ),
                             ),
                             menuChildren: [
-                              if (notice case final text?)
-                                Padding(
-                                  padding: const EdgeInsets.all(8),
-                                  child: Text(text),
-                                ),
+                              MenuItemButton(
+                                onPressed: !working && count > 0
+                                    ? onNext
+                                    : null,
+                                child: Text(s.findNext),
+                              ),
                               if (preview case final text?)
                                 Padding(
                                   padding: const EdgeInsets.all(8),
@@ -449,16 +481,15 @@ class DocumentFindPanel extends StatelessWidget {
                                     : null,
                                 child: Text(s.findPrevious),
                               ),
-                              MenuItemButton(
-                                onPressed: !working && count > 0
-                                    ? onNext
-                                    : null,
-                                child: Text(s.findNext),
-                              ),
                               if (replacing)
                                 MenuItemButton(
                                   onPressed: canUndo ? onUndo : null,
                                   child: Text(s.findUndo),
+                                ),
+                              if (notice case final text?)
+                                Padding(
+                                  padding: const EdgeInsets.all(8),
+                                  child: Text(text),
                                 ),
                             ],
                             builder: (context, menu, _) => icon(

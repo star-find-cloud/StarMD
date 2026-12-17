@@ -214,11 +214,26 @@ class FlarkEditorWidgetState extends State<FlarkEditorWidget> {
   /// mode a distant result borrows the bounded viewport, not the input page.
   void revealSearchMatch(int utf16Offset, {int? endOffset}) {
     final source = c.editor;
-    if (!source.sourceMode) {
+    void reveal() {
+      final surface = _surface;
+      if (surface == null || !_scroll.hasClients) return;
+      final first = surface.caretRectAt(utf16Offset);
+      final last = endOffset == null || endOffset <= utf16Offset
+          ? first
+          : surface.caretRectAt(endOffset - 1);
+      final height = _scroll.position.viewportDimension;
+      final margin = (height - (last.bottom - first.top)).clamp(0.0, 16.0);
       revealSource(
         utf16Offset,
-        horizontalMatch: (start: utf16Offset, end: endOffset ?? utf16Offset),
+        viewportY: margin,
+        horizontalMatch: source.sourceMode
+            ? null
+            : (start: utf16Offset, end: endOffset ?? utf16Offset),
       );
+    }
+
+    if (!source.sourceMode) {
+      reveal();
       return;
     }
     final caret = SourceWindow.at(c.text, source.selection.extent);
@@ -226,7 +241,7 @@ class FlarkEditorWidgetState extends State<FlarkEditorWidget> {
     final preview = target.start == caret.start ? null : target.start;
     if (_scroll.hasClients) _preSearchPageScroll ??= _scroll.offset;
     if (_searchPageOffset == preview) {
-      revealSource(utf16Offset);
+      reveal();
       return;
     }
     final generation = ++_searchRevealGeneration;
@@ -235,10 +250,56 @@ class FlarkEditorWidgetState extends State<FlarkEditorWidget> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted ||
           generation != _searchRevealGeneration ||
-          !identical(c.editor.snapshot, snapshot))
+          !identical(c.editor.snapshot, snapshot)) {
         return;
-      revealSource(utf16Offset);
+      }
+      reveal();
     });
+  }
+
+  double? _searchViewportHeight;
+  TextScaler? _searchTextScaler;
+  bool _searchReflowScheduled = false;
+
+  // Panel/keyboard resize and text reflow can push the current hit offscreen
+  // without changing the query. Correct only on these layout transitions;
+  // ordinary scrolling while the search bar is open remains independent.
+  void _keepSearchHitVisibleOnReflow() {
+    if (_searchReflowScheduled || widget.searchHighlights == null) return;
+    _searchReflowScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _searchReflowScheduled = false;
+      if (!mounted || !_scroll.hasClients) return;
+      final surface = _surface;
+      final highlights = widget.searchHighlights?.value;
+      final active = highlights?.active;
+      if (surface == null ||
+          !surface.hasSize ||
+          highlights == null ||
+          active == null ||
+          active < 0 ||
+          active >= highlights.ranges.length) {
+        return;
+      }
+      final position = _scroll.position;
+      if (!position.hasViewportDimension || position.viewportDimension <= 0) {
+        return;
+      }
+      final match = highlights.ranges[active];
+      final first = surface.caretRectAt(match.start);
+      final last = surface.caretRectAt(match.end - 1);
+      final top = position.pixels;
+      final height = position.viewportDimension;
+      final bottom = last.bottom - first.top <= height
+          ? last.bottom
+          : first.bottom;
+      if (first.top < top - .5 || bottom > top + height + .5) {
+        revealSearchMatch(match.start, endOffset: match.end);
+      } else if (!c.editor.sourceMode) {
+        surface.revealSearchHorizontally(match.start, match.end);
+      }
+    });
+    WidgetsBinding.instance.ensureVisualUpdate();
   }
 
   /// Capture the visible result before replacement. The callback is valid
@@ -407,6 +468,11 @@ class FlarkEditorWidgetState extends State<FlarkEditorWidget> {
   void didChangeDependencies() {
     super.didChangeDependencies();
     _theme = null;
+    final scaler = MediaQuery.textScalerOf(context);
+    if (_searchTextScaler != null && _searchTextScaler != scaler) {
+      _keepSearchHitVisibleOnReflow();
+    }
+    _searchTextScaler = scaler;
   }
 
   @override
@@ -1254,11 +1320,16 @@ class FlarkEditorWidgetState extends State<FlarkEditorWidget> {
   /// scroll, not a tap, whatever the finger's own movement. A scroll hides the
   /// menu; it returns when a scroll ends with the selection in view.
   bool _viewportNotification(Notification notification) {
-    if (notification is ScrollMetricsNotification &&
-        notification.depth == 0 &&
-        widget.onReadingViewportChanged != null) {
-      _scheduleGeometry();
-      WidgetsBinding.instance.ensureVisualUpdate();
+    if (notification is ScrollMetricsNotification && notification.depth == 0) {
+      final height = notification.metrics.viewportDimension;
+      if (_searchViewportHeight != null && height != _searchViewportHeight) {
+        _keepSearchHitVisibleOnReflow();
+      }
+      _searchViewportHeight = height;
+      if (widget.onReadingViewportChanged != null) {
+        _scheduleGeometry();
+        WidgetsBinding.instance.ensureVisualUpdate();
+      }
     }
     if (notification is! ScrollNotification) return false;
     final touch = _touch;
