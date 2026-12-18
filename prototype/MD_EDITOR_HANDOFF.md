@@ -2,7 +2,7 @@
 
 本轮负责正式 Flutter 编辑器。Dot 负责实现、自测、提交和整改。Codex 在原会话拉取指定提交、独立验收、逐项反馈并决定是否放行。与既有 Agent 移植计划分别跟踪。
 
-**开工时只放行代码块光标修复。** 后续以原会话最新的验收通知为准。收到提交号、测试通过、设计稿完成都不代表获准开工下一项。
+**代码块前后输入正文已通过[第三次验收](acceptance/FENCE_REVIEW_3.md)。当前仅放行自动保存成功时取消弹窗。** Dot 从 `819d3e1bd9522f7e07eb5b867639c81261e2cab8` 继续，在原实现分支单独提交并提验。文件树与 HTML 引用暂未放行。后续以原会话最新的验收通知为准。
 
 ## Git 协作
 
@@ -40,7 +40,7 @@ git ls-remote --heads github refs/heads/dot/md-inline-html
 
 ### 补充验收 · 自动保存成功时保持安静
 
-放在代码块修复通过之后、项目文件树之前。等待 Codex 在原会话单独放行。请 Dot 在上一项通过的提交上独立完成、提交并提验，保留原节点编号。
+本项现已放行。请 Dot 在代码块修复通过的提交上单独完成并提验，保留原节点编号。
 
 用户每停笔约 1 秒，当前文档就会自动写盘，顶部「已保存」浮层随即显示 2 秒。连续写作时浮层反复出现。保留标题栏已有的未保存圆点和写入进度，自动保存完成后随实际状态消失。若写入期间又有修改，仍要显示未保存。不要新增通知、设置项或调整保存时机。
 
@@ -48,7 +48,7 @@ git ls-remote --heads github refs/heads/dot/md-inline-html
 - 保留 `app/lib/ui/recovery_views.dart` 中主动保存的成功反馈、失败后的重试、外部修改提示、备份及清理异常提醒。保留原有 1 秒等待、输入法组合保护、磁盘版本校验与串行写入。
 - 更新 `app/test/auto_save_ui_test.dart` 中原来强制显示 `Saved` 的断言。测试应在写入完成后立即检查，禁止等浮层自行消失再断言。验证连续两次停笔、失焦和保存期间再次输入，检查磁盘内容和未保存状态。开启自动保存时主动点击「保存」和手动模式下按 Ctrl+S 仍有成功确认。
 
-Codex 已在隔离样例中准备了[候选修复和回归用例](acceptance/auto_save_feedback.patch)。放行后可从实现分支根目录取用。先核对差异，按当前代码集成，不需要合并设计分支。
+Codex 已在隔离样例中验证了[候选修复和回归用例](acceptance/auto_save_feedback.patch)，并在通过的代码块提交上核过补丁可应用性。可从实现分支根目录取用。先核对差异，按当前代码集成，不需要合并设计分支。
 
 ```sh
 git fetch github refs/heads/codex/md-inline-html-design:refs/remotes/github/codex/md-inline-html-design
