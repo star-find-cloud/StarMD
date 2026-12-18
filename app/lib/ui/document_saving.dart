@@ -58,12 +58,6 @@ extension _DocumentSaving on _HomeState {
           if (!attached()) return;
           saveFailures.remove(session);
           if (outcome.cleanupFailed) showMessage(s.get('saveCleanupWarning'));
-          // No repository command or workspace rescan on the typing path.
-          if (!session.dirty) {
-            if (selected == path && !outcome.cleanupFailed) {
-              transientNotice(s.get('saved'));
-            }
-          }
         } catch (error, stack) {
           if (!attached()) return;
           final code = error is AppError
