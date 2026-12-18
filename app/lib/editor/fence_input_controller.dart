@@ -38,6 +38,25 @@ class FenceInputController extends live.FlarkController {
   final FenceDraftParser parser;
   bool _opening = false;
 
+  /// A structural insertion must not enter the unclosed fence that the
+  /// typing projection temporarily draws as a normal paragraph.
+  bool draftFenceContainsInsertion(int utf16Offset) {
+    final source = text;
+    if (parser.draft != source || utf16Offset < parser.markerStart)
+      return false;
+    // Use the original parser without changing the draft, caret or history.
+    final model = parser.backend.parse(source);
+    final line = model.lineOfUtf16(parser.markerStart);
+    return model.blocks.any(
+      (block) =>
+          block.parent == 0 &&
+          block.firstLine == line &&
+          block.kind == BlockKind.codeBlock &&
+          block.flags & BlockFlag.fenced != 0 &&
+          block.flags & BlockFlag.closed == 0,
+    );
+  }
+
   void resetOpening() {
     _opening = false;
     parser.draft = null;

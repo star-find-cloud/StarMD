@@ -75,6 +75,9 @@ void editHtmlReference(
         ? row.firstLine + row.lineCount - 1
         : model.lineOfUtf16(anchor);
     start = doc.projection.lineContentEnd(lastLine);
+    if (controller.input.draftFenceContainsInsertion(start)) {
+      throw const AppError(AppErrorCode.editorCloseFenceBeforeHtml);
+    }
     end = start;
     // A top-level blank line prevents reinterpreting the adjacent block or
     // absorbing the marker into a list, quote or an existing paragraph.

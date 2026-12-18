@@ -62,6 +62,19 @@ class SourceTextController extends TextEditingController {
 
   int rawOffsetForLogical(int offset) => _rawOffset(session.text, offset);
   String? _plannedRaw;
+  bool _restoreCachedText = true;
+
+  /// Ordinary live input changes the current raw branch. Only recognized
+  /// history moves can use the logical-text cache as a fallback.
+  void applyLiveValue(TextEditingValue next, {required bool historyMove}) {
+    final previous = _restoreCachedText;
+    _restoreCachedText = historyMove;
+    try {
+      value = next;
+    } finally {
+      _restoreCachedText = previous;
+    }
+  }
 
   /// Engine history identifies states by visible source. Reject a reviewed edit
   /// that would alias two different raw byte layouts to the same undo state.
@@ -73,11 +86,12 @@ class SourceTextController extends TextEditingController {
   /// Supply exact separators for a multi-line edit whose changed cells are
   /// disjoint in source. Only the synchronous, matching engine edit uses it.
   T withRawText<T>(String raw, T Function() edit) {
+    final previous = _plannedRaw;
     _plannedRaw = raw;
     try {
       return edit();
     } finally {
-      _plannedRaw = null;
+      _plannedRaw = previous;
     }
   }
 
@@ -101,7 +115,9 @@ class SourceTextController extends TextEditingController {
     final planned = _plannedRaw;
     final restored = planned != null && logicalLines(planned) == next
         ? planned
-        : _history[next];
+        : _restoreCachedText
+        ? _history[next]
+        : null;
     if (restored != null) {
       session.edit(restored);
     } else {

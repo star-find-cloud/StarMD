@@ -493,4 +493,36 @@ void main() {
       expect(result, 'updated/seat.html');
     },
   );
+  testWidgets(
+    'clear search after a live directory rename returns to its parent',
+    (tester) async {
+      final app = await Fixture.open(tester, 'Draft');
+      await app.tap(insert);
+      await app.visible(key('html-reference-directory:prototype'));
+      await app.tap(key('html-reference-directory:prototype'));
+      await app.visible(key('html-reference-directory:prototype/orders'));
+      await app.tap(key('html-reference-directory:prototype/orders'));
+      await app.visible(
+        key('html-reference-file:prototype/orders/receipt.html'),
+      );
+      final root = app.workspace.store.root.path;
+      await tester.runAsync(
+        () =>
+            Directory('$root/prototype/orders')
+                .rename('$root/prototype/tickets'),
+      );
+      await app.enterSearch('receipt');
+      await app.visible(
+        key('html-reference-file:prototype/tickets/receipt.html'),
+      );
+      await app.tap(find.byTooltip('Clear search'));
+      await app.visible(key('html-reference-directory:prototype/tickets'));
+      expect(key('html-reference-crumb:prototype/orders'), findsNothing);
+      expect(find.byType(LinearProgressIndicator), findsNothing);
+      expect(tester.widget<FilledButton>(apply).onPressed, isNull);
+      await app.tap(find.text('Cancel'));
+      await app.closed();
+      expect(app.text, 'Draft');
+    },
+  );
 }

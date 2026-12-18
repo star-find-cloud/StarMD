@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flark_flutter/flark_flutter_legacy.dart' as live;
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:starmd/core/errors/app_error.dart';
 import 'package:starmd/editor/html_reference_edit.dart';
@@ -127,8 +128,32 @@ void main() {
       expect(controller.input.command(const live.Undo()), isTrue);
       expect(controller.input.command(const live.Redo()), isTrue);
       expect(session.text, '$marker\r\n');
+      final input = controller.input;
+      input.command(const live.SetSelection.caret(0));
+      final initial = input.value;
+      input.receive(
+        initial
+            .replaced(initial.selection, 'ni')
+            .copyWith(composing: const TextRange(start: 0, end: 2)),
+      );
+      expect(input.composing, isTrue);
+      final draft = input.value;
+      input.receive(
+        draft
+            .replaced(draft.composing, '')
+            .copyWith(composing: TextRange.empty),
+      );
+      expect(session.text, '$marker\r\n');
+      final position = input.value;
+      input.receive(position.replaced(position.selection, 'x'));
+      input.receive(
+        input.value.replaced(const TextRange(start: 0, end: 1), ''),
+      );
       await ws.store.save(session);
       expect(await path.readAsBytes(), utf8.encode('\ufeff$marker\r\n'));
+      final reopened = await ws.store.open(fileName);
+      addTearDown(reopened.dispose);
+      expect(reopened.text, '$marker\r\n');
     },
   );
 
@@ -200,4 +225,50 @@ void main() {
       expect(session.text, before);
     });
   }
+  test(
+    'an active fence draft blocks only insertions that would enter it',
+    () async {
+      const raw = 'Earlier paragraph\n\n';
+      final session = DocumentSession('draft.md', raw, utf8.encode(raw), false);
+      final text = SourceTextController(session);
+      final controller = await LiveDocumentController.create(text);
+      addTearDown(() {
+        controller.dispose();
+        text.dispose();
+        session.dispose();
+      });
+      final input = controller.input;
+      input.command(live.SetSelection.caret(raw.length));
+      for (final character in '~~~dart'.split('')) {
+        final current = input.value;
+        input.receive(current.replaced(current.selection, character));
+      }
+      expect(session.text, '${raw}~~~dart');
+      final revision = controller.engine.revision;
+      final selection = controller.engine.selection;
+      final undo = controller.engine.history.undoTarget;
+      void insertAt(int anchor) => editHtmlReference(
+        controller,
+        expectedRevision: controller.engine.revision,
+        relativePath: 'seat.html',
+        anchor: anchor,
+      );
+      expect(
+        () => insertAt(session.text.length),
+        throwsA(
+          isA<AppError>().having(
+            (e) => e.code,
+            'code',
+            AppErrorCode.editorCloseFenceBeforeHtml,
+          ),
+        ),
+      );
+      expect(session.text, '${raw}~~~dart');
+      expect(controller.engine.revision, revision);
+      expect(controller.engine.selection, selection);
+      expect(controller.engine.history.undoTarget, same(undo));
+      insertAt(2);
+      expect(session.text, '${raw}![[seat.html]]\n\n~~~dart');
+    },
+  );
 }

@@ -70,6 +70,7 @@ class _HtmlReferencePickerState extends State<_HtmlReferencePicker> {
   @override
   void initState() {
     super.initState();
+    _browser.addListener(_reconcileDirectory);
     unawaited(_open());
   }
 
@@ -95,6 +96,7 @@ class _HtmlReferencePickerState extends State<_HtmlReferencePicker> {
       await _load(path, refresh: true);
       if (!mounted || !_opening) return;
     }
+    nearest = _existingDirectory(nearest);
     setState(() {
       _directory = nearest;
       _expanded.add(nearest);
@@ -108,11 +110,31 @@ class _HtmlReferencePickerState extends State<_HtmlReferencePicker> {
 
   @override
   void dispose() {
+    _browser.removeListener(_reconcileDirectory);
     _search.dispose();
     super.dispose();
   }
 
+  String _existingDirectory(String path) {
+    while (path.isNotEmpty && !_browser.directories.contains(path)) {
+      path = _parent(path);
+    }
+    return path;
+  }
+
+  void _reconcileDirectory() {
+    final directory = _existingDirectory(_directory);
+    if (directory == _directory) return;
+    setState(() {
+      _directory = directory;
+      _expanded.add(directory);
+      if (_query.isEmpty) _selection = null;
+    });
+    if (_query.isEmpty) unawaited(_load(directory));
+  }
+
   void _browse(String path) {
+    path = _existingDirectory(path);
     _search.clear();
     setState(() {
       _opening = false;
@@ -140,12 +162,16 @@ class _HtmlReferencePickerState extends State<_HtmlReferencePicker> {
   void _filter(String text) {
     final query = text.trim().toLowerCase().replaceAll('\\', '/');
     if (query == _query) return;
+    if (query.isEmpty) {
+      _browse(_directory);
+      return;
+    }
     setState(() {
       _opening = false;
       _query = query;
       _selection = null;
     });
-    if (query.isNotEmpty && !_searchedProject) unawaited(_searchProject());
+    if (!_searchedProject) unawaited(_searchProject());
   }
 
   String _parent(String path) {

@@ -100,7 +100,7 @@ class LiveDocumentController {
   }
 
   bool _updating = false;
-  String? _compositionSource;
+  ({String source, String raw})? _compositionBaseline;
   // Two history entries can have the same LF projection and different raw
   // delimiters. Tie the disk-preserving text to the kernel entry, not its text.
   final _rawHistory = Expando<String>();
@@ -140,7 +140,10 @@ class LiveDocumentController {
     _updating = true;
     try {
       if (input.composing) {
-        _compositionSource ??= source.text;
+        _compositionBaseline ??= (
+          source: source.text,
+          raw: source.session.text,
+        );
       }
       final history = engine.history.checkpoint();
       final undo = engine.history.undoTarget;
@@ -154,7 +157,7 @@ class LiveDocumentController {
       }
       // Undo and redo consume an entry and create its counterpart on the
       // other stack. Ordinary edits instead clear redo and open a new group.
-      String? restoring(
+      HistoryEntry? restoring(
         HistoryEntry? target,
         HistoryEntry? sameSide,
         HistoryEntry? newOpposite,
@@ -165,9 +168,9 @@ class LiveDocumentController {
               newOpposite?.group == target.group &&
               !identical(newOpposite, oldOpposite) &&
               target.source == engine.source
-          ? _rawHistory[target]
+          ? target
           : null;
-      final restored =
+      final restoredEntry =
           restoring(_previousUndo, undo, redo, _previousRedo) ??
           restoring(_previousRedo, redo, undo, _previousUndo);
       _previousUndo = undo;
@@ -175,18 +178,30 @@ class LiveDocumentController {
       source.retainHistory([
         source.text,
         engine.source,
-        ?_compositionSource,
+        ?_compositionBaseline?.source,
         for (final entry in history.undo) entry.source,
         for (final entry in history.redo) entry.source,
       ]);
       // Publish the completed input transaction, including UTF-16 composing
       // coordinates. Engine notifications can occur mid-composition update.
+      final composition = _compositionBaseline;
+      final restored =
+          (restoredEntry == null ? null : _rawHistory[restoredEntry]) ??
+          (composition != null &&
+                  !input.composing &&
+                  engine.source == composition.source
+              ? composition.raw
+              : null);
+      void publish() => source.applyLiveValue(
+        input.value,
+        historyMove: restoredEntry != null,
+      );
       if (restored == null) {
-        source.value = input.value;
+        publish();
       } else {
-        source.withRawText(restored, () => source.value = input.value);
+        source.withRawText(restored, publish);
       }
-      if (!input.composing) _compositionSource = null;
+      if (!input.composing) _compositionBaseline = null;
     } finally {
       _updating = false;
     }
