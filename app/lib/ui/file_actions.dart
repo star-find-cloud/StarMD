@@ -67,6 +67,7 @@ extension _FileActions on _HomeState {
   }) async {
     if (!identical(browser, collection) || documentLocked(path)) return;
     final owner = activeStore;
+    final homeRoute = ModalRoute.of(context);
     await Navigator.of(context).push<void>(
       MaterialPageRoute(
         builder: (_) => WorkspaceResourcePage(
@@ -74,6 +75,12 @@ extension _FileActions on _HomeState {
           path: path,
           markdownSource: markdownSource,
           displayPath: displayPath(path),
+          onMarkdown: (document) {
+            if (!mounted || !identical(browser, collection)) return;
+            if (homeRoute == null) return;
+            Navigator.of(context).popUntil((route) => route == homeRoute);
+            run(() => open(document));
+          },
           current: () =>
               mounted &&
               identical(browser, collection) &&

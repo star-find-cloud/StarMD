@@ -1,12 +1,19 @@
+import 'dart:async';
+import 'dart:convert';
+
 import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/material.dart';
+import 'package:path/path.dart' as p;
 
 import '../core/errors/app_error.dart';
 import '../files/workspace_references.dart';
 import '../l10n/strings.dart';
 import 'offline_html_page.dart';
+import 'prototype_widgets.dart';
+import 'workspace_resource_source.dart';
+import 'workspace_resource_tree.dart';
 
-/// Displays only plain text and verified links to other read-only inspectors.
+/// Read-only source, dependency, and reverse-reference views for one project.
 class WorkspaceResourcePage extends StatefulWidget {
   const WorkspaceResourcePage({
     super.key,
@@ -15,6 +22,7 @@ class WorkspaceResourcePage extends StatefulWidget {
     required this.current,
     this.markdownSource,
     this.displayPath,
+    this.onMarkdown,
   });
 
   final WorkspaceReferences references;
@@ -22,6 +30,7 @@ class WorkspaceResourcePage extends StatefulWidget {
   final bool Function() current;
   final String? markdownSource;
   final String? displayPath;
+  final ValueChanged<String>? onMarkdown;
 
   @override
   State<WorkspaceResourcePage> createState() => _WorkspaceResourcePageState();
@@ -29,31 +38,70 @@ class WorkspaceResourcePage extends StatefulWidget {
 
 class _WorkspaceResourcePageState extends State<WorkspaceResourcePage> {
   WorkspaceResourceKind? get kind => WorkspaceResourceKind.of(widget.path);
+  bool get active => mounted && widget.current();
 
-  late Future<HtmlInspection> inspection = widget.references.inspectHtml(
-    widget.path,
-  );
-  late final Future<List<WorkspaceReference>> markdownLinks = widget.references
+  late final Future<List<WorkspaceReference>> _markdownLinks = widget.references
       .markdownReferences(widget.path, widget.markdownSource!);
-  bool running = false;
-  late final Future<String> source = widget.references.readSource(widget.path);
-  Future<ScriptUsers>? users;
+  late Future<String> _source = widget.references.readSource(widget.path);
+  late bool _panel = kind == WorkspaceResourceKind.html;
+  bool _tree = true;
+  bool _running = false;
+  final _inspections = <String, ValueNotifier<Future<HtmlInspection>>>{};
+  final _users = ValueNotifier<Future<ScriptUsers>?>(null);
+  final _details = ValueNotifier<String?>(null);
+  final _panelStorage = PageStorageBucket();
 
-  void open(String path) {
-    if (!widget.current()) return;
+  @override
+  void dispose() {
+    for (final inspection in _inspections.values) {
+      inspection.dispose();
+    }
+    _users.dispose();
+    _details.dispose();
+    super.dispose();
+  }
+
+  ValueNotifier<Future<HtmlInspection>> _inspect(String path) =>
+      _inspections.putIfAbsent(
+        path,
+        () => ValueNotifier(widget.references.inspectHtml(path)),
+      );
+
+  void _open(String path) {
+    if (!active || path == widget.path) return;
+    if (WorkspaceResourceKind.of(path) == null) {
+      widget.onMarkdown?.call(path);
+      return;
+    }
     Navigator.of(context).push<void>(
       MaterialPageRoute(
         builder: (_) => WorkspaceResourcePage(
           references: widget.references,
           path: path,
           current: widget.current,
+          onMarkdown: widget.onMarkdown,
         ),
       ),
     );
   }
 
-  Future<bool> _stillMatches(Strings strings, HtmlInspection seen) async {
-    final refreshed = widget.references.inspectHtml(widget.path);
+  void _lookup({bool fresh = false}) {
+    if (!active || !fresh && _users.value != null) return;
+    late final Future<ScriptUsers> search;
+    bool current() => active && identical(_users.value, search);
+    search = Future<void>.value().then((_) async {
+      if (fresh) await widget.references.browser.refreshIndex(current: current);
+      return widget.references.scriptUsers(widget.path, current: current);
+    });
+    _users.value = search;
+  }
+
+  Future<bool> _stillMatches(
+    Strings strings,
+    String path,
+    HtmlInspection seen,
+  ) async {
+    final refreshed = widget.references.inspectHtml(path);
     try {
       final latest = await refreshed;
       if (!mounted || !widget.current()) return false;
@@ -64,6 +112,13 @@ class _WorkspaceResourcePageState extends State<WorkspaceResourcePage> {
           )) {
         return true;
       }
+      if (path == widget.path && !listEquals(seen.bytes, latest.bytes)) {
+        setState(() {
+          _source = Future.value(
+            utf8.decode(latest.bytes, allowMalformed: true),
+          );
+        });
+      }
       ScaffoldMessenger.of(context)
         ..hideCurrentSnackBar()
         ..showSnackBar(
@@ -72,45 +127,59 @@ class _WorkspaceResourcePageState extends State<WorkspaceResourcePage> {
           ),
         );
     } on AppError {
-      if (!mounted || !widget.current()) return false;
+      if (!active) return false;
     }
-    setState(() {
-      inspection = refreshed;
-    });
+    _inspect(path).value = refreshed;
     return false;
   }
 
-  Future<void> runHtml(Strings s, HtmlInspection seen) async {
-    if (running || !widget.current()) return;
-    running = true;
+  Future<void> _runHtml(
+    Strings strings,
+    String path,
+    HtmlInspection seen,
+  ) async {
+    if (_running || !active) return;
+    _running = true;
     try {
-      if (!await _stillMatches(s, seen) || !mounted) return;
+      if (!await _stillMatches(strings, path, seen) || !mounted) return;
+      final floatingTheme = workspaceFloatingTheme(context);
       final approved = await showDialog<bool>(
         context: context,
-        builder: (context) => AlertDialog(
-          title: Text(s.get('offlineHtmlRun')),
-          content: Text('${widget.path}\n\n${s.get('offlineHtmlTrustPrompt')}'),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(context, false),
-              child: Text(s.get('cancel')),
+        builder: (context) => Theme(
+          data: floatingTheme,
+          child: AlertDialog(
+            title: Text(strings.get('offlineHtmlRun')),
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(path),
+                const SizedBox(height: 12),
+                Text(strings.get('offlineHtmlTrustPrompt')),
+              ],
             ),
-            FilledButton(
-              onPressed: () => Navigator.pop(context, true),
-              child: Text(s.get('offlineHtmlRun')),
-            ),
-          ],
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(context, false),
+                child: Text(strings.get('cancel')),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(context, true),
+                child: Text(strings.get('offlineHtmlRunOnce')),
+              ),
+            ],
+          ),
         ),
       );
-      if (approved != true || !mounted || !widget.current()) return;
-      if (!await _stillMatches(s, seen) || !mounted) return;
+      if (approved != true || !active) return;
+      if (!await _stillMatches(strings, path, seen) || !mounted) return;
       await Navigator.of(context).push<void>(
         PageRouteBuilder(
           transitionDuration: Duration.zero,
           reverseTransitionDuration: Duration.zero,
           pageBuilder: (_, _, _) => OfflineHtmlPage(
             references: widget.references,
-            path: widget.path,
+            path: path,
             current: widget.current,
             approvedBytes: seen.bytes,
             blockedDependencies: seen.links.any(
@@ -122,248 +191,475 @@ class _WorkspaceResourcePageState extends State<WorkspaceResourcePage> {
         ),
       );
     } finally {
-      running = false;
+      _running = false;
     }
+  }
+
+  void _showPanel(Strings strings, bool desktop) {
+    if (!active) return;
+    if (kind == WorkspaceResourceKind.script) _lookup();
+    if (desktop) {
+      setState(() => _panel = !_panel);
+      return;
+    }
+    final floatingTheme = workspaceFloatingTheme(context);
+    unawaited(
+      showModalBottomSheet<void>(
+        context: context,
+        isScrollControlled: true,
+        showDragHandle: true,
+        backgroundColor: floatingTheme.colorScheme.surface,
+        useSafeArea: true,
+        builder: (sheetContext) => SizedBox(
+          height: MediaQuery.sizeOf(sheetContext).height * .68,
+          child: Theme(
+            data: floatingTheme,
+            child: PopScope(
+              canPop: false,
+              onPopInvokedWithResult: (popped, _) {
+                if (popped) return;
+                if (_details.value != null) {
+                  _details.value = null;
+                } else {
+                  Navigator.pop(sheetContext);
+                }
+              },
+              child: _rightPanel(strings, () {
+                _details.value = null;
+                Navigator.pop(sheetContext);
+              }),
+            ),
+          ),
+        ),
+      ).whenComplete(() {
+        if (mounted) _details.value = null;
+      }),
+    );
   }
 
   @override
   Widget build(BuildContext context) {
-    final s = Strings(Localizations.localeOf(context).languageCode == 'zh');
-    final title = s.get(switch (kind) {
-      WorkspaceResourceKind.html => 'projectHtmlDependencies',
-      WorkspaceResourceKind.script => 'projectReadOnlySource',
-      null => 'projectHtmlReferences',
-    });
-    return Scaffold(
-      appBar: AppBar(
-        title: Text(title),
-        actions: [
-          if (kind == WorkspaceResourceKind.html)
-            FutureBuilder<HtmlInspection>(
-              future: inspection,
-              builder: (context, snapshot) => TextButton(
-                onPressed:
-                    snapshot.connectionState == ConnectionState.done &&
-                        snapshot.hasData &&
-                        widget.current()
-                    ? () => runHtml(s, snapshot.data!)
-                    : null,
-                child: Text(s.get('offlineHtmlRun')),
-              ),
+    final strings = Strings(
+      Localizations.localeOf(context).languageCode == 'zh',
+    );
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final desktop =
+            Theme.of(context).platform == TargetPlatform.windows &&
+            constraints.maxWidth >= 820;
+        return Scaffold(
+          appBar: AppBar(
+            title: Text(
+              kind == null
+                  ? strings.get('projectHtmlReferences')
+                  : p.posix.basename(widget.path),
             ),
-        ],
-      ),
-      body: SafeArea(
-        child: Center(
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 900),
-            child: !widget.current()
-                ? Text(s.error(AppErrorCode.linkUnavailable))
-                : kind == WorkspaceResourceKind.script
-                ? script(s)
-                : kind == WorkspaceResourceKind.html
-                ? FutureBuilder<HtmlInspection>(
-                    future: inspection,
-                    builder: (_, snapshot) => result(
-                      s,
-                      snapshot,
-                      (page) => referenceList(s, page.links),
+            actions: [
+              if (kind != null && widget.current()) ...[
+                if (desktop)
+                  IconButton(
+                    tooltip: strings.get(
+                      _tree ? 'closeDocumentFiles' : 'documentFiles',
                     ),
+                    onPressed: () => setState(() => _tree = !_tree),
+                    icon: const Icon(Icons.folder_open_outlined),
+                  ),
+                if (!desktop || !_panel)
+                  TextButton.icon(
+                    onPressed: widget.current()
+                        ? () => _showPanel(strings, desktop)
+                        : null,
+                    icon: const Icon(Icons.link),
+                    label: Text(
+                      strings.get(
+                        kind == WorkspaceResourceKind.html
+                            ? 'projectHtmlDependencies'
+                            : 'projectScriptLookup',
+                      ),
+                    ),
+                  ),
+                FutureBuilder<String>(
+                  future: _source,
+                  builder: (_, snapshot) => IconButton(
+                    tooltip: strings.get('projectCopySource'),
+                    onPressed: snapshot.hasData && widget.current()
+                        ? () => copyWorkspaceResourceSource(snapshot.data!)
+                        : null,
+                    icon: const Icon(Icons.copy_outlined),
+                  ),
+                ),
+              ],
+            ],
+          ),
+          body: SafeArea(
+            child: !widget.current()
+                ? Center(
+                    child: Text(strings.error(AppErrorCode.linkUnavailable)),
                   )
-                : FutureBuilder<List<WorkspaceReference>>(
-                    future: markdownLinks,
-                    builder: (_, snapshot) =>
-                        result(s, snapshot, (refs) => referenceList(s, refs)),
+                : kind == null
+                ? _markdown(strings)
+                : Row(
+                    children: [
+                      if (desktop)
+                        Offstage(
+                          offstage: !_tree,
+                          child: SizedBox(
+                            width: 208,
+                            child: WorkspaceResourceTree(
+                              browser: widget.references.browser,
+                              selected: widget.path,
+                              strings: strings,
+                              open: _open,
+                            ),
+                          ),
+                        ),
+                      Expanded(
+                        key: const ValueKey('project-resource-source-pane'),
+                        child: _sourcePane(strings),
+                      ),
+                      if (desktop)
+                        Offstage(
+                          offstage: !_panel,
+                          child: SizedBox(
+                            width: constraints.maxWidth >= 1100 ? 340 : 290,
+                            child:
+                                _panel ||
+                                    _users.value != null ||
+                                    _inspections.containsKey(widget.path)
+                                ? DecoratedBox(
+                                    decoration: BoxDecoration(
+                                      border: Border(
+                                        left: BorderSide(
+                                          color: context.ruleColor,
+                                        ),
+                                      ),
+                                    ),
+                                    child: _rightPanel(strings, () {
+                                      setState(() => _panel = false);
+                                    }),
+                                  )
+                                : const SizedBox.shrink(),
+                          ),
+                        ),
+                    ],
                   ),
           ),
-        ),
-      ),
+        );
+      },
     );
   }
 
-  Widget referenceList(Strings s, List<WorkspaceReference> refs) =>
-      ListView.builder(
-        padding: const EdgeInsets.all(16),
-        itemCount: 1 + (refs.isEmpty ? 1 : refs.length),
-        itemBuilder: (_, index) => index == 0
-            ? pathHeader()
-            : refs.isEmpty
-            ? Text(s.get('projectNoReferences'))
-            : referenceTile(s, refs[index - 1]),
-      );
+  Widget _sourcePane(Strings strings) => Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      Padding(
+        padding: const EdgeInsets.fromLTRB(16, 6, 16, 10),
+        child: SelectableText(
+          widget.displayPath ?? widget.path,
+          key: const ValueKey('project-resource-path'),
+          style: Theme.of(context).textTheme.bodySmall,
+        ),
+      ),
+      const Divider(height: 1),
+      Expanded(
+        child: FutureBuilder<String>(
+          future: _source,
+          builder: (_, snapshot) => _result(strings, snapshot, (code) {
+            return WorkspaceResourceSource(
+              key: ValueKey(code),
+              source: code,
+              language: kind == WorkspaceResourceKind.html
+                  ? 'html'
+                  : 'javascript',
+              strings: strings,
+            );
+          }),
+        ),
+      ),
+    ],
+  );
 
-  Widget pathHeader() => Padding(
-    padding: const EdgeInsets.only(bottom: 12),
-    child: SelectableText(
-      widget.displayPath ?? widget.path,
-      key: const ValueKey('project-resource-path'),
-      style: Theme.of(context).textTheme.titleMedium,
+  Widget _markdown(Strings strings) => FutureBuilder<List<WorkspaceReference>>(
+    future: _markdownLinks,
+    builder: (_, snapshot) => _result(strings, snapshot, (links) {
+      return ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          SelectableText(widget.displayPath ?? widget.path),
+          if (links.isEmpty) Text(strings.get('projectNoReferences')),
+          for (final link in links) _reference(strings, link),
+        ],
+      );
+    }),
+  );
+
+  Widget _rightPanel(Strings strings, VoidCallback close) => PageStorage(
+    bucket: _panelStorage,
+    child: ValueListenableBuilder<String?>(
+      valueListenable: _details,
+      builder: (context, details, _) => Column(
+        children: [
+          Padding(
+            padding: const EdgeInsetsDirectional.only(start: 10, end: 6),
+            child: Row(
+              children: [
+                if (details != null)
+                  BackButton(onPressed: () => _details.value = null),
+                Expanded(
+                  child: Text(
+                    strings.get(
+                      kind == WorkspaceResourceKind.html || details != null
+                          ? 'projectHtmlDependencies'
+                          : 'projectScriptUsers',
+                    ),
+                    style: Theme.of(context).textTheme.titleSmall,
+                  ),
+                ),
+                if (kind == WorkspaceResourceKind.script && details == null)
+                  IconButton(
+                    tooltip: strings.get('refresh'),
+                    icon: const Icon(Icons.refresh),
+                    onPressed: () => _lookup(fresh: true),
+                  ),
+                CloseButton(onPressed: close),
+              ],
+            ),
+          ),
+          const Divider(height: 1),
+          Expanded(
+            child: kind == WorkspaceResourceKind.html
+                ? _dependencies(strings, widget.path)
+                : IndexedStack(
+                    index: details == null ? 0 : 1,
+                    children: [
+                      _scriptUsers(strings),
+                      if (details != null)
+                        _dependencies(strings, details, backlink: widget.path)
+                      else
+                        const SizedBox.shrink(),
+                    ],
+                  ),
+          ),
+        ],
+      ),
     ),
   );
 
-  Widget result<T>(
-    Strings s,
+  Widget _scriptUsers(
+    Strings strings,
+  ) => ValueListenableBuilder<Future<ScriptUsers>?>(
+    valueListenable: _users,
+    builder: (context, future, _) => FutureBuilder<ScriptUsers>(
+      future: future,
+      builder: (_, snapshot) => _result(strings, snapshot, (data) {
+        final missing = [
+          for (final directory in data.unreadableDirectories)
+            (
+              directory.isEmpty ? strings.get('workspaceRoot') : '$directory/',
+              strings.get('projectReferenceUnreadable'),
+            ),
+          for (final path in data.unreadablePages)
+            (path, strings.get('projectReferenceUnreadable')),
+          for (final path in data.unparseablePages)
+            (path, strings.get('error_htmlDependenciesUnparseable')),
+        ];
+        return ListView.builder(
+          key: const PageStorageKey('project-script-users'),
+          padding: const EdgeInsets.all(8),
+          itemCount: 1 + missing.length + data.pages.length,
+          itemBuilder: (_, index) {
+            if (index == 0) {
+              if (data.incomplete) {
+                return ListTile(
+                  leading: const Icon(Icons.warning_amber_outlined),
+                  title: Text(strings.get('projectScriptLookupIncomplete')),
+                  subtitle: data.unparseablePages.isEmpty
+                      ? null
+                      : Text(strings.get('projectUnparseableHtmlPages')),
+                );
+              }
+              return data.pages.isEmpty
+                  ? ListTile(title: Text(strings.get('projectNoReferences')))
+                  : const SizedBox.shrink();
+            }
+            final row = index - 1;
+            if (row < missing.length) {
+              return ListTile(
+                title: Text(missing[row].$1),
+                subtitle: Text(missing[row].$2),
+              );
+            }
+            final path = data.pages[row - missing.length];
+            return ListTile(
+              leading: const Icon(Icons.web_outlined),
+              title: Text(p.posix.basename(path)),
+              subtitle: Text(path),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: active ? () => _details.value = path : null,
+            );
+          },
+        );
+      }),
+    ),
+  );
+
+  Widget _dependencies(
+    Strings strings,
+    String path, {
+    String? backlink,
+  }) => ValueListenableBuilder<Future<HtmlInspection>>(
+    valueListenable: _inspect(path),
+    builder: (_, future, _) => FutureBuilder<HtmlInspection>(
+      future: future,
+      builder: (context, snapshot) => _result(strings, snapshot, (data) {
+        final groups = <String, List<WorkspaceReference>>{};
+        for (final reference in data.links) {
+          final ext = p.posix
+              .extension(reference.path ?? reference.label ?? '')
+              .toLowerCase();
+          final group = switch (ext) {
+            '.js' || '.mjs' => 'projectDependencyScripts',
+            '.css' => 'projectDependencyStyles',
+            '.png' ||
+            '.apng' ||
+            '.jpg' ||
+            '.jpeg' ||
+            '.gif' ||
+            '.svg' ||
+            '.webp' ||
+            '.avif' ||
+            '.bmp' ||
+            '.ico' => 'projectDependencyImages',
+            _ => 'projectDependencyOther',
+          };
+          (groups[group] ??= []).add(reference);
+        }
+        return Column(
+          children: [
+            if (backlink != null)
+              Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 8,
+                ),
+                child: Align(
+                  alignment: AlignmentDirectional.centerStart,
+                  child: Text(
+                    path,
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
+                ),
+              ),
+            Wrap(
+              spacing: 8,
+              children: [
+                if (backlink != null)
+                  TextButton.icon(
+                    onPressed: active ? () => _open(path) : null,
+                    icon: const Icon(Icons.code),
+                    label: Text(strings.get('projectViewSource')),
+                  ),
+                TextButton.icon(
+                  onPressed: active
+                      ? () => _runHtml(strings, path, data)
+                      : null,
+                  icon: const Icon(Icons.play_arrow_outlined),
+                  label: Text(strings.get('offlineHtmlRun')),
+                ),
+              ],
+            ),
+            Expanded(
+              child: ListView(
+                key: PageStorageKey(('project-html-deps', path)),
+                padding: const EdgeInsets.all(8),
+                children: [
+                  if (groups.isEmpty)
+                    ListTile(title: Text(strings.get('projectNoReferences'))),
+                  for (final group in const [
+                    'projectDependencyScripts',
+                    'projectDependencyStyles',
+                    'projectDependencyImages',
+                    'projectDependencyOther',
+                  ])
+                    if (groups[group] case final references?) ...[
+                      Padding(
+                        padding: const EdgeInsetsDirectional.only(
+                          start: 12,
+                          top: 12,
+                        ),
+                        child: Text(
+                          strings.get(group),
+                          style: Theme.of(context).textTheme.titleSmall,
+                        ),
+                      ),
+                      for (final link in references)
+                        _reference(
+                          strings,
+                          link,
+                          selected:
+                              link.path != null &&
+                              backlink != null &&
+                              (link.path == backlink ||
+                                  Theme.of(context).platform ==
+                                          TargetPlatform.windows &&
+                                      p.windows.equals(link.path!, backlink)),
+                        ),
+                    ],
+                ],
+              ),
+            ),
+          ],
+        );
+      }),
+    ),
+  );
+
+  Widget _result<T>(
+    Strings strings,
     AsyncSnapshot<T> snapshot,
     Widget Function(T) content,
   ) {
+    if (snapshot.connectionState != ConnectionState.done) {
+      return const Center(child: CircularProgressIndicator());
+    }
     if (snapshot.error case final error?) {
       return Center(
         child: Text(
-          s.error(error is AppError ? error.code : AppErrorCode.storageFailed),
+          strings.error(
+            error is AppError ? error.code : AppErrorCode.storageFailed,
+          ),
         ),
       );
     }
-    final value = snapshot.data;
-    return value == null
-        ? const Center(child: CircularProgressIndicator())
-        : content(value);
+    final data = snapshot.data;
+    return data == null ? const SizedBox.shrink() : content(data);
   }
 
-  Widget referenceTile(Strings s, WorkspaceReference reference) {
+  Widget _reference(
+    Strings strings,
+    WorkspaceReference reference, {
+    bool selected = false,
+  }) {
     final path = reference.path;
-    final status = reference.status;
     final opening = path != null && WorkspaceResourceKind.of(path) != null;
-    final message = switch (status) {
+    final message = switch (reference.status) {
       ReferenceStatus.local => null,
-      ReferenceStatus.missing => s.get('projectReferenceMissing'),
-      ReferenceStatus.outsideProject => s.get('projectReferenceOutside'),
-      ReferenceStatus.external => s.get('projectReferenceExternal'),
-      ReferenceStatus.unreadable => s.get('projectReferenceUnreadable'),
+      ReferenceStatus.missing => strings.get('projectReferenceMissing'),
+      ReferenceStatus.outsideProject => strings.get('projectReferenceOutside'),
+      ReferenceStatus.external => strings.get('projectReferenceExternal'),
+      ReferenceStatus.unreadable => strings.get('projectReferenceUnreadable'),
     };
     return ListTile(
+      selected: selected,
+      selectedColor: context.foreground,
+      selectedTileColor: context.panelColor,
       leading: Icon(
-        status == ReferenceStatus.local ? Icons.link : Icons.link_off,
+        reference.status == ReferenceStatus.local ? Icons.link : Icons.link_off,
       ),
       title: Text(path ?? reference.label ?? message!),
       subtitle: path == null && reference.label != null ? Text(message!) : null,
       trailing: opening ? const Icon(Icons.chevron_right) : null,
-      onTap: opening ? () => open(path) : null,
+      onTap: opening && active ? () => _open(path) : null,
     );
   }
-
-  Widget script(Strings s) => FutureBuilder<String>(
-    future: source,
-    builder: (context, snapshot) => result(
-      s,
-      snapshot,
-      (code) => ListView(
-        padding: const EdgeInsets.all(16),
-        children: [
-          pathHeader(),
-          ExpansionTile(
-            tilePadding: EdgeInsets.zero,
-            title: Text(s.get('projectScriptUsers')),
-            onExpansionChanged: (open) {
-              if (!open || users != null || !widget.current()) return;
-              setState(() {
-                users = widget.references.scriptUsers(
-                  widget.path,
-                  current: () => mounted && widget.current(),
-                );
-              });
-            },
-            children: [
-              if (users != null)
-                FutureBuilder<ScriptUsers>(
-                  future: users,
-                  builder: (context, snapshot) => result(
-                    s,
-                    snapshot,
-                    (data) => Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        if (data.incomplete) ...[
-                          Text(s.get('projectScriptLookupIncomplete')),
-                          for (final path in data.unreadableDirectories)
-                            Text(
-                              path.isEmpty ? s.get('workspaceRoot') : '$path/',
-                            ),
-                          for (final path in data.unreadablePages) Text(path),
-                          if (data.unparseablePages.isNotEmpty) ...[
-                            Text(s.get('projectUnparseableHtmlPages')),
-                            for (final path in data.unparseablePages)
-                              Text(path),
-                          ],
-                        ],
-                        if (!data.incomplete && data.pages.isEmpty)
-                          Text(s.get('projectNoReferences')),
-                        for (final path in data.pages)
-                          referenceTile(
-                            s,
-                            WorkspaceReference(
-                              ReferenceStatus.local,
-                              path: path,
-                            ),
-                          ),
-                      ],
-                    ),
-                  ),
-                ),
-            ],
-          ),
-          const Divider(),
-          _ScriptSource(source: code, strings: s),
-        ],
-      ),
-    ),
-  );
-}
-
-class _ScriptSource extends StatefulWidget {
-  const _ScriptSource({required this.source, required this.strings});
-  final String source;
-  final Strings strings;
-
-  @override
-  State<_ScriptSource> createState() => _ScriptSourceState();
-}
-
-class _ScriptSourceState extends State<_ScriptSource> {
-  static const _chunkSize = 12000;
-  late final edges = _split(widget.source);
-  int index = 0;
-
-  static List<int> _split(String source) {
-    final offsets = [0];
-    while (offsets.last + _chunkSize < source.length) {
-      final split = offsets.last + _chunkSize;
-      final unit = source.codeUnitAt(split);
-      offsets.add(unit >= 0xdc00 && unit <= 0xdfff ? split - 1 : split);
-    }
-    return [...offsets, source.length];
-  }
-
-  @override
-  Widget build(BuildContext context) => Column(
-    crossAxisAlignment: CrossAxisAlignment.stretch,
-    children: [
-      if (edges.length > 2)
-        Row(
-          children: [
-            IconButton(
-              tooltip: widget.strings.get('previousSourcePage'),
-              onPressed: index == 0 ? null : () => setState(() => index--),
-              icon: const Icon(Icons.chevron_left),
-            ),
-            Expanded(
-              child: Text(
-                widget.strings.sourcePage(index + 1, edges.length - 1),
-              ),
-            ),
-            IconButton(
-              tooltip: widget.strings.get('nextSourcePage'),
-              onPressed: index + 2 == edges.length
-                  ? null
-                  : () => setState(() => index++),
-              icon: const Icon(Icons.chevron_right),
-            ),
-          ],
-        ),
-      SelectableText(
-        widget.source.substring(edges[index], edges[index + 1]),
-        key: ValueKey(('project-script-source', index)),
-        style: const TextStyle(fontFamily: 'monospace'),
-      ),
-    ],
-  );
 }

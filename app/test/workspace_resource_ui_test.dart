@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:starmd/editor/html_preview_page.dart';
 import 'package:starmd/editor/live_document_editor.dart';
@@ -40,18 +41,36 @@ void main() {
       expect(find.byType(HtmlPreviewPage), findsNothing);
 
       await _tap(tester, find.text('scripts/seats.js'));
-      await _wait(
-        tester,
-        find.byKey(const ValueKey(('project-script-source', 0))),
+      final script = find.byWidgetPredicate(
+        (widget) =>
+            widget is SelectableText &&
+            widget.textSpan?.toPlainText() == 'const seats = 1;',
       );
-      final source = tester.widget<SelectableText>(
-        find.byKey(const ValueKey(('project-script-source', 0))),
-      );
-      expect(source.data, 'const seats = 1;');
+      await _wait(tester, script.hitTestable());
       expect(find.byType(TextField), findsNothing);
-      await _tap(tester, find.text('Referencing pages'));
+      await _tap(tester, find.text('Find references'));
       await _wait(tester, find.text('demo/seat.html'));
       expect(find.text('other/seat.html'), findsNothing);
+      await _tap(tester, find.text('demo/seat.html'));
+      await _wait(tester, find.text('View source'));
+      expect(
+        tester
+            .widgetList<ListTile>(find.byType(ListTile))
+            .any(
+              (tile) =>
+                  tile.selected &&
+                  tile.title is Text &&
+                  (tile.title! as Text).data == 'scripts/seats.js',
+            ),
+        isTrue,
+      );
+      await tester.binding.setSurfaceSize(const Size(760, 850));
+      await tester.pump(const Duration(milliseconds: 350));
+      expect(script.hitTestable(), findsOneWidget);
+      expect(find.text('View source'), findsNothing);
+      await tester.binding.setSurfaceSize(const Size(1150, 850));
+      await _wait(tester, find.text('View source'));
+      expect(script.hitTestable(), findsOneWidget);
       await tester.pumpWidget(const SizedBox());
     },
   );
@@ -82,7 +101,7 @@ void main() {
         ),
       );
     });
-    await _tap(tester, find.text('Referencing pages'));
+    await _tap(tester, find.text('Find references'));
     await _wait(tester, find.text('found.html'));
     expect(find.text('missing.html'), findsOneWidget);
     expect(
@@ -123,7 +142,7 @@ void main() {
           ),
         );
       });
-      await _tap(tester, find.text('Referencing pages'));
+      await _tap(tester, find.text('Find references'));
       await _wait(tester, find.text('HTML pages that could not be parsed:'));
       expect(find.text('sample.html'), findsOneWidget);
       expect(find.text('No references found.'), findsNothing);
@@ -147,7 +166,7 @@ void main() {
     await _tap(tester, find.text('Cancel'));
     expect(find.byType(OfflineHtmlPage), findsNothing);
     await _tap(tester, run);
-    await _tap(tester, find.widgetWithText(FilledButton, 'Run offline'));
+    await _tap(tester, find.widgetWithText(FilledButton, 'Run just once'));
     await _wait(tester, find.byType(OfflineHtmlPage));
     await tester.pumpWidget(const SizedBox());
   });
@@ -180,7 +199,8 @@ void main() {
         ),
       );
       final run = find.text('Run offline');
-      final confirm = find.widgetWithText(FilledButton, 'Run offline');
+      final confirm = find.widgetWithText(FilledButton, 'Run just once');
+      await _tap(tester, find.text('Local dependencies'));
       await _wait(tester, find.text('old.js'));
       if (duringDialog) {
         await _tap(tester, run);
@@ -190,6 +210,15 @@ void main() {
       await _tap(tester, duringDialog ? confirm : run);
       await _wait(tester, find.text('new.js'));
       expect(find.text('old.js'), findsNothing);
+      await _wait(
+        tester,
+        find.byWidgetPredicate(
+          (widget) =>
+              widget is SelectableText &&
+              widget.textSpan?.toPlainText() ==
+                  '<script src="new.js"></script>',
+        ),
+      );
       expect(find.byType(OfflineHtmlPage), findsNothing);
       expect(confirm, findsNothing);
       await _tap(tester, run);
@@ -198,6 +227,81 @@ void main() {
       await tester.pumpWidget(const SizedBox());
     });
   }
+
+  testWidgets(
+    'phone keeps source behind dependency sheet, copies original text without line numbers',
+    (tester) async {
+      final fixture = (await tester.runAsync(IsolatedWorkspace.create))!;
+      addTearDown(fixture.dispose);
+      final browser = WorkspaceBrowser(fixture.store);
+      addTearDown(browser.dispose);
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await tester.binding.setSurfaceSize(const Size(410, 780));
+      const original =
+          '<p title="copy">Original</p>\r\n<script src="main.js"></script>\r\n';
+      String? actual;
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        SystemChannels.platform,
+        (call) async {
+          if (call.method == 'Clipboard.setData') {
+            actual = (call.arguments as Map)['text'] as String;
+          }
+          return null;
+        },
+      );
+      addTearDown(
+        () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          SystemChannels.platform,
+          null,
+        ),
+      );
+      await tester.runAsync(() async {
+        final root = fixture.store.root.path;
+        await File('$root/index.html').writeAsString(original);
+        await File('$root/main.js').writeAsString('const loaded = true;');
+        await tester.pumpWidget(
+          MaterialApp(
+            locale: const Locale('en'),
+            theme: ThemeData(
+              platform: TargetPlatform.android,
+              brightness: Brightness.dark,
+            ),
+            home: WorkspaceResourcePage(
+              references: WorkspaceReferences(browser),
+              path: 'index.html',
+              current: () => true,
+            ),
+          ),
+        );
+      });
+      final source = find.byKey(const ValueKey(('project-script-source', 0)));
+      await _wait(tester, source);
+      expect(find.text('main.js'), findsNothing);
+      await _tap(tester, find.byTooltip('Copy source'));
+      expect(actual, original);
+      await _tap(tester, find.text('Local dependencies'));
+      await _wait(tester, find.text('main.js'));
+      expect(find.byType(BottomSheet), findsOneWidget);
+      expect(
+        tester.widget<BottomSheet>(find.byType(BottomSheet)).backgroundColor,
+        Colors.white,
+      );
+      expect(find.text('Scripts'), findsOneWidget);
+      expect(
+        Theme.of(tester.element(find.text('Scripts'))).brightness,
+        Brightness.light,
+      );
+      final sheet = tester.getRect(find.byType(BottomSheet));
+      await tester.dragFrom(
+        Offset(sheet.center.dx, sheet.top + 10),
+        const Offset(0, 550),
+      );
+      await tester.pumpAndSettle();
+      await _wait(tester, source);
+      expect(find.byType(BottomSheet), findsNothing);
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
 
   testWidgets(
     'Markdown HTML references use current source without modifying it',

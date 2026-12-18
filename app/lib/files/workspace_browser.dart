@@ -253,6 +253,20 @@ class WorkspaceBrowser extends ChangeNotifier {
     _visibleLists.remove(path);
   }
 
+  /// Recheck indexed directories before a user-requested reference refresh.
+  /// Newly discovered children are scanned by the normal lazy index.
+  Future<void> refreshIndex({required bool Function() current}) async {
+    final indexed = _directories.toList()..sort();
+    for (final path in ['', ...indexed]) {
+      if (_disposed || !current()) return;
+      try {
+        await _refresh(path);
+      } on AppError {
+        // Existing unreadable-directory state is included in lookup results.
+      }
+    }
+  }
+
   /// Drain newly found directories, sharing loads with interactive expansion.
   Future<void> discover() {
     if (_disposed) return Future.value();

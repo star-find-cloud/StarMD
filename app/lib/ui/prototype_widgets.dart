@@ -34,6 +34,28 @@ extension StarPalette on BuildContext {
       : const Color(0xffffb347);
 }
 
+/// Neutral white floating surfaces remain readable over the dark workspace.
+ThemeData workspaceFloatingTheme(BuildContext context) {
+  final host = Theme.of(context);
+  final light = ThemeData(
+    platform: host.platform,
+    fontFamily: host.textTheme.bodyLarge?.fontFamily,
+    colorScheme: ColorScheme.fromSeed(seedColor: ink).copyWith(
+      primary: ink,
+      onPrimary: Colors.white,
+      surface: Colors.white,
+      onSurface: ink,
+      surfaceTint: Colors.transparent,
+    ),
+  );
+  return light.copyWith(
+    dialogTheme: const DialogThemeData(
+      backgroundColor: Colors.white,
+      surfaceTintColor: Colors.transparent,
+    ),
+  );
+}
+
 /// Colors for the repository changes page in the current application theme.
 class GitDiffPalette {
   const GitDiffPalette._(this._dark);
