@@ -157,6 +157,79 @@ void main() {
     },
   );
 
+  for (final (name, keepPreedit, moveCaret) in [
+    ('converted text', false, false),
+    ('unchanged preedit', true, false),
+    ('caret movement', true, true),
+  ]) {
+    test('undo $name restores the current branch bytes', () async {
+      final ws = await IsolatedWorkspace.create();
+      addTearDown(ws.dispose);
+      const marker = '![[seat.html]]';
+      const prefix = '前文\r\n\r\n';
+      const kept = '$prefix$marker\r\n';
+      const original = '$kept$marker\n';
+      const name = 'branch.md';
+      final path = File('${ws.store.root.path}/$name');
+      await path.writeAsBytes(utf8.encode('\ufeff$original'));
+      final session = await ws.store.open(name);
+      final text = SourceTextController(session);
+      final controller = await LiveDocumentController.create(text);
+      addTearDown(() {
+        controller.dispose();
+        text.dispose();
+        session.dispose();
+      });
+      final input = controller.input;
+      void remove(int start) => editHtmlReference(
+        controller,
+        expectedRevision: controller.engine.revision,
+        relativePath: null,
+        anchor: start,
+        range: (start: start, end: start + marker.length),
+      );
+
+      remove(4);
+      expect(session.text, '$prefix$marker\n');
+      expect(input.command(const live.Undo()), isTrue);
+      remove(4 + marker.length + 1);
+      expect(session.text, kept);
+
+      input.command(const live.SetSelection.caret(0));
+      final before = input.value;
+      final draft = keepPreedit ? '你' : 'ni';
+      input.receive(
+        before
+            .replaced(before.selection, draft)
+            .copyWith(composing: TextRange(start: 0, end: draft.length)),
+      );
+      expect(input.composing, isTrue);
+      if (moveCaret) {
+        input.command(const live.SetSelection.caret(2));
+      } else {
+        final value = input.value;
+        input.receive(
+          value
+              .replaced(value.composing, '你')
+              .copyWith(composing: TextRange.empty),
+        );
+      }
+      expect(input.composing, isFalse);
+      expect(session.text, '你$kept');
+      for (var i = 0; i < 2; i++) {
+        if (i > 0) {
+          expect(input.command(const live.Redo()), isTrue);
+          expect(session.text, '你$kept');
+        }
+        expect(input.command(const live.Undo()), isTrue);
+        await ws.store.save(session);
+        expect(await path.readAsBytes(), utf8.encode('\ufeff$kept'));
+      }
+      expect(input.command(const live.Undo()), isTrue);
+      expect(session.text, original);
+    });
+  }
+
   test(
     'refuse to append a reference inside an unclosed top-level fence',
     () async {

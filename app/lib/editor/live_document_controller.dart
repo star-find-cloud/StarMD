@@ -150,6 +150,16 @@ class LiveDocumentController {
       final redo = engine.history.redoTarget;
       final before = source.text;
       final raw = source.session.text;
+      final composition = _compositionBaseline;
+      // A committed composition records its preedit baseline, not the
+      // preceding input frame. Attach its bytes only to the new undo entry.
+      if (composition != null &&
+          !input.composing &&
+          undo != null &&
+          !identical(undo, _previousUndo) &&
+          undo.source == composition.source) {
+        _rawHistory[undo] ??= composition.raw;
+      }
       for (final entry in history.undo.followedBy(history.redo)) {
         if (_rawHistory[entry] == null && entry.source == before) {
           _rawHistory[entry] = raw;
@@ -184,7 +194,6 @@ class LiveDocumentController {
       ]);
       // Publish the completed input transaction, including UTF-16 composing
       // coordinates. Engine notifications can occur mid-composition update.
-      final composition = _compositionBaseline;
       final restored =
           (restoredEntry == null ? null : _rawHistory[restoredEntry]) ??
           (composition != null &&
