@@ -157,10 +157,11 @@ void main() {
     },
   );
 
-  for (final (name, keepPreedit, moveCaret) in [
-    ('converted text', false, false),
-    ('unchanged preedit', true, false),
-    ('caret movement', true, true),
+  for (final (name, keepPreedit, moveCaret, withReturn) in [
+    ('converted text', false, false, false),
+    ('unchanged preedit', true, false, false),
+    ('caret movement', true, true, false),
+    ('candidate and Return in the same input value', false, false, true),
   ]) {
     test('undo $name restores the current branch bytes', () async {
       final ws = await IsolatedWorkspace.create();
@@ -210,16 +211,25 @@ void main() {
         final value = input.value;
         input.receive(
           value
-              .replaced(value.composing, '你')
+              .replaced(value.composing, withReturn ? '你\n' : '你')
               .copyWith(composing: TextRange.empty),
         );
       }
       expect(input.composing, isFalse);
-      expect(session.text, '你$kept');
+      final committed = withReturn ? '你\r\n$kept' : '你$kept';
+      expect(session.text, committed);
       for (var i = 0; i < 2; i++) {
         if (i > 0) {
           expect(input.command(const live.Redo()), isTrue);
           expect(session.text, '你$kept');
+          if (withReturn) {
+            expect(input.command(const live.Redo()), isTrue);
+            expect(session.text, committed);
+          }
+        }
+        if (withReturn) {
+          expect(input.command(const live.Undo()), isTrue);
+          expect(session.text, '你$kept', reason: 'Undo Return separately.');
         }
         expect(input.command(const live.Undo()), isTrue);
         await ws.store.save(session);

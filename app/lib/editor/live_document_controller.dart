@@ -151,14 +151,16 @@ class LiveDocumentController {
       final before = source.text;
       final raw = source.session.text;
       final composition = _compositionBaseline;
-      // A committed composition records its preedit baseline, not the
-      // preceding input frame. Attach its bytes only to the new undo entry.
-      if (composition != null &&
-          !input.composing &&
-          undo != null &&
-          !identical(undo, _previousUndo) &&
-          undo.source == composition.source) {
-        _rawHistory[undo] ??= composition.raw;
+      // A single input batch can commit the composition and then apply Return
+      // as a separate undo step. Find the preedit baseline among new groups.
+      if (composition != null && !input.composing) {
+        final previousGroup = _previousUndo?.group;
+        for (final entry in history.undo.reversed) {
+          if (previousGroup != null && entry.group <= previousGroup) break;
+          if (entry.source != composition.source) continue;
+          _rawHistory[entry] ??= composition.raw;
+          break;
+        }
       }
       for (final entry in history.undo.followedBy(history.redo)) {
         if (_rawHistory[entry] == null && entry.source == before) {
