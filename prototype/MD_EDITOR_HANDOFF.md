@@ -2,7 +2,7 @@
 
 本轮负责正式 Flutter 编辑器。Dot 负责实现、自测、提交和整改。Codex 在原会话拉取指定提交、独立验收、逐项反馈并决定是否放行。与既有 Agent 移植计划分别跟踪。
 
-**Windows 和 Android 展示适配[首轮验收退回](acceptance/PLATFORM_REVIEW.md)，暂不放行右键和长按菜单改版。** Dot 从 GitHub `dot/md-inline-html` 的 `bb28e6a6cdf156e3dce17daa91375eb8a4bfdeb6` 继续，只整改展开预览的键盘输入、系统返回、查找时缩窗白屏和固定分栏识别。优先解决隐藏正文被改写并自动保存的问题。快进推送同一分支，按完整 SHA 重新提验。保留[插入和跨目录选择的放行结论](acceptance/INSERT_REVIEW_5.md)。
+**Windows 和 Android 展示适配[复验退回](acceptance/PLATFORM_REVIEW_2.md)，暂不放行右键和长按菜单改版。** Dot 从 GitHub `dot/md-inline-html` 的 `b627b036e3e647a0a207fe81a6a4eb11743ca900` 继续，只处理返回后阅读位置跳动和打开查找时缩窗后预览失焦。保留[上轮](acceptance/PLATFORM_REVIEW.md)已修复的输入隔离、返回顺序、网页可见性及固定分栏识别。快进推送同一分支，按完整 SHA 重新提验。
 
 用户已通过[源码、反查、依赖及单次运行确认原型](inline-html/references.html)验收。文件查看沿用设计提交 `498e09e7b7cc169b9e9f66adcc5d6e39ff218cef` 的 `references.html` 和已验收的正式 UI。样稿中的审阅工具、固定样例、默认展开反查和「演示结束」均不进入产品。
 
@@ -96,7 +96,7 @@ git ls-remote --heads github refs/heads/dot/md-inline-html
 
 ### 6. Windows 和 Android 展示适配
 
-**本轮只处理[复验要求](acceptance/PLATFORM_REVIEW.md)。** 对照[平台样稿](inline-html/platforms.html)和[显示规则](INLINE_HTML.md#windows-与-android-的显示规则)。作者插入同一条 Markdown 引用即可，不要求额外指定设备。
+**本轮只处理[复验要求](acceptance/PLATFORM_REVIEW_2.md)。** 对照[平台样稿](inline-html/platforms.html)和[显示规则](INLINE_HTML.md#windows-与-android-的显示规则)。作者插入同一条 Markdown 引用即可，不要求额外指定设备。
 
 1. Windows 按页面自己的 CSS、色彩、滤镜和响应式断点显示。缩窄窗口时，固定宽度页面保留布局，可横向滚动。展开后让网页使用可用空间。验证浅色、深色下的彩色页面和有灰度滤镜的页面。
 2. Android 的移动端及自适应页面使用正文宽度正常显示。PC 页面在正文内按宽屏比例横向呈现，保持完整多栏布局。「横屏」只展开当前引用，已横置时不再旋转，其他正文保持原方向。返回时保留网页交互状态、正文阅读位置和选区。
