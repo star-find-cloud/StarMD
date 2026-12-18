@@ -230,7 +230,8 @@ class FlarkController extends ChangeNotifier implements FlarkSurfaceController {
         return false;
       }
       final inserted = switch (command) {
-        InsertText(:final text) || Paste(:final text) => text,
+        InsertText(:final text) || Paste(:final text) =>
+          text.replaceAll('\r\n', '\n').replaceAll('\r', '\n'),
         Newline() => '\n',
         _ => null,
       };

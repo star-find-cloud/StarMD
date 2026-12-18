@@ -983,6 +983,7 @@ class FlarkEditorWidgetState extends State<FlarkEditorWidget> {
   /// A caret the menu was shown at; moving it ends the touch selection.
   FlarkSelection? _touchCaret;
   (int, int)? _longPressWord;
+  ({bool before, int revision})? _longPressBoundary;
   ({Offset grab, int fixed})? _handleDrag;
 
   void _showTouchSelection({bool menu = true}) {
@@ -1041,6 +1042,10 @@ class FlarkEditorWidgetState extends State<FlarkEditorWidget> {
 
   (Rect, Rect) _touchEnds(RenderFlarkSurface surface) {
     final selection = c.editor.selection;
+    if (selection.isCollapsed) {
+      final caret = surface.caretRect;
+      return (caret, caret);
+    }
     return (
       surface.caretRectAt(selection.start),
       surface.caretRectAt(selection.end),
@@ -1118,8 +1123,15 @@ class FlarkEditorWidgetState extends State<FlarkEditorWidget> {
     if (_connection?.attached == true) _connection!.show();
     _attach();
     _goal = null;
-    final word = surface.wordAt(surface.globalToLocal(details.globalPosition));
+    final point = surface.globalToLocal(details.globalPosition);
     _hideTouchSelection();
+    if (surface.fenceBoundaryAt(point) case final before?) {
+      surface.place(point);
+      _longPressBoundary = (before: before, revision: c.editor.revision);
+      unawaited(Feedback.forLongPress(context));
+      return;
+    }
+    final word = surface.wordAt(point);
     _longPressWord = word;
     _command(SetSelection(word.$1, word.$2));
     unawaited(Feedback.forLongPress(context));
@@ -1146,6 +1158,20 @@ class FlarkEditorWidgetState extends State<FlarkEditorWidget> {
   }
 
   void _longPressEnd(LongPressEndDetails details) {
+    final boundary = _longPressBoundary;
+    _longPressBoundary = null;
+    if (boundary != null) {
+      if (c.editor.revision != boundary.revision ||
+          c.fenceBoundaryBefore != boundary.before)
+        return;
+      final menu = widget.onContextMenuRequested;
+      if (menu != null) {
+        menu(details.globalPosition);
+      } else {
+        _showTouchSelection();
+      }
+      return;
+    }
     if (_longPressWord == null) return;
     _longPressWord = null;
     _touchSelection?.hideMagnifier();
@@ -1167,7 +1193,9 @@ class FlarkEditorWidgetState extends State<FlarkEditorWidget> {
     final point = surface.globalToLocal(details.globalPosition);
     final selection = c.editor.selection;
     final menu = widget.onContextMenuRequested;
-    if (menu != null && !selection.isCollapsed) {
+    if (menu != null &&
+        !selection.isCollapsed &&
+        surface.fenceBoundaryAt(point) == null) {
       final offset = surface.sourceAt(point);
       if (selection.start <= offset && offset < selection.end) {
         menu(details.globalPosition);
@@ -1197,6 +1225,7 @@ class FlarkEditorWidgetState extends State<FlarkEditorWidget> {
   /// A long press the platform cancels after it began keeps its selection
   /// and handles, without the magnifier or menu.
   void _longPressCancel() {
+    _longPressBoundary = null;
     if (_longPressWord == null) return;
     _longPressWord = null;
     _touchSelection?.hideMagnifier();

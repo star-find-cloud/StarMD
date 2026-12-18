@@ -1024,6 +1024,15 @@ class RenderFlarkSurface extends RenderBox
     ];
   }
 
+  bool _isClosedBoundaryFence(ProjectedRow? row) =>
+      !readOnly &&
+      controller is FlarkController &&
+      row != null &&
+      row.fenced &&
+      (_snapshot as FlarkLiveSnapshot).document.model.blockFlags(row.block) &
+              BlockFlag.closed !=
+          0;
+
   // Input can arrive several times before Flutter lays out the next frame.
   // Geometry must use the current source and selection, including in that burst.
   void _prepareRows({bool duringLayout = false, int? readingSource}) {
@@ -1066,17 +1075,10 @@ class RenderFlarkSurface extends RenderBox
         : null;
     final paragraphHeight =
         textScaler.scale(style.fontSize!) * (style.height ?? 1.4);
-    bool closedFence(ProjectedRow? row) =>
-        !readOnly &&
-        controller is FlarkController &&
-        row != null &&
-        row.fenced &&
-        (_snapshot as FlarkLiveSnapshot).document.model.blockFlags(row.block) &
-                BlockFlag.closed !=
-            0;
     final hadLeadingParagraph = _leadingParagraph != null;
     _leadingParagraph =
-        closedFence(all?.firstOrNull) && !controller.text.startsWith('\n')
+        _isClosedBoundaryFence(all?.firstOrNull) &&
+            !controller.text.startsWith('\n')
         ? Rect.fromLTWH(_padding, _padding, 1.5, paragraphHeight)
         : null;
     final oldFirst = _firstRow;
@@ -1586,7 +1588,7 @@ class RenderFlarkSurface extends RenderBox
     if (last != null &&
         end == all?.length &&
         !controller.text.endsWith('\n') &&
-        closedFence(last.row)) {
+        _isClosedBoundaryFence(last.row)) {
       _trailingParagraph = Rect.fromLTWH(
         _padding,
         last.overflow?.track.bottom ?? last.rect.bottom,
@@ -1777,7 +1779,11 @@ class RenderFlarkSurface extends RenderBox
   }
 
   Rect _laidOutCaretRectAt(int source, {int? tableCell}) {
-    if (_trailingParagraph != null && source == controller.text.length) {
+    // A collapsed preview has no editable source painted at this offset.
+    // For ordinary fences EOF may be the real caret of a compact code body.
+    if (_trailingParagraph != null &&
+        source == controller.text.length &&
+        !_rows.last.showSource) {
       return _trailingParagraph!;
     }
     final (index, offset) = _display(source, tableCell: tableCell);
@@ -1816,7 +1822,7 @@ class RenderFlarkSurface extends RenderBox
     _prepareRows();
     final layout = _rowAt(point);
     final preview = layout.preview;
-    if (preview == null || _belowFinalFence(point)) return null;
+    if (preview == null || _fenceBoundaryAt(point) != null) return null;
     final bounds = layout.showSource ? layout.previewRect : layout.rect;
     return bounds.contains(point)
         ? (row: layout.row!.index, preview: preview)
@@ -1825,6 +1831,7 @@ class RenderFlarkSurface extends RenderBox
 
   ProjectedRow? projectedRowAt(Offset position) {
     _prepareRows();
+    if (_fenceBoundaryAt(position) != null) return null;
     final layout = _rowAt(position);
     return layout.rect.contains(position) ? layout.row : null;
   }
@@ -1855,11 +1862,8 @@ class RenderFlarkSurface extends RenderBox
   }
 
   ({int source, bool lineEnd}) _hitAt(Offset position) {
-    if (_leadingParagraph != null && position.dy < _contentTop) {
-      return (source: 0, lineEnd: false);
-    }
-    if (_belowFinalFence(position)) {
-      return (source: controller.text.length, lineEnd: false);
+    if (_fenceBoundaryAt(position) case final before?) {
+      return (source: before ? 0 : controller.text.length, lineEnd: false);
     }
     final row = _rowAt(position);
     if (!row.showSource || row.previewRect.contains(position)) {
@@ -1957,19 +1961,29 @@ class RenderFlarkSurface extends RenderBox
     null => false,
   };
 
+  bool? _fenceBoundaryAt(Offset point) {
+    if (_leadingParagraph != null && _firstRow == 0) {
+      final first = _rows.first;
+      final top = first.showSource
+          ? first.blockRect.top
+          : first.previewRect.top;
+      if (point.dy < top) return true;
+    }
+    return _belowFinalFence(point) ? false : null;
+  }
+
+  /// The side of a closed fence at a document edge, or null for editable text.
+  bool? fenceBoundaryAt(Offset point) {
+    _prepareRows();
+    return _fenceBoundaryAt(point);
+  }
+
   bool place(Offset point, {bool extend = false}) {
     _prepareRows();
-    if (!extend) {
-      if (_leadingParagraph != null && point.dy < _contentTop) {
-        return (controller as FlarkController).placeAtFenceBoundary(
-          before: true,
-        );
-      }
-      if (_belowFinalFence(point)) {
-        return (controller as FlarkController).placeAtFenceBoundary(
-          before: false,
-        );
-      }
+    if (_fenceBoundaryAt(point) case final before? when !extend) {
+      return (controller as FlarkController).placeAtFenceBoundary(
+        before: before,
+      );
     }
     final layout = _rowAt(point), row = layout.row;
     if (!layout.showSource || layout.previewRect.contains(point)) {
@@ -2011,6 +2025,10 @@ class RenderFlarkSurface extends RenderBox
   }
 
   void selectWordAt(Offset point) {
+    if (fenceBoundaryAt(point) != null) {
+      place(point);
+      return;
+    }
     final (start, end) = wordAt(point);
     controller.command(SetSelection(start, end));
   }
@@ -2108,14 +2126,23 @@ class RenderFlarkSurface extends RenderBox
 
   bool movePastFenceBoundary({required bool before}) {
     _prepareRows();
-    if ((before ? _leadingParagraph : _trailingParagraph) == null ||
+    final snapshot = _snapshot;
+    if (snapshot is! FlarkLiveSnapshot ||
         _fenceBoundaryBefore != null ||
-        !_snapshot.selection.isCollapsed) {
+        !snapshot.selection.isCollapsed) {
       return false;
     }
-    final row = before
-        ? (_snapshot as FlarkLiveSnapshot).projection.rows.first
-        : _rows.last.row!;
+    // The caret can be on a row outside the viewport. Only drawing and
+    // pointer hit testing depend on that row's measured rectangle.
+    final rows = snapshot.projection.rows;
+    final row = before ? rows.firstOrNull : rows.lastOrNull;
+    if (row == null ||
+        !_isClosedBoundaryFence(row) ||
+        (before
+            ? snapshot.source.startsWith('\n')
+            : snapshot.source.endsWith('\n'))) {
+      return false;
+    }
     if (_snapshot.selection.extent !=
         row.sourceForDisplay(before ? 0 : row.text.length)) {
       return false;

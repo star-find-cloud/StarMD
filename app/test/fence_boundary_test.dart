@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:flark_flutter/flark_flutter_legacy.dart' as live;
 import 'package:flark_flutter/src/surface.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -83,6 +84,166 @@ void main() {
     }
     await tester.pumpWidget(const SizedBox());
   });
+
+  for (final before in [true, false]) {
+    testWidgets('long press outside fence does not select code ($before)', (
+      tester,
+    ) async {
+      const original = '~~~dart\ncode\n~~~';
+      final (session, doc) = await _open(tester, original, android: true);
+      final surface = _surface(tester);
+      final body = surface.caretRectAt(original.indexOf('o')).center;
+      final outside = surface.localToGlobal(Offset(35, before ? 12 : 300));
+      final clipboard = tester.binding.defaultBinaryMessenger;
+      clipboard.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+        if (call.method == 'Clipboard.getData') return {'text': '正文'};
+        if (call.method == 'Clipboard.hasStrings') return {'value': true};
+        return null;
+      });
+      addTearDown(() {
+        clipboard.setMockMethodCallHandler(SystemChannels.platform, null);
+      });
+
+      await tester.longPressAt(surface.localToGlobal(body));
+      await tester.pumpAndSettle();
+      expect(doc.input.selectedText, 'code');
+      await tester.tapAt(outside);
+      await tester.pumpAndSettle();
+      final canceled = await tester.startGesture(outside);
+      await tester.pump(kLongPressTimeout + const Duration(milliseconds: 10));
+      await canceled.cancel();
+      await tester.pumpAndSettle();
+      expect(find.text('Paste'), findsNothing);
+      expect(session.revision, 0);
+      expect(doc.engine.history.canUndo, isFalse);
+
+      await tester.longPressAt(outside);
+      await tester.pumpAndSettle();
+      expect(doc.input.fenceBoundaryBefore, before);
+      expect(doc.input.selectedText, isEmpty);
+      final cut = find.ancestor(
+        of: find.text('Cut'),
+        matching: find.byWidgetPredicate((widget) => widget is PopupMenuItem),
+      );
+      expect(tester.widget<PopupMenuItem>(cut).enabled, isFalse);
+      expect(session.revision, 0);
+      await tester.tap(find.text('Paste'));
+      await tester.pumpAndSettle();
+      expect(session.text, before ? '正文\n$original' : '$original\n正文');
+      doc.input.command(const live.Undo());
+      expect(session.text, original);
+      await tester.pumpWidget(const SizedBox());
+    });
+  }
+
+  testWidgets('upper fence inset belongs to the paragraph, not the code', (
+    tester,
+  ) async {
+    const original = '~~~dart\ncode\n~~~';
+    final (session, doc) = await _open(tester, original);
+    final surface = _surface(tester);
+    await tester.tapAt(surface.localToGlobal(const Offset(35, 12)));
+    await tester.pumpAndSettle();
+    // Just beyond the paragraph's caret, still above the painted header.
+    final edge = Offset(35, surface.caretRect.bottom + 2);
+    await tester.tapAt(surface.localToGlobal(edge));
+    await tester.pump(kDoubleTapTimeout);
+    await tester.pumpAndSettle();
+    expect(doc.input.fenceBoundaryBefore, isTrue);
+    expect(session.revision, 0);
+    doc.input.command(const live.InsertText('正文'));
+    expect(session.text, '正文\n$original');
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('compact fence draws its code caret above the outside caret', (
+    tester,
+  ) async {
+    const original = '~~~dart\n~~~';
+    final (session, doc) = await _open(tester, original);
+    final surface = _surface(tester);
+    doc.input.command(const live.PlaceCaret(0, 0));
+    await tester.pumpAndSettle();
+    final inside = surface.caretRect;
+    expect(
+      inside.top,
+      greaterThanOrEqualTo(surface.codeLanguageRect(0)!.bottom),
+    );
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+    await tester.pumpAndSettle();
+    expect(doc.input.fenceBoundaryBefore, isFalse);
+    expect(surface.caretRect.top, greaterThan(inside.top));
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+    await tester.pumpAndSettle();
+    expect(surface.caretRect, inside);
+    expect(session.revision, 0);
+    doc.input.command(const live.InsertText('x'));
+    expect(session.text, '~~~dart\nx\n~~~');
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  for (final eol in ['\n', '\r\n']) {
+    testWidgets(
+      'multiline boundary paste preserves copy offsets (${eol.length})',
+      (tester) async {
+        final original = ['~~~dart', 'code', '~~~'].join(eol);
+        final (session, doc) = await _open(tester, original);
+        final row = doc.engine.document.projection.rows.single;
+        doc.input.command(live.PlaceCaret(row.index, 0));
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+        doc.input.command(const live.Paste('a\r\nb\rc'));
+        final edited = ['a', 'b', 'c', original].join(eol);
+        expect(session.text, edited);
+        expect(doc.input.value.selection.extentOffset, 5);
+        final index = doc.engine.source.indexOf('code') + 1;
+        doc.input.command(live.SetSelection(index, index + 1));
+        expect(doc.input.selectedText, 'o');
+        expect(doc.copySelectionText(), 'o');
+        doc.input.command(const live.Undo());
+        expect(session.text, original);
+        doc.input.command(const live.Redo());
+        expect(session.text, edited);
+        await tester.pumpWidget(const SizedBox());
+      },
+    );
+  }
+
+  for (final before in [true, false]) {
+    testWidgets('horizontal arrow crosses a scrolled-away fence ($before)', (
+      tester,
+    ) async {
+      const code = '~~~dart\ncode\n~~~';
+      final sections = '# 标题\n\n' * 320;
+      final original = before ? '$code\n$sections' : '$sections$code';
+      final (session, doc) = await _open(tester, original);
+      final scroll = tester
+          .state<ScrollableState>(find.byType(Scrollable))
+          .position;
+      if (!before) {
+        scroll.jumpTo(scroll.maxScrollExtent);
+        await tester.pumpAndSettle();
+      }
+      final rows = doc.engine.document.projection.rows;
+      final row = before ? rows.first : rows.last;
+      doc.input.command(
+        live.PlaceCaret(row.index, before ? 0 : row.text.length),
+      );
+      await tester.pumpAndSettle();
+      scroll.jumpTo(before ? scroll.maxScrollExtent : 0);
+      await tester.pumpAndSettle();
+      final (from, to) = _surface(tester).laidOutLines!;
+      expect(row.index < from || row.index >= to, isTrue);
+      await tester.sendKeyEvent(
+        before ? LogicalKeyboardKey.arrowLeft : LogicalKeyboardKey.arrowRight,
+      );
+      await tester.pumpAndSettle();
+      expect(doc.input.fenceBoundaryBefore, before);
+      expect(session.revision, 0);
+      doc.input.command(const live.InsertText('正文'));
+      expect(session.text, before ? '正文\n$original' : '$original\n正文');
+      await tester.pumpWidget(const SizedBox());
+    });
+  }
 
   testWidgets('hand-typed fence completion exits in both directions', (
     tester,
@@ -242,6 +403,9 @@ void main() {
     );
   }
 }
+
+RenderFlarkSurface _surface(WidgetTester tester) =>
+    tester.renderObject<RenderFlarkSurface>(find.byType(FlarkSurface));
 
 Future<(DocumentSession, LiveDocumentController)> _open(
   WidgetTester tester,
