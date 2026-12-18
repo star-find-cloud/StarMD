@@ -164,9 +164,13 @@ void main() {
     );
     await tester.pumpAndSettle();
     Future<void> picker() async {
-      final label =
-          tester.getTopLeft(find.byType(LiveDocumentEditor)) +
-          const Offset(26, 32);
+      final surface = tester.renderObject<RenderFlarkSurface>(
+        find.byType(FlarkSurface),
+      );
+      final header = surface.codeLanguageRect(0)!;
+      final label = surface.localToGlobal(
+        header.centerLeft + const Offset(10, 0),
+      );
       await tester.tapAt(label);
       await tester.pumpAndSettle();
       expect(tester.getRect(find.byType(TextField)).contains(label), isTrue);
@@ -304,6 +308,25 @@ void main() {
         await tester.pumpAndSettle();
         expect(find.textContaining('Source mode'), findsNothing);
         controller.input.sourceMode(false);
+        await tester.pumpAndSettle();
+        final original = session.text;
+        final revision = session.revision;
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+        await tester.pumpAndSettle();
+        expect(controller.input.value.selection.extentOffset, 0);
+        expect(session.revision, revision);
+        controller.input.command(const live.Paste('标题'));
+        expect(session.text, '标题\n$original');
+        controller.input.command(const live.Undo());
+        expect(session.text, original);
+        final row = controller.engine.document.projection.rows.first;
+        controller.input.command(live.PlaceCaret(row.index, row.text.length));
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+        await tester.pumpAndSettle();
+        expect(controller.input.value.selection.extentOffset, original.length);
+        const appended = '正文';
+        controller.input.command(const live.Paste(appended));
+        expect(session.text, '$original$appended');
         expect(tester.takeException(), isNull);
         await tester.pumpWidget(const SizedBox());
         controller.dispose();

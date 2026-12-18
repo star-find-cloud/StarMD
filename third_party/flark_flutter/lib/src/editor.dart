@@ -818,8 +818,10 @@ class FlarkEditorWidgetState extends State<FlarkEditorWidget> {
     _goal = null;
     if (command is MoveCaret &&
         !command.extend &&
-        command.direction == MoveDirection.forward &&
-        _surface?.movePastFinalPreview() == true) {
+        _surface?.movePastFenceBoundary(
+              before: command.direction == MoveDirection.backward,
+            ) ==
+            true) {
       return true;
     }
     return c.command(command);

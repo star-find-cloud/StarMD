@@ -1,5 +1,6 @@
 import 'dart:math' as math;
 import 'dart:ui' as ui;
+
 import 'package:flark/flark.dart';
 import 'package:flark/code.dart';
 import 'package:flark/render_model.dart' show BlockFlag;
@@ -10,6 +11,7 @@ import 'package:flutter/foundation.dart'
 import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
+
 import 'controller.dart';
 import 'theme.dart';
 import 'source_window.dart';
@@ -396,10 +398,10 @@ class RenderFlarkSurface extends RenderBox
   ({FlarkEditorSnapshot snapshot, int source, double y, double pixels})?
   _readingAnchor;
   double _contentHeight = 0;
-  Rect? _trailingParagraph;
-  bool get _atTrailingParagraph => switch (controller) {
-    FlarkController(:final atTrailingParagraph) => atTrailingParagraph,
-    _ => false,
+  Rect? _leadingParagraph, _trailingParagraph;
+  bool? get _fenceBoundaryBefore => switch (controller) {
+    FlarkController(:final fenceBoundaryBefore) => fenceBoundaryBefore,
+    _ => null,
   };
 
   /// Leaders for the selection handles, painted at the bottom of the
@@ -479,6 +481,7 @@ class RenderFlarkSurface extends RenderBox
       viewportHeight > 0 ? viewportHeight : size.height;
 
   double get _padding => metric(FlarkMetric.documentPadding);
+  double get _contentTop => _leadingParagraph?.bottom ?? _padding;
   static const _caretPrototype = Rect.fromLTWH(0, 0, 1.5, 22);
 
   void update(
@@ -1045,7 +1048,7 @@ class RenderFlarkSurface extends RenderBox
             fencePreviewBuilder != null &&
             focused &&
             !readOnly &&
-            !_atTrailingParagraph
+            _fenceBoundaryBefore == null
         ? (_snapshot as FlarkLiveSnapshot).document.caretRow.index
         : editingCodeRow ?? -1;
     final content = _snapshot is FlarkLiveSnapshot
@@ -1060,6 +1063,21 @@ class RenderFlarkSurface extends RenderBox
     _windowDirty = false;
     final all = _snapshot is FlarkLiveSnapshot
         ? (_snapshot as FlarkLiveSnapshot).projection.rows
+        : null;
+    final paragraphHeight =
+        textScaler.scale(style.fontSize!) * (style.height ?? 1.4);
+    bool closedFence(ProjectedRow? row) =>
+        !readOnly &&
+        controller is FlarkController &&
+        row != null &&
+        row.fenced &&
+        (_snapshot as FlarkLiveSnapshot).document.model.blockFlags(row.block) &
+                BlockFlag.closed !=
+            0;
+    final hadLeadingParagraph = _leadingParagraph != null;
+    _leadingParagraph =
+        closedFence(all?.firstOrNull) && !controller.text.startsWith('\n')
+        ? Rect.fromLTWH(_padding, _padding, 1.5, paragraphHeight)
         : null;
     final oldFirst = _firstRow;
     final oldHeights = _heights;
@@ -1084,7 +1102,7 @@ class RenderFlarkSurface extends RenderBox
                 .displayForSource(readingSource)
                 ?.row;
       final y = readingRow == null
-          ? math.max(0.0, scrollOffset - _padding)
+          ? math.max(0.0, scrollOffset - _contentTop)
           : heights.top(readingRow);
       anchor = readingRow ?? heights.at(y);
       anchorTop = heights.top(anchor);
@@ -1115,6 +1133,7 @@ class RenderFlarkSurface extends RenderBox
       _heights = null;
     }
     if (sameContent &&
+        hadLeadingParagraph == (_leadingParagraph != null) &&
         start == oldFirst &&
         (all == null || end - start == _rows.length))
       return;
@@ -1238,7 +1257,7 @@ class RenderFlarkSurface extends RenderBox
     var firstCell = 0;
     final tables = <int, _ColumnLayout>{};
     var sourceOffset = window?.start ?? 0,
-        y = _padding + (_heights?.top(start) ?? 0);
+        y = _contentTop + (_heights?.top(start) ?? 0);
     var tableRow = -1, tableTop = 0.0, tableHeight = 0.0;
     for (var i = 0; i < count; i++) {
       final row = projected?[i];
@@ -1564,27 +1583,20 @@ class RenderFlarkSurface extends RenderBox
     }
     _trailingParagraph = null;
     final last = next.lastOrNull;
-    if (!readOnly &&
-        controller is FlarkController &&
-        last != null &&
+    if (last != null &&
         end == all?.length &&
-        last.preview != null &&
         !controller.text.endsWith('\n') &&
-        (_snapshot as FlarkLiveSnapshot).document.model.blockFlags(
-                  last.row!.block,
-                ) &
-                BlockFlag.closed !=
-            0) {
+        closedFence(last.row)) {
       _trailingParagraph = Rect.fromLTWH(
         _padding,
-        last.rect.bottom,
+        last.overflow?.track.bottom ?? last.rect.bottom,
         1.5,
-        textScaler.scale(style.fontSize!) * (style.height ?? 1.4),
+        paragraphHeight,
       );
     }
     final bottom = heights == null
         ? y + tableHeight
-        : _padding + heights.top(heights.rows.length);
+        : _contentTop + heights.top(heights.rows.length);
     final previousHeight = _contentHeight;
     _contentHeight = (_trailingParagraph?.bottom ?? bottom) + _padding;
     if (duringLayout &&
@@ -1682,8 +1694,12 @@ class RenderFlarkSurface extends RenderBox
     if (_layoutWidth == null) return Rect.zero;
     // Preparing rows catches the snapshot up with unpainted input.
     _prepareRows();
-    if (_atTrailingParagraph && _trailingParagraph != null)
-      return _trailingParagraph!;
+    final boundary = switch (_fenceBoundaryBefore) {
+      true => _leadingParagraph,
+      false => _trailingParagraph,
+      null => null,
+    };
+    if (boundary != null) return boundary;
     final selection = _snapshot.selection;
     return caretRectAt(selection.extent, tableCell: selection.tableCell);
   }
@@ -1766,7 +1782,7 @@ class RenderFlarkSurface extends RenderBox
     }
     final (index, offset) = _display(source, tableCell: tableCell);
     if (index < 0 || index >= _rows.length) {
-      final top = _padding + _heights!.top(index + _firstRow);
+      final top = _contentTop + _heights!.top(index + _firstRow);
       return Rect.fromLTWH(
         _padding,
         top,
@@ -1800,7 +1816,7 @@ class RenderFlarkSurface extends RenderBox
     _prepareRows();
     final layout = _rowAt(point);
     final preview = layout.preview;
-    if (preview == null || _belowFinalPreview(point)) return null;
+    if (preview == null || _belowFinalFence(point)) return null;
     final bounds = layout.showSource ? layout.previewRect : layout.rect;
     return bounds.contains(point)
         ? (row: layout.row!.index, preview: preview)
@@ -1839,7 +1855,10 @@ class RenderFlarkSurface extends RenderBox
   }
 
   ({int source, bool lineEnd}) _hitAt(Offset position) {
-    if (_belowFinalPreview(position)) {
+    if (_leadingParagraph != null && position.dy < _contentTop) {
+      return (source: 0, lineEnd: false);
+    }
+    if (_belowFinalFence(position)) {
       return (source: controller.text.length, lineEnd: false);
     }
     final row = _rowAt(position);
@@ -1927,13 +1946,30 @@ class RenderFlarkSurface extends RenderBox
     return controller.command(const ToggleTask());
   }
 
-  bool _belowFinalPreview(Offset point) =>
-      _trailingParagraph != null && point.dy >= _rows.last.previewRect.bottom;
+  bool _belowFinalFence(Offset point) => switch (_trailingParagraph) {
+    final paragraph? =>
+      point.dy >=
+          (_rows.last.overflow != null
+              ? paragraph.top
+              : _rows.last.preview != null
+              ? _rows.last.previewRect.bottom
+              : _rows.last.blockRect.bottom),
+    null => false,
+  };
 
   bool place(Offset point, {bool extend = false}) {
     _prepareRows();
-    if (!extend && _belowFinalPreview(point)) {
-      return (controller as FlarkController).placeAfterPreview();
+    if (!extend) {
+      if (_leadingParagraph != null && point.dy < _contentTop) {
+        return (controller as FlarkController).placeAtFenceBoundary(
+          before: true,
+        );
+      }
+      if (_belowFinalFence(point)) {
+        return (controller as FlarkController).placeAtFenceBoundary(
+          before: false,
+        );
+      }
     }
     final layout = _rowAt(point), row = layout.row;
     if (!layout.showSource || layout.previewRect.contains(point)) {
@@ -2070,16 +2106,21 @@ class RenderFlarkSurface extends RenderBox
         );
   }
 
-  bool movePastFinalPreview() {
+  bool movePastFenceBoundary({required bool before}) {
     _prepareRows();
-    if (_trailingParagraph == null ||
-        _atTrailingParagraph ||
-        !_snapshot.selection.isCollapsed)
+    if ((before ? _leadingParagraph : _trailingParagraph) == null ||
+        _fenceBoundaryBefore != null ||
+        !_snapshot.selection.isCollapsed) {
       return false;
-    final row = _rows.last.row!;
-    if (_snapshot.selection.extent != row.sourceForDisplay(row.text.length))
+    }
+    final row = before
+        ? (_snapshot as FlarkLiveSnapshot).projection.rows.first
+        : _rows.last.row!;
+    if (_snapshot.selection.extent !=
+        row.sourceForDisplay(before ? 0 : row.text.length)) {
       return false;
-    return (controller as FlarkController).placeAfterPreview();
+    }
+    return (controller as FlarkController).placeAtFenceBoundary(before: before);
   }
 
   void _prepareKeyboardTarget() {
@@ -2094,11 +2135,11 @@ class RenderFlarkSurface extends RenderBox
   bool vertical(bool down, {bool extend = false, double? goalX}) {
     _prepareKeyboardTarget();
     final caret = caretRect;
-    if (_atTrailingParagraph) {
-      if (down) return false;
-      final row = _rows.last.row!;
+    if (_fenceBoundaryBefore case final before?) {
+      if (down != before) return false;
+      final row = before ? _rows.first.row! : _rows.last.row!;
       return controller.command(
-        PlaceCaret(row.index, row.text.length, extend: extend),
+        PlaceCaret(row.index, before ? 0 : row.text.length, extend: extend),
       );
     }
     final (index, _) = _display(
@@ -2124,8 +2165,12 @@ class RenderFlarkSurface extends RenderBox
     if (!extend &&
         (adjacent < 0 || adjacent >= lines.length) &&
         (down ? index == _rows.length - 1 : index == 0)) {
-      if (down && _trailingParagraph != null) {
-        return (controller as FlarkController).placeAfterPreview();
+      if (down
+          ? _trailingParagraph != null
+          : _leadingParagraph != null && _firstRow == 0) {
+        return (controller as FlarkController).placeAtFenceBoundary(
+          before: !down,
+        );
       }
       return false;
     }
@@ -2148,7 +2193,7 @@ class RenderFlarkSurface extends RenderBox
   /// source of its own to move within.
   ({int target, _RowLayout row, int at})? _lineEdge(bool end) {
     _prepareKeyboardTarget();
-    if (_atTrailingParagraph) return null;
+    if (_fenceBoundaryBefore != null) return null;
     final selection = _snapshot.selection;
     if (selection.tableCell != null) return null;
     final (index, offset) = _display(selection.extent);
@@ -2589,7 +2634,7 @@ class RenderFlarkSurface extends RenderBox
         searchPageOffset == null &&
             focused &&
             !readOnly &&
-            (selected.isCollapsed || _atTrailingParagraph)
+            (selected.isCollapsed || _fenceBoundaryBefore != null)
         ? caretRect
         : null;
     final caret = candidateCaret != null && candidateCaret.overlaps(visible)
