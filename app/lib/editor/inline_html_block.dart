@@ -1,5 +1,6 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:html/dom.dart' as dom;
 import 'package:html/parser.dart' as html;
 
@@ -7,6 +8,7 @@ import '../core/errors/app_error.dart';
 import '../files/workspace_references.dart';
 import '../l10n/strings.dart';
 import '../ui/offline_html_page.dart';
+import '../ui/offline_html_viewport.dart';
 import '../ui/prototype_widgets.dart';
 
 /// A reference owns its approval and runtime, not the Markdown document.
@@ -20,6 +22,8 @@ class InlineHtmlReference extends StatefulWidget {
     required this.visible,
     required this.clip,
     required this.onRunning,
+    required this.onDesktopViewport,
+    required this.onExpanded,
     this.onReplace,
     this.onRemove,
   });
@@ -31,8 +35,13 @@ class InlineHtmlReference extends StatefulWidget {
   final bool visible;
   final Rect clip;
   final ValueChanged<bool> onRunning;
+  final ValueChanged<OfflineHtmlViewport> onDesktopViewport;
+  final ValueChanged<bool> onExpanded;
   final VoidCallback? onReplace;
   final VoidCallback? onRemove;
+
+  /// One toolbar row and the card's bottom margin.
+  static const cardChromeHeight = 56.0;
 
   @override
   State<InlineHtmlReference> createState() => _InlineHtmlReferenceState();
@@ -43,6 +52,12 @@ class _InlineHtmlReferenceState extends State<InlineHtmlReference> {
   String? _problem;
   bool _busy = false;
   bool _running = false;
+  final _portal = OverlayPortalController();
+  final _runtime = GlobalKey();
+  OfflineHtmlViewport? _desktopViewport;
+  LocalHistoryEntry? _expandedHistory;
+  FocusNode? _returnFocus;
+  bool _disposing = false;
 
   @override
   void initState() {
@@ -65,6 +80,144 @@ class _InlineHtmlReferenceState extends State<InlineHtmlReference> {
   }
 
   bool get _current => mounted && widget.current();
+
+  bool get _desktopAndroid =>
+      _desktopViewport != null &&
+      Theme.of(context).platform == TargetPlatform.android;
+
+  void _setDesktopViewport(OfflineHtmlViewport viewport) {
+    final old = _desktopViewport;
+    if (!_current ||
+        !_running ||
+        _portal.isShowing ||
+        old?.width == viewport.width && old?.height == viewport.height) {
+      return;
+    }
+    setState(() => _desktopViewport = viewport);
+    widget.onDesktopViewport(viewport);
+  }
+
+  void _expand() {
+    if (!_current || !_running || !widget.visible || _portal.isShowing) return;
+    final route = ModalRoute.of(context);
+    _returnFocus = FocusManager.instance.primaryFocus;
+    if (route != null) {
+      _expandedHistory = LocalHistoryEntry(onRemove: _returnToDocument);
+      route.addLocalHistoryEntry(_expandedHistory!);
+    }
+    setState(_portal.show);
+    widget.onExpanded(true);
+  }
+
+  void _collapse() {
+    final history = _expandedHistory;
+    if (history == null) {
+      _returnToDocument();
+    } else {
+      history.remove();
+    }
+  }
+
+  void _returnToDocument() {
+    _expandedHistory = null;
+    if (!mounted || _disposing || !_portal.isShowing) return;
+    setState(_portal.hide);
+    widget.onExpanded(false);
+    final previous = _returnFocus;
+    _returnFocus = null;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (_current && !_portal.isShowing && previous?.context != null) {
+        previous!.requestFocus();
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    _disposing = true;
+    _expandedHistory?.remove();
+    super.dispose();
+  }
+
+  Widget _surface({required bool expanded}) {
+    final seen = _seen!;
+    return OfflineHtmlSurface(
+      key: _runtime,
+      references: widget.references,
+      path: seen.path,
+      current: widget.current,
+      globalClip: expanded ? null : widget.clip,
+      visible: widget.visible,
+      desktopViewport: _desktopAndroid ? _desktopViewport : null,
+      onDesktopViewport: Theme.of(context).platform == TargetPlatform.android
+          ? _setDesktopViewport
+          : null,
+      approvedBytes: seen.inspection.bytes,
+      blockedDependencies: seen.inspection.links.any(
+        (link) =>
+            link.status == ReferenceStatus.external ||
+            link.status == ReferenceStatus.outsideProject,
+      ),
+    );
+  }
+
+  Widget _expandedPreview(BuildContext context) {
+    final s = Strings(Localizations.localeOf(context).languageCode == 'zh');
+    final back = s.get('inlineHtmlReturn');
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        ModalBarrier(
+          color: Theme.of(context).colorScheme.scrim,
+          onDismiss: _collapse,
+          semanticsLabel: back,
+        ),
+        SafeArea(
+          child: RotatedBox(
+            // Rotate this presentation only, never the reader underneath.
+            quarterTurns:
+                _desktopAndroid &&
+                    MediaQuery.orientationOf(context) == Orientation.portrait
+                ? 1
+                : 0,
+            child: FocusScope(
+              autofocus: true,
+              child: CallbackShortcuts(
+                bindings: {
+                  const SingleActivator(LogicalKeyboardKey.escape): _collapse,
+                },
+                child: Material(
+                  color: Theme.of(context).colorScheme.surface,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Row(
+                        children: [
+                          TextButton.icon(
+                            onPressed: _collapse,
+                            icon: const Icon(Icons.arrow_back),
+                            label: Text(back),
+                          ),
+                          Expanded(
+                            child: Text(
+                              _seen!.path,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                        ],
+                      ),
+                      Expanded(child: _surface(expanded: true)),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
 
   Future<({String path, HtmlInspection inspection})?> _inspect() async {
     final refs = widget.references;
@@ -176,7 +329,14 @@ class _InlineHtmlReferenceState extends State<InlineHtmlReference> {
   };
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => OverlayPortal(
+    controller: _portal,
+    overlayLocation: OverlayChildLocation.rootOverlay,
+    overlayChildBuilder: _expandedPreview,
+    child: _buildCard(context),
+  );
+
+  Widget _buildCard(BuildContext context) {
     final s = Strings(Localizations.localeOf(context).languageCode == 'zh');
     final seen = _seen;
     final missing = _problem == 'projectReferenceMissing';
@@ -192,100 +352,115 @@ class _InlineHtmlReferenceState extends State<InlineHtmlReference> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Row(
-            children: [
-              Expanded(
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 12),
-                  child: widget.onReplace == null
-                      ? Text(path, maxLines: 1, overflow: TextOverflow.ellipsis)
-                      : Align(
-                          alignment: AlignmentDirectional.centerStart,
-                          child: TextButton(
-                            onPressed: _busy ? null : widget.onReplace,
-                            child: Text(
-                              path,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
+          SizedBox(
+            height: InlineHtmlReference.cardChromeHeight - 8,
+            child: Row(
+              children: [
+                Expanded(
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 12),
+                    child: widget.onReplace == null
+                        ? Text(
+                            path,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          )
+                        : Align(
+                            alignment: AlignmentDirectional.centerStart,
+                            child: TextButton(
+                              onPressed: _busy ? null : widget.onReplace,
+                              child: Text(
+                                path,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
                             ),
                           ),
-                        ),
+                  ),
                 ),
-              ),
-              Flexible(
-                flex: 2,
-                child: Tooltip(
-                  message: action,
-                  child: TextButton(
-                    onPressed: _busy
-                        ? null
-                        : missing && widget.onReplace != null
-                        ? widget.onReplace
-                        : _running
-                        ? () {
-                            setState(() => _running = false);
-                            widget.onRunning(false);
-                          }
-                        : () => _run(s),
-                    child: Text(
-                      action,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
+                Flexible(
+                  flex: 2,
+                  child: Tooltip(
+                    message: action,
+                    child: TextButton(
+                      onPressed: _busy
+                          ? null
+                          : missing && widget.onReplace != null
+                          ? widget.onReplace
+                          : _running
+                          ? () {
+                              setState(() {
+                                _running = false;
+                                _desktopViewport = null;
+                              });
+                              widget.onRunning(false);
+                            }
+                          : () => _run(s),
+                      child: Text(
+                        action,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
                     ),
                   ),
                 ),
-              ),
-              if (widget.onRemove != null)
-                PopupMenuButton<bool>(
-                  tooltip: s.get('more'),
-                  color: workspaceFloatingTheme(context).colorScheme.surface,
-                  enabled: !_busy,
-                  onSelected: (remove) {
-                    if (remove) {
-                      widget.onRemove?.call();
-                    } else {
-                      widget.onReplace?.call();
-                    }
-                  },
-                  itemBuilder: (context) {
-                    final color = workspaceFloatingTheme(context)
-                        .colorScheme
-                        .onSurface;
-                    return [
-                      PopupMenuItem(
-                        value: false,
-                        child: Text(
-                          s.get('htmlReferenceReplace'),
-                          style: TextStyle(color: color),
+                if (_running && _desktopAndroid)
+                  TextButton(
+                    onPressed: widget.visible && !_portal.isShowing
+                        ? _expand
+                        : null,
+                    child: Text(s.get('inlineHtmlLandscape')),
+                  )
+                else if (_running)
+                  IconButton(
+                    onPressed: widget.visible && !_portal.isShowing
+                        ? _expand
+                        : null,
+                    tooltip: s.get('inlineHtmlExpand'),
+                    icon: const Icon(Icons.open_in_full),
+                  ),
+                if (widget.onRemove != null)
+                  PopupMenuButton<bool>(
+                    tooltip: s.get('more'),
+                    color: workspaceFloatingTheme(context).colorScheme.surface,
+                    enabled: !_busy,
+                    onSelected: (remove) {
+                      if (remove) {
+                        widget.onRemove?.call();
+                      } else {
+                        widget.onReplace?.call();
+                      }
+                    },
+                    itemBuilder: (context) {
+                      final color = workspaceFloatingTheme(context)
+                          .colorScheme
+                          .onSurface;
+                      return [
+                        PopupMenuItem(
+                          value: false,
+                          child: Text(
+                            s.get('htmlReferenceReplace'),
+                            style: TextStyle(color: color),
+                          ),
                         ),
-                      ),
-                      PopupMenuItem(
-                        value: true,
-                        child: Text(
-                          s.get('htmlReferenceRemove'),
-                          style: TextStyle(color: color),
+                        PopupMenuItem(
+                          value: true,
+                          child: Text(
+                            s.get('htmlReferenceRemove'),
+                            style: TextStyle(color: color),
+                          ),
                         ),
-                      ),
-                    ];
-                  },
-                ),
-            ],
+                      ];
+                    },
+                  ),
+              ],
+            ),
           ),
           if (_running && seen != null)
             Expanded(
-              child: OfflineHtmlSurface(
-                references: widget.references,
-                path: seen.path,
-                current: widget.current,
-                globalClip: widget.clip,
-                visible: widget.visible,
-                approvedBytes: seen.inspection.bytes,
-                blockedDependencies: seen.inspection.links.any(
-                  (link) =>
-                      link.status == ReferenceStatus.external ||
-                      link.status == ReferenceStatus.outsideProject,
-                ),
-              ),
+              child: _portal.isShowing
+                  ? const SizedBox.expand()
+                  : _surface(expanded: false),
             )
           else
             Expanded(

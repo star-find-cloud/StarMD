@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -8,6 +9,7 @@ import 'package:flutter/services.dart';
 import '../files/offline_html_session.dart';
 import '../files/workspace_references.dart';
 import '../l10n/strings.dart';
+import 'offline_html_viewport.dart';
 
 /// Native browsers receive an isolated URL and request bytes through a
 /// read-only app-side channel. The page author gets no channel or handler.
@@ -53,6 +55,8 @@ class OfflineHtmlSurface extends StatefulWidget {
     this.approvedBytes,
     this.globalClip,
     this.visible = true,
+    this.onDesktopViewport,
+    this.desktopViewport,
   });
 
   final WorkspaceReferences references;
@@ -64,6 +68,8 @@ class OfflineHtmlSurface extends StatefulWidget {
   /// Logical pixels, null only for a standalone route.
   final Rect? globalClip;
   final bool visible;
+  final ValueChanged<OfflineHtmlViewport>? onDesktopViewport;
+  final OfflineHtmlViewport? desktopViewport;
 
   @override
   State<OfflineHtmlSurface> createState() => _OfflineHtmlSurfaceState();
@@ -118,6 +124,12 @@ class _OfflineHtmlSurfaceState extends State<OfflineHtmlSurface> {
         _session.reportBlocked();
       case 'ready':
         if (mounted) setState(() => _ready = true);
+      case 'viewport':
+        if (call.arguments case final Map<Object?, Object?> metrics
+            when mounted && widget.onDesktopViewport != null) {
+          final layout = OfflineHtmlViewport.desktop(metrics);
+          if (layout != null) widget.onDesktopViewport!(layout);
+        }
       case 'failed':
         if (mounted) _fail();
     }
@@ -271,7 +283,7 @@ class _OfflineHtmlSurfaceState extends State<OfflineHtmlSurface> {
             child: _failed || !_session.active
                 ? Center(child: Text(s.get('offlineHtmlUnavailable')))
                 : LayoutBuilder(
-                    builder: (context, _) {
+                    builder: (context, constraints) {
                       if (_windows) {
                         return KeyedSubtree(
                           key: _surface,
@@ -282,13 +294,29 @@ class _OfflineHtmlSurfaceState extends State<OfflineHtmlSurface> {
                           ),
                         );
                       }
-                      return AndroidView(
-                        viewType: 'starmd/offline-html',
-                        creationParams: {
-                          'id': _id,
-                          'url': _session.entry.toString(),
-                        },
-                        creationParamsCodec: const StandardMessageCodec(),
+                      final available = math.max(1.0, constraints.maxWidth);
+                      final width = math.max(
+                        available,
+                        widget.desktopViewport?.width ?? 0.0,
+                      );
+                      return ClipRect(
+                        child: FittedBox(
+                          alignment: Alignment.topCenter,
+                          child: SizedBox(
+                            width: width,
+                            height: constraints.maxHeight * width / available,
+                            child: AndroidView(
+                              viewType: 'starmd/offline-html',
+                              creationParams: {
+                                'id': _id,
+                                'url': _session.entry.toString(),
+                                'measureViewport':
+                                    widget.onDesktopViewport != null,
+                              },
+                              creationParamsCodec: const StandardMessageCodec(),
+                            ),
+                          ),
+                        ),
                       );
                     },
                   ),

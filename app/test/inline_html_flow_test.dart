@@ -15,10 +15,136 @@ import 'package:starmd/files/document_store.dart';
 import 'package:starmd/files/workspace_browser.dart';
 import 'package:starmd/files/workspace_references.dart';
 import 'package:starmd/ui/offline_html_page.dart';
+import 'package:starmd/ui/offline_html_viewport.dart';
 
 import 'support/isolated_workspace.dart';
 
 void main() {
+  testWidgets('expansion keeps each browser, reading position and selection', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(390, 840);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    final fixture = (await tester.runAsync(IsolatedWorkspace.create))!;
+    addTearDown(fixture.dispose);
+    final browser = WorkspaceBrowser(fixture.store);
+    addTearDown(browser.dispose);
+    await tester.runAsync(() async {
+      await File('${fixture.store.root.path}/counter.html').writeAsString(
+        '<meta name="viewport" content="width=960"><p>Ticket counter</p>',
+      );
+    });
+    const marker = '![[counter.html]]';
+    const raw = 'Before\n\n$marker\n\nBetween\n\n$marker\n\nAfter';
+    final session = DocumentSession('note.md', raw, utf8.encode(raw), false);
+    final source = SourceTextController(session);
+    final controller = (await tester.runAsync(
+      () => LiveDocumentController.create(source),
+    ))!;
+    addTearDown(() {
+      controller.dispose();
+      source.dispose();
+      session.dispose();
+    });
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: ThemeData(platform: TargetPlatform.android),
+        home: Scaffold(
+          body: LiveDocumentEditor(
+            controller: controller,
+            workspaceReferences: WorkspaceReferences(browser),
+            documentPath: session.path,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final browsers = find.byType(OfflineHtmlSurface);
+    Future<void> runReference(int count) async {
+      await tester.tap(find.text('Review local dependencies').first);
+      await waitFor(tester, find.text('Run offline'));
+      await tester.tap(find.text('Run offline'));
+      await waitFor(tester, find.text('Run just once'));
+      await tester.tap(find.text('Run just once'));
+      for (var i = 0; i < 100 && browsers.evaluate().length < count; i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 20)),
+        );
+        await tester.pump(const Duration(milliseconds: 20));
+      }
+      expect(browsers, findsNWidgets(count));
+    }
+
+    await runReference(1);
+    final first = tester.element(browsers);
+    final firstState = tester.state(browsers);
+    final inlineClip = (first.widget as OfflineHtmlSurface).globalClip;
+    final back = find.text('Back to document');
+    await tester.tap(find.byTooltip('Expand preview'));
+    await tester.pumpAndSettle();
+    expect(tester.state(browsers), same(firstState));
+    expect(tester.widget<RotatedBox>(find.byType(RotatedBox)).quarterTurns, 0);
+    await tester.tap(back);
+    await tester.pumpAndSettle();
+    expect(tester.state(browsers), same(firstState));
+    expect((first.widget as OfflineHtmlSurface).globalClip, inlineClip);
+
+    // Simulate the Android native view's measured desktop layout.
+    (first.widget as OfflineHtmlSurface).onDesktopViewport!(
+      const OfflineHtmlViewport(960, 480),
+    );
+    await tester.pumpAndSettle();
+    await runReference(2);
+    expect(browsers, findsNWidgets(2));
+    final second = tester.element(browsers.last);
+    (second.widget as OfflineHtmlSurface).onDesktopViewport!(
+      const OfflineHtmlViewport(800, 360),
+    );
+    await tester.pumpAndSettle();
+    final editor = tester.state<live.FlarkEditorWidgetState>(
+      find.byType(live.FlarkEditorWidget),
+    );
+    controller.input.command(const live.SetSelection(0, 4));
+    await tester.pumpAndSettle();
+    final selection = controller.engine.selection;
+    final revision = controller.engine.revision;
+    final positions = editor.hostBlockGeometry!.blocks;
+    expect(positions, hasLength(2));
+    expect(positions.values.first.height, lessThan(400));
+
+    await tester.tap(find.text('Landscape').first);
+    await tester.pumpAndSettle();
+    expect(tester.widget<RotatedBox>(find.byType(RotatedBox)).quarterTurns, 1);
+    expect((first.widget as OfflineHtmlSurface).globalClip, isNull);
+    expect((second.widget as OfflineHtmlSurface).visible, isFalse);
+    expect(editor.hostBlockGeometry!.blocks, positions);
+    expect(controller.engine.selection, selection);
+
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(back, findsNothing);
+    expect(tester.element(browsers.first), same(first));
+    expect(tester.element(browsers.last), same(second));
+    expect((second.widget as OfflineHtmlSurface).visible, isTrue);
+    expect(editor.hostBlockGeometry!.blocks, positions);
+
+    tester.view.physicalSize = const Size(840, 390);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Landscape').first);
+    await tester.pumpAndSettle();
+    expect(tester.widget<RotatedBox>(find.byType(RotatedBox)).quarterTurns, 0);
+    await tester.tap(back);
+    await tester.pumpAndSettle();
+    expect(first.mounted, isTrue);
+    expect(second.mounted, isTrue);
+    expect(controller.engine.selection, selection);
+    expect(controller.engine.revision, revision);
+    expect(session.text, raw);
+    expect(session.dirty, isFalse);
+  });
+
   testWidgets('local embeds are mounted in order without editing Markdown', (
     tester,
   ) async {

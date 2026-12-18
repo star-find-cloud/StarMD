@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 
 import '../files/workspace_references.dart';
 import '../l10n/strings.dart';
+import '../ui/offline_html_viewport.dart';
 import 'document_source_changes.dart';
 import 'inline_html_block.dart';
 import 'live_document_controller.dart';
@@ -24,15 +25,25 @@ class _Slot {
   final _HtmlSlotKind kind;
   final String text;
   bool running = false;
+  OfflineHtmlViewport? desktopViewport;
   bool showSource;
   Rect? lastPosition;
   int length = 0;
 
   double get height => switch (kind) {
-    _HtmlSlotKind.reference => running ? 736 : 146,
+    _HtmlSlotKind.reference => _referenceHeight,
     _HtmlSlotKind.fragment => showSource ? 52 : 100,
     _HtmlSlotKind.fence => showSource ? 52 : 164,
   };
+
+  double get _referenceHeight {
+    if (!running) return 146;
+    final viewport = desktopViewport;
+    final rect = lastPosition;
+    if (viewport == null || rect == null) return 736;
+    return viewport.inlineHeight(rect.width) +
+        InlineHtmlReference.cardChromeHeight;
+  }
 }
 
 /// Hosts interactive children beside the painted editor. The editor reserves
@@ -81,6 +92,7 @@ class _InlineHtmlFlowState extends State<InlineHtmlFlow> {
   live.Projection? _projection;
   bool? _sourceMode;
   bool _pending = false;
+  _Slot? _expanded;
 
   @override
   void initState() {
@@ -140,6 +152,7 @@ class _InlineHtmlFlowState extends State<InlineHtmlFlow> {
       _sourceMode = null;
       _blockRows = {};
       _lineAnchors = {};
+      _expanded = null;
     }
   }
 
@@ -157,6 +170,7 @@ class _InlineHtmlFlowState extends State<InlineHtmlFlow> {
       // Returning from source mode requires another explicit run.
       _slots = {};
       _projection = null;
+      _expanded = null;
       return;
     }
     _projection = projection;
@@ -261,6 +275,7 @@ class _InlineHtmlFlowState extends State<InlineHtmlFlow> {
     _lineAnchors = lines;
     _slots = next;
     _positions = positions;
+    if (!_slots.containsValue(_expanded)) _expanded = null;
   }
 
   void _paint() {
@@ -373,8 +388,23 @@ class _InlineHtmlFlowState extends State<InlineHtmlFlow> {
             _slots.containsValue(slot) &&
             (widget.current?.call() ?? true),
         clip: _clip,
-        visible: _positions.containsKey(start) && !widget.covered,
-        onRunning: (value) => setState(() => slot.running = value),
+        visible:
+            !widget.covered &&
+            (_expanded == slot ||
+                (_expanded == null && _positions.containsKey(start))),
+        onRunning: (value) => setState(() {
+          slot.running = value;
+          if (!value) slot.desktopViewport = null;
+        }),
+        onDesktopViewport: (layout) =>
+            setState(() => slot.desktopViewport = layout),
+        onExpanded: (value) => setState(() {
+          if (value) {
+            _expanded = slot;
+          } else if (_expanded == slot) {
+            _expanded = null;
+          }
+        }),
       );
     }
     return Column(

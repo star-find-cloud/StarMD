@@ -28,13 +28,15 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
+import org.json.JSONObject
 
 internal class OfflineHtmlViewFactory(private val messenger: BinaryMessenger) :
     PlatformViewFactory(StandardMessageCodec.INSTANCE) {
     override fun create(context: Context, viewId: Int, args: Any?): PlatformView {
         val launch = args as Map<*, *>
         return OfflineHtmlView(
-            context, messenger, launch["id"] as String, launch["url"] as String
+            context, messenger, launch["id"] as String, launch["url"] as String,
+            launch["measureViewport"] == true
         )
     }
 }
@@ -43,13 +45,16 @@ private class OfflineHtmlView(
     context: Context,
     messenger: BinaryMessenger,
     private val id: String,
-    private val entry: String
+    private val entry: String,
+    private val measureViewport: Boolean
 ) : PlatformView {
     private val web = WebView(context)
     private val channel = MethodChannel(messenger, "starmd/offline-html/$id")
     private val main = Handler(Looper.getMainLooper())
     private val pending = ConcurrentHashMap.newKeySet<CompletableFuture<WebResourceResponse>>()
     @Volatile private var disposed = false
+    private var ready = false
+    private var measuredWidth = 0
 
     init {
         // This view deliberately never registers a JavaScript interface.
@@ -67,6 +72,9 @@ private class OfflineHtmlView(
         }
         if (Build.VERSION.SDK_INT >= 26) {
             web.importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
+        }
+        if (measureViewport) {
+            web.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> reportViewport() }
         }
         web.setDownloadListener { _, _, _, _, _ -> notify("blocked") }
         web.webChromeClient = object : WebChromeClient() {
@@ -109,7 +117,11 @@ private class OfflineHtmlView(
             }
 
             override fun onPageFinished(view: WebView, url: String) {
-                if (url == entry) notify("ready")
+                if (url == entry) {
+                    ready = true
+                    notify("ready")
+                    reportViewport()
+                }
             }
 
             override fun onReceivedError(
@@ -141,6 +153,74 @@ private class OfflineHtmlView(
     private fun notify(method: String) {
         main.post { if (!disposed) channel.invokeMethod(method, null) }
     }
+
+    private fun reportViewport() {
+        if (!measureViewport || !ready || disposed || web.width == 0 ||
+            web.width == measuredWidth) return
+        val width = web.width
+        measuredWidth = width
+        // Run a fixed, read-only layout probe. The document does not receive
+        // an interface; only numeric measurements return to its own surface.
+        web.post {
+            if (!disposed && web.width == width && web.url == entry) {
+                web.evaluateJavascript(viewportProbe) { result ->
+                    if (disposed || web.width != width || web.url != entry) return@evaluateJavascript
+                    val metrics = runCatching { JSONObject(result) }.getOrNull()
+                        ?: return@evaluateJavascript
+                    channel.invokeMethod("viewport", listOf(
+                        "viewport", "declaredWidth", "declaredHeight", "layoutWidth"
+                    ).associateWith { metrics.optDouble(it, 0.0) })
+                }
+            }
+        }
+    }
+
+    private val viewportProbe get() = """
+        (() => {
+          const root = document.documentElement;
+          const body = document.body;
+          const viewport = root ? root.clientWidth : 0;
+          let declaredWidth = 0, declaredHeight = 0;
+          const meta = document.querySelector('meta[name="viewport" i]');
+          for (const part of (meta?.content || '').split(/[,;]/)) {
+            const match = part.match(/^\s*(width|height)\s*=\s*(\d+(?:\.\d+)?)\s*$/i);
+            if (!match) continue;
+            if (match[1].toLowerCase() === 'width') declaredWidth = Number(match[2]);
+            else declaredHeight = Number(match[2]);
+          }
+          let layoutWidth = viewport;
+          const columns = (node) => {
+            let previous;
+            for (const child of node.children) {
+              if (child.matches('img,table,svg,video,canvas,iframe,script,style')) continue;
+              const rect = child.getBoundingClientRect();
+              if (!rect.width || !rect.height) continue;
+              if (previous && (rect.left >= previous.right || rect.right <= previous.left) &&
+                    rect.top < previous.bottom && rect.bottom > previous.top) return true;
+              previous = rect;
+            }
+            return false;
+          };
+          for (const node of [root, body]) {
+            if (!node) continue;
+            const minimum = getComputedStyle(node).minWidth;
+            if (minimum.endsWith('px')) layoutWidth = Math.max(layoutWidth, parseFloat(minimum));
+          }
+          if (body && columns(body)) layoutWidth = Math.max(layoutWidth, body.getBoundingClientRect().width);
+          // Only consider the page shell, not nested overflows such as a
+          // wide image or a table inside an otherwise responsive page.
+          const sections = body ? Array.from(body.children).filter((child) =>
+            !child.matches('header,footer,script,style,template') &&
+            child.getClientRects().length
+          ) : [];
+          for (const section of sections) {
+            if (!section.matches('main') &&
+                !(sections.length === 1 && section.matches('div,section,article'))) continue;
+            if (columns(section)) layoutWidth = Math.max(layoutWidth, section.getBoundingClientRect().width);
+          }
+          return {viewport, declaredWidth, declaredHeight, layoutWidth};
+        })()
+    """.trimIndent()
 
     private fun denied(): WebResourceResponse =
         WebResourceResponse("text/plain", "utf-8", 403, "Blocked", emptyMap(),
