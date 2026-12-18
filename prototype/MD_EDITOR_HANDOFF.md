@@ -2,7 +2,7 @@
 
 本轮负责正式 Flutter 编辑器。Dot 负责实现、自测、提交和整改。Codex 在原会话拉取指定提交、独立验收、逐项反馈并决定是否放行。与既有 Agent 移植计划分别跟踪。
 
-**插入和跨目录选择[第三轮整改复验退回](acceptance/INSERT_REVIEW_4.md)。** Dot 从 GitHub `dot/md-inline-html` 的 `95f7bccce6c32b1189e67774db30372fe012f8b4` 继续，仅修复输入法同时提交候选词与回车时，连续撤销改变未触及行尾的问题。快进推送同一分支，按完整 SHA 提验，等待独立复验。暂不启动平台专项适配和右键、长按菜单改版。
+**插入和跨目录选择[验收通过](acceptance/INSERT_REVIEW_5.md)，放行节点 6「Windows 和 Android 展示适配」。** Dot 从 GitHub `dot/md-inline-html` 的 `9121c3b566020e93248d395929476ba3b620276c` 继续，只做第 6 节。完成后快进推送同一分支，按完整 SHA 提验并等待独立验收。暂不开始右键和长按菜单改版。
 
 用户已通过[源码、反查、依赖及单次运行确认原型](inline-html/references.html)验收。文件查看沿用设计提交 `498e09e7b7cc169b9e9f66adcc5d6e39ff218cef` 的 `references.html` 和已验收的正式 UI。样稿中的审阅工具、固定样例、默认展开反查和「演示结束」均不进入产品。
 
@@ -86,7 +86,7 @@ git ls-remote --heads github refs/heads/dot/md-inline-html
 
 ### 5. 插入和跨目录选择
 
-**当前仅整改[复验报告](acceptance/INSERT_REVIEW_4.md)中的换行问题。** 保留[上轮报告](acceptance/INSERT_REVIEW_3.md)已通过的行为，继续按[交互样稿](inline-html/index.html)与[插入和查看文件](INLINE_HTML.md#插入和查看文件)验收。
+已[通过验收](acceptance/INSERT_REVIEW_5.md)。保留[交互样稿](inline-html/index.html)与[插入和查看文件](INLINE_HTML.md#插入和查看文件)中已经接入的行为。
 
 1. 工具栏用「插入」，弹窗标题用「引用 HTML」，不用「插入原型」。[从授权项目根目录开始](inline-html/screens/browse.png)，始终显示当前 Markdown 的位置。Windows 可点左侧目录树直接跳转，窄屏用[底部面板逐层进入](inline-html/screens/flow.png)。提供上一级和可点击的面包屑。不要把浏览限制在当前文档目录。
 2. 在任意目录都能按文件名或路径[搜索整个项目](inline-html/screens/search.png)。同名结果显示项目内完整路径。清空搜索回到先前目录。切换目录时清除旧选择，未选文件时禁用「插入」。只能选 HTML，JS 由页面引用。浏览、搜索和选择均不执行脚本。
@@ -96,7 +96,13 @@ git ls-remote --heads github refs/heads/dot/md-inline-html
 
 ### 6. Windows 和 Android 展示适配
 
-Windows 保留页面原样式和响应式行为。Android 移动端页面正常显示，PC 页面横向呈现，可展开横屏，已横置时不重复旋转。返回保留交互状态和正文位置。用不同页面、视口、横竖屏布局测试，不能按示例文件名写死。当前 Android 只能做主机验证，设备方向和真实触控单列未验。
+**当前放行范围。** 对照[平台样稿](inline-html/platforms.html)和[显示规则](INLINE_HTML.md#windows-与-android-的显示规则)。作者插入同一条 Markdown 引用即可，不要求额外指定设备。
+
+1. Windows 按页面自己的 CSS、色彩、滤镜和响应式断点显示。缩窄窗口时，固定宽度页面保留布局，可横向滚动。展开后让网页使用可用空间。验证浅色、深色下的彩色页面和有灰度滤镜的页面。
+2. Android 的移动端及自适应页面使用正文宽度正常显示。PC 页面在正文内按宽屏比例横向呈现，保持完整多栏布局。「横屏」只展开当前引用，已横置时不再旋转，其他正文保持原方向。返回时保留网页交互状态、正文阅读位置和选区。
+3. 结合页面视口和实际布局判断，避免仅凭一张宽图或宽表格误判。覆盖[自适应选座页](inline-html/原型/选座.html)、[PC 售票台](inline-html/原型/售票台.html)及不同文件名、尺寸的页面。样例的 800 × 360 只属于该页面。
+4. 复用正在运行的页面。样例从两张票开始，展开加一张后返回应仍为三张、114 元。验证同页多处引用互不影响，展开或返回不修改 Markdown、不触发重新运行。保留本地授权、依赖核对、单次确认和禁止外站的边界。
+5. 提交时附 Windows 正式入口的窗口截图与步骤，以及 Android 布局的主机测试证据。分开说明未验证的系统方向、真实触控和 Android WebView 行为。按下方验收约定，不执行 Android 构建、模拟器或真机验证。第 7 节等待另行放行。
 
 ### 7. 重做右键和长按菜单
 
