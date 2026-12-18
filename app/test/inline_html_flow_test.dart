@@ -22,6 +22,95 @@ import 'package:starmd/ui/offline_html_viewport.dart';
 import 'support/isolated_workspace.dart';
 
 void main() {
+  testWidgets(
+    'official light and dark themes keep the HTML more menu visible',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(1260, 840);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.view.resetPhysicalSize);
+      final workspace = (await tester.runAsync(IsolatedWorkspace.create))!;
+      addTearDown(workspace.dispose);
+      final messenger = tester.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(
+        const MethodChannel('starmd/offline-html'),
+        (_) async => null,
+      );
+      addTearDown(
+        () => messenger.setMockMethodCallHandler(
+          const MethodChannel('starmd/offline-html'),
+          null,
+        ),
+      );
+      await tester.runAsync(() async {
+        final root = workspace.store.root.path;
+        await File('$root/note.md').writeAsString('![[demo.html]]');
+        await File('$root/demo.html').writeAsString('<p>Local HTML</p>');
+        await tester.pumpWidget(StarMdApp(store: workspace.store));
+      });
+      final note = find.byKey(const ValueKey('document:note.md'));
+      await waitFor(tester, note.hitTestable());
+      await tester.runAsync(() => tester.tap(note.hitTestable()));
+      final popup = find.descendant(
+        of: find.byType(InlineHtmlReference),
+        matching: find.byType(PopupMenuButton<bool>),
+      );
+      await waitFor(tester, popup.hitTestable());
+
+      void checkContrast(bool dark) {
+        final icon = find
+            .descendant(of: popup, matching: find.byType(Icon))
+            .first;
+        final element = tester.element(icon);
+        final theme = Theme.of(element);
+        expect(theme.brightness, dark ? Brightness.dark : Brightness.light);
+        final ink =
+            tester.widget<Icon>(icon).color ?? IconTheme.of(element).color!;
+        final bg =
+            theme.cardTheme.color ?? theme.colorScheme.surfaceContainerLow;
+        final values = [ink.computeLuminance(), bg.computeLuminance()]..sort();
+        expect(
+          (values.last + .05) / (values.first + .05),
+          greaterThanOrEqualTo(3),
+        );
+      }
+
+      Future<void> bothThemes() async {
+        for (final dark in [false, true]) {
+          tester.widget<Home>(find.byType(Home)).onDark!(dark);
+          await tester.pumpAndSettle();
+          checkContrast(dark);
+        }
+      }
+
+      await bothThemes();
+      await tester.runAsync(
+        () => tester.tap(find.text('Review local dependencies')),
+      );
+      await waitFor(tester, find.text('Run offline'));
+      await bothThemes();
+      await tester.runAsync(() => tester.tap(find.text('Run offline')));
+      await waitFor(tester, find.text('Run just once'));
+      await tester.runAsync(() => tester.tap(find.text('Run just once')));
+      final page = find.byType(OfflineHtmlSurface, skipOffstage: false);
+      await waitFor(tester, page);
+      final runtime = tester.state(page);
+      await bothThemes();
+      await tester.tap(popup);
+      await tester.pumpAndSettle();
+      expect(find.text('Replace'), findsOneWidget);
+      expect(find.text('Remove reference'), findsOneWidget);
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      expect(tester.state(page), same(runtime));
+      expect(find.text('Remove reference'), findsNothing);
+      await tester.runAsync(() async {
+        await tester.pumpWidget(const SizedBox.shrink());
+        await workspace.store.queue.run(() async {});
+      });
+    },
+  );
+
   testWidgets('expansion keeps each browser, reading position and selection', (
     tester,
   ) async {

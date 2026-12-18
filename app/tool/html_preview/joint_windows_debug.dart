@@ -201,20 +201,22 @@ void focusKey(
     );
   }
 
-  if (ctrl)
+  if (ctrl) {
     dispatch(
       PhysicalKeyboardKey.controlLeft,
       LogicalKeyboardKey.controlLeft,
       true,
     );
+  }
   dispatch(p, l, true);
   dispatch(p, l, false);
-  if (ctrl)
+  if (ctrl) {
     dispatch(
       PhysicalKeyboardKey.controlLeft,
       LogicalKeyboardKey.controlLeft,
       false,
     );
+  }
 }
 
 Future<void> main() async {
@@ -245,7 +247,7 @@ Future<void> main() async {
   }
 
   Future<void> image(String name) =>
-      captureOwnFlutterFrame(File(evidence.path + '/$name.png'));
+      captureOwnFlutterFrame(File('${evidence.path}/$name.png'));
   Future<void> write(String name, String value) async {
     final f = File('$path/$name');
     await f.parent.create(recursive: true);
@@ -314,20 +316,66 @@ Future<void> main() async {
     await settle();
   }
 
-  Future<void> tree(String key) async {
-    final row = await byKey(key);
-    await Scrollable.ensureVisible(row, alignment: .4);
-    await settle();
-    final hit = find((w) => w is InkWell && w.onTap != null, row);
-    tap(hit ?? row);
-    await settle();
+  Future<void> tree(String key, {bool expand = false}) async {
+    Element? currentRow() => find((w) => w.key == ValueKey(key));
+
+    // A refresh can replace the row while ensureVisible or the next frame
+    // is pending. Reacquire the current render box before sending the tap.
+    await until('visible and clickable file-tree row $key', () async {
+      Element? row = currentRow();
+      if (row == null || ModalRoute.of(row)?.isCurrent == false) return false;
+      bool expanded(Element row) =>
+          find((w) => w is Icon && w.icon == Icons.folder_open_outlined, row) !=
+          null;
+      if (expand && expanded(row)) return true;
+      final oldBox = row.findRenderObject();
+      if (oldBox is! RenderBox || !oldBox.attached || !oldBox.hasSize) {
+        return false;
+      }
+      await Scrollable.ensureVisible(row, alignment: .4);
+      await WidgetsBinding.instance.endOfFrame;
+
+      row = currentRow();
+      if (row == null || ModalRoute.of(row)?.isCurrent == false) return false;
+      if (expand && expanded(row)) return true;
+      final target = find((w) => w is InkWell && w.onTap != null, row);
+      final box = target?.findRenderObject();
+      if (target == null ||
+          box is! RenderBox ||
+          !box.attached ||
+          !box.hasSize ||
+          box.size.isEmpty) {
+        return false;
+      }
+
+      final point = box.localToGlobal(box.size.center(Offset.zero));
+      final hits = HitTestResult();
+      GestureBinding.instance.hitTestInView(
+        hits,
+        point,
+        View.of(target).viewId,
+      );
+      if (!hits.path.any((entry) {
+        final hit = entry.target;
+        if (hit is! RenderObject) return false;
+        for (RenderObject? node = hit; node != null; node = node.parent) {
+          if (identical(node, box)) return true;
+        }
+        return false;
+      })) {
+        return false;
+      }
+      pointer(point);
+      await settle();
+      return true;
+    });
   }
 
   Future<LiveDocumentEditor> open(String name) async {
-    final parent = name.lastIndexOf('/');
-    if (parent > 0 &&
-        find((w) => w.key == ValueKey('document:$name')) == null) {
-      await tree('directory:' + name.substring(0, parent));
+    final segments = name.split('/');
+    for (var i = 1; i < segments.length; i++) {
+      if (find((w) => w.key == ValueKey('document:$name')) != null) break;
+      await tree('directory:${segments.take(i).join('/')}', expand: true);
     }
     await tree('document:$name');
     return (await waitFor(
@@ -369,12 +417,50 @@ Future<void> main() async {
     reference,
     (w) => w is InlineHtmlReference && w.reference == reference,
   );
-  Future<Element> runPage(Element slot) async {
+  Future<void> checkMore(Element slot, String phase) async {
+    final home =
+        (await waitFor('official Home', (w) => w is app.Home)).widget
+            as app.Home;
+    for (final dark in [false, true]) {
+      home.onDark?.call(dark);
+      await settle();
+      final popup = await waitFor(
+        'HTML card more',
+        (w) => w is PopupMenuButton<bool>,
+        slot,
+      );
+      final icon = await waitFor(
+        'HTML card more icon',
+        (w) => w is Icon,
+        popup,
+      );
+      final theme = Theme.of(icon);
+      final color = (icon.widget as Icon).color ?? IconTheme.of(icon).color!;
+      final bg = theme.cardTheme.color ?? theme.colorScheme.surfaceContainerLow;
+      final pair = [color.computeLuminance(), bg.computeLuminance()]..sort();
+      final contrast = (pair.last + .05) / (pair.first + .05);
+      check(
+        theme.brightness == (dark ? Brightness.dark : Brightness.light) &&
+            contrast >= 3,
+        '$phase more icon contrast is $contrast',
+      );
+      await image('joint-more-$phase-${dark ? 'dark' : 'light'}');
+      await note(
+        'N8_MORE_ICON $phase ${dark ? 'dark' : 'light'} contrast=${contrast.toStringAsFixed(2)}',
+      );
+    }
+    home.onDark?.call(false);
+    await settle();
+  }
+
+  Future<Element> runPage(Element slot, {bool verifyMore = false}) async {
+    if (verifyMore) await checkMore(slot, 'pending');
     await act({'Review local dependencies', '核对本地依赖'}, slot);
     check(
       find((w) => w is OfflineHtmlSurface, slot) == null,
       'page ran before confirmation',
     );
+    if (verifyMore) await checkMore(slot, 'reviewed');
     await act({'Run offline', '离线运行'}, slot);
     check(
       find((w) => w is OfflineHtmlSurface, slot) == null,
@@ -432,7 +518,7 @@ let tick=0;
 setTimeout(()=>seat.click(),700);
 const timer=setInterval(()=>{
   mark('joint-state-'+token+'-'+(++tick)+'-'+count);
-  if(tick>=10) clearInterval(timer);
+  if(tick>=14) clearInterval(timer);
 },1200);
 """);
     await write(
@@ -567,11 +653,11 @@ const timer=setInterval(()=>{
         () async =>
             !ctl.source.session.dirty &&
             base64Encode(await disk.readAsBytes()) ==
-                base64Encode(utf8.encode('\ufeff' + ctl.source.session.text)),
+                base64Encode(utf8.encode('\ufeff${ctl.source.session.text}')),
       );
     }
 
-    final settings = File(evidence.path + '/.fixture-managed/preferences.json');
+    final settings = File('${evidence.path}/.fixture-managed/preferences.json');
     check(
       (jsonDecode(await settings.readAsString()) as Map)['autoSave'] == true,
       'auto-save is not enabled in the isolated editor',
@@ -595,7 +681,7 @@ const timer=setInterval(()=>{
 
     if (find((w) => w.key == const ValueKey('document:prototype/seat.js')) ==
         null) {
-      await tree('directory:prototype');
+      await tree('directory:prototype', expand: true);
     }
     await tree('document:prototype/seat.js');
     final sourcePage = await waitFor(
@@ -653,7 +739,7 @@ const timer=setInterval(()=>{
     );
     await jump(ctl.engine.source.indexOf(marker), 70);
     final slot = await block(seat);
-    final runtime = await runPage(slot);
+    final runtime = await runPage(slot, verifyMore: true);
     Future<void> signal(String name) async {
       await waitFor(
         name,
@@ -692,6 +778,21 @@ const timer=setInterval(()=>{
     check(native.visible == hwnd, 'light mode lost the native page');
     await image('joint-inline-author-css');
     await note('N8_INLINE_LOCAL_CSS_SCRIPT_AND_DOM_COUNT_3');
+    await checkMore(slot, 'running');
+    final popup = await waitFor(
+      'HTML card more',
+      (w) => w is PopupMenuButton<bool>,
+      slot,
+    );
+    tap(popup);
+    await text({'Remove reference', '移除引用'});
+    await image('joint-more-running-open');
+    esc();
+    await settle();
+    check(
+      native.visible == hwnd && runtime.mounted,
+      'canceling the card menu changed the running page',
+    );
     final current = ctl.engine.source;
     final revision = ctl.engine.revision;
     await visibleIcon({'Expand preview', '展开预览'}, slot);
@@ -843,9 +944,6 @@ const timer=setInterval(()=>{
     runApp(const SizedBox.shrink());
     await settle();
     await app.main(const []);
-    if (find((w) => w.key == const ValueKey('document:$mainName')) == null) {
-      await tree('directory:requirements');
-    }
     final reopened = await open(mainName);
     check(
       reopened.controller.source.session.text == removed &&

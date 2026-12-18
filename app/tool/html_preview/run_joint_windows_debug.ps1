@@ -26,12 +26,25 @@ if ($DesignRepository) {
 Write-Output "Evidence: $run"
 Push-Location $app
 try {
+  $global:LASTEXITCODE = 0
   & $Flutter run -d windows --debug --no-pub -t tool/html_preview/joint_windows_debug.dart "--dart-define=STARMDS_DEBUG_WORKSPACE=$fixture"
   $flutterExit = $LASTEXITCODE
+} catch {
+  [Console]::Error.WriteLine($_.ToString())
+  $flutterExit = if ($LASTEXITCODE -ne 0) { $LASTEXITCODE } else { 1 }
 } finally {
   Pop-Location
 }
+
 $report = Join-Path $fixture 'joint-result.txt'
-if (Test-Path -LiteralPath $report) { Get-Content -LiteralPath $report }
+$lines = if (Test-Path -LiteralPath $report -PathType Leaf) {
+  Get-Content -LiteralPath $report
+}
+$lines | Write-Output
 Write-Output "Flutter runner exit: $flutterExit"
-exit $flutterExit
+if ($flutterExit -ne 0) { exit $flutterExit }
+if ($lines -match '^\s*FAIL(?:\s|$)' -or $lines -cnotcontains 'PASS WINDOWS JOINT EDITOR FLOW') {
+  [Console]::Error.WriteLine("Joint editor flow failed or did not complete. Report: $report")
+  exit 1
+}
+exit 0

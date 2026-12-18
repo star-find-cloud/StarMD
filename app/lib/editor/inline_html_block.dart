@@ -436,6 +436,7 @@ class _InlineHtmlReferenceState extends State<InlineHtmlReference> {
                 if (widget.onRemove != null)
                   PopupMenuButton<bool>(
                     tooltip: s.get('more'),
+                    iconColor: context.secondaryText,
                     color: workspaceFloatingTheme(context).colorScheme.surface,
                     enabled: !_busy,
                     onSelected: (remove) {
