@@ -133,6 +133,8 @@ class Strings {
     'offlineHtmlBlocked':
         'External or unauthorized resources or navigation were blocked.',
     'offlineHtmlUnavailable': 'Could not start or load the local page.',
+    'offlineHtmlDependenciesChanged':
+        'The page or its dependencies changed. Review the updated list before running.',
     'projectNoReferences': 'No references found.',
     'projectUnparseableHtmlPages': 'HTML pages that could not be parsed:',
     'error_htmlDependenciesUnparseable': 'The HTML page could not be parsed.',
@@ -918,6 +920,7 @@ class Strings {
     'offlineHtmlTrustPrompt': '仅在信任此页面及其项目内依赖时运行。页面不能联网，也不能改动本地文件。',
     'offlineHtmlBlocked': '已阻止外部或未授权的资源或导航。',
     'offlineHtmlUnavailable': '无法启动或加载本地页面。',
+    'offlineHtmlDependenciesChanged': '页面或依赖已变化。请核对更新后的清单，再运行。',
     'projectNoReferences': '没有找到引用。',
     'projectUnparseableHtmlPages': '无法解析的 HTML 页面：',
     'error_htmlDependenciesUnparseable': '无法解析此 HTML 页面。',

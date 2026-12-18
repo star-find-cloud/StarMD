@@ -32,6 +32,8 @@ class WorkspaceReference {
   final String? path;
 }
 
+typedef HtmlInspection = ({Uint8List bytes, List<WorkspaceReference> links});
+
 typedef ScriptUsers = ({
   List<String> pages,
   bool incomplete,
@@ -170,17 +172,31 @@ final class WorkspaceReferences {
     ];
   }
 
-  Future<List<WorkspaceReference>> htmlDependencies(String path) async {
-    if (WorkspaceResourceKind.of(path) != WorkspaceResourceKind.html) {
+  Future<List<WorkspaceReference>> htmlDependencies(String path) async =>
+      (await inspectHtml(path)).links;
+
+  Future<HtmlInspection> inspectHtml(String path) async {
+    if (WorkspaceResourceKind.of(path) != WorkspaceResourceKind.html ||
+        !visiblePath(path)) {
       throw const AppError(AppErrorCode.linkUnavailable);
     }
-    return [
-      for (final reference in await _parseSource(
-        await readSource(path),
-        scriptsOnly: false,
-      ))
-        await resolve(path, reference),
-    ];
+    final Uint8List bytes;
+    try {
+      final file = await _store.resolve(path, markdownOnly: false);
+      bytes = await file.readAsBytes();
+    } on FileSystemException {
+      throw const AppError(AppErrorCode.storageFailed);
+    }
+    return (
+      bytes: bytes,
+      links: [
+        for (final reference in await _parseSource(
+          utf8.decode(bytes, allowMalformed: true),
+          scriptsOnly: false,
+        ))
+          await resolve(path, reference),
+      ],
+    );
   }
 
   Future<Set<String>> _parseSource(
@@ -285,8 +301,12 @@ Set<String> _htmlScripts(String source) =>
 Set<String> _htmlTargets(String source, {bool scriptsOnly = false}) {
   final document = html.parse(source);
   final targets = <String>{};
-  void add(String? value) {
-    if (value != null && value.trim().isNotEmpty) targets.add(value);
+  void add(String? value, {bool image = false}) {
+    if (value == null || value.trim().isEmpty) return;
+    // The offline CSP already allows data URLs for images only. An embedded
+    // image is not a file dependency, but a data script is still external.
+    if (image && _embeddedImage.hasMatch(value.trim())) return;
+    targets.add(value);
   }
 
   for (final node in document.querySelectorAll(
@@ -309,15 +329,29 @@ Set<String> _htmlTargets(String source, {bool scriptsOnly = false}) {
                   rel.any(
                     const {'stylesheet', 'icon', 'manifest'}.contains,
                   )))) {
-        add(node.attributes['href']);
+        add(
+          node.attributes['href'],
+          image:
+              !script &&
+              (rel.contains('icon') ||
+                  (preload &&
+                      node.attributes['as']?.trim().toLowerCase() == 'image')),
+        );
       }
     } else {
-      add(node.attributes['src']);
-      if (node.localName == 'video') add(node.attributes['poster']);
+      add(node.attributes['src'], image: node.localName == 'img');
+      if (node.localName == 'video') {
+        add(node.attributes['poster'], image: true);
+      }
     }
   }
   return targets;
 }
+
+final _embeddedImage = RegExp(
+  r'^data:image/(?:png|apng|jpeg|gif|webp|avif|svg\+xml|x-icon|vnd\.microsoft\.icon|bmp)(?:[;,])',
+  caseSensitive: false,
+);
 
 class _LocalHtmlBlock extends md.BlockSyntax {
   static const tag = 'starmd-local-html';

@@ -18,12 +18,14 @@ class OfflineHtmlPage extends StatefulWidget {
     required this.path,
     required this.current,
     this.blockedDependencies = false,
+    this.approvedBytes,
   });
 
   final WorkspaceReferences references;
   final String path;
   final bool Function() current;
   final bool blockedDependencies;
+  final Uint8List? approvedBytes;
 
   @override
   State<OfflineHtmlPage> createState() => _OfflineHtmlPageState();
@@ -54,6 +56,7 @@ class _OfflineHtmlPageState extends State<OfflineHtmlPage> {
       path: widget.path,
       current: widget.current,
       androidTransport: _android,
+      approvedBytes: widget.approvedBytes,
       onNotice: (notice) {
         if (mounted) setState(() => _notices.add(notice));
       },

@@ -38,6 +38,7 @@ class OfflineHtmlSession {
     required this.path,
     required this.current,
     required this.onNotice,
+    this.approvedBytes,
     bool androidTransport = false,
   }) {
     final random = Random.secure();
@@ -56,6 +57,7 @@ class OfflineHtmlSession {
   final String path;
   final bool Function() current;
   final void Function(OfflineHtmlNotice) onNotice;
+  final Uint8List? approvedBytes;
   late final Uri entry;
   String get _origin => '${entry.scheme}://${entry.host}';
   bool _closed = false;
@@ -145,16 +147,20 @@ class OfflineHtmlSession {
       return _reject(403, OfflineHtmlIssue.blocked, path: relative);
     }
     try {
-      final file = await references.browser.store.resolve(
+      final file = await references.browser.store.resolveLocalReference(
         relative,
-        markdownOnly: false,
       );
       if (!active) return _reject(403, OfflineHtmlIssue.blocked);
-      if (!await file.exists()) {
+      final entity = await FileSystemEntity.type(file.path, followLinks: false);
+      if (entity == FileSystemEntityType.notFound) {
         return _reject(404, OfflineHtmlIssue.missing, path: relative);
       }
-      if (!active) return _reject(403, OfflineHtmlIssue.blocked);
-      var bytes = await file.readAsBytes();
+      if (!active || entity != FileSystemEntityType.file) {
+        return _reject(403, OfflineHtmlIssue.blocked, path: relative);
+      }
+      var bytes = document && approvedBytes != null
+          ? approvedBytes!
+          : await file.readAsBytes();
       if (!active) return _reject(403, OfflineHtmlIssue.blocked);
       if (document) {
         bytes = await compute(_prepareDocument, (

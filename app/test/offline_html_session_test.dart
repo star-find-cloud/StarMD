@@ -54,6 +54,57 @@ void main() {
     method: method,
   );
 
+  test(
+    'missing parent is missing, but a non-directory parent is blocked',
+    () async {
+      final session = runner('index.html');
+      await write('index.html', '<p>Offline</p>');
+      await write('file.js', 'const value = 1;');
+      expect((await get(session, 'absent/nested/script.js')).status, 404);
+      expect((await get(session, 'file.js/nested/script.js')).status, 403);
+      expect(
+        notices,
+        contains((
+          issue: OfflineHtmlIssue.missing,
+          path: 'absent/nested/script.js',
+        )),
+      );
+    },
+  );
+
+  test('entry bytes are pinned to the approved inspection', () async {
+    const path = 'index.html';
+    await write(path, '<p>Approved content</p>');
+    final references = WorkspaceReferences(browser);
+    final seen = await references.inspectHtml(path);
+    final session = OfflineHtmlSession(
+      references: references,
+      path: path,
+      current: () => current,
+      onNotice: notices.add,
+      approvedBytes: seen.bytes,
+    );
+    await write(path, '<p>New content</p>');
+    final document = await get(session, null, document: true);
+    expect(utf8.decode(document.bytes), contains('Approved content'));
+    expect(utf8.decode(document.bytes), isNot(contains('New content')));
+    await File('${fixture.store.root.path}/$path').delete();
+    expect((await get(session, null, document: true)).status, 404);
+  });
+
+  test('embedded image is not a dependency; a data script still is', () async {
+    const path = 'figure.html';
+    const image = 'data:image/svg+xml,%3Csvg%3E%3C/svg%3E';
+    await write(path, '<img src="$image">');
+    final references = WorkspaceReferences(browser);
+    expect(await references.htmlDependencies(path), isEmpty);
+    await write(path, '<img src="$image"><script src="$image"></script>');
+    expect(
+      (await references.htmlDependencies(path)).single.status,
+      ReferenceStatus.external,
+    );
+  });
+
   for (final android in [false, true]) {
     test(
       'local HTML, JS, CSS and images share the authorized run ($android)',

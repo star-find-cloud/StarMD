@@ -10,6 +10,7 @@
 
 #include <cstdint>
 #include <limits>
+#include <regex>
 #include <string>
 #include <vector>
 
@@ -89,8 +90,7 @@ class Browser : public std::enable_shared_from_this<Browser> {
     if (!SetWindowPos(window_, HWND_TOP, *x, *y, *width, *height, SWP_NOACTIVATE)) {
       return false;
     }
-    if (controller_) UpdateBounds();
-    return true;
+    return !controller_ || UpdateBounds();
   }
 
   bool Start() {
@@ -135,6 +135,9 @@ class Browser : public std::enable_shared_from_this<Browser> {
  private:
   bool StartController(ICoreWebView2Environment* environment) {
     if (!window_) return false;
+    // WebView2 initializes its child surface against the current parent.
+    // The parent must already be sized and visible when creating the controller.
+    ShowWindow(window_, SW_SHOWNA);
     environment_ = environment;
     ComPtr<ICoreWebView2Environment10> options_environment;
     ComPtr<ICoreWebView2ControllerOptions> options;
@@ -245,10 +248,11 @@ class Browser : public std::enable_shared_from_this<Browser> {
                   if (auto self = weak.lock()) {
                     UINT64 id = 0;
                     BOOL success = FALSE;
-                    if (SUCCEEDED(e->get_NavigationId(&id)) && id == self->navigation_) {
+                    if (self->controller_ && SUCCEEDED(e->get_NavigationId(&id)) &&
+                        id == self->navigation_) {
                       if (SUCCEEDED(e->get_IsSuccess(&success)) && success &&
-                          self->loaded_document_) {
-                        ShowWindow(self->window_, SW_SHOWNA);
+                          self->loaded_document_ && self->UpdateBounds() &&
+                          SUCCEEDED(self->controller_->put_IsVisible(TRUE))) {
                         self->Notify("ready");
                       } else {
                         self->Fail();
@@ -265,14 +269,60 @@ class Browser : public std::enable_shared_from_this<Browser> {
                 }).Get(), &token))) {
       return false;
     }
-    UpdateBounds();
-    return SUCCEEDED(core_->Navigate(url_.c_str()));
+    return UpdateBounds() && ObservePolicyAndNavigate();
   }
 
-  void UpdateBounds() {
+  bool ObservePolicyAndNavigate() {
+    // Browser-generated CSP events, not webpage messages. Do not read,
+    // forward or log the blocked URL or expose any browser methods to the page.
+    ComPtr<ICoreWebView2DevToolsProtocolEventReceiver> receiver;
+    EventRegistrationToken token{};
+    auto weak = weak_from_this();
+    if (FAILED(core_->GetDevToolsProtocolEventReceiver(
+            L"Audits.issueAdded", &receiver)) ||
+        FAILED(receiver->add_DevToolsProtocolEventReceived(
+            Callback<ICoreWebView2DevToolsProtocolEventReceivedEventHandler>(
+                [weak](ICoreWebView2*,
+                       ICoreWebView2DevToolsProtocolEventReceivedEventArgs* args) {
+                  auto self = weak.lock();
+                  if (!self || !self->window_ || self->policy_block_reported_) {
+                    return S_OK;
+                  }
+                  LPWSTR raw = nullptr;
+                  if (SUCCEEDED(args->get_ParameterObjectAsJson(&raw)) && raw) {
+                    static const std::wregex url_violation(
+                        LR"re("contentSecurityPolicyViolationType"\s*:\s*"kURLViolation")re");
+                    static const std::wregex enforced(
+                        LR"re("isReportOnly"\s*:\s*false\b)re");
+                    const bool blocked = std::regex_search(raw, url_violation) &&
+                                         std::regex_search(raw, enforced);
+                    CoTaskMemFree(raw);
+                    if (blocked) {
+                      self->policy_block_reported_ = true;
+                      self->Notify("blocked");
+                    }
+                  }
+                  return S_OK;
+                }).Get(), &token))) {
+      return false;
+    }
+    return SUCCEEDED(core_->CallDevToolsProtocolMethod(
+        L"Audits.enable", L"{}",
+        Callback<ICoreWebView2CallDevToolsProtocolMethodCompletedHandler>(
+            [weak](HRESULT result, LPCWSTR) {
+              if (auto self = weak.lock(); self && self->window_ &&
+                  (FAILED(result) || FAILED(self->core_->Navigate(self->url_.c_str())))) {
+                self->Fail();
+              }
+              return S_OK;
+            }).Get()));
+  }
+
+  bool UpdateBounds() {
     RECT area{};
-    GetClientRect(window_, &area);
-    controller_->put_Bounds(area);
+    return GetClientRect(window_, &area) &&
+           SUCCEEDED(controller_->put_Bounds(area)) &&
+           SUCCEEDED(controller_->NotifyParentWindowPositionChanged());
   }
 
   void Notify(const char* method) {
@@ -375,6 +425,7 @@ class Browser : public std::enable_shared_from_this<Browser> {
   UINT64 navigation_ = 0;
   bool navigated_ = false;
   bool loaded_document_ = false;
+  bool policy_block_reported_ = false;
   ComPtr<ICoreWebView2Environment> environment_;
   ComPtr<ICoreWebView2Controller> controller_;
   ComPtr<ICoreWebView2> core_;

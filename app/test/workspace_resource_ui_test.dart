@@ -142,6 +142,7 @@ void main() {
     await _wait(tester, find.text('scripts/seats.js'));
     expect(find.byType(OfflineHtmlPage), findsNothing);
     await _tap(tester, run);
+    await _wait(tester, find.byType(AlertDialog));
     expect(find.byType(AlertDialog), findsOneWidget);
     await _tap(tester, find.text('Cancel'));
     expect(find.byType(OfflineHtmlPage), findsNothing);
@@ -150,6 +151,53 @@ void main() {
     await _wait(tester, find.byType(OfflineHtmlPage));
     await tester.pumpWidget(const SizedBox());
   });
+
+  for (final duringDialog in [false, true]) {
+    testWidgets('changed HTML needs fresh confirmation ($duringDialog)', (
+      tester,
+    ) async {
+      final fixture = (await tester.runAsync(IsolatedWorkspace.create))!;
+      addTearDown(fixture.dispose);
+      final browser = WorkspaceBrowser(fixture.store);
+      addTearDown(browser.dispose);
+      final root = fixture.store.root.path;
+      final entry = File('$root/index.html');
+      Future<void> page(String name) => tester.runAsync(() async {
+        await File('$root/$name.js').writeAsString('const ready = true;');
+        await entry.writeAsString('<script src="$name.js"></script>');
+      });
+      await page('old');
+      await tester.runAsync(
+        () => tester.pumpWidget(
+          MaterialApp(
+            locale: const Locale('en'),
+            home: WorkspaceResourcePage(
+              references: WorkspaceReferences(browser),
+              path: 'index.html',
+              current: () => true,
+            ),
+          ),
+        ),
+      );
+      final run = find.text('Run offline');
+      final confirm = find.widgetWithText(FilledButton, 'Run offline');
+      await _wait(tester, find.text('old.js'));
+      if (duringDialog) {
+        await _tap(tester, run);
+        await _wait(tester, confirm);
+      }
+      await page('new');
+      await _tap(tester, duringDialog ? confirm : run);
+      await _wait(tester, find.text('new.js'));
+      expect(find.text('old.js'), findsNothing);
+      expect(find.byType(OfflineHtmlPage), findsNothing);
+      expect(confirm, findsNothing);
+      await _tap(tester, run);
+      await _tap(tester, confirm);
+      await _wait(tester, find.byType(OfflineHtmlPage));
+      await tester.pumpWidget(const SizedBox());
+    });
+  }
 
   testWidgets(
     'Markdown HTML references use current source without modifying it',

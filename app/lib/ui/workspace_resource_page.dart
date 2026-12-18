@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/material.dart';
 
 import '../core/errors/app_error.dart';
@@ -29,13 +30,12 @@ class WorkspaceResourcePage extends StatefulWidget {
 class _WorkspaceResourcePageState extends State<WorkspaceResourcePage> {
   WorkspaceResourceKind? get kind => WorkspaceResourceKind.of(widget.path);
 
-  late final Future<List<WorkspaceReference>> links =
-      kind == WorkspaceResourceKind.html
-      ? widget.references.htmlDependencies(widget.path)
-      : widget.references.markdownReferences(
-          widget.path,
-          widget.markdownSource!,
-        );
+  late Future<HtmlInspection> inspection = widget.references.inspectHtml(
+    widget.path,
+  );
+  late final Future<List<WorkspaceReference>> markdownLinks = widget.references
+      .markdownReferences(widget.path, widget.markdownSource!);
+  bool running = false;
   late final Future<String> source = widget.references.readSource(widget.path);
   Future<ScriptUsers>? users;
 
@@ -52,42 +52,78 @@ class _WorkspaceResourcePageState extends State<WorkspaceResourcePage> {
     );
   }
 
-  Future<void> runHtml(Strings s, List<WorkspaceReference> dependencies) async {
-    if (!widget.current()) return;
-    final approved = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: Text(s.get('offlineHtmlRun')),
-        content: Text('${widget.path}\n\n${s.get('offlineHtmlTrustPrompt')}'),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context, false),
-            child: Text(s.get('cancel')),
+  Future<bool> _stillMatches(Strings strings, HtmlInspection seen) async {
+    final refreshed = widget.references.inspectHtml(widget.path);
+    try {
+      final latest = await refreshed;
+      if (!mounted || !widget.current()) return false;
+      if (listEquals(seen.bytes, latest.bytes) &&
+          listEquals(
+            seen.links.map((r) => (r.status, r.path, r.label)).toList(),
+            latest.links.map((r) => (r.status, r.path, r.label)).toList(),
+          )) {
+        return true;
+      }
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(
+            content: Text(strings.get('offlineHtmlDependenciesChanged')),
           ),
-          FilledButton(
-            onPressed: () => Navigator.pop(context, true),
-            child: Text(s.get('offlineHtmlRun')),
-          ),
-        ],
-      ),
-    );
-    if (approved != true || !mounted || !widget.current()) return;
-    await Navigator.of(context).push<void>(
-      PageRouteBuilder(
-        transitionDuration: Duration.zero,
-        reverseTransitionDuration: Duration.zero,
-        pageBuilder: (_, _, _) => OfflineHtmlPage(
-          references: widget.references,
-          path: widget.path,
-          current: widget.current,
-          blockedDependencies: dependencies.any(
-            (dep) =>
-                dep.status == ReferenceStatus.external ||
-                dep.status == ReferenceStatus.outsideProject,
+        );
+    } on AppError {
+      if (!mounted || !widget.current()) return false;
+    }
+    setState(() {
+      inspection = refreshed;
+    });
+    return false;
+  }
+
+  Future<void> runHtml(Strings s, HtmlInspection seen) async {
+    if (running || !widget.current()) return;
+    running = true;
+    try {
+      if (!await _stillMatches(s, seen) || !mounted) return;
+      final approved = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: Text(s.get('offlineHtmlRun')),
+          content: Text('${widget.path}\n\n${s.get('offlineHtmlTrustPrompt')}'),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: Text(s.get('cancel')),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: Text(s.get('offlineHtmlRun')),
+            ),
+          ],
+        ),
+      );
+      if (approved != true || !mounted || !widget.current()) return;
+      if (!await _stillMatches(s, seen) || !mounted) return;
+      await Navigator.of(context).push<void>(
+        PageRouteBuilder(
+          transitionDuration: Duration.zero,
+          reverseTransitionDuration: Duration.zero,
+          pageBuilder: (_, _, _) => OfflineHtmlPage(
+            references: widget.references,
+            path: widget.path,
+            current: widget.current,
+            approvedBytes: seen.bytes,
+            blockedDependencies: seen.links.any(
+              (dep) =>
+                  dep.status == ReferenceStatus.external ||
+                  dep.status == ReferenceStatus.outsideProject,
+            ),
           ),
         ),
-      ),
-    );
+      );
+    } finally {
+      running = false;
+    }
   }
 
   @override
@@ -103,10 +139,13 @@ class _WorkspaceResourcePageState extends State<WorkspaceResourcePage> {
         title: Text(title),
         actions: [
           if (kind == WorkspaceResourceKind.html)
-            FutureBuilder<List<WorkspaceReference>>(
-              future: links,
+            FutureBuilder<HtmlInspection>(
+              future: inspection,
               builder: (context, snapshot) => TextButton(
-                onPressed: snapshot.hasData && widget.current()
+                onPressed:
+                    snapshot.connectionState == ConnectionState.done &&
+                        snapshot.hasData &&
+                        widget.current()
                     ? () => runHtml(s, snapshot.data!)
                     : null,
                 child: Text(s.get('offlineHtmlRun')),
@@ -122,27 +161,36 @@ class _WorkspaceResourcePageState extends State<WorkspaceResourcePage> {
                 ? Text(s.error(AppErrorCode.linkUnavailable))
                 : kind == WorkspaceResourceKind.script
                 ? script(s)
-                : FutureBuilder<List<WorkspaceReference>>(
-                    future: links,
-                    builder: (context, snapshot) => result(
+                : kind == WorkspaceResourceKind.html
+                ? FutureBuilder<HtmlInspection>(
+                    future: inspection,
+                    builder: (_, snapshot) => result(
                       s,
                       snapshot,
-                      (refs) => ListView.builder(
-                        padding: const EdgeInsets.all(16),
-                        itemCount: 1 + (refs.isEmpty ? 1 : refs.length),
-                        itemBuilder: (_, index) => index == 0
-                            ? pathHeader()
-                            : refs.isEmpty
-                            ? Text(s.get('projectNoReferences'))
-                            : referenceTile(s, refs[index - 1]),
-                      ),
+                      (page) => referenceList(s, page.links),
                     ),
+                  )
+                : FutureBuilder<List<WorkspaceReference>>(
+                    future: markdownLinks,
+                    builder: (_, snapshot) =>
+                        result(s, snapshot, (refs) => referenceList(s, refs)),
                   ),
           ),
         ),
       ),
     );
   }
+
+  Widget referenceList(Strings s, List<WorkspaceReference> refs) =>
+      ListView.builder(
+        padding: const EdgeInsets.all(16),
+        itemCount: 1 + (refs.isEmpty ? 1 : refs.length),
+        itemBuilder: (_, index) => index == 0
+            ? pathHeader()
+            : refs.isEmpty
+            ? Text(s.get('projectNoReferences'))
+            : referenceTile(s, refs[index - 1]),
+      );
 
   Widget pathHeader() => Padding(
     padding: const EdgeInsets.only(bottom: 12),
