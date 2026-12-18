@@ -2,7 +2,11 @@
 
 本轮负责正式 Flutter 编辑器。Dot 负责实现、自测、提交和整改。Codex 在原会话拉取指定提交、独立验收、逐项反馈并决定是否放行。与既有 Agent 移植计划分别跟踪。
 
-**[代码块前后输入正文](acceptance/FENCE_REVIEW_3.md)、[自动保存提示](acceptance/AUTO_SAVE_REVIEW.md)和[项目文件树与本地引用](acceptance/REFERENCES_REVIEW_3.md)已通过。当前仅放行本地 HTML 与 JS 离线运行，节点 3。** Dot 从 `d818d03636b314229d982003058c7adf2f395c1f` 继续，在 `dot/md-inline-html` 提交并回报完整 SHA。正文原位渲染、插入面板、展示适配和菜单改版等待后续放行。
+**本地 HTML 与 JS 离线运行首次提验退回。** Dot 从 `da6e5fb1ddfbf7bf702409bcf3a73e31e93380db` 继续，只处理[功能整改和回归](acceptance/OFFLINE_REVIEW.md)，在 `dot/md-inline-html` 提交并回报完整 SHA。不得启动正文原位渲染（节点 4）及后续任务。
+
+**用户要求先复验，再审查样稿，最后才改项目界面。** [文件树与本地引用](acceptance/REFERENCES_REVIEW_3.md)功能通过，脚本反查已再次复验。[新版反查与运行确认样稿](INLINE_HTML.md#哪些页面引用了这个脚本)待用户亲自确认。不得照稿改动项目 UI，暂不改变入口、布局、文案或交互设计。可修复原生视图可见性、资源判定、运行版本一致性和已有通知逻辑。若有必须新增的界面，先说明并等待用户审查。
+
+[代码块前后输入正文](acceptance/FENCE_REVIEW_3.md)和[自动保存提示](acceptance/AUTO_SAVE_REVIEW.md)的验收结论维持。
 
 ## Git 协作
 
@@ -44,7 +48,7 @@ git ls-remote --heads github refs/heads/dot/md-inline-html
 
 ### 2. 项目文件树和本地引用
 
-已[验收通过](acceptance/REFERENCES_REVIEW_3.md)。保留[插入和查看文件](INLINE_HTML.md#插入和查看文件)中的文件发现、分类和本地路径解析。本项不含页面运行。
+已[通过功能验收](acceptance/REFERENCES_REVIEW_3.md)。保留[插入和查看文件](INLINE_HTML.md#插入和查看文件)中的文件发现、分类和本地路径解析。本项不含页面运行。反查 UI 待用户审查。
 
 - 文件树和文件名搜索覆盖 `.md`、`.html` 和 `.js`。保留只有脚本的目录，搜索结果能区分同名文件。沿用已有目录懒加载、项目切换和文件访问范围。
 - Markdown 照常打开、编辑、保存和显示大纲。HTML 可查看本地依赖，JS 只读查看源码和引用它的页面。浏览文件、搜索和解析不得执行脚本、访问外站或把它们交给 Markdown 自动保存。
@@ -54,7 +58,7 @@ git ls-remote --heads github refs/heads/dot/md-inline-html
 
 ### 3. 本地 HTML 与 JS 的离线运行边界
 
-已放行。交付能在正式客户端内复验、可供后续 Markdown 正文复用的本地页面运行能力。现有 Debug 快照预览只可作为对照。请说明从 `lib/main.dart` 到达实际运行界面的操作路径。
+当前只允许按[首次验收结论](acceptance/OFFLINE_REVIEW.md)整改。交付能在正式客户端内复验、可供后续 Markdown 正文复用的本地页面运行能力。现有 Debug 快照预览只可作为对照。请说明从 `lib/main.dart` 到达实际运行界面的操作路径。
 
 - 用设计分支的[选座页](inline-html/原型/选座.html)和[独立脚本](inline-html/原型/scripts/seats.js)做离线样例。原始选中 C4、C5，合计 76 元。再选 C6 应变为 114 元，能取消、确认并返回改选。用户只引用 HTML，页面自己加载相对 JS。另验同目录及跨目录的本地样式和图片，资源路径以声明它的文件为起点。
 - 复用用户授权和信任约束，浏览文件树、检查依赖、读取源码均不执行脚本。未信任内容不能自动运行。允许项目内合法相对路径，保持目录、符号链接和单文件授权边界。打开的页面不能获取宿主文件、文档写入、凭据、Git 或 Agent 工具权限。

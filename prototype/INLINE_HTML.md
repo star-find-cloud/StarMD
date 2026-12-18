@@ -6,6 +6,19 @@
 
 用本机浏览器直接打开 `prototype/inline-html/index.html`，无需安装依赖、启动服务或连接网站。在 C4、C5 旁边选中 C6，总价从 76 元变为 114 元。放大、返回正文、确认后重新选座，三个座位都应保留。右上角「更多」可以切换演示状态。样稿中的编辑和保存只影响当前页面，刷新后还原。
 
+## 哪些页面引用了这个脚本
+
+[打开离线交互样稿](inline-html/references.html) · [Windows 右侧栏](inline-html/screens/references-windows.png) · [手机操作过程](inline-html/screens/references-android.png) · [查找不完整](inline-html/screens/references-partial.png) · [深色主题](inline-html/screens/references-dark.png) · [单次运行确认](inline-html/screens/references-trust.png)
+
+**这版界面待用户审查。** 样稿打开时已展示反查结果，顶部的设备、场景和主题控件仅供审阅。切到「打开脚本」可从头操作。正式使用时打开 JS 只显示只读源码，点「查找引用」才检查当前项目里的 HTML。
+
+1. 在 `原型/scripts/seats.js` 顶部点「查找引用」。Windows 保留文件树和源码，结果放在右侧。手机从底部展开，可下滑收起。关闭面板后能从原位置继续读源码。
+2. 选任意一个「选座.html」。文件名下的目录区分「原型」和「原型/移动端」。面板内按脚本、样式、图片列出依赖，标出当前脚本。返回恢复原来的结果和滚动位置。查看结果、打开依赖和返回均不执行脚本。
+3. 切到「结果不完整」和「未命中且不完整」。前者保留已找到的页面，后者只说明哪些路径未能检查。完整查完且没有命中才显示「没有找到引用」。另可试多个同名页、读取失败、解析失败，以及从 Markdown 文件的「HTML 引用」进入。
+4. 在依赖页点「离线运行」，确认框明确列出文件和单次授权。取消回到原处。样稿选「仅运行这一次」只模拟确认，不运行用户文件。选座交互见本页开头的独立样稿。
+
+样稿使用虚构的本地目录和引用关系。当前反查范围是静态声明的脚本及脚本预加载，不推断脚本执行时才产生的引用。Windows 和手机布局都是设计提案，需经用户审查后再接入应用。
+
 ## 右键和长按菜单
 
 [打开双端交互样稿](inline-html/menus.html)，可切换选中文字、[仅光标](inline-html/screens/menu-caret.png)、[表格](inline-html/screens/menu-table.png)和[代码块](inline-html/screens/menu-code.png)四种场景。点「重置」恢复当前示例。复制和粘贴使用两端各自的临时剪贴板。
