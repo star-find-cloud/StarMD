@@ -1,4 +1,5 @@
 import 'package:flark/code.dart' show codeInfoLanguage;
+import 'package:flark/render_model.dart' show RunKind;
 import 'package:flark_flutter/flark_flutter_legacy.dart' as live;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -43,6 +44,7 @@ class InlineHtmlFlow extends StatefulWidget {
 
   final LiveDocumentController controller;
   final Widget Function(
+    live.Projection? hostedProjection,
     Map<int, live.FlarkBlockInset> insets,
     Map<int, List<live.FlarkInlineBlock>> inlineBlocks,
     Set<int> hiddenSources,
@@ -67,7 +69,7 @@ class _InlineHtmlFlowState extends State<InlineHtmlFlow> {
   Map<int, int> _blockRows = {};
   Map<int, List<({int source, int after})>> _lineAnchors = {};
   Rect _clip = Rect.zero;
-  String? _source;
+  live.Projection? _projection;
   bool? _sourceMode;
   bool _pending = false;
 
@@ -84,7 +86,7 @@ class _InlineHtmlFlowState extends State<InlineHtmlFlow> {
   }
 
   void _moveSlots(List<SourceSplice> edits) {
-    _source = null;
+    _projection = null;
     if (_slots.isEmpty) return;
     if (edits.isEmpty) {
       _slots = {};
@@ -125,7 +127,7 @@ class _InlineHtmlFlowState extends State<InlineHtmlFlow> {
         oldWidget.references?.browser != widget.references?.browser) {
       _slots = {};
       _positions = {};
-      _source = null;
+      _projection = null;
       _sourceMode = null;
       _blockRows = {};
       _lineAnchors = {};
@@ -135,16 +137,20 @@ class _InlineHtmlFlowState extends State<InlineHtmlFlow> {
   void _collect() {
     final engine = widget.controller.engine;
     final source = engine.source;
-    if (_source == source && _sourceMode == engine.sourceMode) return;
+    final projection = engine.sourceMode ? null : engine.document.projection;
+    if (identical(_projection, projection) &&
+        _sourceMode == engine.sourceMode) {
+      return;
+    }
     _sourceMode = engine.sourceMode;
     if (engine.sourceMode) {
       _positions = {};
       // Returning from source mode requires another explicit run.
       _slots = {};
-      _source = null;
+      _projection = null;
       return;
     }
-    _source = source;
+    _projection = projection;
     final next = <int, _Slot>{};
     final positions = <int, Rect>{};
     final blocks = <int, int>{};
@@ -177,15 +183,23 @@ class _InlineHtmlFlowState extends State<InlineHtmlFlow> {
     }
 
     final doc = engine.document;
+    // Use full parser ranges, not just styled display segments. The
+    // destination and title of a Markdown link do not produce display spans.
+    final excluded = doc.model.runs
+        .where(
+          (run) =>
+              run.kind == RunKind.link ||
+              run.kind == RunKind.autolink ||
+              run.kind == RunKind.image ||
+              run.kind == RunKind.code,
+        )
+        .iterator;
+    var hasExcluded = excluded.moveNext();
     for (final row in doc.projection.rows) {
       if (row.shells.isNotEmpty) continue;
       if (row.kind == live.RowKind.paragraph &&
           widget.document != null &&
           widget.references != null) {
-        final code = row.segments
-            .where((segment) => segment.styles & live.Style.code != 0)
-            .iterator;
-        var hasCode = code.moveNext();
         for (
           var line = row.firstLine;
           line < row.firstLine + row.lineCount;
@@ -195,10 +209,10 @@ class _InlineHtmlFlowState extends State<InlineHtmlFlow> {
           final end = doc.projection.lineContentEnd(line);
           final match = _marker.firstMatch(source.substring(start, end));
           if (match == null) continue;
-          while (hasCode && code.current.sourceEnd <= start) {
-            hasCode = code.moveNext();
+          while (hasExcluded && excluded.current.endUtf16 <= start) {
+            hasExcluded = excluded.moveNext();
           }
-          if (hasCode && code.current.sourceStart < end) continue;
+          if (hasExcluded && excluded.current.startUtf16 < end) continue;
           final text = match[1]!.trim();
           if (WorkspaceResourceKind.of(Uri.tryParse(text)?.path ?? '') ==
               WorkspaceResourceKind.html) {
@@ -277,6 +291,7 @@ class _InlineHtmlFlowState extends State<InlineHtmlFlow> {
         fit: StackFit.expand,
         children: [
           widget.editor(
+            _projection,
             enabled
                 ? _blockRows.map(
                     (row, source) => MapEntry(row, (

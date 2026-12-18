@@ -19,6 +19,7 @@ class LiveDocumentController {
     FenceDraftParser parser,
   ) : input = FenceInputController(engine, parser),
       sourceChanges = DocumentSourceChanges(engine) {
+    input.onBoundaryHistoryRestored = sourceChanges.foldBoundaryHistory;
     input.addListener(_fromLive);
     source.addListener(_fromSource);
   }
@@ -165,6 +166,7 @@ class LiveDocumentController {
 
   void dispose() {
     _find?.dispose();
+    input.onBoundaryHistoryRestored = null;
     sourceChanges.dispose();
     inputStateChanged = null;
     source.removeListener(_fromSource);

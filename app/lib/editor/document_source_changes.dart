@@ -106,6 +106,57 @@ class DocumentSourceChanges {
         return;
       }
     }
+    if (active != null &&
+        !_editor.composing &&
+        call is ApplyCall &&
+        call.afterComposition &&
+        call.command is! Undo &&
+        call.command is! Redo) {
+      _composition = null;
+      final target = _editor.history.undoTarget;
+      if (target != null && target.group != undo) {
+        if (target.source == active.before) {
+          _finishImplicitComposition(
+            active,
+            call,
+            before,
+            selection,
+            target.group,
+          );
+          return;
+        }
+        final checkpoint = _editor.history.checkpoint();
+        final compositionEntry = checkpoint.undo.length > 1
+            ? checkpoint.undo[checkpoint.undo.length - 2]
+            : null;
+        if (compositionEntry != null &&
+            compositionEntry.group != undo &&
+            compositionEntry.source == active.before) {
+          final finish = target.source == before
+              ? const <SourceSplice>[]
+              : [
+                  _edit(
+                    const CompositionCall(CompositionStep.commit),
+                    before,
+                    target.source,
+                    selection,
+                  ),
+                ];
+          _history[compositionEntry.group] = (
+            before: active.before,
+            after: target.source,
+            edits: [...active.edits, ...finish],
+          );
+          final commandEdits = [
+            if (target.source != _text)
+              _edit(call, target.source, _text, target.selection),
+          ];
+          _record(target.source, commandEdits);
+          _publish([...finish, ...commandEdits]);
+          return;
+        }
+      }
+    }
     if (call is LoadMarkdownCall) _composition = null;
     if (before == _text) return;
     final previous = _history[undo];
@@ -147,6 +198,44 @@ class DocumentSourceChanges {
     _publish(edits, reset: edits.isEmpty);
   }
 
+  void _finishImplicitComposition(
+    ({String before, List<SourceSplice> edits}) active,
+    ApplyCall call,
+    String before,
+    FlarkSelection selection,
+    int group,
+  ) {
+    final finish = before == _text
+        ? const <SourceSplice>[]
+        : [_edit(call, before, _text, selection)];
+    _history[group] = (
+      before: active.before,
+      after: _text,
+      edits: [...active.edits, ...finish],
+    );
+    _publish(finish);
+  }
+
+  void foldBoundaryHistory(int? absorbedGroup) {
+    _undoGroup = _editor.history.undoTarget?.group;
+    _redoGroup = _editor.history.redoTarget?.group;
+    if (absorbedGroup != null && absorbedGroup != _undoGroup) {
+      final text = _history.remove(absorbedGroup);
+      final newline = _history[_undoGroup];
+      if (_undoGroup case final kept?
+          when text != null &&
+              newline != null &&
+              newline.after == text.before) {
+        _history[kept] = (
+          before: newline.before,
+          after: text.after,
+          edits: [...newline.edits, ...text.edits],
+        );
+      }
+    }
+    _trimGroups();
+  }
+
   void _record(String before, List<SourceSplice> edits) {
     final group = _undoGroup;
     if (group == null) return;
@@ -172,15 +261,19 @@ class DocumentSourceChanges {
 
   void _publish(List<SourceSplice> edits, {bool reset = false}) {
     if (edits.isEmpty && !reset) return;
+    _trimGroups();
+    for (final listener in _listeners.toList()) {
+      listener(edits);
+    }
+  }
+
+  void _trimGroups() {
     final checkpoint = _editor.history.checkpoint();
     final groups = {
       for (final entry in checkpoint.undo) entry.group,
       for (final entry in checkpoint.redo) entry.group,
     };
     _history.removeWhere((group, _) => !groups.contains(group));
-    for (final listener in _listeners.toList()) {
-      listener(edits);
-    }
   }
 
   static SourceSplice _edit(

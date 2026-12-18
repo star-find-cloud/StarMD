@@ -52,6 +52,7 @@ class FlarkEditorWidget extends StatefulWidget {
     this.style,
     this.theme,
     this.linkPopoverBuilder,
+    this.onLinkPopoverVisibilityChanged,
     this.presentResourceEditor,
     this.baseUri,
     this.imageProvider,
@@ -63,6 +64,7 @@ class FlarkEditorWidget extends StatefulWidget {
     this.onCodeBlockContextMenuRequested,
     this.onCodeLanguagePressed,
     this.fencePreviewBuilder,
+    this.hostedProjection,
     this.blockInsets = const {},
     this.inlineBlocks = const {},
     this.hiddenBlockSources = const {},
@@ -107,6 +109,7 @@ class FlarkEditorWidget extends StatefulWidget {
   final TextStyle? style;
   final FlarkThemeData? theme;
   final FlarkLinkPopoverBuilder? linkPopoverBuilder;
+  final ValueChanged<bool>? onLinkPopoverVisibilityChanged;
   final FlarkResourcePresenter? presentResourceEditor;
   final Uri? baseUri;
   final FlarkImageProvider? imageProvider;
@@ -125,6 +128,7 @@ class FlarkEditorWidget extends StatefulWidget {
   final void Function(Offset, ProjectedRow)? onCodeBlockContextMenuRequested;
   final ValueChanged<ProjectedRow>? onCodeLanguagePressed;
   final FencePreviewBuilder? fencePreviewBuilder;
+  final Projection? hostedProjection;
   final Map<int, FlarkBlockInset> blockInsets;
   final Map<int, List<FlarkInlineBlock>> inlineBlocks;
   final Set<int> hiddenBlockSources;
@@ -1544,10 +1548,12 @@ class FlarkEditorWidgetState extends State<FlarkEditorWidget> {
         SchedulerBinding.instance.addPostFrameCallback((_) {
           if (mounted && epoch == _linkEpoch && _popover.isShowing) {
             _popover.hide();
+            widget.onLinkPopoverVisibilityChanged?.call(false);
           }
         }, debugLabel: 'FlarkEditorWidget.dismissLink');
       } else {
         _popover.hide();
+        widget.onLinkPopoverVisibilityChanged?.call(false);
       }
     }
     if (restoreFocus && mounted && !widget.readOnly) _focus.requestFocus();
@@ -1577,6 +1583,7 @@ class FlarkEditorWidgetState extends State<FlarkEditorWidget> {
     _linkSelection = c.value.selection;
     _linkEpoch++;
     _popover.show();
+    widget.onLinkPopoverVisibilityChanged?.call(true);
     if (keyboard) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted && _linkActive) _popoverFocus.nextFocus();
@@ -2495,6 +2502,7 @@ class FlarkEditorWidgetState extends State<FlarkEditorWidget> {
                                     key: _surfaceKey,
                                     controller: c,
                                     editingCodeRow: widget.editingCodeRow,
+                                    hostedProjection: widget.hostedProjection,
                                     blockInsets: widget.blockInsets,
                                     inlineBlocks: widget.inlineBlocks,
                                     hiddenBlockSources:

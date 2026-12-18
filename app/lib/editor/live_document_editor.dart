@@ -272,6 +272,7 @@ class _LiveDocumentEditorState extends State<LiveDocumentEditor> {
       _languageRevision = null;
       _editing = null;
       _headerBounds = null;
+      _linkPopoverVisible = false;
       if (_languagePopup.isShowing || _headerPopup.isShowing) {
         final controller = widget.controller;
         WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -469,6 +470,14 @@ class _LiveDocumentEditorState extends State<LiveDocumentEditor> {
       }
     } finally {
       showing = false;
+    }
+  }
+
+  bool _linkPopoverVisible = false;
+
+  void _linkPopoverChanged(bool visible) {
+    if (mounted && _linkPopoverVisible != visible) {
+      setState(() => _linkPopoverVisible = visible);
     }
   }
 
@@ -698,115 +707,126 @@ class _LiveDocumentEditorState extends State<LiveDocumentEditor> {
             covered:
                 widget.coveredByWorkspaceOverlay ||
                 (Theme.of(context).platform == TargetPlatform.windows &&
-                    (_editing != null ||
+                    (_linkPopoverVisible ||
+                        _editing != null ||
                         (_languageAnchor != null && _languagePopup.isShowing))),
-            editor: (insets, inlineBlocks, hiddenSources, hostPaint) =>
-                live.FlarkEditorWidget(
-                  blockInsets: insets,
-                  inlineBlocks: inlineBlocks,
-                  hiddenBlockSources: hiddenSources,
-                  onHostBlockPaint: hostPaint,
-                  key: _surface,
-                  searchHighlights: widget.searchHighlights,
-                  searchHighlightColor: context.documentFindMatch,
-                  activeSearchHighlightColor: context.documentFindCurrent,
-                  readingPosition: widget.controller.readingPosition,
-                  preserveReadingViewport:
-                      Theme.of(context).platform == TargetPlatform.windows,
-                  onReadingViewportChanged:
-                      Theme.of(context).platform == TargetPlatform.windows
-                      ? widget.controller.updateReadingHeading
-                      : null,
-                  linkPopoverBuilder: (_, actions) => LinkMenu(
-                    actions: actions,
-                    strings: s,
-                    open: widget.onOpenLink,
-                  ),
-                  presentResourceEditor: (_, session) => showPanelDialog<void>(
-                    context: context,
-                    builder: (_) => LinkDialog(
-                      session: session,
-                      strings: s,
-                      open: widget.onOpenLink,
-                    ),
-                  ),
-                  fencePreviewBuilder: _diagramPreview.build,
-                  onOpenFencePreview: (preview) => Navigator.of(context)
-                      .push<void>(
-                        MaterialPageRoute(
-                          builder: (_) => MermaidViewer(preview: preview),
+            editor:
+                (projection, insets, inlineBlocks, hiddenSources, hostPaint) =>
+                    live.FlarkEditorWidget(
+                      hostedProjection: projection,
+                      blockInsets: insets,
+                      inlineBlocks: inlineBlocks,
+                      hiddenBlockSources: hiddenSources,
+                      onHostBlockPaint: hostPaint,
+                      key: _surface,
+                      searchHighlights: widget.searchHighlights,
+                      searchHighlightColor: context.documentFindMatch,
+                      activeSearchHighlightColor: context.documentFindCurrent,
+                      readingPosition: widget.controller.readingPosition,
+                      preserveReadingViewport:
+                          Theme.of(context).platform == TargetPlatform.windows,
+                      onReadingViewportChanged:
+                          Theme.of(context).platform == TargetPlatform.windows
+                          ? widget.controller.updateReadingHeading
+                          : null,
+                      onLinkPopoverVisibilityChanged: _linkPopoverChanged,
+                      linkPopoverBuilder: (_, actions) => LinkMenu(
+                        actions: actions,
+                        strings: s,
+                        open: widget.onOpenLink,
+                      ),
+                      presentResourceEditor: (_, session) =>
+                          showPanelDialog<void>(
+                            context: context,
+                            builder: (_) => LinkDialog(
+                              session: session,
+                              strings: s,
+                              open: widget.onOpenLink,
+                            ),
+                          ),
+                      fencePreviewBuilder: _diagramPreview.build,
+                      onOpenFencePreview: (preview) => Navigator.of(context)
+                          .push<void>(
+                            MaterialPageRoute(
+                              builder: (_) => MermaidViewer(preview: preview),
+                            ),
+                          ),
+                      onCaretBoundsChanged: _updateLanguages,
+                      controller: widget.controller.input,
+                      copySelectionText: widget.controller.copySelectionText,
+                      focusNode: focus,
+                      onContextMenuRequested: menu,
+                      onTableCellContextMenuRequested: menu,
+                      onCodeBlockContextMenuRequested: menu,
+                      onCodeLanguagePressed: _startLanguage,
+                      emptyCodeLanguageLabel: s.get('languageName'),
+                      editingCodeRow: _editing?.row,
+                      onCodeLanguageBoundsChanged: _updateHeader,
+                      showSourceModeNotice: false,
+                      sourcePageLabel: s.sourcePage,
+                      previousSourcePageLabel: s.get('previousSourcePage'),
+                      nextSourcePageLabel: s.get('nextSourcePage'),
+                      showToolbar: false,
+                      showImagePreviews: false,
+                      style: TextStyle(
+                        fontSize: 16,
+                        height: 1.65,
+                        color: context.foreground,
+                      ),
+                      theme: live.FlarkThemeData(
+                        inlineCodeDecoration: BoxDecoration(
+                          color: context.panelColor,
+                          border: Border.all(
+                            color:
+                                Theme.of(context).brightness == Brightness.dark
+                                ? context.secondaryText
+                                : Colors.black,
+                          ),
+                          borderRadius: BorderRadius.circular(4),
                         ),
+                        styles: {
+                          // Override Flark's bundled code font with the host's body font.
+                          live.FlarkTextRole.codeBlock: TextStyle(
+                            fontFamily:
+                                Theme.of(context)
+                                    .textTheme
+                                    .bodyLarge
+                                    ?.fontFamily ??
+                                '',
+                          ),
+                          live.FlarkTextRole.inlineCode: TextStyle(
+                            fontFamily:
+                                Theme.of(context)
+                                    .textTheme
+                                    .bodyLarge
+                                    ?.fontFamily ??
+                                '',
+                          ),
+                        },
+                        colors: Theme.of(context).brightness == Brightness.dark
+                            ? const {}
+                            : {
+                                live.FlarkColorRole.canvas: Colors.white,
+                                live.FlarkColorRole.codeBackground: const Color(
+                                  0xfff5f5f5,
+                                ),
+                                live.FlarkColorRole.caret: Colors.black,
+                                live.FlarkColorRole.tableBorder: const Color(
+                                  0xffdddddd,
+                                ),
+                                live.FlarkColorRole.tableHeaderBackground:
+                                    const Color(0xfff5f5f5),
+                                live.FlarkColorRole.quoteBackground:
+                                    const Color(0xfff8f8f8),
+                                live.FlarkColorRole.quoteRail: const Color(
+                                  0xffdddddd,
+                                ),
+                                live.FlarkColorRole.selection: const Color(
+                                  0x33171717,
+                                ),
+                              },
                       ),
-                  onCaretBoundsChanged: _updateLanguages,
-                  controller: widget.controller.input,
-                  copySelectionText: widget.controller.copySelectionText,
-                  focusNode: focus,
-                  onContextMenuRequested: menu,
-                  onTableCellContextMenuRequested: menu,
-                  onCodeBlockContextMenuRequested: menu,
-                  onCodeLanguagePressed: _startLanguage,
-                  emptyCodeLanguageLabel: s.get('languageName'),
-                  editingCodeRow: _editing?.row,
-                  onCodeLanguageBoundsChanged: _updateHeader,
-                  showSourceModeNotice: false,
-                  sourcePageLabel: s.sourcePage,
-                  previousSourcePageLabel: s.get('previousSourcePage'),
-                  nextSourcePageLabel: s.get('nextSourcePage'),
-                  showToolbar: false,
-                  showImagePreviews: false,
-                  style: TextStyle(
-                    fontSize: 16,
-                    height: 1.65,
-                    color: context.foreground,
-                  ),
-                  theme: live.FlarkThemeData(
-                    inlineCodeDecoration: BoxDecoration(
-                      color: context.panelColor,
-                      border: Border.all(
-                        color: Theme.of(context).brightness == Brightness.dark
-                            ? context.secondaryText
-                            : Colors.black,
-                      ),
-                      borderRadius: BorderRadius.circular(4),
                     ),
-                    styles: {
-                      // Override Flark's bundled code font with the host's body font.
-                      live.FlarkTextRole.codeBlock: TextStyle(
-                        fontFamily:
-                            Theme.of(context).textTheme.bodyLarge?.fontFamily ??
-                            '',
-                      ),
-                      live.FlarkTextRole.inlineCode: TextStyle(
-                        fontFamily:
-                            Theme.of(context).textTheme.bodyLarge?.fontFamily ??
-                            '',
-                      ),
-                    },
-                    colors: Theme.of(context).brightness == Brightness.dark
-                        ? const {}
-                        : {
-                            live.FlarkColorRole.canvas: Colors.white,
-                            live.FlarkColorRole.codeBackground: const Color(
-                              0xfff5f5f5,
-                            ),
-                            live.FlarkColorRole.caret: Colors.black,
-                            live.FlarkColorRole.tableBorder: const Color(
-                              0xffdddddd,
-                            ),
-                            live.FlarkColorRole.tableHeaderBackground:
-                                const Color(0xfff5f5f5),
-                            live.FlarkColorRole.quoteBackground: const Color(
-                              0xfff8f8f8,
-                            ),
-                            live.FlarkColorRole.quoteRail: const Color(
-                              0xffdddddd,
-                            ),
-                            live.FlarkColorRole.selection: const Color(
-                              0x33171717,
-                            ),
-                          },
-                  ),
-                ),
           ),
         ),
       ),

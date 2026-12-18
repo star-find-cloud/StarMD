@@ -165,7 +165,8 @@ void main() {
             .writeAsString('<p>Seats</p>');
       });
       const marker = '![[seat.html]]';
-      const raw = '```dart\nint x = 1;\n```\n\n前文\n$marker\n$marker\n后文';
+      const raw =
+          '```dart\nint x = 1;\n```\n\n前文\n$marker\n$marker\n后文\n[详情](other.md)';
       final session = DocumentSession('flow.md', raw, utf8.encode(raw), false);
       final source = SourceTextController(session);
       final controller = (await tester.runAsync(
@@ -282,6 +283,17 @@ void main() {
       await tester.tap(find.text('Python'));
       await tester.pumpAndSettle();
       expect(session.text, raw.replaceFirst('dart', 'python'));
+      expect(tester.element(pages), same(page));
+      expect((page.widget as OfflineHtmlSurface).visible, isTrue);
+      final link = controller.engine.document.resources.single;
+      final rect = surface.linkRect(link, nearSource: link.contentStart)!;
+      await tester.tapAt(surface.localToGlobal(rect.center));
+      await tester.pumpAndSettle();
+      expect(find.text('Remove link'), findsOneWidget);
+      expect((page.widget as OfflineHtmlSurface).visible, isFalse);
+      await tester.tap(find.byTooltip('Close link actions'));
+      await tester.pumpAndSettle();
+      expect(find.text('Remove link'), findsNothing);
       expect(tester.element(pages), same(page));
       expect((page.widget as OfflineHtmlSurface).visible, isTrue);
       await tester.pumpWidget(const SizedBox());

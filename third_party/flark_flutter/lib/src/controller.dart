@@ -147,6 +147,11 @@ class FlarkController extends ChangeNotifier implements FlarkSurfaceController {
 
   VoidCallback? _finishBoundaryInput;
 
+  /// The first input outside a fence folds its text into the preceding
+  /// synthetic newline's undo group. Positional observers need the same
+  /// fold after the kernel restores that history checkpoint.
+  void Function(int? absorbedGroup)? onBoundaryHistoryRestored;
+
   T _batch<T>(T Function() action) {
     final nested = _batching;
     final revision = editor.revision,
@@ -427,10 +432,13 @@ class FlarkController extends ChangeNotifier implements FlarkSurfaceController {
           if (text == blank) {
             editor.replaceSourceRange(edge, edge + 1, '');
             editor.history.restore(historyBefore);
+            onBoundaryHistoryRestored?.call(null);
             _boundaryCaret = (before: leading, revision: editor.revision);
           } else if (editor.history.undoTarget?.source == blank &&
               historyWithBreak.undo.lastOrNull?.source == original) {
+            final absorbed = editor.history.undoTarget?.group;
             editor.history.restore(historyWithBreak);
+            onBoundaryHistoryRestored?.call(absorbed);
           }
         };
         final gap = leading ? insertedLength : end;
