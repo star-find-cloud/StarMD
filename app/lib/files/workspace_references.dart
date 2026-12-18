@@ -37,13 +37,17 @@ typedef ScriptUsers = ({
   bool incomplete,
   List<String> unreadableDirectories,
   List<String> unreadablePages,
+  List<String> unparseablePages,
 });
 
 /// Inspect reference declarations without creating a document/editor session
 /// or invoking a WebView. Paths are checked against the active project again
 /// on every open, rather than granting access based on the browser index.
 final class WorkspaceReferences {
-  const WorkspaceReferences(this.browser);
+  const WorkspaceReferences(this.browser, {this.parseHtml = _parseHtmlAsync});
+
+  final Future<Set<String>> Function(String, {required bool scriptsOnly})
+  parseHtml;
 
   final WorkspaceBrowser browser;
   DocumentStore get _store => browser.store;
@@ -171,12 +175,23 @@ final class WorkspaceReferences {
       throw const AppError(AppErrorCode.linkUnavailable);
     }
     return [
-      for (final reference in await compute(
-        _htmlDependencies,
+      for (final reference in await _parseSource(
         await readSource(path),
+        scriptsOnly: false,
       ))
         await resolve(path, reference),
     ];
+  }
+
+  Future<Set<String>> _parseSource(
+    String source, {
+    required bool scriptsOnly,
+  }) async {
+    try {
+      return await parseHtml(source, scriptsOnly: scriptsOnly);
+    } on FormatException {
+      throw const AppError(AppErrorCode.htmlDependenciesUnparseable);
+    }
   }
 
   /// Reverse lookup is requested only by the script viewer. Enumeration and
@@ -194,6 +209,7 @@ final class WorkspaceReferences {
     final unreadableDirectories = browser.unreadableDirectories.toList()
       ..sort();
     final unreadablePages = <String>[];
+    final unparseablePages = <String>[];
     final pages = <String>[];
     ScriptUsers result({bool cancelled = false}) => (
       pages: pages,
@@ -201,9 +217,11 @@ final class WorkspaceReferences {
           cancelled ||
           enumerationFailed ||
           unreadableDirectories.isNotEmpty ||
-          unreadablePages.isNotEmpty,
+          unreadablePages.isNotEmpty ||
+          unparseablePages.isNotEmpty,
       unreadableDirectories: unreadableDirectories,
       unreadablePages: unreadablePages,
+      unparseablePages: unparseablePages,
     );
 
     final candidates =
@@ -218,7 +236,7 @@ final class WorkspaceReferences {
       try {
         final source = await readSource(candidate);
         if (!current()) return result(cancelled: true);
-        final targets = await compute(_htmlScripts, source);
+        final targets = await _parseSource(source, scriptsOnly: true);
         if (!current()) return result(cancelled: true);
         var unreadable = false;
         var matched = false;
@@ -241,13 +259,22 @@ final class WorkspaceReferences {
           }
         }
         if (unreadable && !matched) unreadablePages.add(candidate);
-      } on AppError {
-        unreadablePages.add(candidate);
+      } on AppError catch (error) {
+        if (error.code == AppErrorCode.htmlDependenciesUnparseable) {
+          unparseablePages.add(candidate);
+        } else {
+          unreadablePages.add(candidate);
+        }
       }
     }
     return result(cancelled: !current());
   }
 }
+
+Future<Set<String>> _parseHtmlAsync(
+  String source, {
+  required bool scriptsOnly,
+}) => compute(scriptsOnly ? _htmlScripts : _htmlDependencies, source);
 
 Set<String> _htmlDependencies(String source) => _htmlTargets(source);
 Set<String> _htmlScripts(String source) =>

@@ -4,6 +4,9 @@ enum AppErrorCode {
   /// Link is unsupported, outside the workspace, missing or has no handler.
   linkUnavailable,
 
+  /// The local HTML was read, but its dependencies could not be parsed.
+  htmlDependenciesUnparseable,
+
   /// The platform could not launch a file manager for the selected directory.
   fileManagerUnavailable,
 

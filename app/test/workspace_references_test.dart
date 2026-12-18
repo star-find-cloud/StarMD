@@ -1,6 +1,8 @@
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:starmd/core/errors/app_error.dart';
 import 'package:starmd/files/document_store.dart';
 import 'package:starmd/files/workspace_browser.dart';
 import 'package:starmd/files/workspace_references.dart';
@@ -184,6 +186,65 @@ void main() {
   );
 
   test(
+    'a parser format failure is scoped to its page, not to storage',
+    () async {
+      const fixture = '<p>Sample page</p>';
+      await write('main.js', '');
+      await write('other.js', '');
+      await write('a.html', '<script src="main.js"></script>');
+      await write('b.html', fixture);
+      await write('c.html', '<link rel="modulepreload" href="main.js">');
+      final references = WorkspaceReferences(
+        browser,
+        parseHtml: (source, {required scriptsOnly}) async {
+          if (source == fixture) return compute(_failParsing, null);
+          return {'main.js'};
+        },
+      );
+
+      final users = await references.scriptUsers(
+        'main.js',
+        current: () => true,
+      );
+      expect(users.pages, ['a.html', 'c.html']);
+      expect(users.incomplete, isTrue);
+      expect(users.unparseablePages, ['b.html']);
+      expect(users.unreadablePages, isEmpty);
+
+      final noMatches = await references.scriptUsers(
+        'other.js',
+        current: () => true,
+      );
+      expect(noMatches.pages, isEmpty);
+      expect(noMatches.incomplete, isTrue);
+      expect(noMatches.unparseablePages, ['b.html']);
+
+      Future<void> expectError(String path, AppErrorCode code) => expectLater(
+        references.htmlDependencies(path),
+        throwsA(isA<AppError>().having((error) => error.code, 'code', code)),
+      );
+      await expectError('b.html', AppErrorCode.htmlDependenciesUnparseable);
+      await expectError('missing.html', AppErrorCode.storageFailed);
+      expect(await File('${store.root.path}/b.html').readAsString(), fixture);
+    },
+  );
+
+  test('unexpected parser errors still surface', () async {
+    await write('main.js', '');
+    await write('page.html', '<p>Sample page</p>');
+    final references = WorkspaceReferences(
+      browser,
+      parseHtml: (source, {required scriptsOnly}) async {
+        throw StateError('Injected unexpected failure');
+      },
+    );
+    await expectLater(
+      references.scriptUsers('main.js', current: () => true),
+      throwsStateError,
+    );
+  });
+
+  test(
     'out-of-project, single-file and hidden references never become paths',
     () async {
       await write('private.js', 'text');
@@ -224,3 +285,6 @@ void main() {
         : false,
   );
 }
+
+Set<String> _failParsing(Null _) =>
+    throw const FormatException('Injected parser failure');

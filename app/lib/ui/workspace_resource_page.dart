@@ -178,6 +178,11 @@ class _WorkspaceResourcePageState extends State<WorkspaceResourcePage> {
                               path.isEmpty ? s.get('workspaceRoot') : '$path/',
                             ),
                           for (final path in data.unreadablePages) Text(path),
+                          if (data.unparseablePages.isNotEmpty) ...[
+                            Text(s.get('projectUnparseableHtmlPages')),
+                            for (final path in data.unparseablePages)
+                              Text(path),
+                          ],
                         ],
                         if (!data.incomplete && data.pages.isEmpty)
                           Text(s.get('projectNoReferences')),

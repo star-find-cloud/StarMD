@@ -95,6 +95,43 @@ void main() {
   });
 
   testWidgets(
+    'unparseable pages are named without a storage or empty message',
+    (tester) async {
+      final fixture = (await tester.runAsync(IsolatedWorkspace.create))!;
+      addTearDown(fixture.dispose);
+      final browser = WorkspaceBrowser(fixture.store);
+      addTearDown(browser.dispose);
+      await tester.runAsync(() async {
+        final base = fixture.store.root.path;
+        await File('$base/main.js').writeAsString('const seats = [];');
+        await File('$base/sample.html').writeAsString('<p>Sample</p>');
+        final references = WorkspaceReferences(
+          browser,
+          parseHtml: (source, {required scriptsOnly}) async {
+            throw const FormatException('Injected parser failure');
+          },
+        );
+        await tester.pumpWidget(
+          MaterialApp(
+            locale: const Locale('en'),
+            home: WorkspaceResourcePage(
+              references: references,
+              path: 'main.js',
+              current: () => true,
+            ),
+          ),
+        );
+      });
+      await _tap(tester, find.text('Referencing pages'));
+      await _wait(tester, find.text('HTML pages that could not be parsed:'));
+      expect(find.text('sample.html'), findsOneWidget);
+      expect(find.text('No references found.'), findsNothing);
+      expect(find.textContaining('Check storage'), findsNothing);
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+
+  testWidgets(
     'Markdown HTML references use current source without modifying it',
     (tester) async {
       const original = '# Seat selection\n\n![[../demo/seat.html]]';
