@@ -4,7 +4,7 @@
 
 **用户已通过[源码、反查、依赖及单次运行确认原型](inline-html/references.html)验收，Dot 现在可以修改这部分正式 UI。** 采用设计提交 `498e09e7b7cc169b9e9f66adcc5d6e39ff218cef`。文件查看以 `references.html` 为准，不沿用早期插入样稿的文件弹窗。样稿中的审阅工具、固定样例、默认展开反查和「演示结束」均不进入产品。
 
-**Markdown 正文原位渲染首次验收退回，仍在节点 4。** Dot 在 GitHub `dot/md-inline-html` 从 `e687f41624ae9fb8ff5b01794ecaf5483fd29124` 继续，只处理[本轮复现的问题](acceptance/INLINE_REVIEW.md)。修复抽屉被网页遮挡、重复引用的运行状态串位、替换周围正文导致状态丢失、连续独立行漏识别和 HTML 片段漏字。上次放行提交为 `e4dc68ce3ad34cef16784ffec4bfab2938d028a8`。提交后告知完整 SHA，等待本会话复验。暂不开始插入面板、平台专项适配或菜单改版。
+**Markdown 正文原位渲染仍需整改，停留在节点 4。** 上轮五项已通过复验。Dot 在 GitHub `dot/md-inline-html` 从 `756ac9e04b9cccf6f425b710778963adc8d5e5b3` 继续，按[本轮报告](acceptance/INLINE_REVIEW_2.md)修复组合输入撤销丢失页面、无空行时页面顺序错误、跨行行内代码被当作引用、网页遮挡现有代码块语言菜单。保留已通过的功能。上次放行提交为 `e4dc68ce3ad34cef16784ffec4bfab2938d028a8`。提交后告知完整 SHA，等待本会话复验。暂不开始插入面板、平台专项适配或菜单改版。
 
 StarMD 的黑白灰样式只适用于应用控件。项目内 HTML 画面始终按页面自身 CSS 和资源呈现，保留原始颜色、滤镜及交互状态。不要统一去色或强制恢复彩色。原选座示例明确声明了灰度滤镜，验收时也要用彩色对照样本核对。
 
@@ -77,7 +77,7 @@ git ls-remote --heads github refs/heads/dot/md-inline-html
 
 ### 4. Markdown 正文原位渲染
 
-按[首次验收报告](acceptance/INLINE_REVIEW.md)整改并复跑[独立补测](acceptance/inline_editor_audit_test.dart)。从正式 `lib/main.dart` 打开[选座流程.md](inline-html/需求/选座流程.md)，对照[文档样稿](inline-html/index.html)和[阅读和操作](INLINE_HTML.md#阅读和操作)。本轮可使用已有文档或直接输入引用。
+按[本轮复验报告](acceptance/INLINE_REVIEW_2.md)整改，复跑[输入和排版补测](acceptance/inline_position_audit_test.dart)及[首次验收](acceptance/INLINE_REVIEW.md)的[六项补测](acceptance/inline_editor_audit_test.dart)。从正式 `lib/main.dart` 打开[选座流程.md](inline-html/需求/选座流程.md)，对照[文档样稿](inline-html/index.html)和[阅读和操作](INLINE_HTML.md#阅读和操作)。本轮可使用已有文档或直接输入引用。
 
 - 在需求说明和选座规则之间原位呈现独立行 `![[../原型/选座.html]]`。只引用 HTML，按它自己的相对路径加载本地 JS、样式和图片。保持页面自身颜色和布局。未信任时在原位提供核对入口，沿用单次运行确认、版本检查、项目授权和离线限制，确认后在正文内操作。外部资源保持阻断。
 - 在正文内完成 C4、C5 共 76 元，加入 C6 后 114 元，取消回 76 元，再选、确认和返回改选。编辑引用前后正文、滚动离开再回来时保留页面状态。验证同一页引用两次时状态独立，检查焦点、滚动、可见区域裁切和离开文档时的资源释放。
