@@ -111,7 +111,11 @@ class Fixture {
   }
 
   Future<void> step(live.FlarkCommand command) async {
-    expect(controller.input.command(command), isTrue);
+    // Allow the real editor's asynchronous disk backup to advance outside
+    // the fake widget clock before the temporary project is disposed.
+    await tester.runAsync(() async {
+      expect(controller.input.command(command), isTrue);
+    });
     await tester.pumpAndSettle();
   }
 }
