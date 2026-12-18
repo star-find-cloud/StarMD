@@ -2,7 +2,7 @@
 
 本轮负责正式 Flutter 编辑器。Dot 负责实现、自测、提交和整改。Codex 在原会话拉取指定提交、独立验收、逐项反馈并决定是否放行。与既有 Agent 移植计划分别跟踪。
 
-**[代码块前后输入正文](acceptance/FENCE_REVIEW_3.md)和[自动保存提示](acceptance/AUTO_SAVE_REVIEW.md)均已验收通过。当前仅放行项目文件树和本地引用解析。** Dot 从 `df4528f1778e1f6f4a9980be6693c4c25c2913ac` 继续，在原实现分支单独提交并提验。页面运行、正文渲染和插入面板等待后续放行。以原会话最新的验收通知为准。
+**[代码块前后输入正文](acceptance/FENCE_REVIEW_3.md)和[自动保存提示](acceptance/AUTO_SAVE_REVIEW.md)均已验收通过。[项目文件树与本地引用](acceptance/REFERENCES_REVIEW.md)首次提验退回。** Dot 从 `ab2ff439a28b4548f6180ef16017667f13a1e9d4` 继续，只在原实现分支追加本项修复和回归测试，回报新的完整 SHA。页面运行、正文渲染和插入面板等待后续放行。以原会话最新的验收通知为准。
 
 ## Git 协作
 
@@ -44,7 +44,7 @@ git ls-remote --heads github refs/heads/dot/md-inline-html
 
 ### 2. 项目文件树和本地引用
 
-已放行。按[插入和查看文件](INLINE_HTML.md#插入和查看文件)实现文件发现、分类和本地路径解析。本项在没有页面运行环境时也能独立验收。
+当前只做[本项整改](acceptance/REFERENCES_REVIEW.md)。按[插入和查看文件](INLINE_HTML.md#插入和查看文件)实现文件发现、分类和本地路径解析。本项在没有页面运行环境时也能独立验收。
 
 - 文件树和文件名搜索覆盖 `.md`、`.html` 和 `.js`。保留只有脚本的目录，搜索结果能区分同名文件。沿用已有目录懒加载、项目切换和文件访问范围。
 - Markdown 照常打开、编辑、保存和显示大纲。HTML 可查看本地依赖，JS 只读查看源码和引用它的页面。浏览文件、搜索和解析不得执行脚本、访问外站或把它们交给 Markdown 自动保存。
