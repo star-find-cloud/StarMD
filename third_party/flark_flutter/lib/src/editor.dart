@@ -159,6 +159,14 @@ class FlarkEditorWidget extends StatefulWidget {
 class FlarkEditorWidgetState extends State<FlarkEditorWidget> {
   int _scrollGeneration = 0;
 
+  /// Hit-test a document drop in global logical pixels without moving the
+  /// selection. Returns the source offset in UTF-16 code units.
+  int? sourceAtGlobalPosition(Offset position) {
+    final surface = _surface;
+    if (surface == null || !surface.hasSize) return null;
+    return surface.sourceAt(surface.globalToLocal(position));
+  }
+
   /// Logical UTF-16 source near the top edge and its vertical position in
   /// viewport pixels. Independent of the selection, which can be offscreen.
   ({int offset, double y, bool focused})? get viewportAnchor {

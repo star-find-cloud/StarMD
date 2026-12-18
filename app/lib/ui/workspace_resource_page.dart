@@ -22,6 +22,7 @@ class WorkspaceResourcePage extends StatefulWidget {
     this.markdownSource,
     this.displayPath,
     this.onMarkdown,
+    this.onInsertHtml,
   });
 
   final WorkspaceReferences references;
@@ -30,6 +31,7 @@ class WorkspaceResourcePage extends StatefulWidget {
   final String? markdownSource;
   final String? displayPath;
   final ValueChanged<String>? onMarkdown;
+  final Future<void> Function(String)? onInsertHtml;
 
   @override
   State<WorkspaceResourcePage> createState() => _WorkspaceResourcePageState();
@@ -101,6 +103,7 @@ class _WorkspaceResourcePageState extends State<WorkspaceResourcePage> {
           path: path,
           current: widget.current,
           onMarkdown: widget.onMarkdown,
+          onInsertHtml: widget.onInsertHtml,
         ),
       ),
     );
@@ -324,6 +327,14 @@ class _WorkspaceResourcePageState extends State<WorkspaceResourcePage> {
                             : 'projectScriptLookup',
                       ),
                     ),
+                  ),
+                if (kind == WorkspaceResourceKind.html &&
+                    widget.onInsertHtml != null)
+                  IconButton(
+                    key: const ValueKey('html-reference-insert-from-source'),
+                    tooltip: strings.get('htmlReferenceInsert'),
+                    onPressed: () => widget.onInsertHtml!(widget.path),
+                    icon: const Icon(Icons.add),
                   ),
                 FutureBuilder<String>(
                   future: _source,

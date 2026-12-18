@@ -333,6 +333,31 @@ extension _HomeViews on _HomeState {
                               },
                             ),
                     ),
+                  if (session != null &&
+                      controller != null &&
+                      browser != null &&
+                      !session.path.startsWith(LinkedDocument.keyPrefix))
+                    ListenableBuilder(
+                      listenable: controller.input,
+                      builder: (_, _) {
+                        final onPressed = canReferenceHtml(session)
+                            ? () => changeHtmlReference(session, browser!)
+                            : null;
+                        return desktopDocument && !overlay
+                            ? TextButton.icon(
+                                key: const ValueKey('html-reference-insert'),
+                                onPressed: onPressed,
+                                icon: const Icon(Icons.add),
+                                label: Text(s.get('htmlReferenceInsert')),
+                              )
+                            : IconButton(
+                                key: const ValueKey('html-reference-insert'),
+                                onPressed: onPressed,
+                                icon: const Icon(Icons.add),
+                                tooltip: s.get('htmlReferenceInsert'),
+                              );
+                      },
+                    ),
                   if (controller != null)
                     IconButton(
                       key: const ValueKey('document-find-open'),
@@ -1614,7 +1639,7 @@ extension _HomeViews on _HomeState {
   ) {
     final locked = documentLocked(path);
     if (WorkspaceResourceKind.of(path) case final resource?) {
-      return ListTile(
+      final tile = ListTile(
         key: ValueKey('document:$path'),
         leading: Icon(
           resource == WorkspaceResourceKind.html
@@ -1629,6 +1654,25 @@ extension _HomeViews on _HomeState {
                 _desktopFiles.currentState?.closeIfOpen();
                 openWorkspaceResource(path, collection);
               },
+      );
+      if (resource != WorkspaceResourceKind.html ||
+          Theme.of(context).platform != TargetPlatform.windows ||
+          !canReferenceHtml(sessions[selected]) ||
+          locked) {
+        return tile;
+      }
+      return Draggable<_WorkspaceHtmlDrag>(
+        dragAnchorStrategy: pointerDragAnchorStrategy,
+        data: (browser: collection, path: path),
+        maxSimultaneousDrags: 1,
+        feedback: Material(
+          elevation: 4,
+          child: Padding(
+            padding: const EdgeInsets.all(12),
+            child: Text(p.posix.basename(path)),
+          ),
+        ),
+        child: tile,
       );
     }
     final openPath = sessionPath(path);
@@ -2328,7 +2372,7 @@ extension _HomeViews on _HomeState {
     final localReference =
         collection != null &&
         !session.path.startsWith(LinkedDocument.keyPrefix);
-    return controller == null
+    final editor = controller == null
         ? TextField(
             key: ValueKey(session.path),
             controller: controllers[session.path],
@@ -2356,9 +2400,24 @@ extension _HomeViews on _HomeState {
                 identical(browser, collection) &&
                 identical(sessions[selected], session) &&
                 !documentLocked(session.path),
+            onHtmlReferenceEdit: !localReference
+                ? null
+                : (reference, range, revision, remove) {
+                    if (controller.engine.revision != revision) return;
+                    unawaited(
+                      changeHtmlReference(
+                        session,
+                        collection,
+                        original: reference,
+                        range: range,
+                        remove: remove,
+                      ),
+                    );
+                  },
             coveredByWorkspaceOverlay:
                 Theme.of(context).platform == TargetPlatform.windows &&
-                (documentFindSheetOpen(layout) ||
+                (_htmlReferencePickerOpen ||
+                    documentFindSheetOpen(layout) ||
                     (layout.usesOutlineDrawer &&
                         (_desktopFiles.currentState?.coversEditor == true ||
                             _desktopOutline.currentState?.coversEditor ==
@@ -2379,6 +2438,30 @@ extension _HomeViews on _HomeState {
                   )
                 : null,
           );
+    if (Theme.of(context).platform != TargetPlatform.windows ||
+        !localReference ||
+        controller == null) {
+      return editor;
+    }
+    return DragTarget<_WorkspaceHtmlDrag>(
+      onWillAcceptWithDetails: (details) =>
+          canReferenceHtml(session) &&
+          identical(details.data.browser, collection),
+      onAcceptWithDetails: (details) {
+        final anchor =
+            editorKey.currentState?.sourceAtGlobalPosition(details.offset) ??
+            controller.engine.selection.extent;
+        unawaited(
+          changeHtmlReference(
+            session,
+            collection,
+            sourceFile: details.data.path,
+            dropAnchor: anchor,
+          ),
+        );
+      },
+      builder: (_, _, _) => editor,
+    );
   }
 
   Widget documentActions(DocumentSession session) => Wrap(

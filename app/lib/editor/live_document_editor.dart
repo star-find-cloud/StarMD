@@ -52,11 +52,13 @@ class LiveDocumentEditor extends StatefulWidget {
     this.workspaceReferences,
     this.documentPath,
     this.currentDocument,
+    this.onHtmlReferenceEdit,
   });
   final LiveDocumentController controller;
   final WorkspaceReferences? workspaceReferences;
   final String? documentPath;
   final bool Function()? currentDocument;
+  final InlineHtmlEdit? onHtmlReferenceEdit;
   final GlobalKey<live.FlarkEditorWidgetState>? surfaceKey;
   final ValueChanged<String>? onOpenLink;
   final ValueListenable<live.FlarkSearchHighlights>? searchHighlights;
@@ -704,6 +706,7 @@ class _LiveDocumentEditorState extends State<LiveDocumentEditor> {
             document: widget.documentPath,
             references: widget.workspaceReferences,
             current: widget.currentDocument,
+            onReferenceEdit: widget.onHtmlReferenceEdit,
             covered:
                 widget.coveredByWorkspaceOverlay ||
                 (Theme.of(context).platform == TargetPlatform.windows &&

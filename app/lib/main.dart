@@ -41,6 +41,8 @@ import 'l10n/document_find_strings.dart';
 
 import 'editor/live_document_editor.dart';
 import 'editor/html_preview_page.dart';
+import 'editor/html_reference_edit.dart';
+import 'ui/html_reference_picker.dart';
 
 import 'files/workspace_manager.dart';
 import 'git/repository_service.dart';
@@ -82,6 +84,7 @@ part 'ui/document_outline.dart';
 part 'ui/document_header.dart';
 part 'ui/document_workspace.dart';
 part 'ui/document_find_workspace.dart';
+part 'ui/document_html_reference.dart';
 part 'ui/remote_views.dart';
 part 'ui/branch_picker.dart';
 part 'ui/file_actions.dart';
@@ -597,6 +600,7 @@ class _HomeState extends State<Home> {
   final _desktopOutline = GlobalKey<_DesktopWorkspaceDrawerState>();
   final _desktopFiles = GlobalKey<_DesktopWorkspaceDrawerState>();
   final homeScaffold = GlobalKey<ScaffoldState>();
+  bool _htmlReferencePickerOpen = false;
   final editorKey = GlobalKey<live.FlarkEditorWidgetState>();
   final _documentSearch = _DocumentSearchUi();
   List<String> directories = [];

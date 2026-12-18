@@ -20,6 +20,8 @@ class InlineHtmlReference extends StatefulWidget {
     required this.visible,
     required this.clip,
     required this.onRunning,
+    this.onReplace,
+    this.onRemove,
   });
 
   final WorkspaceReferences references;
@@ -29,6 +31,8 @@ class InlineHtmlReference extends StatefulWidget {
   final bool visible;
   final Rect clip;
   final ValueChanged<bool> onRunning;
+  final VoidCallback? onReplace;
+  final VoidCallback? onRemove;
 
   @override
   State<InlineHtmlReference> createState() => _InlineHtmlReferenceState();
@@ -39,6 +43,26 @@ class _InlineHtmlReferenceState extends State<InlineHtmlReference> {
   String? _problem;
   bool _busy = false;
   bool _running = false;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.onReplace != null) _checkMissing();
+  }
+
+  Future<void> _checkMissing() async {
+    final resolved = await widget.references.resolve(
+      widget.document,
+      widget.reference,
+      kind: WorkspaceResourceKind.html,
+    );
+    if (_current &&
+        !_busy &&
+        _seen == null &&
+        resolved.status == ReferenceStatus.missing) {
+      setState(() => _problem = 'projectReferenceMissing');
+    }
+  }
 
   bool get _current => mounted && widget.current();
 
@@ -155,6 +179,13 @@ class _InlineHtmlReferenceState extends State<InlineHtmlReference> {
   Widget build(BuildContext context) {
     final s = Strings(Localizations.localeOf(context).languageCode == 'zh');
     final seen = _seen;
+    final missing = _problem == 'projectReferenceMissing';
+    final path = seen?.path ?? widget.reference;
+    final action = missing && widget.onReplace != null
+        ? s.get('htmlReferenceReselect')
+        : _running
+        ? MaterialLocalizations.of(context).closeButtonLabel
+        : s.get(seen == null ? 'inlineHtmlInspect' : 'offlineHtmlRun');
     return Card(
       margin: const EdgeInsets.only(bottom: 8),
       clipBehavior: Clip.hardEdge,
@@ -166,30 +197,78 @@ class _InlineHtmlReferenceState extends State<InlineHtmlReference> {
               Expanded(
                 child: Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 12),
-                  child: Text(
-                    seen?.path ?? widget.reference,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ),
-              ),
-              TextButton(
-                onPressed: _busy
-                    ? null
-                    : _running
-                    ? () {
-                        setState(() => _running = false);
-                        widget.onRunning(false);
-                      }
-                    : () => _run(s),
-                child: Text(
-                  _running
-                      ? MaterialLocalizations.of(context).closeButtonLabel
-                      : s.get(
-                          seen == null ? 'inlineHtmlInspect' : 'offlineHtmlRun',
+                  child: widget.onReplace == null
+                      ? Text(path, maxLines: 1, overflow: TextOverflow.ellipsis)
+                      : Align(
+                          alignment: AlignmentDirectional.centerStart,
+                          child: TextButton(
+                            onPressed: _busy ? null : widget.onReplace,
+                            child: Text(
+                              path,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
                         ),
                 ),
               ),
+              Flexible(
+                flex: 2,
+                child: Tooltip(
+                  message: action,
+                  child: TextButton(
+                    onPressed: _busy
+                        ? null
+                        : missing && widget.onReplace != null
+                        ? widget.onReplace
+                        : _running
+                        ? () {
+                            setState(() => _running = false);
+                            widget.onRunning(false);
+                          }
+                        : () => _run(s),
+                    child: Text(
+                      action,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                ),
+              ),
+              if (widget.onRemove != null)
+                PopupMenuButton<bool>(
+                  tooltip: s.get('more'),
+                  color: workspaceFloatingTheme(context).colorScheme.surface,
+                  enabled: !_busy,
+                  onSelected: (remove) {
+                    if (remove) {
+                      widget.onRemove?.call();
+                    } else {
+                      widget.onReplace?.call();
+                    }
+                  },
+                  itemBuilder: (context) {
+                    final color = workspaceFloatingTheme(context)
+                        .colorScheme
+                        .onSurface;
+                    return [
+                      PopupMenuItem(
+                        value: false,
+                        child: Text(
+                          s.get('htmlReferenceReplace'),
+                          style: TextStyle(color: color),
+                        ),
+                      ),
+                      PopupMenuItem(
+                        value: true,
+                        child: Text(
+                          s.get('htmlReferenceRemove'),
+                          style: TextStyle(color: color),
+                        ),
+                      ),
+                    ];
+                  },
+                ),
             ],
           ),
           if (_running && seen != null)

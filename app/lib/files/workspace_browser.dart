@@ -109,10 +109,14 @@ class WorkspaceBrowser extends ChangeNotifier {
 
   /// Explicit requests share an ongoing background enumeration. Descendant
   /// errors remain queryable until an explicit refresh. Root failure propagates.
-  Future<void> load(String relative) {
+  /// [refresh] rechecks this indexed directory, not its subtree.
+  Future<void> load(String relative, {bool refresh = false}) {
     if (_disposed) return Future.value();
     final running = _loads[relative];
     if (running != null) return running.future;
+    if (refresh && (relative.isEmpty || _directories.contains(relative))) {
+      return _refresh(relative);
+    }
     if (_errors.contains(relative) && relative.isEmpty) {
       return Future.error(const AppError(AppErrorCode.storageFailed));
     }

@@ -10,6 +10,13 @@ import 'document_source_changes.dart';
 import 'inline_html_block.dart';
 import 'live_document_controller.dart';
 
+typedef InlineHtmlEdit = void Function(
+  String reference,
+  ({int start, int end}) range,
+  int revision,
+  bool remove,
+);
+
 enum _HtmlSlotKind { reference, fragment, fence }
 
 class _Slot {
@@ -40,6 +47,7 @@ class InlineHtmlFlow extends StatefulWidget {
     required this.references,
     required this.current,
     this.covered = false,
+    this.onReferenceEdit,
   });
 
   final LiveDocumentController controller;
@@ -56,6 +64,7 @@ class InlineHtmlFlow extends StatefulWidget {
   final WorkspaceReferences? references;
   final bool Function()? current;
   final bool covered;
+  final InlineHtmlEdit? onReferenceEdit;
 
   @override
   State<InlineHtmlFlow> createState() => _InlineHtmlFlowState();
@@ -341,10 +350,24 @@ class _InlineHtmlFlowState extends State<InlineHtmlFlow> {
 
   Widget _buildSlot(Strings s, int start, _Slot slot) {
     if (slot.kind == _HtmlSlotKind.reference) {
+      final edit = widget.onReferenceEdit;
+      final revision = widget.controller.engine.revision;
+      void apply(bool remove) {
+        if (_slots[start] != slot) return;
+        edit?.call(
+          slot.text,
+          (start: start, end: start + slot.length),
+          revision,
+          remove,
+        );
+      }
+
       return InlineHtmlReference(
         references: widget.references!,
         document: widget.document!,
         reference: slot.text,
+        onReplace: edit == null ? null : () => apply(false),
+        onRemove: edit == null ? null : () => apply(true),
         current: () =>
             mounted &&
             _slots.containsValue(slot) &&

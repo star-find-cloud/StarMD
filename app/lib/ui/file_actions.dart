@@ -68,6 +68,7 @@ extension _FileActions on _HomeState {
     if (!identical(browser, collection) || documentLocked(path)) return;
     final owner = activeStore;
     final homeRoute = ModalRoute.of(context);
+    final document = sessions[selected];
     await Navigator.of(context).push<void>(
       MaterialPageRoute(
         builder: (_) => WorkspaceResourcePage(
@@ -75,6 +76,20 @@ extension _FileActions on _HomeState {
           path: path,
           markdownSource: markdownSource,
           displayPath: displayPath(path),
+          onInsertHtml: !canReferenceHtml(document)
+              ? null
+              : (target) async {
+                  if (!mounted || !identical(browser, collection)) return;
+                  final applied = await changeHtmlReference(
+                    document!,
+                    collection,
+                    sourceFile: target,
+                  );
+                  if (mounted && applied && homeRoute != null) {
+                    Navigator.of(context)
+                        .popUntil((route) => route == homeRoute);
+                  }
+                },
           onMarkdown: (document) {
             if (!mounted || !identical(browser, collection)) return;
             if (homeRoute == null) return;
