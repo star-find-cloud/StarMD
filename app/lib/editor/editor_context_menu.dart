@@ -45,6 +45,8 @@ class _EditorMenu extends StatefulWidget {
     required this.anchor,
     required this.mobile,
     required this.hasSelection,
+    required this.sourceMode,
+    required this.onTouchMenuTop,
     required this.table,
     required this.fence,
     required this.canPreview,
@@ -55,7 +57,8 @@ class _EditorMenu extends StatefulWidget {
 
   final Strings strings;
   final Offset anchor;
-  final bool mobile, hasSelection, table, fence, canPreview;
+  final bool mobile, sourceMode, hasSelection, table, fence, canPreview;
+  final ValueChanged<double> onTouchMenuTop;
   final bool Function(_MenuAction) enabled;
   final bool Function(_MenuAction) active;
   final Future<bool> clipboard;
@@ -66,6 +69,81 @@ class _EditorMenu extends StatefulWidget {
 
 class _EditorMenuState extends State<_EditorMenu> {
   _MenuGroup? _group;
+  final _mainBounds = GlobalKey();
+  final _subBounds = GlobalKey();
+  final _touchBounds = GlobalKey();
+  Offset? _hoverOrigin;
+  bool _chosen = false;
+
+  void _choose(_MenuAction action) {
+    if (_chosen || ModalRoute.of(context)?.isCurrent != true) return;
+    _chosen = true;
+    Navigator.pop(context, action);
+  }
+
+  KeyEventResult _shortcut(FocusNode _, KeyEvent event) {
+    final keyboard = HardwareKeyboard.instance;
+    if (!keyboard.isControlPressed ||
+        keyboard.isShiftPressed ||
+        keyboard.isAltPressed ||
+        keyboard.isMetaPressed)
+      return KeyEventResult.ignored;
+    final action = switch (event.logicalKey) {
+      LogicalKeyboardKey.keyX => _MenuAction.cut,
+      LogicalKeyboardKey.keyC => _MenuAction.copy,
+      LogicalKeyboardKey.keyV => _MenuAction.paste,
+      LogicalKeyboardKey.keyA => _MenuAction.selectAll,
+      LogicalKeyboardKey.keyB => _MenuAction.bold,
+      LogicalKeyboardKey.keyI => _MenuAction.italic,
+      LogicalKeyboardKey.keyK => _MenuAction.link,
+      _ => null,
+    };
+    if (action == null) return KeyEventResult.ignored;
+    // Do not hand disabled commands or repeat events to the editor below.
+    if (event is KeyDownEvent &&
+        !widget.table &&
+        (_clipboard.contains(action) ||
+            (!widget.fence && !widget.sourceMode && widget.hasSelection)) &&
+        widget.enabled(action)) {
+      if (action == _MenuAction.paste) {
+        widget.clipboard.then((available) {
+          if (mounted && available) _choose(action);
+        });
+      } else {
+        _choose(action);
+      }
+    }
+    return KeyEventResult.handled;
+  }
+
+  Rect? _bounds(GlobalKey key) {
+    final box = key.currentContext?.findRenderObject();
+    return box is RenderBox && box.hasSize
+        ? box.localToGlobal(Offset.zero) & box.size
+        : null;
+  }
+
+  bool _movingToStackedSubmenu(Offset point) {
+    final origin = _hoverOrigin;
+    final main = _bounds(_mainBounds);
+    final sub = _bounds(_subBounds);
+    if (origin == null || main == null || sub == null) return false;
+    final double edge;
+    if (sub.bottom <= main.top) {
+      edge = sub.bottom;
+    } else if (sub.top >= main.bottom) {
+      edge = sub.top;
+    } else {
+      return false;
+    }
+    if (edge == origin.dy) return false;
+    final t = (point.dy - origin.dy) / (edge - origin.dy);
+    if (t < 0 || t > 1) return false;
+    final left = origin.dx + (sub.left - origin.dx) * t;
+    final right = origin.dx + (sub.right - origin.dx) * t;
+    return point.dx >= left - 8 && point.dx <= right + 8;
+  }
+
   bool _paragraphTab = false;
   bool get mobile => widget.mobile;
   Strings get s => widget.strings;
@@ -165,7 +243,7 @@ class _EditorMenuState extends State<_EditorMenu> {
               : MaterialTapTargetSize.shrinkWrap,
           textStyle: Theme.of(context).textTheme.bodyMedium,
         ),
-        onPressed: enabled ? () => Navigator.pop(context, action) : null,
+        onPressed: enabled ? () => _choose(action) : null,
         child: grid
             ? Column(
                 mainAxisSize: MainAxisSize.min,
@@ -205,7 +283,8 @@ class _EditorMenuState extends State<_EditorMenu> {
         : button(widget.enabled(action));
     if (mobile) return child;
     return MouseRegion(
-      onEnter: (_) {
+      onEnter: (event) {
+        if (_movingToStackedSubmenu(event.position)) return;
         // Keep the submenu open when moving into its own action list.
         if (!_paragraphs.contains(action) && !_inserts.contains(action)) {
           _selectGroup(null);
@@ -231,36 +310,46 @@ class _EditorMenuState extends State<_EditorMenu> {
   );
 
   Widget _groupButton(_MenuGroup group) => MouseRegion(
-    onEnter: (_) => _selectGroup(group),
-    child: TextButton(
-      key: ValueKey('editor-menu-group-${group.name}'),
-      style: TextButton.styleFrom(
-        foregroundColor: ink,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(6)),
-        backgroundColor: _group == group ? navSurface : null,
-        minimumSize: const Size(0, 36),
-        padding: const EdgeInsets.symmetric(horizontal: 10),
-        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-      ),
-      onPressed: () => _selectGroup(group),
-      child: Row(
-        children: [
-          Icon(
-            group == _MenuGroup.paragraph ? Icons.notes : Icons.add,
-            size: 18,
-          ),
-          const SizedBox(width: 8),
-          Expanded(
-            child: Text(
-              s.get(
-                group == _MenuGroup.paragraph
-                    ? 'editorMenuParagraph'
-                    : 'htmlReferenceInsert',
+    onEnter: (event) {
+      if (group != _group && _movingToStackedSubmenu(event.position)) return;
+      _hoverOrigin = event.position;
+      _selectGroup(group);
+    },
+    child: Builder(
+      builder: (buttonContext) => TextButton(
+        key: ValueKey('editor-menu-group-${group.name}'),
+        style: TextButton.styleFrom(
+          foregroundColor: ink,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(6)),
+          backgroundColor: _group == group ? navSurface : null,
+          minimumSize: const Size(0, 36),
+          padding: const EdgeInsets.symmetric(horizontal: 10),
+          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        ),
+        onPressed: () {
+          final box = buttonContext.findRenderObject()! as RenderBox;
+          _hoverOrigin = box.localToGlobal(box.size.center(Offset.zero));
+          _selectGroup(group);
+        },
+        child: Row(
+          children: [
+            Icon(
+              group == _MenuGroup.paragraph ? Icons.notes : Icons.add,
+              size: 18,
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                s.get(
+                  group == _MenuGroup.paragraph
+                      ? 'editorMenuParagraph'
+                      : 'htmlReferenceInsert',
+                ),
               ),
             ),
-          ),
-          const Icon(Icons.chevron_right, size: 18),
-        ],
+            const Icon(Icons.chevron_right, size: 18),
+          ],
+        ),
       ),
     ),
   );
@@ -294,8 +383,10 @@ class _EditorMenuState extends State<_EditorMenu> {
       ],
     ] else ...[
       _grid(_clipboard),
-      _rule(),
-      if (widget.fence) ...[
+      if (!widget.sourceMode) _rule(),
+      if (widget.sourceMode)
+        const SizedBox.shrink()
+      else if (widget.fence) ...[
         _action(_MenuAction.codeLanguage),
         if (widget.canPreview) _action(_MenuAction.previewHtml),
       ] else if (!mobile) ...[
@@ -357,32 +448,63 @@ class _EditorMenuState extends State<_EditorMenu> {
   @override
   Widget build(BuildContext context) {
     if (mobile) {
-      return SafeArea(
-        top: false,
-        child: _surface(_body(), key: const ValueKey('editor-touch-menu')),
+      final animation = ModalRoute.of(context)!.animation!;
+      return AnimatedBuilder(
+        animation: animation,
+        builder: (_, child) {
+          if (animation.isCompleted) {
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              if (!mounted || ModalRoute.of(context)?.isCurrent != true) return;
+              final top = _bounds(_touchBounds)?.top;
+              if (top != null) widget.onTouchMenuTop(top);
+            });
+          }
+          return child!;
+        },
+        child: SafeArea(
+          key: _touchBounds,
+          top: false,
+          child: _surface(_body(), key: const ValueKey('editor-touch-menu')),
+        ),
       );
     }
-    return CustomMultiChildLayout(
-      delegate: _EditorMenuLayout(widget.anchor, _group),
-      children: [
-        LayoutId(
-          id: _MenuPanel.main,
-          child: _surface(_body(), key: const ValueKey('editor-desktop-menu')),
-        ),
-        if (_group case final group?)
+    return Focus(
+      autofocus: true,
+      onKeyEvent: _shortcut,
+      child: CustomMultiChildLayout(
+        delegate: _EditorMenuLayout(widget.anchor, _group),
+        children: [
           LayoutId(
-            id: _MenuPanel.submenu,
-            child: _surface([
-              for (final action
-                  in group == _MenuGroup.insert ? _inserts : _paragraphs) ...[
-                if (action == _MenuAction.referenceHtml ||
-                    action == _MenuAction.bullets)
-                  _rule(),
-                _action(action),
-              ],
-            ], key: const ValueKey('editor-desktop-submenu')),
+            id: _MenuPanel.main,
+            child: KeyedSubtree(
+              key: _mainBounds,
+              child: _surface(
+                _body(),
+                key: const ValueKey('editor-desktop-menu'),
+              ),
+            ),
           ),
-      ],
+          if (_group case final group?)
+            LayoutId(
+              id: _MenuPanel.submenu,
+              child: MouseRegion(
+                key: _subBounds,
+                onEnter: (_) => _hoverOrigin = null,
+                child: _surface([
+                  for (final action
+                      in group == _MenuGroup.insert
+                          ? _inserts
+                          : _paragraphs) ...[
+                    if (action == _MenuAction.referenceHtml ||
+                        action == _MenuAction.bullets)
+                      _rule(),
+                    _action(action),
+                  ],
+                ], key: const ValueKey('editor-desktop-submenu')),
+              ),
+            ),
+        ],
+      ),
     );
   }
 }

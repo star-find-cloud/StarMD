@@ -349,43 +349,82 @@ class _LiveDocumentEditorState extends State<LiveDocumentEditor> {
     final wasFocused = focus.hasPrimaryFocus;
     final preview = widget.onPreviewHtml;
     final insertHtml = widget.onInsertHtmlReference;
-    final info = row == null ? null : engine.document.codeInfo(row);
+    final document = engine.sourceMode ? null : engine.document;
+    final info = row == null ? null : document?.codeInfo(row);
     final canPreview =
         preview != null &&
         info != null &&
         codeInfoLanguage(info).toLowerCase() == 'html';
-    final focusedRow = engine.document.rowAt(selection.extent);
+    final focusedRow = document?.rowAt(selection.extent);
+    final model = document?.model;
+    final line = focusedRow?.firstLine ?? 0;
+    final lineStart = model?.lineStartUtf16(line) ?? 0;
+    final lineEnd = document?.projection.lineContentEnd(line) ?? 0;
+    final source = engine.source;
     final singleParagraph =
-        !engine.sourceMode &&
+        focusedRow != null &&
         focusedRow.kind == live.RowKind.paragraph &&
+        focusedRow.lineCount == 1 &&
         focusedRow.text.trim().isNotEmpty &&
-        engine.document.rowAt(selection.start).index == focusedRow.index &&
-        engine.document.rowAt(selection.end).index == focusedRow.index;
-    final lineStart = engine.document.model.lineStartUtf16(
-      focusedRow.firstLine,
-    );
-    final shells = focusedRow.shells;
-    final plain = singleParagraph && shells.isEmpty;
-    // Only remove a simple top-level bullet. Nested/task lists and
-    // multiline items carry syntax that this paragraph action must not strip.
+        selection.start >= lineStart &&
+        selection.end <= lineEnd;
+    final shells = focusedRow?.shells;
+    final plain =
+        singleParagraph &&
+        shells!.isEmpty &&
+        !source.substring(lineStart, lineEnd).trimLeft().startsWith('![[');
+    final inList =
+        shells?.any((shell) => shell.kind == live.ShellKind.list) ?? false;
+    // The projected text row can cover only the first line of a list item.
+    // Check the whole item before removing its marker, including any children.
     final bullet =
         singleParagraph &&
-            focusedRow.lineCount == 1 &&
-            shells.length == 2 &&
+            shells!.length == 2 &&
             shells.first.kind == live.ShellKind.list &&
             !shells.first.ordered &&
             shells.last.kind == live.ShellKind.item &&
-            !shells.last.task
-        ? RegExp(r'[-+*] +').matchAsPrefix(engine.source, lineStart)?.group(0)
+            !shells.last.task &&
+            model!.blockEnd(shells.last.block) <= lineEnd + 1
+        ? RegExp(r'[-+*] +').matchAsPrefix(source, lineStart)?.group(0)
         : null;
-    void changeBullet({required int end, required String replacement}) {
-      final delta = replacement.length - (end - lineStart);
-      int moved(int offset) =>
-          offset < lineStart ? offset : math.max(lineStart, offset + delta);
+    final canChangeLanguage =
+        row?.fenced == true &&
+        engine.canSetCodeLanguage() &&
+        document?.caretRow.index == row!.index;
+    void changeBullet() {
+      final String text;
+      final int end, shift;
+      if (bullet == null) {
+        text = '- ';
+        end = lineStart;
+        shift = 2;
+      } else {
+        bool isNonempty(int index) =>
+            index >= 0 &&
+            model!.lineStartUtf16(index) < source.length &&
+            source
+                .substring(
+                  model.lineStartUtf16(index),
+                  document!.projection.lineContentEnd(index),
+                )
+                .trim()
+                .isNotEmpty;
+        final before = isNonempty(line - 1) ? '\n' : '';
+        final after = lineEnd < source.length && isNonempty(line + 1)
+            ? '\n'
+            : '';
+        text =
+            before +
+            source.substring(lineStart + bullet.length, lineEnd) +
+            after;
+        end = lineEnd;
+        shift = before.length - bullet.length;
+      }
+      int moved(int offset) => math.max(lineStart, offset + shift);
       controller.input.sourceMode(true);
       try {
         if (controller.input.command(
-          live.ReplaceRange(lineStart, end, replacement),
+          live.ReplaceRange(lineStart, end, text),
           expectedRevision: engine.revision,
         )) {
           controller.input.command(
@@ -403,6 +442,7 @@ class _LiveDocumentEditorState extends State<LiveDocumentEditor> {
     final overlay = nav.overlay!.context.findRenderObject()! as RenderBox;
     final position = overlay.globalToLocal(point);
     final labels = s;
+    final readingAnchor = mobile ? _surface.currentState?.viewportAnchor : null;
     final clipboard = Clipboard.hasStrings();
     setState(() => _menuShowing = true);
     bool sameDocument() =>
@@ -420,6 +460,15 @@ class _LiveDocumentEditorState extends State<LiveDocumentEditor> {
         anchor: position,
         mobile: mobile,
         hasSelection: !selection.isCollapsed,
+        sourceMode: document == null,
+        onTouchMenuTop: (top) {
+          if (sameTarget()) {
+            _surface.currentState?.revealSourceAbove(
+              selection.extent,
+              top - 12,
+            );
+          }
+        },
         table: row?.kind == live.RowKind.tableCell,
         fence: row?.fenced == true,
         canPreview: canPreview,
@@ -428,7 +477,8 @@ class _LiveDocumentEditorState extends State<LiveDocumentEditor> {
           _MenuAction.cut || _MenuAction.copy => !selection.isCollapsed,
           _MenuAction.link => !selection.isCollapsed && engine.canSetResource(),
           _MenuAction.bullets => plain,
-          _MenuAction.paragraph when bullet != null => true,
+          _MenuAction.paragraph when inList => bullet != null,
+          _MenuAction.codeLanguage => canChangeLanguage,
           _MenuAction.referenceHtml => insertHtml != null,
           _ when action.style != null =>
             !selection.isCollapsed &&
@@ -442,9 +492,9 @@ class _LiveDocumentEditorState extends State<LiveDocumentEditor> {
           _ when action.level != null =>
             bullet == null &&
                 engine.canSetHeading() &&
-                focusedRow.headingLevel == action.level,
+                focusedRow?.headingLevel == action.level,
           _MenuAction.link =>
-            engine.document.resourceAt(selection, image: false) != null,
+            document?.resourceAt(selection, image: false) != null,
           _ => false,
         },
       ),
@@ -479,7 +529,16 @@ class _LiveDocumentEditorState extends State<LiveDocumentEditor> {
               ),
             );
       if (action == null) {
-        if (wasFocused && sameTarget()) _restoreEditorFocus();
+        if (sameTarget()) {
+          if (wasFocused) {
+            _restoreEditorFocus(anchor: readingAnchor);
+          } else if (readingAnchor != null) {
+            _surface.currentState?.revealSource(
+              readingAnchor.offset,
+              viewportY: readingAnchor.y,
+            );
+          }
+        }
         return;
       }
       if (!sameDocument() || engine.selection != selection) return;
@@ -498,7 +557,7 @@ class _LiveDocumentEditorState extends State<LiveDocumentEditor> {
         case _MenuAction.link:
           await _surface.currentState?.editSelectionLink();
         case _MenuAction.paragraph when bullet != null:
-          changeBullet(end: lineStart + bullet.length, replacement: '');
+          changeBullet();
         case _MenuAction.paragraph:
         case _MenuAction.heading1:
         case _MenuAction.heading2:
@@ -508,7 +567,7 @@ class _LiveDocumentEditorState extends State<LiveDocumentEditor> {
             expectedRevision: revision,
           );
         case _MenuAction.bullets:
-          if (plain) changeBullet(end: lineStart, replacement: '- ');
+          if (plain) changeBullet();
         case _MenuAction.referenceHtml:
           await insertHtml?.call();
         case _MenuAction.previewHtml:
@@ -829,122 +888,125 @@ class _LiveDocumentEditorState extends State<LiveDocumentEditor> {
                         _editing != null ||
                         (_languageAnchor != null && _languagePopup.isShowing))),
             editor:
-                (projection, insets, inlineBlocks, hiddenSources, hostPaint) =>
-                    live.FlarkEditorWidget(
-                      hostedProjection: projection,
-                      blockInsets: insets,
-                      inlineBlocks: inlineBlocks,
-                      hiddenBlockSources: hiddenSources,
-                      onHostBlockPaint: hostPaint,
-                      key: _surface,
-                      searchHighlights: widget.searchHighlights,
-                      searchHighlightColor: context.documentFindMatch,
-                      activeSearchHighlightColor: context.documentFindCurrent,
-                      readingPosition: widget.controller.readingPosition,
-                      preserveReadingViewport:
-                          Theme.of(context).platform == TargetPlatform.windows,
-                      onReadingViewportChanged:
-                          Theme.of(context).platform == TargetPlatform.windows
-                          ? widget.controller.updateReadingHeading
-                          : null,
-                      onLinkPopoverVisibilityChanged: _linkPopoverChanged,
-                      linkPopoverBuilder: (_, actions) => LinkMenu(
-                        actions: actions,
-                        strings: s,
-                        open: widget.onOpenLink,
-                      ),
-                      presentResourceEditor: (_, session) =>
-                          showPanelDialog<void>(
-                            context: context,
-                            builder: (_) => LinkDialog(
-                              session: session,
-                              strings: s,
-                              open: widget.onOpenLink,
-                            ),
-                          ),
-                      fencePreviewBuilder: _diagramPreview.build,
-                      onOpenFencePreview: (preview) => Navigator.of(context)
-                          .push<void>(
-                            MaterialPageRoute(
-                              builder: (_) => MermaidViewer(preview: preview),
-                            ),
-                          ),
-                      onCaretBoundsChanged: _updateLanguages,
-                      controller: widget.controller.input,
-                      copySelectionText: widget.controller.copySelectionText,
-                      focusNode: focus,
-                      onContextMenuRequested: menu,
-                      onTableCellContextMenuRequested: menu,
-                      onCodeBlockContextMenuRequested: menu,
-                      onCodeLanguagePressed: _startLanguage,
-                      emptyCodeLanguageLabel: s.get('languageName'),
-                      editingCodeRow: _editing?.row,
-                      onCodeLanguageBoundsChanged: _updateHeader,
-                      showSourceModeNotice: false,
-                      sourcePageLabel: s.sourcePage,
-                      previousSourcePageLabel: s.get('previousSourcePage'),
-                      nextSourcePageLabel: s.get('nextSourcePage'),
-                      showToolbar: false,
-                      showImagePreviews: false,
-                      style: TextStyle(
-                        fontSize: 16,
-                        height: 1.65,
-                        color: context.foreground,
-                      ),
-                      theme: live.FlarkThemeData(
-                        inlineCodeDecoration: BoxDecoration(
-                          color: context.panelColor,
-                          border: Border.all(
-                            color:
-                                Theme.of(context).brightness == Brightness.dark
-                                ? context.secondaryText
-                                : Colors.black,
-                          ),
-                          borderRadius: BorderRadius.circular(4),
-                        ),
-                        styles: {
-                          // Override Flark's bundled code font with the host's body font.
-                          live.FlarkTextRole.codeBlock: TextStyle(
-                            fontFamily:
-                                Theme.of(context)
-                                    .textTheme
-                                    .bodyLarge
-                                    ?.fontFamily ??
-                                '',
-                          ),
-                          live.FlarkTextRole.inlineCode: TextStyle(
-                            fontFamily:
-                                Theme.of(context)
-                                    .textTheme
-                                    .bodyLarge
-                                    ?.fontFamily ??
-                                '',
-                          ),
-                        },
-                        colors: Theme.of(context).brightness == Brightness.dark
-                            ? const {}
-                            : {
-                                live.FlarkColorRole.canvas: Colors.white,
-                                live.FlarkColorRole.codeBackground: const Color(
-                                  0xfff5f5f5,
-                                ),
-                                live.FlarkColorRole.caret: Colors.black,
-                                live.FlarkColorRole.tableBorder: const Color(
-                                  0xffdddddd,
-                                ),
-                                live.FlarkColorRole.tableHeaderBackground:
-                                    const Color(0xfff5f5f5),
-                                live.FlarkColorRole.quoteBackground:
-                                    const Color(0xfff8f8f8),
-                                live.FlarkColorRole.quoteRail: const Color(
-                                  0xffdddddd,
-                                ),
-                                live.FlarkColorRole.selection: const Color(
-                                  0x33171717,
-                                ),
-                              },
-                      ),
+                (
+                  projection,
+                  insets,
+                  inlineBlocks,
+                  hiddenSources,
+                  hostPaint,
+                ) => live.FlarkEditorWidget(
+                  hostedProjection: projection,
+                  blockInsets: insets,
+                  inlineBlocks: inlineBlocks,
+                  hiddenBlockSources: hiddenSources,
+                  onHostBlockPaint: hostPaint,
+                  key: _surface,
+                  scrollBottomPadding:
+                      _menuShowing &&
+                          Theme.of(context).platform == TargetPlatform.android
+                      ? MediaQuery.sizeOf(context).height * .80
+                      : 0,
+                  searchHighlights: widget.searchHighlights,
+                  searchHighlightColor: context.documentFindMatch,
+                  activeSearchHighlightColor: context.documentFindCurrent,
+                  readingPosition: widget.controller.readingPosition,
+                  preserveReadingViewport:
+                      Theme.of(context).platform == TargetPlatform.windows,
+                  onReadingViewportChanged:
+                      Theme.of(context).platform == TargetPlatform.windows
+                      ? widget.controller.updateReadingHeading
+                      : null,
+                  onLinkPopoverVisibilityChanged: _linkPopoverChanged,
+                  linkPopoverBuilder: (_, actions) => LinkMenu(
+                    actions: actions,
+                    strings: s,
+                    open: widget.onOpenLink,
+                  ),
+                  presentResourceEditor: (_, session) => showPanelDialog<void>(
+                    context: context,
+                    builder: (_) => LinkDialog(
+                      session: session,
+                      strings: s,
+                      open: widget.onOpenLink,
                     ),
+                  ),
+                  fencePreviewBuilder: _diagramPreview.build,
+                  onOpenFencePreview: (preview) => Navigator.of(context)
+                      .push<void>(
+                        MaterialPageRoute(
+                          builder: (_) => MermaidViewer(preview: preview),
+                        ),
+                      ),
+                  onCaretBoundsChanged: _updateLanguages,
+                  controller: widget.controller.input,
+                  copySelectionText: widget.controller.copySelectionText,
+                  focusNode: focus,
+                  onContextMenuRequested: menu,
+                  onTableCellContextMenuRequested: menu,
+                  onCodeBlockContextMenuRequested: menu,
+                  onCodeLanguagePressed: _startLanguage,
+                  emptyCodeLanguageLabel: s.get('languageName'),
+                  editingCodeRow: _editing?.row,
+                  onCodeLanguageBoundsChanged: _updateHeader,
+                  showSourceModeNotice: false,
+                  sourcePageLabel: s.sourcePage,
+                  previousSourcePageLabel: s.get('previousSourcePage'),
+                  nextSourcePageLabel: s.get('nextSourcePage'),
+                  showToolbar: false,
+                  showImagePreviews: false,
+                  style: TextStyle(
+                    fontSize: 16,
+                    height: 1.65,
+                    color: context.foreground,
+                  ),
+                  theme: live.FlarkThemeData(
+                    inlineCodeDecoration: BoxDecoration(
+                      color: context.panelColor,
+                      border: Border.all(
+                        color: Theme.of(context).brightness == Brightness.dark
+                            ? context.secondaryText
+                            : Colors.black,
+                      ),
+                      borderRadius: BorderRadius.circular(4),
+                    ),
+                    styles: {
+                      // Override Flark's bundled code font with the host's body font.
+                      live.FlarkTextRole.codeBlock: TextStyle(
+                        fontFamily:
+                            Theme.of(context).textTheme.bodyLarge?.fontFamily ??
+                            '',
+                      ),
+                      live.FlarkTextRole.inlineCode: TextStyle(
+                        fontFamily:
+                            Theme.of(context).textTheme.bodyLarge?.fontFamily ??
+                            '',
+                      ),
+                    },
+                    colors: Theme.of(context).brightness == Brightness.dark
+                        ? const {}
+                        : {
+                            live.FlarkColorRole.canvas: Colors.white,
+                            live.FlarkColorRole.codeBackground: const Color(
+                              0xfff5f5f5,
+                            ),
+                            live.FlarkColorRole.caret: Colors.black,
+                            live.FlarkColorRole.tableBorder: const Color(
+                              0xffdddddd,
+                            ),
+                            live.FlarkColorRole.tableHeaderBackground:
+                                const Color(0xfff5f5f5),
+                            live.FlarkColorRole.quoteBackground: const Color(
+                              0xfff8f8f8,
+                            ),
+                            live.FlarkColorRole.quoteRail: const Color(
+                              0xffdddddd,
+                            ),
+                            live.FlarkColorRole.selection: const Color(
+                              0x33171717,
+                            ),
+                          },
+                  ),
+                ),
           ),
         ),
       ),

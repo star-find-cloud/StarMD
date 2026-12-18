@@ -31,6 +31,195 @@ void main() {
     await tester.pumpAndSettle();
   }
 
+  Finder item(String name) => find.byKey(ValueKey('editor-menu-$name'));
+  Future<LiveDocumentController> mount(
+    WidgetTester tester,
+    String raw,
+    TargetPlatform platform,
+    Size size,
+  ) async {
+    final session = DocumentSession('menu.md', raw, Uint8List(0), false);
+    final source = SourceTextController(session);
+    final controller = (await tester.runAsync(
+      () => LiveDocumentController.create(source),
+    ))!;
+    await tester.binding.setSurfaceSize(size);
+    addTearDown(() async {
+      await tester.pumpWidget(const SizedBox());
+      await tester.binding.setSurfaceSize(null);
+      controller.dispose();
+      source.dispose();
+      session.dispose();
+    });
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: ThemeData(platform: platform),
+        home: Scaffold(
+          body: LiveDocumentEditor(
+            controller: controller,
+            onInsertHtmlReference: () async => true,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    return controller;
+  }
+
+  Offset at(WidgetTester tester, int offset) {
+    final surface = tester.renderObject<RenderFlarkSurface>(
+      find.byType(FlarkSurface),
+    );
+    return surface.localToGlobal(surface.caretRectAt(offset).center);
+  }
+
+  for (final desktop in [true, false]) {
+    testWidgets('source fallback offers only clipboard commands ($desktop)', (
+      tester,
+    ) async {
+      final raw = '> ' * 9 + 'x';
+      final controller = await mount(
+        tester,
+        raw,
+        desktop ? TargetPlatform.windows : TargetPlatform.android,
+        const Size(390, 800),
+      );
+      expect(controller.engine.sourceMode, isTrue);
+      await openMenu(tester, desktop, at: at(tester, 1));
+      expect(item('selectAll'), findsOneWidget);
+      expect(item('bold'), findsNothing);
+      expect(item('group-insert'), findsNothing);
+      expect(item('referenceHtml'), findsNothing);
+      await tester.tap(item('selectAll'));
+      await tester.pumpAndSettle();
+      expect(controller.engine.selection.start, 0);
+      expect(controller.engine.selection.end, raw.length);
+      expect(controller.engine.source, raw);
+      expect(controller.engine.history.canUndo, isFalse);
+    });
+  }
+
+  for (final below in [true, false]) {
+    testWidgets('hover reaches vertically adjacent submenu (below=$below)', (
+      tester,
+    ) async {
+      await mount(
+        tester,
+        'Alpha beta',
+        TargetPlatform.windows,
+        const Size(390, 800),
+      );
+      await openMenu(tester, true, at: Offset(275, below ? 60 : 555));
+      final trigger = item(below ? 'group-paragraph' : 'group-insert');
+      final from = tester.getCenter(trigger);
+      final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+      await mouse.addPointer(location: from);
+      await mouse.moveTo(from);
+      await tester.pumpAndSettle();
+      final target = item(below ? 'bullets' : 'referenceHtml');
+      final to = tester.getCenter(target);
+      expect(below ? to.dy > from.dy : to.dy < from.dy, isTrue);
+      final steps = ((to - from).distance / 4).ceil();
+      for (var i = 1; i <= steps; i++) {
+        await mouse.moveTo(Offset.lerp(from, to, i / steps)!);
+        await tester.pump(const Duration(milliseconds: 12));
+      }
+      expect(target.hitTestable(), findsOneWidget);
+      await mouse.removePointer();
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+    });
+  }
+
+  testWidgets('converting a middle bullet detaches it and undoes in one step', (
+    tester,
+  ) async {
+    const raw = '- First\n- Second\n- Third';
+    final controller = await mount(
+      tester,
+      raw,
+      TargetPlatform.windows,
+      const Size(800, 600),
+    );
+    await openMenu(tester, true, at: at(tester, raw.indexOf('Second') + 1));
+    await tester.tap(item('group-paragraph'));
+    await tester.pumpAndSettle();
+    await tester.tap(item('paragraph'));
+    await tester.pumpAndSettle();
+    const expected = '- First\n\nSecond\n\n- Third';
+    expect(controller.engine.source, expected);
+    final doc = controller.engine.document;
+    expect(doc.rowAt(expected.indexOf('Second') + 1).shells, isEmpty);
+    expect(doc.rowAt(expected.indexOf('First') + 1).shells, hasLength(2));
+    expect(doc.rowAt(expected.indexOf('Third') + 1).shells, hasLength(2));
+    expect(controller.input.command(const live.Undo()), isTrue);
+    expect(controller.engine.source, raw);
+    expect(controller.engine.history.canUndo, isFalse);
+  });
+
+  testWidgets('fence language is disabled across blocks but works inside', (
+    tester,
+  ) async {
+    const raw = 'Before\n\n```dart\nint x = 1;\n```\n\nAfter';
+    final controller = await mount(
+      tester,
+      raw,
+      TargetPlatform.windows,
+      const Size(800, 600),
+    );
+    final offset = raw.indexOf('int x') + 2;
+    controller.input.command(const live.SelectAll());
+    await tester.pumpAndSettle();
+    await openMenu(tester, true, at: at(tester, offset));
+    expect(tester.widget<TextButton>(item('codeLanguage')).onPressed, isNull);
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    controller.input.command(live.SetSelection(offset, offset));
+    await tester.pumpAndSettle();
+    await openMenu(tester, true, at: at(tester, offset));
+    await tester.tap(item('codeLanguage'));
+    await tester.pumpAndSettle();
+    expect(controller.editingFenceLanguage, isTrue);
+    expect(find.byType(TextField), findsOneWidget);
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(controller.engine.source, raw);
+  });
+
+  testWidgets('Android preserves the last word and undo across sheet cancel', (
+    tester,
+  ) async {
+    final raw = List.generate(32, (i) => 'Word$i').join('\n\n');
+    final controller = await mount(
+      tester,
+      raw,
+      TargetPlatform.android,
+      const Size(390, 800),
+    );
+    final state = tester.state<live.FlarkEditorWidgetState>(
+      find.byType(live.FlarkEditorWidget),
+    );
+    final offset = raw.lastIndexOf('Word31') + 2;
+    state.revealSource(offset, viewportY: 700);
+    await tester.pumpAndSettle();
+    final point = at(tester, offset);
+    await openMenu(tester, false, at: point);
+    final selection = controller.engine.selection;
+    expect(selection.isCollapsed, isFalse);
+    final sheet = find.byKey(const ValueKey('editor-touch-menu'));
+    expect(
+      at(tester, selection.extent).dy,
+      lessThan(tester.getTopLeft(sheet).dy),
+    );
+    await tester.tapAt(const Offset(200, 100));
+    await tester.pumpAndSettle();
+    expect(sheet, findsNothing);
+    expect(controller.engine.selection, selection);
+    expect(controller.engine.source, raw);
+    expect(controller.engine.history.canUndo, isFalse);
+    expect((at(tester, offset).dy - point.dy).abs(), lessThan(2));
+  });
+
   testWidgets('Copy exports the original Markdown for the selection', (
     tester,
   ) async {
@@ -206,7 +395,13 @@ void main() {
 
         await openMenu(tester, desktop, at: point);
         expect(tester.widget<TextButton>(bold).onPressed, isNotNull);
-        await tester.tap(bold);
+        if (desktop) {
+          await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+          await tester.sendKeyEvent(LogicalKeyboardKey.keyB);
+          await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+        } else {
+          await tester.tap(bold);
+        }
         await tester.pumpAndSettle();
         expect(source.text, '**Alpha** beta');
         expect(editor.focusNode!.hasPrimaryFocus, isTrue);

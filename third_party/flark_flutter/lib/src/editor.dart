@@ -44,6 +44,7 @@ class FlarkEditorWidget extends StatefulWidget {
     this.onCaretBoundsChanged,
     this.focusNode,
     this.readingPosition,
+    this.scrollBottomPadding = 0,
     this.preserveReadingViewport = false,
     this.searchHighlights,
     this.searchHighlightColor,
@@ -94,6 +95,9 @@ class FlarkEditorWidget extends StatefulWidget {
   /// Optional in-memory reading position for one document, independent of
   /// the caret.
   final FlarkReadingPosition? readingPosition;
+
+  /// Temporary space below the document when an overlay covers its viewport.
+  final double scrollBottomPadding;
 
   /// Reflow around the visible source line instead of revealing the caret.
   final bool preserveReadingViewport;
@@ -179,6 +183,19 @@ class FlarkEditorWidgetState extends State<FlarkEditorWidget> {
       offset: offset,
       y: surface.caretRectAt(offset).top - _scroll.offset,
       focused: _focus.hasPrimaryFocus,
+    );
+  }
+
+  /// Move the source position above an overlay without changing selection.
+  void revealSourceAbove(int offset, double globalBottom) {
+    final surface = _surface;
+    if (surface == null || !_scroll.hasClients || !surface.hasSize) return;
+    final caret = surface.caretRectAt(offset);
+    final bottom = surface.localToGlobal(caret.bottomLeft).dy;
+    if (bottom <= globalBottom) return;
+    revealSource(
+      offset,
+      viewportY: caret.top - _scroll.offset - (bottom - globalBottom),
     );
   }
 
@@ -2495,6 +2512,9 @@ class FlarkEditorWidgetState extends State<FlarkEditorWidget> {
                             controller: _scroll,
                             child: SingleChildScrollView(
                               controller: _scroll,
+                              padding: EdgeInsets.only(
+                                bottom: widget.scrollBottomPadding,
+                              ),
                               // The scroll view ignores its content's pointers
                               // while it moves, so a touch that stops a fling is
                               // never recorded here.
