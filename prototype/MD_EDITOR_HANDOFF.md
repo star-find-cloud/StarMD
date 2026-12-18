@@ -2,7 +2,7 @@
 
 本轮负责正式 Flutter 编辑器。Dot 负责实现、自测、提交和整改。Codex 在原会话拉取指定提交、独立验收、逐项反馈并决定是否放行。与既有 Agent 移植计划分别跟踪。
 
-**插入和跨目录选择[第二轮整改复验退回](acceptance/INSERT_REVIEW_3.md)。** Dot 从 GitHub `dot/md-inline-html` 的 `00381a630c4752cc2cf9d87dc2903181b771c751` 继续，只修复更换移除目标后组合输入提交再撤销丢失原始行尾的问题。快进推送同一分支，按完整 SHA 提验，等待独立复验。暂不启动平台专项适配和右键、长按菜单改版。
+**插入和跨目录选择[第三轮整改复验退回](acceptance/INSERT_REVIEW_4.md)。** Dot 从 GitHub `dot/md-inline-html` 的 `95f7bccce6c32b1189e67774db30372fe012f8b4` 继续，仅修复输入法同时提交候选词与回车时，连续撤销改变未触及行尾的问题。快进推送同一分支，按完整 SHA 提验，等待独立复验。暂不启动平台专项适配和右键、长按菜单改版。
 
 用户已通过[源码、反查、依赖及单次运行确认原型](inline-html/references.html)验收。文件查看沿用设计提交 `498e09e7b7cc169b9e9f66adcc5d6e39ff218cef` 的 `references.html` 和已验收的正式 UI。样稿中的审阅工具、固定样例、默认展开反查和「演示结束」均不进入产品。
 
@@ -86,7 +86,7 @@ git ls-remote --heads github refs/heads/dot/md-inline-html
 
 ### 5. 插入和跨目录选择
 
-**当前仅整改[复验报告](acceptance/INSERT_REVIEW_3.md)中的换行问题。** 保留[上轮报告](acceptance/INSERT_REVIEW_2.md)已通过的行为，继续按[交互样稿](inline-html/index.html)与[插入和查看文件](INLINE_HTML.md#插入和查看文件)验收。
+**当前仅整改[复验报告](acceptance/INSERT_REVIEW_4.md)中的换行问题。** 保留[上轮报告](acceptance/INSERT_REVIEW_3.md)已通过的行为，继续按[交互样稿](inline-html/index.html)与[插入和查看文件](INLINE_HTML.md#插入和查看文件)验收。
 
 1. 工具栏用「插入」，弹窗标题用「引用 HTML」，不用「插入原型」。[从授权项目根目录开始](inline-html/screens/browse.png)，始终显示当前 Markdown 的位置。Windows 可点左侧目录树直接跳转，窄屏用[底部面板逐层进入](inline-html/screens/flow.png)。提供上一级和可点击的面包屑。不要把浏览限制在当前文档目录。
 2. 在任意目录都能按文件名或路径[搜索整个项目](inline-html/screens/search.png)。同名结果显示项目内完整路径。清空搜索回到先前目录。切换目录时清除旧选择，未选文件时禁用「插入」。只能选 HTML，JS 由页面引用。浏览、搜索和选择均不执行脚本。
