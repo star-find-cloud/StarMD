@@ -67,7 +67,24 @@ if (android) document.documentElement.dataset.preview = 'touch';
 const docNodes = () => all('article h1,article h2,article p[contenteditable],article li');
 const fragment = $('#priceDemo').innerHTML.trim();
 $('#inline').append($('#priceDemo').content.cloneNode(true));
-$('#fenceCode').textContent = '```html\n' + fragment + '\n```';
+function showSource(container, key) {
+  const content=document.createDocumentFragment();
+  workspaceSources[key].forEach((line,index)=>{
+    if(index)content.append('\n');
+    for(const token of line){
+      if(typeof token==='string'){content.append(token);continue}
+      const span=document.createElement('span');
+      span.className=token[0];
+      span.textContent=token[1];
+      content.append(span);
+    }
+  });
+  container.classList.add('syntax');
+  container.replaceChildren(content);
+}
+showSource($('#fenceCode'),'fence');
+$('#fenceCode').prepend('```html\n');
+$('#fenceCode').append('\n```');
 $('#source').onclick = e => {
   $('#inline').hidden = !$('#inline').hidden;
   $('#fenceCode').hidden = !$('#inline').hidden;
@@ -208,17 +225,22 @@ function inspectFile(path, block) {
   const actions = [button('关闭', () => info.close())];
   let text;
   if (script) {
-    text = '<p>脚本源码只读。查看文件不会单独运行脚本。</p><iframe title="脚本源码" sandbox="allow-same-origin" src="原型/scripts/seats.js"></iframe><p>引用它的页面</p>';
+    text = '<p>脚本源码只读。查看文件不会单独运行脚本。</p><pre class="fileSource" aria-label="脚本源码" tabindex="0"></pre><p>引用它的页面</p>';
   } else {
     text = '<p>此页面只能使用项目内的原型资源，不能访问外部网站。</p>';
     if (issue === 'blocked') text += '<label>外部脚本 · 已拦截</label><pre>seats.js</pre><p>将脚本放到项目内，再把脚本地址改成相对路径。</p>';
     else if (issue === 'script') text += '<label>缺少脚本</label><pre>原型/scripts/seats.js</pre>';
-    else if (path === seatPage) text += '<label>本地脚本</label><pre>&lt;script src="./scripts/seats.js"&gt;&lt;/script&gt;</pre>';
+    else if (path === seatPage) text += '<label>本地脚本</label><pre class="declaration"></pre>';
     else text += '<label>此页面未引用独立脚本</label>';
+    if (!['blocked','script','missing'].includes(issue)) {
+      text += '<details class="readSource"><summary>查看 HTML 源码</summary><pre class="fileSource" aria-label="HTML 源码" tabindex="0"></pre></details>';
+    }
     if (block) actions.push(button('编辑引用', () => editReference(block), 'primary'));
     else actions.push(button('插入正文', () => { info.close(); insert(path); }, 'primary'));
   }
   inspect(path, text, actions);
+  if($('#detail .declaration'))showSource($('#detail .declaration'),'script');
+  if($('#detail .fileSource'))showSource($('#detail .fileSource'),path);
   if (script || (path === seatPage && issue !== 'script' && issue !== 'blocked')) {
     const row = button('', () => inspectFile(script ? seatPage : scriptFile,block), 'fileRow');
     row.innerHTML = icon(script ? 'code' : 'braces') + '<span>' + (script ? seatPage : scriptFile) + '</span>' + icon('right');

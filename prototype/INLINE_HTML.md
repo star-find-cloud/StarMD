@@ -10,7 +10,13 @@
 
 [打开离线交互样稿](inline-html/references.html) · [Windows 右侧栏](inline-html/screens/references-windows.png) · [手机操作过程](inline-html/screens/references-android.png) · [查找不完整](inline-html/screens/references-partial.png) · [深色主题](inline-html/screens/references-dark.png) · [单次运行确认](inline-html/screens/references-trust.png)
 
-**这版界面待用户审查。** 样稿打开时已展示反查结果，顶部的设备、场景和主题控件仅供审阅。切到「打开脚本」可从头操作。正式使用时打开 JS 只显示只读源码，点「查找引用」才检查当前项目里的 HTML。
+**这版界面待用户审查。** 样稿打开时已展示反查结果，顶部的设备、场景和主题控件仅供审阅。切到「JS 源码」可从头操作。正式使用时打开 JS 只显示只读源码，点「查找引用」才检查当前项目里的 HTML。
+
+[HTML 源码与本地依赖](inline-html/screens/references-html.png) · [HTML 深色主题](inline-html/screens/references-html-dark.png) · [手机端 HTML 和 JS 源码](inline-html/screens/references-syntax-android.png)
+
+从文件树打开 HTML 或在引用详情里点「查看源码」。Windows 并排显示高亮源码和可收起的依赖清单。手机先显示高亮源码，点「本地依赖」打开底部面板。复制只取源文本，不含行号或颜色信息。页面运行仍需单独确认。
+
+样稿预先用项目的 `FlarkCodeMirror.highlight` 和 `codeSyntaxRole` 对固定示例分词，按 Markdown 代码块当前主题着色。色彩仅用于语法。插入样稿里的只读文件预览也使用同一套高亮，示例源文件变化后需重新生成展示数据。
 
 1. 在 `原型/scripts/seats.js` 顶部点「查找引用」。Windows 保留文件树和源码，结果放在右侧。手机从底部展开，可下滑收起。关闭面板后能从原位置继续读源码。
 2. 选任意一个「选座.html」。文件名下的目录区分「原型」和「原型/移动端」。面板内按脚本、样式、图片列出依赖，标出当前脚本。返回恢复原来的结果和滚动位置。查看结果、打开依赖和返回均不执行脚本。
@@ -58,7 +64,7 @@
 
 ![从需求目录中的 Markdown 引用原型目录里的选座页](inline-html/screens/picker.png)
 
-1. 文件树按原目录显示 Markdown、HTML、JS。仅含脚本的目录也可展开。文件名搜索覆盖三种文件，文档大纲仍只显示 Markdown 标题。点 HTML 查看依赖并插入，点 JS 只读查看源码和引用它的页面。
+1. 文件树按原目录显示 Markdown、HTML、JS。仅含脚本的目录也可展开。文件名搜索覆盖三种文件，文档大纲仍只显示 Markdown 标题。HTML 和 JS 都能查看高亮源码。HTML 可查看依赖并插入，JS 可查找引用它的页面。
 2. 点工具栏「插入」打开「引用 HTML」弹窗。也可在 Windows 正文右键选择「插入 → 引用 HTML」，或在 Android 长按正文直接点「引用 HTML」。[选择器从项目根目录打开](inline-html/screens/browse.png)，顶部显示当前 Markdown 所在位置。桌面可从左侧目录树直接跳转，窄屏在底部面板逐层进入文件夹。点击上箭头返回上一级，点击路径中的名称跳到任意上级。
 3. 在任意目录输入文件名或路径即可[搜索整个项目](inline-html/screens/search.png)。结果显示项目内完整路径，清空搜索回到之前的目录。文件夹可进入，只有 HTML 文件可选。未选文件或切换目录时「插入」不可用。
 4. 选中文件后核对下方的相对引用，点「插入」放到当前顶层块之后。更换已有引用时从原 HTML 所在目录打开。桌面也可以从文件树拖入 HTML。多次引用同一文件，各自保留交互状态。

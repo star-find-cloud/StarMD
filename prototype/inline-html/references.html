@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'">
-<title>查找脚本引用 · StarMD 交互原型</title>
+<title>HTML 与 JS 源码、引用和依赖 · StarMD 交互原型</title>
 <style>
 /* StarMD workspace.css / StarPalette. No external resources. */
 :root{
@@ -92,9 +92,15 @@ main{flex:1;min-width:0;min-height:0;display:flex;flex-direction:column;position
 #code{min-width:100%;width:max-content;padding:21px 28px 48px 0;font:14px/1.78 Consolas,"Cascadia Mono","SFMono-Regular",monospace;tab-size:2;letter-spacing:0}
 .line{white-space:pre;min-height:1.78em;display:flex}
 .line::before{content:attr(data-line);width:48px;margin-right:19px;flex:none;padding-right:14px;text-align:right;color:var(--muted);opacity:.8;font-size:12px;line-height:24.92px;font-variant-numeric:tabular-nums;user-select:none;border-right:1px solid var(--edge)}
-.line b{font-weight:700}
-.line .str{color:var(--secondary)}
-.line .comment{color:var(--muted)}
+/* FlarkThemeData.syntaxColors in third_party/flark_flutter/lib/src/theme.dart */
+#code{--keyword:#6639ba;--string:#116329;--number:#0550ae;--comment:#57606a;--function:#953800;--variable:#825800}
+.dark #code{--keyword:#d2a8ff;--string:#a5d6ff;--number:#79c0ff;--comment:#a4aab3;--function:#ffa657;--variable:#ffd580}
+#code .keyword{color:var(--keyword)}
+#code .string{color:var(--string)}
+#code .number{color:var(--number)}
+#code .comment{color:var(--comment)}
+#code .function{color:var(--function)}
+#code .variable{color:var(--variable)}
 #code .codeText{display:block}
 .markdown{padding:34px clamp(24px,4vw,56px);max-width:900px;line-height:1.75;font-size:16px}
 .markdown h1{font-size:28px;margin:0 0 20px}
@@ -120,9 +126,10 @@ main{flex:1;min-width:0;min-height:0;display:flex;flex-direction:column;position
 .ref em{color:var(--muted);font-style:normal;font-size:12px}
 .ref.active{background:var(--tint)}
 .detailPath{font-size:13px;color:var(--secondary);padding:9px 10px 15px;overflow-wrap:anywhere}
-.pathActions{display:flex;align-items:center;gap:6px;margin-bottom:12px}
-.pathActions .detailPath{flex:1;padding-block:8px}
-.pathActions .action{flex:none;border:1px solid var(--line);font-size:13px;margin-right:6px}
+.pathActions{display:flex;align-items:center;gap:8px;margin:0 10px 15px}
+.pathActions .action{flex:1;border:1px solid var(--line);font-size:13px;background:var(--paper);padding:0 5px}
+.pathActions .action:hover{background:var(--hover)}
+.pathActions .action:only-child{flex:0 1 auto;padding:0 12px}
 .action svg[data-i=run]{height:16px;width:16px}
 #prompt{position:absolute;inset:0;z-index:20;display:grid;place-items:center;background:#0004;padding:18px;color:var(--popup-ink);color-scheme:light;--hover:var(--popup-hover);--ink:var(--popup-ink)}
 .card{background:var(--popup);border:1px solid #0001;border-radius:15px;width:min(100%,394px);min-width:0;padding:23px 24px 18px;box-shadow:0 10px 30px #0002;max-height:100%;overflow:auto}
@@ -213,7 +220,7 @@ main{flex:1;min-width:0;min-height:0;display:flex;flex-direction:column;position
   <div class="segment flex"><button data-device="windows">Windows</button><button data-device="android">Android</button></div>
   <div class="spacer"></div>
   <label class="flex"><span>演示场景</span><select id="preset">
-    <option value="results">引用页面</option><option value="source">打开脚本</option>
+    <option value="results">引用页面</option><option value="source">JS 源码</option><option value="html">HTML 源码</option>
     <option value="loading">正在查找</option><option value="deps">查看页面依赖</option>
     <option value="partial">结果不完整</option><option value="incomplete">未命中且不完整</option>
     <option value="empty">没有引用</option><option value="many">多个同名页面</option>
@@ -290,55 +297,177 @@ const initial={
   [C]:[JS],
   '旧版/选座.html':[OLD]
 };
-const example=[
-'// 影院选座',
-"const seats = byId('seats');",
-"const confirm = byId('confirm');",
-"const selected = new Set(['C4', 'C5']);",
-'const price = 38;',
-'',
-'// 更新已选座位和总价',
-'function updateSelection() {',
-"  const labels = [...selected].sort().join('、');",
-'  const total = selected.size * price;',
-'',
-"  setText('picked', labels || '请选择座位');",
-"  setText('amount', '¥' + total);",
-'  confirm.disabled = selected.size === 0;',
-'}',
-'',
-'function toggleSeat(id) {',
-'  if (selected.has(id)) {',
-'    selected.delete(id);',
-'  } else if (selected.size < 4) {',
-'    selected.add(id);',
-'  }',
-'  updateSelection();',
-'}',
-'',
-'// 已售座位不可选',
-"seats.addEventListener('click', event => {",
-"  const button = event.target.closest('button');",
-'  if (!button || button.disabled) return;',
-'  toggleSeat(button.value);',
-'});',
-'',
-'function byId(id) {',
-'  return document.getElementById(id);',
-'}',
-'',
-'function setText(id, text) {',
-'  byId(id).textContent = text;',
-'}',
-'',
-'updateSelection();'
-];
+// Read-only samples tokenized offline with FlarkCodeMirror.highlight and
+// codeSyntaxRole, the same pair used by Markdown fenced code. A segment is
+// either literal text or [syntax role, literal text]. No project code is run.
 const source={
-  [JS]:example,
-  [OTHER]:['// 票价格式','function formatPrice(price) {',"  return '¥' + price.toFixed(2);",'}'],
-  [SOLO]:['// 独立工具脚本','function padSeat(index) {',"  return String(index).padStart(2, '0');",'}'],
-  [OLD]:['// 旧版选座逻辑','const price = 32;','const selected = [];','','function getAmount() {','  return selected.length * price;','}']
+  [JS]:[
+    [["comment","// 影院选座"]],
+    [["keyword","const"]," ",["variable","seats"]," ","="," ",["function","byId"],"(",["string","'seats'"],");"],
+    [["keyword","const"]," ",["variable","confirm"]," ","="," ",["function","byId"],"(",["string","'confirm'"],");"],
+    [["keyword","const"]," ",["variable","selected"]," ","="," ",["keyword","new"]," ",["function","Set"],"([",["string","'C4'"],", ",["string","'C5'"],"]);"],
+    [["keyword","const"]," ",["variable","price"]," ","="," ",["number","38"],";"],
+    [],
+    [["comment","// 更新已选座位和总价"]],
+    [["keyword","function"]," ",["function","updateSelection"],"() {"],
+    ["  ",["keyword","const"]," ",["variable","labels"]," ","="," [",["keyword","..."],["variable","selected"],"].",["function","sort"],"().",["function","join"],"(",["string","'、'"],");"],
+    ["  ",["keyword","const"]," ",["variable","total"]," ","="," ",["variable","selected"],".",["variable","size"]," ","*"," ",["variable","price"],";"],
+    [],
+    ["  ",["function","setText"],"(",["string","'picked'"],", ",["variable","labels"]," ","||"," ",["string","'请选择座位'"],");"],
+    ["  ",["function","setText"],"(",["string","'amount'"],", ",["string","'¥'"]," ","+"," ",["variable","total"],");"],
+    ["  ",["variable","confirm"],".",["variable","disabled"]," ","="," ",["variable","selected"],".",["variable","size"]," ","==="," ",["number","0"],";"],
+    ["}"],
+    [],
+    [["keyword","function"]," ",["function","toggleSeat"],"(",["variable","id"],") {"],
+    ["  ",["keyword","if"]," (",["variable","selected"],".",["function","has"],"(",["variable","id"],")) {"],
+    ["    ",["variable","selected"],".",["function","delete"],"(",["variable","id"],");"],
+    ["  } ",["keyword","else"]," ",["keyword","if"]," (",["variable","selected"],".",["variable","size"]," ","<"," ",["number","4"],") {"],
+    ["    ",["variable","selected"],".",["function","add"],"(",["variable","id"],");"],
+    ["  }"],
+    ["  ",["function","updateSelection"],"();"],
+    ["}"],
+    [],
+    [["comment","// 已售座位不可选"]],
+    [["variable","seats"],".",["function","addEventListener"],"(",["string","'click'"],", ",["variable","event"]," ","=>"," {"],
+    ["  ",["keyword","const"]," ",["variable","button"]," ","="," ",["variable","event"],".",["variable","target"],".",["function","closest"],"(",["string","'button'"],");"],
+    ["  ",["keyword","if"]," (","!",["variable","button"]," ","||"," ",["variable","button"],".",["variable","disabled"],") ",["keyword","return"],";"],
+    ["  ",["function","toggleSeat"],"(",["variable","button"],".",["variable","value"],");"],
+    ["});"],
+    [],
+    [["keyword","function"]," ",["function","byId"],"(",["variable","id"],") {"],
+    ["  ",["keyword","return"]," ",["variable","document"],".",["function","getElementById"],"(",["variable","id"],");"],
+    ["}"],
+    [],
+    [["keyword","function"]," ",["function","setText"],"(",["variable","id"],", ",["variable","text"],") {"],
+    ["  ",["function","byId"],"(",["variable","id"],").",["variable","textContent"]," ","="," ",["variable","text"],";"],
+    ["}"],
+    [],
+    [["function","updateSelection"],"();"],
+  ],
+  [OTHER]:[
+    [["comment","// 票价格式"]],
+    [["keyword","function"]," ",["function","formatPrice"],"(",["variable","price"],") {"],
+    ["  ",["keyword","return"]," ",["string","'¥'"]," ","+"," ",["variable","price"],".",["function","toFixed"],"(",["number","2"],");"],
+    ["}"],
+  ],
+  [SOLO]:[
+    [["comment","// 独立工具脚本"]],
+    [["keyword","function"]," ",["function","padSeat"],"(",["variable","index"],") {"],
+    ["  ",["keyword","return"]," ",["function","String"],"(",["variable","index"],").",["function","padStart"],"(",["number","2"],", ",["string","'0'"],");"],
+    ["}"],
+  ],
+  [OLD]:[
+    [["comment","// 旧版选座逻辑"]],
+    [["keyword","const"]," ",["variable","price"]," ","="," ",["number","32"],";"],
+    [["keyword","const"]," ",["variable","selected"]," ","="," [];"],
+    [],
+    [["keyword","function"]," ",["function","getAmount"],"() {"],
+    ["  ",["keyword","return"]," ",["variable","selected"],".",["variable","length"]," ","*"," ",["variable","price"],";"],
+    ["}"],
+  ],
+  [A]:[
+    [["keyword","<!doctype html>"]],
+    ["<",["variable","html"]," ",["variable","lang"],"=",["string","\"zh-CN\""],">"],
+    ["<",["variable","head"],">"],
+    ["  <",["variable","meta"]," ",["variable","charset"],"=",["string","\"utf-8\""],">"],
+    ["  <",["variable","title"],">山海之间 · 影院选座<\/",["variable","title"],">"],
+    ["  <",["variable","link"]," ",["variable","rel"],"=",["string","\"stylesheet\""]," ",["variable","href"],"=",["string","\"./styles/seat.css\""],">"],
+    ["<\/",["variable","head"],">"],
+    ["<",["variable","body"],">"],
+    ["  ",["comment","<!-- 影院场次与座位 -->"]],
+    ["  <",["variable","main"]," ",["variable","class"],"=",["string","\"cinema\""],">"],
+    ["    <",["variable","h1"],">星河影城 · 3 号厅<\/",["variable","h1"],">"],
+    ["    <",["variable","img"]," ",["variable","src"],"=",["string","\"./images/screen.svg\""]," ",["variable","alt"],"=",["string","\"银幕中央\""],">"],
+    ["    <",["variable","section"]," ",["variable","id"],"=",["string","\"seats\""]," ",["variable","aria-label"],"=",["string","\"选择座位\""],">"],
+    ["      <",["variable","button"]," ",["variable","value"],"=",["string","\"C4\""],">C4<\/",["variable","button"],">"],
+    ["      <",["variable","button"]," ",["variable","value"],"=",["string","\"C5\""],">C5<\/",["variable","button"],">"],
+    ["      <",["variable","button"]," ",["variable","value"],"=",["string","\"C6\""],">C6<\/",["variable","button"],">"],
+    ["    <\/",["variable","section"],">"],
+    [],
+    ["    <",["variable","footer"]," ",["variable","class"],"=",["string","\"summary\""],">"],
+    ["      <",["variable","span"]," ",["variable","id"],"=",["string","\"picked\""],">C4、C5<\/",["variable","span"],">"],
+    ["      <",["variable","strong"]," ",["variable","id"],"=",["string","\"amount\""],">¥76<\/",["variable","strong"],">"],
+    ["      <",["variable","button"]," ",["variable","id"],"=",["string","\"confirm\""],">确认选座<\/",["variable","button"],">"],
+    ["    <\/",["variable","footer"],">"],
+    ["  <\/",["variable","main"],">"],
+    [],
+    ["  ",["comment","<!-- 本地脚本 -->"]],
+    ["  <",["variable","script"]," ",["variable","src"],"=",["string","\"./scripts/format.js\""],"><\/",["variable","script"],">"],
+    ["  <",["variable","script"]," ",["variable","src"],"=",["string","\"./scripts/seats.js\""],"><\/",["variable","script"],">"],
+    ["<\/",["variable","body"],">"],
+    ["<\/",["variable","html"],">"],
+  ],
+  [B]:[
+    [["keyword","<!doctype html>"]],
+    ["<",["variable","html"]," ",["variable","lang"],"=",["string","\"zh-CN\""],">"],
+    ["<",["variable","head"],">"],
+    ["  <",["variable","meta"]," ",["variable","charset"],"=",["string","\"utf-8\""],">"],
+    ["  <",["variable","meta"]," ",["variable","name"],"=",["string","\"viewport\""]],
+    ["        ",["variable","content"],"=",["string","\"width=device-width, initial-scale=1\""],">"],
+    ["  <",["variable","title"],">选座 · 移动端<\/",["variable","title"],">"],
+    ["  <",["variable","link"]," ",["variable","rel"],"=",["string","\"stylesheet\""]," ",["variable","href"],"=",["string","\"./mobile.css\""],">"],
+    ["<\/",["variable","head"],">"],
+    ["<",["variable","body"],">"],
+    ["  ",["comment","<!-- 轻触座位即可改选 -->"]],
+    ["  <",["variable","h1"],">星河影城 · 3 号厅<\/",["variable","h1"],">"],
+    ["  <",["variable","section"]," ",["variable","id"],"=",["string","\"seats\""],">"],
+    ["    <",["variable","button"]," ",["variable","value"],"=",["string","\"C4\""],">C4<\/",["variable","button"],">"],
+    ["    <",["variable","button"]," ",["variable","value"],"=",["string","\"C5\""],">C5<\/",["variable","button"],">"],
+    ["    <",["variable","button"]," ",["variable","value"],"=",["string","\"C6\""],">C6<\/",["variable","button"],">"],
+    ["  <\/",["variable","section"],">"],
+    ["  <",["variable","span"]," ",["variable","id"],"=",["string","\"picked\""],">C4、C5<\/",["variable","span"],">"],
+    ["  <",["variable","strong"]," ",["variable","id"],"=",["string","\"amount\""],">¥76<\/",["variable","strong"],">"],
+    ["  <",["variable","button"]," ",["variable","id"],"=",["string","\"confirm\""],">确认选座<\/",["variable","button"],">"],
+    ["  <",["variable","script"]," ",["variable","src"],"=",["string","\"../scripts/seats.js\""],"><\/",["variable","script"],">"],
+    ["<\/",["variable","body"],">"],
+    ["<\/",["variable","html"],">"],
+  ],
+  [C]:[
+    [["keyword","<!doctype html>"]],
+    ["<",["variable","html"]," ",["variable","lang"],"=",["string","\"zh-CN\""],">"],
+    ["<",["variable","head"],">"],
+    ["  <",["variable","meta"]," ",["variable","charset"],"=",["string","\"utf-8\""],">"],
+    ["  <",["variable","title"],">场次选择<\/",["variable","title"],">"],
+    ["  ",["comment","<!-- 预加载将在选座页使用的脚本 -->"]],
+    ["  <",["variable","link"]," ",["variable","rel"],"=",["string","\"preload\""]," ",["variable","as"],"=",["string","\"script\""]," ",["variable","href"],"=",["string","\"./scripts/seats.js\""],">"],
+    ["<\/",["variable","head"],">"],
+    ["<",["variable","body"],">"],
+    ["  <",["variable","h1"],">选择场次<\/",["variable","h1"],">"],
+    ["  <",["variable","p"],">周六 19:30 · 3 号厅<\/",["variable","p"],">"],
+    ["<\/",["variable","body"],">"],
+    ["<\/",["variable","html"],">"],
+  ],
+  '旧版/选座.html':[
+    [["keyword","<!doctype html>"]],
+    ["<",["variable","html"]," ",["variable","lang"],"=",["string","\"zh-CN\""],">"],
+    ["<",["variable","head"],">"],
+    ["  <",["variable","meta"]," ",["variable","charset"],"=",["string","\"utf-8\""],">"],
+    ["  <",["variable","title"],">影院选座 · 旧版<\/",["variable","title"],">"],
+    ["<\/",["variable","head"],">"],
+    ["<",["variable","body"],">"],
+    ["  <",["variable","h1"],">请选择座位<\/",["variable","h1"],">"],
+    ["  <",["variable","script"]," ",["variable","src"],"=",["string","\"./scripts/seats.js\""],"><\/",["variable","script"],">"],
+    ["<\/",["variable","body"],">"],
+    ["<\/",["variable","html"],">"],
+  ],
+  screen:[
+    [["keyword","<!doctype html>"]],
+    ["<",["variable","html"]," ",["variable","lang"],"=",["string","\"zh-CN\""],">"],
+    ["<",["variable","head"],">"],
+    ["  <",["variable","meta"]," ",["variable","charset"],"=",["string","\"utf-8\""],">"],
+    ["  <",["variable","title"],">影院选座<\/",["variable","title"],">"],
+    ["<\/",["variable","head"],">"],
+    ["<",["variable","body"],">"],
+    ["  <",["variable","section"]," ",["variable","id"],"=",["string","\"seats\""],"><\/",["variable","section"],">"],
+    ["  <",["variable","span"]," ",["variable","id"],"=",["string","\"picked\""],"><\/",["variable","span"],">"],
+    ["  <",["variable","strong"]," ",["variable","id"],"=",["string","\"amount\""],">¥76<\/",["variable","strong"],">"],
+    ["  <",["variable","button"]," ",["variable","id"],"=",["string","\"confirm\""],">确认选座<\/",["variable","button"],">"],
+    ["  <",["variable","script"]," ",["variable","src"],"=",["string","\"../../scripts/seats.js\""],"><\/",["variable","script"],">"],
+    ["<\/",["variable","body"],">"],
+    ["<\/",["variable","html"],">"],
+  ],
 };
+const linesFor=path=>source[path]||source.screen;
 let current,mode,detail=null,open=false,loading=false,job=0,timer,isPhone=false,drawer=false,hiddenTree=false,reviewDevice='windows',historyStack=[],sideScroll=0,lookupFailed=false;
 let files={},expanded,query='',dark=opt.get('theme')==='dark';
 const lock='<span class="readOnly flex">'+icon('lock')+'只读</span>';
@@ -365,11 +494,12 @@ function top() {
   $('#navControls').innerHTML=(historyStack.length?btn('back','back','返回上一文件'):'')+
     ((isPhone||hiddenTree)?btn('tree','folder','项目文件'):'');
   $('#barTitle').title=current;
-  $('#barTitle').innerHTML=isPhone?'<b class="cut">'+title+'</b><span class="cut">'+part.join(' / ')+(ext(current)==='js'?' · 只读':'')+'</span>':
+  $('#barTitle').innerHTML=isPhone?'<b class="cut">'+title+'</b><span class="cut">'+part.join(' / ')+(current!==MD?' · 只读':'')+'</span>':
     part.map(p=>'<span class="cut">'+p+'</span>'+icon('right')).join('')+'<b class="cut">'+title+'</b>';
   const js=ext(current)==='js', md=current===MD;
-  $('#buttons').innerHTML=(js||!md?lock:'')+(js?btn('copy','copy','复制源码'):'')+
-    (js||md?'<button class="action" data-act="refs" aria-expanded="'+open+'" aria-controls="side">'+icon('link')+(md?'HTML 引用':'查找引用')+'</button>':current===BROKEN?'':runButton);
+  const action=md?'HTML 引用':js?'查找引用':'本地依赖';
+  $('#buttons').innerHTML=(md?'':lock)+(current===BROKEN?'':(md?'':btn('copy','copy','复制源码'))+
+    '<button class="action" data-act="refs" aria-expanded="'+open+'" aria-controls="side">'+icon('link')+action+'</button>');
 }
 function label(path,active,cmd,extra='') {
   const kind=ext(path);
@@ -401,9 +531,9 @@ function tree(){
   $('#tree').innerHTML=q?(available.filter(f=>f.toLowerCase().includes(q)).map(f=>option(f,0)).join('')||'<p class="detailPath">没有匹配的文件</p>'):walk('',0);
 }
 function codeLine(line,n) {
-  const rich=line.trimStart().startsWith('//')?'<span class="comment">'+esc(line)+'</span>':
-    line.split(/('[^']*'|\b(?:const|function|if|else|return|new)\b)/g).map((part,i)=>i%2?(part[0]==="'"?'<span class="str">'+esc(part)+'</span>':'<b>'+part+'</b>'):esc(part)).join('');
-  return '<div class="line" data-line="'+(n+1)+'"><span class="codeText">'+(rich||' ')+'</span></div>';
+  const rich=line.map(part=>typeof part==='string'?esc(part):
+    '<span class="'+part[0]+'">'+esc(part[1])+'</span>').join('');
+  return '<div class="line" data-line="'+(n+1)+'"><span class="codeText">'+rich+'</span></div>';
 }
 function blank(heading,message,symbol='link',retry=false){
   return '<div class="blank">'+(symbol?icon(symbol):'<div class="spinner"></div>')+'<b>'+heading+'</b><p>'+message+'</p>'+(retry?'<button data-act="refresh">'+icon('reload')+'重新查找</button>':'')+'</div>';
@@ -418,21 +548,21 @@ function dependencies(path){
 }
 function content(){
   const type=ext(current);
-  if(type==='js')body.innerHTML='<div id="code">'+source[current].map(codeLine).join('')+'</div>';
-  if(type==='html')body.innerHTML='<section class="deps"><h1>本地依赖</h1>'+dependencies(current)+'</section>';
+  if(current===BROKEN)body.innerHTML='<section class="deps">'+dependencies(current)+'</section>';
+  else if(type==='js'||type==='html')body.innerHTML='<div id="code" aria-label="只读源码">'+linesFor(current).map(codeLine).join('')+'</div>';
   if(type==='page')body.innerHTML='<article class="markdown"><h1>影院选座流程</h1><p>观众选好场次后，在座位图上选择座位，核对座位号和总价后确认。</p><p><code>![[../原型/选座.html]]</code></p><h2>选座规则</h2><p>每张票 38 元，每人限选 4 座。再次点击已选座位即可取消，已售座位不可选。</p><h2>移动端</h2><p>移动端也可以查看已选座位，确认前可以重新选择。</p><p><code>![[../原型/移动端/选座.html]]</code></p></article>';
 }
 function showFile(path,push=true){
-  if(push&&path!==current)historyStack.push({current,open,detail,at:body.scrollTop,scroll:list.scrollTop,sideScroll});
-  clearTimeout(job);current=path;detail=null;open=false;drawer=false;loading=false;sideScroll=0;
+  if(push&&path!==current)historyStack.push({current,open,detail,at:body.scrollTop,left:body.scrollLeft,scroll:list.scrollTop,sideScroll});
+  clearTimeout(job);current=path;detail=null;open=ext(path)==='html'&&path!==BROKEN&&!isPhone;drawer=false;loading=false;sideScroll=0;
   const parts=path.split('/');parts.pop();parts.forEach((_,i)=>expanded.add(parts.slice(0,i+1).join('/')));
-  tree();content();top();panels();body.scrollTop=0;
+  tree();content();top();panels();body.scrollTo(0,0);
 }
 function back(){
   if(!historyStack.length)return;
   const prev=historyStack.pop();
   showFile(prev.current,false);open=prev.open;detail=prev.detail;sideScroll=prev.sideScroll;
-  top();panels();body.scrollTop=prev.at;list.scrollTop=prev.scroll;
+  top();panels();body.scrollTo(prev.left,prev.at);list.scrollTop=prev.scroll;
 }
 function issues(){
   return '<section class="note"><h3 class="flex">'+icon('alert')+'查找结果不完整</h3><p>以下页面未能检查</p><ul><li>'+BROKEN+'<span>无法解析</span></li></ul><button data-act="refresh">'+icon('reload')+'重新查找</button></section>';
@@ -446,17 +576,18 @@ function panels(){
   $('#explorer').classList.toggle('expose',drawer);
   main.inert=!!(mobileSheet||drawer);
   if(!open)return;
-  const md=current===MD;
-  const rows=md?[A,B]:Object.keys(files).filter(path=>files[path].includes(current));
-  const partial=!md&&lookupFailed;
-  const title=detail?'本地依赖':md?'HTML 引用':'引用此脚本的页面';
-  const count=loading||detail||partial||!rows.length?'':'<span class="count">（'+rows.length+'）</span>';
+  const md=current===MD, page=detail||(ext(current)==='html'?current:null);
+  const rows=page?[]:md?[A,B]:Object.keys(files).filter(path=>files[path].includes(current));
+  const partial=!md&&!page&&lookupFailed;
+  const title=page?'本地依赖':md?'HTML 引用':'引用此脚本的页面';
+  const count=loading||partial||!rows.length?'':'<span class="count">（'+rows.length+'）</span>';
   side.setAttribute('role',isPhone?'dialog':'complementary');
   if(isPhone)side.setAttribute('aria-modal','true');else side.removeAttribute('aria-modal');
   $('#sideHeader').innerHTML=(detail?btn('result','back','返回引用列表','icon back'):'')+'<h2 id="sideHeading">'+title+'</h2>'+count+'<span class="spacer"></span>'+
     (detail||md||loading||partial||!rows.length?'':btn('refresh','reload','重新查找'))+btn('close','close','关闭面板');
-  if(detail){
-    list.innerHTML='<div class="pathActions"><div class="detailPath">'+esc(detail)+'</div>'+runButton+'</div>'+dependencies(detail);
+  if(page){
+    const view=detail?'<button class="action" data-act="file" data-path="'+esc(page)+'">'+icon('html')+'查看源码</button>':'';
+    list.innerHTML='<div class="detailPath">'+esc(page)+'</div><div class="pathActions">'+view+runButton+'</div>'+dependencies(page);
   }else if(loading){
     list.innerHTML=blank('正在查找引用','正在检查项目中的 HTML 页面。','');
   }else{
@@ -466,7 +597,7 @@ function panels(){
   list.scrollTop=0;
 }
 function lookup(now=false){
-  clearTimeout(job);drawer=false;detail=null;open=true;loading=!now&&current!==MD;
+  clearTimeout(job);drawer=false;detail=null;open=true;loading=!now&&ext(current)==='js';
   top();panels();
   if(loading)job=setTimeout(()=>{loading=false;panels()},480);
 }
@@ -482,7 +613,7 @@ function say(text){
   timer=setTimeout(()=>t.hidden=true,1500);
 }
 async function copy(){
-  const text=source[current].join('\n');
+  const text=linesFor(current).map(line=>line.map(part=>typeof part==='string'?part:part[1]).join('')).join('\n');
   try {await navigator.clipboard.writeText(text);say('已复制源码')}
   catch{const r=document.createRange();r.selectNodeContents($('#code'));const s=getSelection();s.removeAllRanges();s.addRange(r);say('已选中源码，可复制')}
 }
@@ -515,9 +646,9 @@ function review(which){
   if(mode==='many') for(const f of ['会员订座','联排','午夜场','影展','双人座','包场','试映','预售','补票','加场','周末场','特别放映']){
     files['原型/场次/'+f+'/选座.html']=[JS];
   }
-  const path=mode==='md'?MD:['empty','incomplete'].includes(mode)?SOLO:['error','unreadable'].includes(mode)?BROKEN:JS;
+  const path=mode==='md'?MD:mode==='html'?A:['empty','incomplete'].includes(mode)?SOLO:['error','unreadable'].includes(mode)?BROKEN:JS;
   showFile(path,false);
-  if(!['md','source','error','unreadable'].includes(mode)){
+  if(!['md','source','html','error','unreadable'].includes(mode)){
     lookup(true);detail=['deps','trust'].includes(mode)?A:null;loading=mode==='loading';panels();
     if(mode==='trust')trust();
     if(loading)job=setTimeout(()=>{loading=false;panels()},2100);
