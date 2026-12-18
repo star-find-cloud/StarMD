@@ -47,7 +47,8 @@ class _WorkspaceResourcePageState extends State<WorkspaceResourcePage> {
       : widget.references.readSource(widget.path);
   late bool _panel = kind == WorkspaceResourceKind.html;
   bool _tree = true;
-  bool _running = false;
+  Object? _runCheck;
+  final _changedPage = ValueNotifier<String?>(null);
   final _inspections = <String, ValueNotifier<Future<HtmlInspection>>>{};
   final _users = ValueNotifier<Future<ScriptUsers>?>(null);
   final _details = ValueNotifier<String?>(null);
@@ -60,6 +61,7 @@ class _WorkspaceResourcePageState extends State<WorkspaceResourcePage> {
     }
     _users.dispose();
     _details.dispose();
+    _changedPage.dispose();
     super.dispose();
   }
 
@@ -75,8 +77,19 @@ class _WorkspaceResourcePageState extends State<WorkspaceResourcePage> {
         ),
       );
 
+  void _cancelRunCheck() {
+    _runCheck = null;
+    _changedPage.value = null;
+  }
+
+  void _selectDetail(String? path) {
+    _cancelRunCheck();
+    _details.value = path;
+  }
+
   void _open(String path) {
     if (!active || path == widget.path) return;
+    _cancelRunCheck();
     if (WorkspaceResourceKind.of(path) == null) {
       widget.onMarkdown?.call(path);
       return;
@@ -93,28 +106,31 @@ class _WorkspaceResourcePageState extends State<WorkspaceResourcePage> {
     );
   }
 
-  void _lookup({bool fresh = false}) {
-    if (!active || !fresh && _users.value != null) return;
-    if (fresh) {
-      // The published list and any re-opened detail belong to this lookup.
-      for (final inspection in _inspections.values) {
-        inspection.dispose();
-      }
-      _inspections.clear();
+  void _lookup() {
+    if (!active) return;
+    final refreshIndex = _users.value != null;
+    _cancelRunCheck();
+    // The published list and any re-opened detail belong to this lookup.
+    for (final inspection in _inspections.values) {
+      inspection.dispose();
     }
+    _inspections.clear();
     late final Future<ScriptUsers> search;
     bool current() => active && identical(_users.value, search);
     search = Future<void>.value().then((_) async {
-      if (fresh) await widget.references.browser.refreshIndex(current: current);
+      if (refreshIndex) {
+        await widget.references.browser.refreshIndex(current: current);
+      }
       return widget.references.scriptUsers(widget.path, current: current);
     });
     _users.value = search;
   }
 
   Future<bool> _stillMatches(
-    Strings strings,
     String path,
     HtmlInspection seen,
+    ValueNotifier<Future<HtmlInspection>> inspection,
+    bool Function() current,
   ) async {
     final entry = widget.references.readHtmlSource(path);
     final refreshed = entry.then(
@@ -122,7 +138,7 @@ class _WorkspaceResourcePageState extends State<WorkspaceResourcePage> {
     );
     try {
       final latest = await refreshed;
-      if (!mounted || !widget.current()) return false;
+      if (!current()) return false;
       if (listEquals(seen.bytes, latest.bytes) &&
           listEquals(
             seen.links.map((r) => (r.status, r.path, r.label)).toList(),
@@ -136,17 +152,11 @@ class _WorkspaceResourcePageState extends State<WorkspaceResourcePage> {
           _source = entry.then((source) => source.text);
         });
       }
-      ScaffoldMessenger.of(context)
-        ..hideCurrentSnackBar()
-        ..showSnackBar(
-          SnackBar(
-            content: Text(strings.get('offlineHtmlDependenciesChanged')),
-          ),
-        );
+      _changedPage.value = path;
     } on AppError {
-      if (!active) return false;
+      if (!current()) return false;
     }
-    _inspect(path).value = refreshed;
+    inspection.value = refreshed;
     return false;
   }
 
@@ -154,11 +164,27 @@ class _WorkspaceResourcePageState extends State<WorkspaceResourcePage> {
     Strings strings,
     String path,
     HtmlInspection seen,
+    BuildContext panelContext,
+    Future<HtmlInspection> inspected,
   ) async {
-    if (_running || !active) return;
-    _running = true;
+    if (_runCheck != null || !active) return;
+    final inspection = _inspections[path];
+    if (inspection == null || !identical(inspection.value, inspected)) return;
+    final panelRoute = ModalRoute.of(panelContext);
+    final check = _runCheck = Object();
+    _changedPage.value = null;
+    bool current() =>
+        active &&
+        identical(_runCheck, check) &&
+        identical(_inspections[path], inspection) &&
+        identical(inspection.value, inspected) &&
+        panelContext.mounted &&
+        (panelRoute?.isCurrent ?? true);
+
     try {
-      if (!await _stillMatches(strings, path, seen) || !mounted) return;
+      if (!current()) return;
+      final ready = await _stillMatches(path, seen, inspection, current);
+      if (!mounted || !ready || !current()) return;
       final floatingTheme = workspaceFloatingTheme(context);
       final approved = await showDialog<bool>(
         context: context,
@@ -188,8 +214,9 @@ class _WorkspaceResourcePageState extends State<WorkspaceResourcePage> {
           ),
         ),
       );
-      if (approved != true || !active) return;
-      if (!await _stillMatches(strings, path, seen) || !mounted) return;
+      if (approved != true || !current()) return;
+      final confirmed = await _stillMatches(path, seen, inspection, current);
+      if (!mounted || !confirmed || !current()) return;
       await Navigator.of(context).push<void>(
         PageRouteBuilder(
           transitionDuration: Duration.zero,
@@ -208,14 +235,14 @@ class _WorkspaceResourcePageState extends State<WorkspaceResourcePage> {
         ),
       );
     } finally {
-      _running = false;
+      if (identical(_runCheck, check)) _runCheck = null;
     }
   }
 
   void _showPanel(Strings strings, bool desktop) {
     if (!active) return;
     if (kind == WorkspaceResourceKind.script) {
-      _details.value = null;
+      _selectDetail(null);
       _lookup();
     }
     if (desktop) {
@@ -239,20 +266,20 @@ class _WorkspaceResourcePageState extends State<WorkspaceResourcePage> {
               onPopInvokedWithResult: (popped, _) {
                 if (popped) return;
                 if (_details.value != null) {
-                  _details.value = null;
+                  _selectDetail(null);
                 } else {
                   Navigator.pop(sheetContext);
                 }
               },
               child: _rightPanel(strings, () {
-                _details.value = null;
+                _selectDetail(null);
                 Navigator.pop(sheetContext);
               }),
             ),
           ),
         ),
       ).whenComplete(() {
-        if (mounted) _details.value = null;
+        if (mounted) _selectDetail(null);
       }),
     );
   }
@@ -355,6 +382,7 @@ class _WorkspaceResourcePageState extends State<WorkspaceResourcePage> {
                                       ),
                                     ),
                                     child: _rightPanel(strings, () {
+                                      _selectDetail(null);
                                       setState(() => _panel = false);
                                     }),
                                   )
@@ -435,7 +463,7 @@ class _WorkspaceResourcePageState extends State<WorkspaceResourcePage> {
             child: Row(
               children: [
                 if (details != null)
-                  BackButton(onPressed: () => _details.value = null),
+                  BackButton(onPressed: () => _selectDetail(null)),
                 Expanded(
                   child: Text(
                     strings.get(
@@ -450,7 +478,7 @@ class _WorkspaceResourcePageState extends State<WorkspaceResourcePage> {
                   IconButton(
                     tooltip: strings.get('refresh'),
                     icon: const Icon(Icons.refresh),
-                    onPressed: () => _lookup(fresh: true),
+                    onPressed: () => _lookup(),
                   ),
                 CloseButton(onPressed: close),
               ],
@@ -535,7 +563,7 @@ class _WorkspaceResourcePageState extends State<WorkspaceResourcePage> {
                   title: Text(p.posix.basename(path)),
                   subtitle: Text(path),
                   trailing: const Icon(Icons.chevron_right),
-                  onTap: active ? () => _details.value = path : null,
+                  onTap: active ? () => _selectDetail(path) : null,
                 );
               },
             );
@@ -544,7 +572,7 @@ class _WorkspaceResourcePageState extends State<WorkspaceResourcePage> {
       );
 
   Widget _retryLookup(Strings strings) => TextButton(
-    onPressed: () => _lookup(fresh: true),
+    onPressed: () => _lookup(),
     child: Text(strings.get('projectScriptLookupAgain')),
   );
 
@@ -606,12 +634,26 @@ class _WorkspaceResourcePageState extends State<WorkspaceResourcePage> {
                   ),
                 TextButton.icon(
                   onPressed: active
-                      ? () => _runHtml(strings, path, data)
+                      ? () => _runHtml(strings, path, data, context, future)
                       : null,
                   icon: const Icon(Icons.play_arrow_outlined),
                   label: Text(strings.get('offlineHtmlRun')),
                 ),
               ],
+            ),
+            ValueListenableBuilder<String?>(
+              valueListenable: _changedPage,
+              builder: (context, changed, _) => changed == path
+                  ? Padding(
+                      padding: const EdgeInsets.fromLTRB(12, 4, 12, 8),
+                      child: Semantics(
+                        liveRegion: true,
+                        child: Text(
+                          strings.get('offlineHtmlDependenciesChanged'),
+                        ),
+                      ),
+                    )
+                  : const SizedBox.shrink(),
             ),
             Expanded(
               child: ListView(

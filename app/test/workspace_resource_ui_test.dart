@@ -128,6 +128,17 @@ void main() {
     );
     expect(find.text('No references found.'), findsNothing);
     expect(find.text('Find again'), findsOneWidget);
+    // Leaving via Close and explicitly finding again must not restore a
+    // prior match. Back within the panel is a different operation.
+    await _tap(tester, find.byType(CloseButton));
+    await tester.runAsync(
+      () =>
+          File('${fixture.store.root.path}/found.html')
+              .writeAsString('<h1>No script</h1>'),
+    );
+    await _tap(tester, find.text('Find references'));
+    await _wait(tester, find.text('No references found.'));
+    expect(find.text('found.html'), findsNothing);
     await tester.pumpWidget(const SizedBox());
   });
 
@@ -279,6 +290,14 @@ void main() {
     await _tap(tester, find.text('Local dependencies'));
     await _tap(tester, find.text('Run offline'));
     await _wait(tester, matchingSource('<h1>B</h1>'));
+    final warning = find.text(
+      'The page or its dependencies changed. Review the updated list before running.',
+    );
+    await _wait(tester, warning.hitTestable());
+    expect(
+      find.ancestor(of: warning, matching: find.byType(BottomSheet)),
+      findsOneWidget,
+    );
     expect(find.text('Run just once'), findsNothing);
     expect(find.byType(OfflineHtmlPage), findsNothing);
     await _tap(tester, find.text('Run offline'));
