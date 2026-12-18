@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flark/code.dart' show codeAutoLanguage, codeInfoLanguage;
@@ -477,7 +478,9 @@ class _LiveDocumentEditorState extends State<LiveDocumentEditor> {
           _MenuAction.cut || _MenuAction.copy => !selection.isCollapsed,
           _MenuAction.link => !selection.isCollapsed && engine.canSetResource(),
           _MenuAction.bullets => plain,
-          _MenuAction.paragraph when inList => bullet != null,
+          _MenuAction.paragraph
+              when inList && (focusedRow?.headingLevel ?? 0) == 0 =>
+            bullet != null,
           _MenuAction.codeLanguage => canChangeLanguage,
           _MenuAction.referenceHtml => insertHtml != null,
           _ when action.style != null =>

@@ -227,6 +227,11 @@ class FlarkController extends ChangeNotifier implements FlarkSurfaceController {
   }
 
   bool _command(FlarkCommand command, {int? expectedRevision}) {
+    // Paste offsets in the editor are logical UTF-16 units in every mode.
+    // The host owns the mapping back to the document's original newlines.
+    if (command case Paste(:final text) when text.contains('\r')) {
+      command = Paste(text.replaceAll('\r\n', '\n').replaceAll('\r', '\n'));
+    }
     if (_finishBoundaryInput != null &&
         editor.composing &&
         (expectedRevision == null || expectedRevision == editor.revision)) {

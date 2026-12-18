@@ -207,10 +207,12 @@ void main() {
     final selection = controller.engine.selection;
     expect(selection.isCollapsed, isFalse);
     final sheet = find.byKey(const ValueKey('editor-touch-menu'));
-    expect(
-      at(tester, selection.extent).dy,
-      lessThan(tester.getTopLeft(sheet).dy),
+    final render = tester.renderObject<RenderFlarkSurface>(
+      find.byType(FlarkSurface),
     );
+    final caret = render.caretRectAt(selection.extent);
+    final bottom = render.localToGlobal(caret.bottomLeft).dy;
+    expect(bottom, lessThan(tester.getTopLeft(find.byType(BottomSheet)).dy));
     await tester.tapAt(const Offset(200, 100));
     await tester.pumpAndSettle();
     expect(sheet, findsNothing);
@@ -218,6 +220,123 @@ void main() {
     expect(controller.engine.source, raw);
     expect(controller.engine.history.canUndo, isFalse);
     expect((at(tester, offset).dy - point.dy).abs(), lessThan(2));
+  });
+
+  testWidgets(
+    'fallback CRLF paste preserves raw newlines and copies the last letter',
+    (tester) async {
+      final raw = '> ' * 9 + 'x\r\nlast';
+      final controller = await mount(
+        tester,
+        raw,
+        TargetPlatform.windows,
+        const Size(800, 600),
+      );
+      expect(controller.engine.sourceMode, isTrue);
+      var clip = 'a\r\nb';
+      final messenger = tester.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+        if (call.method == 'Clipboard.hasStrings') return {'value': true};
+        if (call.method == 'Clipboard.getData') return {'text': clip};
+        if (call.method == 'Clipboard.setData') {
+          clip = (call.arguments as Map)['text'] as String;
+        }
+        return null;
+      });
+      addTearDown(
+        () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
+      );
+      await openMenu(
+        tester,
+        true,
+        at: at(tester, controller.engine.source.length),
+      );
+      await tester.tap(item('paste'));
+      await tester.pumpAndSettle();
+      final logical = raw.replaceAll('\r\n', '\n') + 'a\nb';
+      expect(controller.engine.source, logical);
+      expect(controller.source.session.text, raw + 'a\r\nb');
+      final end = logical.length;
+      controller.input.command(live.SetSelection(end - 1, end));
+      await tester.pumpAndSettle();
+      await openMenu(
+        tester,
+        true,
+        at: at(tester, end - 1) + const Offset(2, 0),
+      );
+      await tester.tap(item('copy'));
+      await tester.pumpAndSettle();
+      expect(clip, 'b');
+      expect(controller.input.command(const live.Undo()), isTrue);
+      expect(controller.source.session.text, raw);
+      expect(controller.input.command(const live.Redo()), isTrue);
+      expect(controller.source.session.text, raw + 'a\r\nb');
+    },
+  );
+
+  for (final below in [true, false]) {
+    testWidgets('resting on a sibling switches the stacked submenu ($below)', (
+      tester,
+    ) async {
+      await mount(
+        tester,
+        'Alpha beta',
+        TargetPlatform.windows,
+        const Size(390, 800),
+      );
+      await openMenu(tester, true, at: Offset(275, below ? 60 : 555));
+      final from = tester.getCenter(
+        item(below ? 'group-paragraph' : 'group-insert'),
+      );
+      final to = tester.getCenter(
+        item(below ? 'group-insert' : 'group-paragraph'),
+      );
+      final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+      await mouse.addPointer(location: from);
+      await mouse.moveTo(from);
+      await tester.pumpAndSettle();
+      for (var i = 1; i <= 12; i++) {
+        await mouse.moveTo(Offset.lerp(from, to, i / 12)!);
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.pumpAndSettle();
+      expect(
+        item(below ? 'referenceHtml' : 'heading1').hitTestable(),
+        findsOneWidget,
+      );
+      await mouse.removePointer();
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+    });
+  }
+
+  testWidgets('a list heading returns to text without dropping its marker', (
+    tester,
+  ) async {
+    const raw = '- First\n- Second';
+    final controller = await mount(
+      tester,
+      raw,
+      TargetPlatform.windows,
+      const Size(800, 600),
+    );
+    Future<void> act(String action) async {
+      final offset = controller.engine.source.indexOf('First') + 1;
+      await openMenu(tester, true, at: at(tester, offset));
+      await tester.tap(item('group-paragraph'));
+      await tester.pumpAndSettle();
+      await tester.tap(item(action));
+      await tester.pumpAndSettle();
+    }
+
+    await act('heading1');
+    const marked = '- # First\n- Second';
+    expect(controller.engine.source, marked);
+    await act('paragraph');
+    expect(controller.engine.source, raw);
+    expect(controller.input.command(const live.Undo()), isTrue);
+    expect(controller.engine.source, marked);
   });
 
   testWidgets('Copy exports the original Markdown for the selection', (

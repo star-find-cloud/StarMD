@@ -71,7 +71,7 @@ class _EditorMenuState extends State<_EditorMenu> {
   _MenuGroup? _group;
   final _mainBounds = GlobalKey();
   final _subBounds = GlobalKey();
-  final _touchBounds = GlobalKey();
+  Timer? _hoverSwitch;
   Offset? _hoverOrigin;
   bool _chosen = false;
 
@@ -86,8 +86,9 @@ class _EditorMenuState extends State<_EditorMenu> {
     if (!keyboard.isControlPressed ||
         keyboard.isShiftPressed ||
         keyboard.isAltPressed ||
-        keyboard.isMetaPressed)
+        keyboard.isMetaPressed) {
       return KeyEventResult.ignored;
+    }
     final action = switch (event.logicalKey) {
       LogicalKeyboardKey.keyX => _MenuAction.cut,
       LogicalKeyboardKey.keyC => _MenuAction.copy,
@@ -309,12 +310,32 @@ class _EditorMenuState extends State<_EditorMenu> {
     ],
   );
 
+  void _hoverGroup(_MenuGroup group, Offset point) {
+    _hoverSwitch?.cancel();
+    if (group != _group && _movingToStackedSubmenu(point)) {
+      // Crossing a sibling on the way to a stacked submenu is harmless,
+      // but resting on that sibling is an intentional switch.
+      _hoverSwitch = Timer(const Duration(milliseconds: 220), () {
+        _hoverOrigin = point;
+        _selectGroup(group);
+      });
+      return;
+    }
+    if (group == _group) return;
+    _hoverOrigin = point;
+    _selectGroup(group);
+  }
+
+  @override
+  void dispose() {
+    _hoverSwitch?.cancel();
+    super.dispose();
+  }
+
   Widget _groupButton(_MenuGroup group) => MouseRegion(
-    onEnter: (event) {
-      if (group != _group && _movingToStackedSubmenu(event.position)) return;
-      _hoverOrigin = event.position;
-      _selectGroup(group);
-    },
+    onEnter: (event) => _hoverGroup(group, event.position),
+    onHover: (event) => _hoverGroup(group, event.position),
+    onExit: (_) => _hoverSwitch?.cancel(),
     child: Builder(
       builder: (buttonContext) => TextButton(
         key: ValueKey('editor-menu-group-${group.name}'),
@@ -327,6 +348,7 @@ class _EditorMenuState extends State<_EditorMenu> {
           tapTargetSize: MaterialTapTargetSize.shrinkWrap,
         ),
         onPressed: () {
+          _hoverSwitch?.cancel();
           final box = buttonContext.findRenderObject()! as RenderBox;
           _hoverOrigin = box.localToGlobal(box.size.center(Offset.zero));
           _selectGroup(group);
@@ -455,14 +477,19 @@ class _EditorMenuState extends State<_EditorMenu> {
           if (animation.isCompleted) {
             WidgetsBinding.instance.addPostFrameCallback((_) {
               if (!mounted || ModalRoute.of(context)?.isCurrent != true) return;
-              final top = _bounds(_touchBounds)?.top;
-              if (top != null) widget.onTouchMenuTop(top);
+              context.visitAncestorElements((element) {
+                if (element.widget is! BottomSheet) return true;
+                final box = element.findRenderObject();
+                if (box is RenderBox && box.hasSize) {
+                  widget.onTouchMenuTop(box.localToGlobal(Offset.zero).dy);
+                }
+                return false;
+              });
             });
           }
           return child!;
         },
         child: SafeArea(
-          key: _touchBounds,
           top: false,
           child: _surface(_body(), key: const ValueKey('editor-touch-menu')),
         ),
@@ -489,7 +516,10 @@ class _EditorMenuState extends State<_EditorMenu> {
               id: _MenuPanel.submenu,
               child: MouseRegion(
                 key: _subBounds,
-                onEnter: (_) => _hoverOrigin = null,
+                onEnter: (_) {
+                  _hoverSwitch?.cancel();
+                  _hoverOrigin = null;
+                },
                 child: _surface([
                   for (final action
                       in group == _MenuGroup.insert
