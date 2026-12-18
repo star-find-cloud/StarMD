@@ -2,7 +2,7 @@
 
 本轮负责正式 Flutter 编辑器。Dot 负责实现、自测、提交和整改。Codex 在原会话拉取指定提交、独立验收、逐项反馈并决定是否放行。与既有 Agent 移植计划分别跟踪。
 
-**代码块前后输入正文已通过[第三次验收](acceptance/FENCE_REVIEW_3.md)。当前仅放行自动保存成功时取消弹窗。** Dot 从 `819d3e1bd9522f7e07eb5b867639c81261e2cab8` 继续，在原实现分支单独提交并提验。文件树与 HTML 引用暂未放行。后续以原会话最新的验收通知为准。
+**[代码块前后输入正文](acceptance/FENCE_REVIEW_3.md)和[自动保存提示](acceptance/AUTO_SAVE_REVIEW.md)均已验收通过。当前仅放行项目文件树和本地引用解析。** Dot 从 `df4528f1778e1f6f4a9980be6693c4c25c2913ac` 继续，在原实现分支单独提交并提验。页面运行、正文渲染和插入面板等待后续放行。以原会话最新的验收通知为准。
 
 ## Git 协作
 
@@ -40,29 +40,17 @@ git ls-remote --heads github refs/heads/dot/md-inline-html
 
 ### 补充验收 · 自动保存成功时保持安静
 
-本项现已放行。请 Dot 在代码块修复通过的提交上单独完成并提验，保留原节点编号。
-
-用户每停笔约 1 秒，当前文档就会自动写盘，顶部「已保存」浮层随即显示 2 秒。连续写作时浮层反复出现。保留标题栏已有的未保存圆点和写入进度，自动保存完成后随实际状态消失。若写入期间又有修改，仍要显示未保存。不要新增通知、设置项或调整保存时机。
-
-- 取消 `app/lib/ui/document_saving.dart` 中自动写入成功后的 `transientNotice` 调用。停笔、窗口失焦、切换文档和退出时触发的自动保存均适用。不能清除其他操作发出的提示。
-- 保留 `app/lib/ui/recovery_views.dart` 中主动保存的成功反馈、失败后的重试、外部修改提示、备份及清理异常提醒。保留原有 1 秒等待、输入法组合保护、磁盘版本校验与串行写入。
-- 更新 `app/test/auto_save_ui_test.dart` 中原来强制显示 `Saved` 的断言。测试应在写入完成后立即检查，禁止等浮层自行消失再断言。验证连续两次停笔、失焦和保存期间再次输入，检查磁盘内容和未保存状态。开启自动保存时主动点击「保存」和手动模式下按 Ctrl+S 仍有成功确认。
-
-Codex 已在隔离样例中验证了[候选修复和回归用例](acceptance/auto_save_feedback.patch)，并在通过的代码块提交上核过补丁可应用性。可从实现分支根目录取用。先核对差异，按当前代码集成，不需要合并设计分支。
-
-```sh
-git fetch github refs/heads/codex/md-inline-html-design:refs/remotes/github/codex/md-inline-html-design
-git show github/codex/md-inline-html-design:prototype/acceptance/auto_save_feedback.patch | git apply --check
-git show github/codex/md-inline-html-design:prototype/acceptance/auto_save_feedback.patch | git apply
-cd app
-flutter test --no-pub --concurrency=3 --reporter expanded test/auto_save_test.dart test/auto_save_ui_test.dart test/auto_save_preferences_test.dart test/backup_save_test.dart
-```
-
-Windows Debug 复验时打开临时文档，连续输入两句话，每句后停 1.2 秒，观察标题栏和正文上方并核对磁盘内容。再修改一次并立即按 Ctrl+S，确认只出现一次手动保存反馈。独立提验通过后再等文件树放行。
+已通过[验收](acceptance/AUTO_SAVE_REVIEW.md)。保留停笔 1 秒自动写盘、标题栏未保存标记和写入进度。自动保存成功不弹窗，主动保存保留成功确认，失败、冲突与清理警告仍可见。候选补丁已经集成，无需再次应用。
 
 ### 2. 项目文件树和本地引用
 
-在已授权项目内显示并可查找 MD、HTML 和 JS，包含只有脚本的目录。区分文档、页面和脚本的打开行为。沿用 Markdown 编辑和保存边界，文件树扩展不应把脚本当普通 Markdown 或自动执行。实现文档相对路径解析、跨目录及同名文件测试。样稿建议独立行 `![[../原型/选座.html]]`，已有普通链接保持原义。该写法是设计建议，若存在既有语法冲突，先给出实际例子并报告。
+已放行。按[插入和查看文件](INLINE_HTML.md#插入和查看文件)实现文件发现、分类和本地路径解析。本项在没有页面运行环境时也能独立验收。
+
+- 文件树和文件名搜索覆盖 `.md`、`.html` 和 `.js`。保留只有脚本的目录，搜索结果能区分同名文件。沿用已有目录懒加载、项目切换和文件访问范围。
+- Markdown 照常打开、编辑、保存和显示大纲。HTML 可查看本地依赖，JS 只读查看源码和引用它的页面。浏览文件、搜索和解析不得执行脚本、访问外站或把它们交给 Markdown 自动保存。
+- 从 `需求/选座流程.md` 解析 `![[../原型/选座.html]]`，再从 `原型/选座.html` 解析 `./scripts/seats.js`。两段相对路径分别以引用者所在目录为起点。示例可用[现有样稿](inline-html/需求/选座流程.md)。独立行写法是设计建议，若与项目现有语法冲突，给出实际例子并报告。普通链接保留原义。
+- 测试跨目录、同名页面、只有 JS 的目录、缺失目标、越出项目、外部网址和单文件授权。项目内合法的 `..` 需要可用。保留原有路径和符号链接校验，不扩大存储、Git 或 Agent 工具授权。
+- 在 `dot/md-inline-html` 提交，回报完整 SHA 及复现步骤。等本项验收后再开始页面离线运行。暂不接入正文渲染、插入弹窗和菜单改版。
 
 ### 3. 本地 HTML 与 JS 的离线运行边界
 
