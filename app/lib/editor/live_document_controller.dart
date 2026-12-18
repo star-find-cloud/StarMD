@@ -4,6 +4,7 @@ import 'package:flark_flutter/flark_flutter_legacy.dart' as live;
 import 'package:flark_flutter/code.dart';
 
 import 'document_find.dart';
+import 'document_source_changes.dart';
 import 'source_text_controller.dart';
 import 'fence_input_controller.dart';
 import '../core/errors/app_error.dart';
@@ -16,7 +17,8 @@ class LiveDocumentController {
     this.lease,
     this.engine,
     FenceDraftParser parser,
-  ) : input = FenceInputController(engine, parser) {
+  ) : input = FenceInputController(engine, parser),
+      sourceChanges = DocumentSourceChanges(engine) {
     input.addListener(_fromLive);
     source.addListener(_fromSource);
   }
@@ -24,9 +26,14 @@ class LiveDocumentController {
   final FlarkBackendLease lease;
   final live.FlarkEditor engine;
   final FenceInputController input;
+  final DocumentSourceChanges sourceChanges;
   DocumentFindController? _find;
-  DocumentFindController get find =>
-      _find ??= DocumentFindController(source, input, lease.backend);
+  DocumentFindController get find => _find ??= DocumentFindController(
+    source,
+    input,
+    lease.backend,
+    sourceChanges: sourceChanges,
+  );
   final readingPosition = live.FlarkReadingPosition();
   final _readingHeading = ValueNotifier<int?>(null);
 
@@ -158,6 +165,7 @@ class LiveDocumentController {
 
   void dispose() {
     _find?.dispose();
+    sourceChanges.dispose();
     inputStateChanged = null;
     source.removeListener(_fromSource);
     input.removeListener(_fromLive);

@@ -444,7 +444,10 @@ extension _DesktopDocumentWorkspace on _HomeState {
                                           16,
                                           24,
                                         ),
-                                        child: documentEditorPane(session),
+                                        child: documentEditorPane(
+                                          session,
+                                          layout: layout,
+                                        ),
                                       ),
                                     ),
                                   ),

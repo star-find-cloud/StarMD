@@ -9,6 +9,7 @@ import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/widgets.dart' show StringCharacters;
 
 import 'document_find_matcher.dart';
+import 'document_source_changes.dart';
 import 'fence_input_controller.dart';
 import 'source_text_controller.dart';
 
@@ -69,7 +70,12 @@ typedef DocumentReplaceResult = ({
 /// Shared find/replace state for one live document. The interface can cancel
 /// when changing documents or closing search, and rescan after each edit.
 final class DocumentFindController {
-  DocumentFindController(this._source, this._input, this._parser) {
+  DocumentFindController(
+    this._source,
+    this._input,
+    this._parser, {
+    DocumentSourceChanges? sourceChanges,
+  }) : _sourceChanges = sourceChanges {
     _input.addListener(_changed);
     _source.addListener(_changed);
   }
@@ -77,6 +83,7 @@ final class DocumentFindController {
   final SourceTextController _source;
   final FenceInputController _input;
   final FlarkParseBackend _parser;
+  final DocumentSourceChanges? _sourceChanges;
   final _matcher = DocumentFindMatcher();
   final _replacementGroups = <int>{};
   _FindDocument? _indexed;
@@ -326,6 +333,7 @@ final class DocumentFindController {
         logical: normalized,
         first: edits.first.start,
         lastEnd: candidate.lastEnd,
+        edits: edits,
       );
       break;
     }
@@ -341,7 +349,7 @@ final class DocumentFindController {
     // text once through SourceTextController. Unchanged separators stay intact.
     final end = targets.last.$1.end;
     final delta = accepted.logical.length - indexed.source.length;
-    final applied = _source.withRawText(
+    bool apply() => _source.withRawText(
       accepted.raw,
       () => _editor.replaceSourceRange(
         accepted.first,
@@ -350,6 +358,8 @@ final class DocumentFindController {
         expectedRevision: _editor.revision,
       ),
     );
+    final applied =
+        _sourceChanges?.withReplacements(accepted.edits, apply) ?? apply();
     if (!applied) return _refused(DocumentReplaceIssue.structure);
     final undo = _editor.history.undoTarget;
     if (undo != null) {
@@ -812,7 +822,13 @@ final _punctuation = RegExp(r'[!-/:-@\[-`{-~]');
   return (text: buffer.toString(), lastEnd: edits.last.end + delta);
 }
 
-typedef _FindEdit = ({String raw, String logical, int first, int lastEnd});
+typedef _FindEdit = ({
+  String raw,
+  String logical,
+  int first,
+  int lastEnd,
+  List<_SourceEdit> edits,
+});
 
 Object _shape(ProjectedRow row) => (
   row.kind,

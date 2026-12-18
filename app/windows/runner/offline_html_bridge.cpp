@@ -67,10 +67,11 @@ std::wstring ProfileDirectory() {
 class Browser : public std::enable_shared_from_this<Browser> {
  public:
   Browser(flutter::BinaryMessenger* messenger, std::string id,
-          std::wstring url, HWND owner)
+          std::wstring url, HWND owner, HWND flutter_view)
       : id_(std::move(id)), url_(std::move(url)),
         channel_(messenger, "starmd/offline-html/" + id_,
-                 &flutter::StandardMethodCodec::GetInstance()) {
+                 &flutter::StandardMethodCodec::GetInstance()),
+        flutter_view_(flutter_view) {
     window_ = CreateWindowExW(0, L"STATIC", L"",
         WS_CHILD | WS_CLIPSIBLINGS | WS_CLIPCHILDREN, 0, 0, 0, 0,
         owner, nullptr, GetModuleHandleW(nullptr), nullptr);
@@ -105,15 +106,20 @@ class Browser : public std::enable_shared_from_this<Browser> {
         DeleteObject(region);
         return false;
       }
-      if (!visible_) ShowWindow(window_, SW_SHOWNA);
     }
+    if (!visible_) ShowWindow(window_, SW_SHOWNA);
     visible_ = true;
     return !controller_ || UpdateBounds();
   }
 
   void Hide() {
     visible_ = false;
-    if (window_) ShowWindow(window_, SW_HIDE);
+    if (!window_) return;
+    const auto focus = GetFocus();
+    if (focus == window_ || IsChild(window_, focus)) {
+      SetFocus(flutter_view_);
+    }
+    ShowWindow(window_, SW_HIDE);
   }
 
   bool Start() {
@@ -444,6 +450,7 @@ class Browser : public std::enable_shared_from_this<Browser> {
   std::string id_;
   std::wstring url_;
   MethodChannel<EncodableValue> channel_;
+  const HWND flutter_view_;
   HWND window_ = nullptr;
   bool visible_ = false;
   UINT64 navigation_ = 0;
@@ -457,10 +464,11 @@ class Browser : public std::enable_shared_from_this<Browser> {
 }  // namespace
 
 std::unique_ptr<MethodChannel<EncodableValue>>
-CreateOfflineHtmlChannel(flutter::BinaryMessenger* messenger, HWND owner) {
+CreateOfflineHtmlChannel(flutter::BinaryMessenger* messenger, HWND owner,
+                         HWND flutter_view) {
   auto channel = std::make_unique<MethodChannel<EncodableValue>>(
       messenger, "starmd/offline-html", &flutter::StandardMethodCodec::GetInstance());
-  channel->SetMethodCallHandler([messenger, owner, browsers = std::unordered_map<std::string, std::shared_ptr<Browser>>{}](
+  channel->SetMethodCallHandler([messenger, owner, flutter_view, browsers = std::unordered_map<std::string, std::shared_ptr<Browser>>{}](
       const auto& call, auto result) mutable {
     auto map = std::get_if<EncodableMap>(call.arguments());
     auto id = Value<std::string>(map, "id");
@@ -477,7 +485,8 @@ CreateOfflineHtmlChannel(flutter::BinaryMessenger* messenger, HWND owner) {
         result->Error("invalid_session");
         return;
       }
-      auto browser = std::make_shared<Browser>(messenger, *id, Wide(*url), owner);
+      auto browser = std::make_shared<Browser>(messenger, *id, Wide(*url), owner,
+                                               flutter_view);
       if (!browser->Bounds(map) || !browser->Start()) {
         result->Error("offline_browser_unavailable");
         return;

@@ -2290,7 +2290,11 @@ extension _HomeViews on _HomeState {
             ),
           Expanded(
             key: const ValueKey('document-content-pane'),
-            child: documentEditorPane(session, showActions: showActions),
+            child: documentEditorPane(
+              session,
+              layout: layout,
+              showActions: showActions,
+            ),
           ),
         ],
       ),
@@ -2300,9 +2304,10 @@ extension _HomeViews on _HomeState {
 
   Widget documentEditorPane(
     DocumentSession session, {
+    required _DocumentWorkspaceLayout layout,
     bool showActions = true,
   }) => _DocumentEditorPane(
-    editor: documentEditor(session),
+    editor: documentEditor(session, layout),
     notices: [
       if (externalStates.containsKey(session)) externalBanner(session),
       if (showSaveFailure(session))
@@ -2314,7 +2319,10 @@ extension _HomeViews on _HomeState {
     actions: showActions ? documentActions(session) : null,
   );
 
-  Widget documentEditor(DocumentSession session) {
+  Widget documentEditor(
+    DocumentSession session,
+    _DocumentWorkspaceLayout layout,
+  ) {
     final controller = liveControllers[session.path];
     final collection = browser;
     final localReference =
@@ -2348,6 +2356,13 @@ extension _HomeViews on _HomeState {
                 identical(browser, collection) &&
                 identical(sessions[selected], session) &&
                 !documentLocked(session.path),
+            coveredByWorkspaceOverlay:
+                Theme.of(context).platform == TargetPlatform.windows &&
+                (documentFindSheetOpen(layout) ||
+                    (layout.usesOutlineDrawer &&
+                        (_desktopFiles.currentState?.coversEditor == true ||
+                            _desktopOutline.currentState?.coversEditor ==
+                                true))),
             searchHighlights:
                 documentFindActive &&
                     identical(controller, _documentSearch.document)

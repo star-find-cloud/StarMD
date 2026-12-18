@@ -1149,6 +1149,11 @@ class _HomeState extends State<Home> {
   }
 
   void rebuild(VoidCallback action) => setState(action);
+
+  void _desktopDrawerCoverageChanged() {
+    if (mounted) setState(() {});
+  }
+
   @override
   Widget build(BuildContext context) => LayoutBuilder(
     builder: (context, constraints) {
@@ -1187,6 +1192,7 @@ class _HomeState extends State<Home> {
           if (windows && layout.usesOutlineDrawer && sessions[selected] != null)
             _DesktopWorkspaceDrawer(
               key: _desktopFiles,
+              onCoverageChanged: _desktopDrawerCoverageChanged,
               buildDrawer: (close) => desktopFilesDrawer(close),
             ),
           if (!android &&
@@ -1195,6 +1201,7 @@ class _HomeState extends State<Home> {
               !controller.engine.sourceMode)
             _DesktopWorkspaceDrawer(
               key: _desktopOutline,
+              onCoverageChanged: _desktopDrawerCoverageChanged,
               buildDrawer: (close) => outlineDrawer(controller, close),
             ),
           if (findSheet) Positioned.fill(child: documentFindSheet(layout)),

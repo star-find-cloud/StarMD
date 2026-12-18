@@ -51,13 +51,19 @@ void main() {
       session.dispose();
     });
 
+    final covered = ValueNotifier(false);
+    addTearDown(covered.dispose);
     await tester.pumpWidget(
       MaterialApp(
         home: Scaffold(
-          body: LiveDocumentEditor(
-            controller: controller,
-            workspaceReferences: WorkspaceReferences(browser),
-            documentPath: session.path,
+          body: ValueListenableBuilder(
+            valueListenable: covered,
+            builder: (_, covered, _) => LiveDocumentEditor(
+              controller: controller,
+              workspaceReferences: WorkspaceReferences(browser),
+              documentPath: session.path,
+              coveredByWorkspaceOverlay: covered,
+            ),
           ),
         ),
       ),
@@ -82,6 +88,33 @@ void main() {
     final running = tester.element(find.byType(OfflineHtmlSurface));
     expect(session.text, raw);
     expect(session.dirty, false);
+    covered.value = true;
+    await tester.pumpAndSettle();
+    expect((running.widget as OfflineHtmlSurface).visible, isFalse);
+    covered.value = false;
+    await tester.pumpAndSettle();
+    expect((running.widget as OfflineHtmlSurface).visible, isTrue);
+
+    final hits = await tester.runAsync(
+      () => controller.find.scan('Before|After', from: 0, regex: true),
+    );
+    expect(hits?.matches, hasLength(2));
+    expect(controller.find.replaceAll('Replacement').count, 2);
+    await tester.pumpAndSettle();
+    expect(session.text, raw.replaceAll(RegExp('Before|After'), 'Replacement'));
+    expect(tester.element(find.byType(OfflineHtmlSurface)), same(running));
+    controller.input.command(const live.Undo());
+    await tester.pumpAndSettle();
+    expect(session.text, raw);
+    expect(tester.element(find.byType(OfflineHtmlSurface)), same(running));
+    controller.input.command(const live.Redo());
+    await tester.pumpAndSettle();
+    expect(tester.element(find.byType(OfflineHtmlSurface)), same(running));
+    controller.input.command(const live.Undo());
+    await tester.pumpAndSettle();
+    expect(session.text, raw);
+    expect(tester.element(find.byType(OfflineHtmlSurface)), same(running));
+
     controller.input.command(const live.SetSelection(0, 0));
     controller.input.command(const live.InsertText('New\n\n'));
     await tester.pumpAndSettle();
@@ -208,6 +241,27 @@ void main() {
       expect(find.text('Show preview'), findsOneWidget);
       expect(session.text, markdown);
       expect(session.dirty, false);
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: Scaffold(
+            body: InlineHtmlFragment(
+              source: 'Before <b>middle</b> after<script>hide me</script>',
+            ),
+          ),
+        ),
+      );
+      expect(find.text('Before'), findsOneWidget);
+      expect(find.text('middle'), findsOneWidget);
+      expect(find.text('after'), findsOneWidget);
+      expect(find.text('hide me'), findsNothing);
+      expect(
+        tester.getTopLeft(find.text('Before')).dy,
+        lessThan(tester.getTopLeft(find.text('middle')).dy),
+      );
+      expect(
+        tester.getTopLeft(find.text('middle')).dy,
+        lessThan(tester.getTopLeft(find.text('after')).dy),
+      );
       await tester.pumpWidget(const SizedBox());
       controller.dispose();
       source.dispose();

@@ -48,6 +48,7 @@ class LiveDocumentEditor extends StatefulWidget {
     this.surfaceKey,
     this.onOpenLink,
     this.searchHighlights,
+    this.coveredByWorkspaceOverlay = false,
     this.workspaceReferences,
     this.documentPath,
     this.currentDocument,
@@ -59,6 +60,7 @@ class LiveDocumentEditor extends StatefulWidget {
   final GlobalKey<live.FlarkEditorWidgetState>? surfaceKey;
   final ValueChanged<String>? onOpenLink;
   final ValueListenable<live.FlarkSearchHighlights>? searchHighlights;
+  final bool coveredByWorkspaceOverlay;
 
   /// Opens a read-only preview of the current fence body. Completes on close.
   final Future<void> Function(String html)? onPreviewHtml;
@@ -693,6 +695,7 @@ class _LiveDocumentEditorState extends State<LiveDocumentEditor> {
             document: widget.documentPath,
             references: widget.workspaceReferences,
             current: widget.currentDocument,
+            covered: widget.coveredByWorkspaceOverlay,
             editor: (insets, hiddenSources, hostPaint) =>
                 live.FlarkEditorWidget(
                   blockInsets: insets,

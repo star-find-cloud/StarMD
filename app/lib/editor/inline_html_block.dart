@@ -1,5 +1,6 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:html/dom.dart' as dom;
 import 'package:html/parser.dart' as html;
 
 import '../core/errors/app_error.dart';
@@ -252,8 +253,11 @@ class InlineHtmlFragment extends StatelessWidget {
       primary: false,
       padding: const EdgeInsets.symmetric(vertical: 4, horizontal: 8),
       children: [
-        for (final element in fragment.children)
-          if (element.localName == 'details')
+        for (final node in fragment.nodes)
+          if (node case dom.Text(:final data) when data.trim().isNotEmpty)
+            Padding(padding: const EdgeInsets.all(8), child: Text(data.trim()))
+          else if (node case final dom.Element element
+              when element.localName == 'details')
             ExpansionTile(
               title: Text(element.querySelector('summary')?.text ?? ''),
               children: [
@@ -266,7 +270,7 @@ class InlineHtmlFragment extends StatelessWidget {
                 ),
               ],
             )
-          else
+          else if (node case final dom.Element element)
             Padding(
               padding: const EdgeInsets.all(8),
               child: Text(element.text.trim()),

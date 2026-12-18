@@ -169,9 +169,14 @@ extension _DocumentOutline on _HomeState {
 /// Document drawers unmount when a desktop panel becomes inline. Their
 /// controllers are separate from the Scaffold that owns AI history.
 class _DesktopWorkspaceDrawer extends StatefulWidget {
-  const _DesktopWorkspaceDrawer({super.key, required this.buildDrawer});
+  const _DesktopWorkspaceDrawer({
+    super.key,
+    required this.buildDrawer,
+    required this.onCoverageChanged,
+  });
 
   final Widget Function(VoidCallback close) buildDrawer;
+  final VoidCallback onCoverageChanged;
 
   @override
   State<_DesktopWorkspaceDrawer> createState() =>
@@ -180,7 +185,18 @@ class _DesktopWorkspaceDrawer extends StatefulWidget {
 
 class _DesktopWorkspaceDrawerState extends State<_DesktopWorkspaceDrawer> {
   final _drawer = GlobalKey<DrawerControllerState>();
+  final _body = GlobalKey();
   bool _open = false;
+
+  // DrawerController announces closing at the start of the animation.
+  // The scrim still covers the editor until its child is unmounted.
+  bool get coversEditor => _open || _body.currentContext != null;
+
+  void _onDrawerChanged(bool open) {
+    if (_open == open) return;
+    _open = open;
+    if (open) widget.onCoverageChanged();
+  }
 
   void open() => _drawer.currentState?.open();
 
@@ -195,7 +211,37 @@ class _DesktopWorkspaceDrawerState extends State<_DesktopWorkspaceDrawer> {
     key: _drawer,
     alignment: DrawerAlignment.start,
     enableOpenDragGesture: false,
-    drawerCallback: (open) => _open = open,
-    child: widget.buildDrawer(closeIfOpen),
+    drawerCallback: _onDrawerChanged,
+    child: _WorkspaceDrawerBody(
+      key: _body,
+      onRemoved: widget.onCoverageChanged,
+      child: widget.buildDrawer(closeIfOpen),
+    ),
   );
+}
+
+class _WorkspaceDrawerBody extends StatefulWidget {
+  const _WorkspaceDrawerBody({
+    super.key,
+    required this.onRemoved,
+    required this.child,
+  });
+
+  final VoidCallback onRemoved;
+  final Widget child;
+
+  @override
+  State<_WorkspaceDrawerBody> createState() => _WorkspaceDrawerBodyState();
+}
+
+class _WorkspaceDrawerBodyState extends State<_WorkspaceDrawerBody> {
+  @override
+  void dispose() {
+    final onRemoved = widget.onRemoved;
+    WidgetsBinding.instance.addPostFrameCallback((_) => onRemoved());
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.child;
 }

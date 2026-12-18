@@ -53,7 +53,8 @@ bool FlutterWindow::OnCreate() {
   files_channel_ = CreateFilesChannel(flutter_controller_->engine()->messenger(), GetHandle());
   credential_channel_ = CreateCredentialChannel(flutter_controller_->engine()->messenger());
   offline_html_channel_ = CreateOfflineHtmlChannel(
-      flutter_controller_->engine()->messenger(), GetHandle());
+      flutter_controller_->engine()->messenger(), GetHandle(),
+      flutter_controller_->view()->GetNativeWindow());
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
 
   flutter_controller_->engine()->SetNextFrameCallback([&]() {
