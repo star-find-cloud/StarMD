@@ -73,6 +73,9 @@ class MainActivity : FlutterActivity() {
             it.setMethodCallHandler(ChatGptAuthorization(this))
         }
         val messenger = engine.dartExecutor.binaryMessenger
+        engine.platformViewsController.registry.registerViewFactory(
+            "starmd/offline-html", OfflineHtmlViewFactory(messenger)
+        )
         diagnosticExport = DiagnosticLogExport(this)
         diagnostics = MethodChannel(messenger, "starmd/diagnostics").also {
             it.setMethodCallHandler(diagnosticExport)

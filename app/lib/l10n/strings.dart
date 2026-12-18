@@ -126,6 +126,13 @@ class Strings {
     'projectHtmlDependencies': 'Local dependencies',
     'projectScriptUsers': 'Referencing pages',
     'projectReadOnlySource': 'Read-only source',
+    'offlineHtmlRun': 'Run offline',
+    'offlineHtmlTrustPrompt':
+        'Run only if you trust this page and its project dependencies. '
+        'It cannot connect to the network or change local files.',
+    'offlineHtmlBlocked':
+        'External or unauthorized resources or navigation were blocked.',
+    'offlineHtmlUnavailable': 'Could not start or load the local page.',
     'projectNoReferences': 'No references found.',
     'projectUnparseableHtmlPages': 'HTML pages that could not be parsed:',
     'error_htmlDependenciesUnparseable': 'The HTML page could not be parsed.',
@@ -907,6 +914,10 @@ class Strings {
     'projectHtmlDependencies': '本地依赖',
     'projectScriptUsers': '引用此脚本的页面',
     'projectReadOnlySource': '只读源码',
+    'offlineHtmlRun': '离线运行',
+    'offlineHtmlTrustPrompt': '仅在信任此页面及其项目内依赖时运行。页面不能联网，也不能改动本地文件。',
+    'offlineHtmlBlocked': '已阻止外部或未授权的资源或导航。',
+    'offlineHtmlUnavailable': '无法启动或加载本地页面。',
     'projectNoReferences': '没有找到引用。',
     'projectUnparseableHtmlPages': '无法解析的 HTML 页面：',
     'error_htmlDependenciesUnparseable': '无法解析此 HTML 页面。',

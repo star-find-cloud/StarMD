@@ -8,6 +8,7 @@ import 'package:starmd/files/workspace_browser.dart';
 import 'package:starmd/files/workspace_references.dart';
 import 'package:starmd/main.dart';
 import 'package:starmd/ui/workspace_resource_page.dart';
+import 'package:starmd/ui/offline_html_page.dart';
 
 import 'support/isolated_workspace.dart';
 
@@ -130,6 +131,25 @@ void main() {
       await tester.pumpWidget(const SizedBox());
     },
   );
+
+  testWidgets('offline execution is an explicit per-open choice', (
+    tester,
+  ) async {
+    await _openWorkspace(tester);
+    await _tap(tester, _directory('demo'));
+    await _tap(tester, _file('demo/seat.html'));
+    final run = find.text('Run offline');
+    await _wait(tester, find.text('scripts/seats.js'));
+    expect(find.byType(OfflineHtmlPage), findsNothing);
+    await _tap(tester, run);
+    expect(find.byType(AlertDialog), findsOneWidget);
+    await _tap(tester, find.text('Cancel'));
+    expect(find.byType(OfflineHtmlPage), findsNothing);
+    await _tap(tester, run);
+    await _tap(tester, find.widgetWithText(FilledButton, 'Run offline'));
+    await _wait(tester, find.byType(OfflineHtmlPage));
+    await tester.pumpWidget(const SizedBox());
+  });
 
   testWidgets(
     'Markdown HTML references use current source without modifying it',

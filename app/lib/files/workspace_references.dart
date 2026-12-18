@@ -52,7 +52,7 @@ final class WorkspaceReferences {
   final WorkspaceBrowser browser;
   DocumentStore get _store => browser.store;
 
-  bool _visible(String relative) =>
+  bool visiblePath(String relative) =>
       DocumentStore.validRelativePath(relative) &&
       !(browser.excludeDirectory?.call(
             p.joinAll([_store.root.absolute.path, ...relative.split('/')]),
@@ -73,7 +73,7 @@ final class WorkspaceReferences {
     if (uri.hasScheme || uri.hasAuthority) {
       return const WorkspaceReference(ReferenceStatus.external);
     }
-    if (!_visible(from) ||
+    if (!visiblePath(from) ||
         uri.path.isEmpty ||
         uri.path.startsWith('/') ||
         reference.contains('\\')) {
@@ -103,7 +103,7 @@ final class WorkspaceReferences {
     }
     final target = parts.join('/');
     final label = segments.join('/');
-    if (!_visible(target) ||
+    if (!visiblePath(target) ||
         (kind != null && WorkspaceResourceKind.of(target) != kind)) {
       return WorkspaceReference(ReferenceStatus.outsideProject, label: label);
     }
@@ -132,7 +132,7 @@ final class WorkspaceReferences {
   }
 
   Future<String> readSource(String path) async {
-    if (WorkspaceResourceKind.of(path) == null || !_visible(path)) {
+    if (WorkspaceResourceKind.of(path) == null || !visiblePath(path)) {
       throw const AppError(AppErrorCode.linkUnavailable);
     }
     try {

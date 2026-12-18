@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../core/errors/app_error.dart';
 import '../files/workspace_references.dart';
 import '../l10n/strings.dart';
+import 'offline_html_page.dart';
 
 /// Displays only plain text and verified links to other read-only inspectors.
 class WorkspaceResourcePage extends StatefulWidget {
@@ -51,6 +52,44 @@ class _WorkspaceResourcePageState extends State<WorkspaceResourcePage> {
     );
   }
 
+  Future<void> runHtml(Strings s, List<WorkspaceReference> dependencies) async {
+    if (!widget.current()) return;
+    final approved = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text(s.get('offlineHtmlRun')),
+        content: Text('${widget.path}\n\n${s.get('offlineHtmlTrustPrompt')}'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: Text(s.get('cancel')),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: Text(s.get('offlineHtmlRun')),
+          ),
+        ],
+      ),
+    );
+    if (approved != true || !mounted || !widget.current()) return;
+    await Navigator.of(context).push<void>(
+      PageRouteBuilder(
+        transitionDuration: Duration.zero,
+        reverseTransitionDuration: Duration.zero,
+        pageBuilder: (_, _, _) => OfflineHtmlPage(
+          references: widget.references,
+          path: widget.path,
+          current: widget.current,
+          blockedDependencies: dependencies.any(
+            (dep) =>
+                dep.status == ReferenceStatus.external ||
+                dep.status == ReferenceStatus.outsideProject,
+          ),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final s = Strings(Localizations.localeOf(context).languageCode == 'zh');
@@ -60,7 +99,21 @@ class _WorkspaceResourcePageState extends State<WorkspaceResourcePage> {
       null => 'projectHtmlReferences',
     });
     return Scaffold(
-      appBar: AppBar(title: Text(title)),
+      appBar: AppBar(
+        title: Text(title),
+        actions: [
+          if (kind == WorkspaceResourceKind.html)
+            FutureBuilder<List<WorkspaceReference>>(
+              future: links,
+              builder: (context, snapshot) => TextButton(
+                onPressed: snapshot.hasData && widget.current()
+                    ? () => runHtml(s, snapshot.data!)
+                    : null,
+                child: Text(s.get('offlineHtmlRun')),
+              ),
+            ),
+        ],
+      ),
       body: SafeArea(
         child: Center(
           child: ConstrainedBox(

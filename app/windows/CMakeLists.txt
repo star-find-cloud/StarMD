@@ -57,6 +57,21 @@ add_subdirectory("runner")
 # them to the application.
 include(flutter/generated_plugins.cmake)
 
+# The bundled WebView2 plugin already pins and restores this SDK. The offline
+# runner creates its own view to turn native host messaging off completely.
+set(STARMD_WEBVIEW2_SDK "${CMAKE_BINARY_DIR}/packages/Microsoft.Web.WebView2/build/native")
+if(CMAKE_VS_PLATFORM_NAME STREQUAL "ARM64")
+  set(STARMD_WEBVIEW2_ARCH arm64)
+else()
+  set(STARMD_WEBVIEW2_ARCH x64)
+endif()
+add_dependencies(${BINARY_NAME} flutter_inappwebview_windows_DEPENDENCIES_DOWNLOAD)
+target_include_directories(${BINARY_NAME} PRIVATE "${STARMD_WEBVIEW2_SDK}/include")
+target_link_libraries(${BINARY_NAME} PRIVATE
+  "${STARMD_WEBVIEW2_SDK}/${STARMD_WEBVIEW2_ARCH}/WebView2LoaderStatic.lib"
+  shlwapi.lib version.lib)
+
+
 
 # === Installation ===
 # Support files are copied into place next to the executable, so that it can
