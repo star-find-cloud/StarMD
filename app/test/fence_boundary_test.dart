@@ -56,6 +56,47 @@ void main() {
     });
   }
 
+  testWidgets('committing boundary composition discards the old redo branch', (
+    tester,
+  ) async {
+    const original = '前文\n\n~~~dart\ncode\n~~~';
+    final (session, doc) = await _open(tester, original);
+    final input = doc.input;
+    final changes = <int>[];
+    doc.sourceChanges.addListener((edits) => changes.add(edits.length));
+    input.command(const live.SetSelection.caret(0));
+    input.command(const live.InsertText('x'));
+    input.command(const live.Undo());
+    expect(session.text, original);
+    expect(doc.engine.history.canRedo, isTrue);
+
+    expect(input.placeAtFenceBoundary(before: false), isTrue);
+    final before = input.value;
+    final at = before.selection.start;
+    input.receive(
+      before
+          .replaced(before.selection, 'ni')
+          .copyWith(
+            composing: TextRange(start: at, end: at + 2),
+          ),
+    );
+    final composed = input.value;
+    input.receive(
+      composed
+          .replaced(composed.composing, '你')
+          .copyWith(composing: TextRange.empty),
+    );
+    expect(session.text, '$original\n你');
+    expect(doc.engine.history.canRedo, isFalse);
+    input.command(const live.Undo());
+    expect(session.text, original);
+    input.command(const live.Redo());
+    expect(session.text, '$original\n你');
+    expect(changes, isNotEmpty);
+    expect(changes, everyElement(greaterThan(0)));
+    await tester.pumpWidget(const SizedBox());
+  });
+
   testWidgets('plain fence: taps above and below put paste outside the code', (
     tester,
   ) async {

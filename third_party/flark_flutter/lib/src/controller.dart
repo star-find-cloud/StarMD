@@ -140,17 +140,23 @@ class FlarkController extends ChangeNotifier implements FlarkSurfaceController {
     if (!editor.composing) {
       _composing = TextRange.empty;
       _compositionSource = null;
-      if (!_batching) _finishBoundaryInput = null;
+      if (!_batching && _finishBoundaryInput != null) {
+        _finishBoundaryInput = null;
+        onBoundaryHistoryFinished?.call(null);
+      }
     }
     if (!_disposed && !_batching) notifyListeners();
   }
 
   VoidCallback? _finishBoundaryInput;
 
-  /// The first input outside a fence folds its text into the preceding
-  /// synthetic newline's undo group. Positional observers need the same
-  /// fold after the kernel restores that history checkpoint.
-  void Function(int? absorbedGroup)? onBoundaryHistoryRestored;
+  /// The temporary newline discards the redo branch until input either
+  /// commits or is cancelled. Give positional observers the same lifetime.
+  VoidCallback? onBoundaryHistoryStarted;
+
+  /// On commit, `absorbedGroup` is folded into the newline's undo group.
+  /// On cancel, the previous redo branch becomes current again.
+  void Function(int? absorbedGroup)? onBoundaryHistoryFinished;
 
   T _batch<T>(T Function() action) {
     final nested = _batching;
@@ -415,30 +421,38 @@ class FlarkController extends ChangeNotifier implements FlarkSurfaceController {
         // and the first input are published together by the surrounding batch.
         final original = text;
         final historyBefore = editor.history.checkpoint();
-        if (!editor.replaceSourceRange(
-          edge,
-          edge,
-          '\n',
-          replaceAll: !leading,
-        )) {
-          return false;
+        onBoundaryHistoryStarted?.call();
+        var prepared = false;
+        try {
+          prepared = editor.replaceSourceRange(
+            edge,
+            edge,
+            '\n',
+            replaceAll: !leading,
+          );
+        } finally {
+          if (!prepared) onBoundaryHistoryFinished?.call(null);
         }
+        if (!prepared) return false;
         if (leading) editor.apply(const SetSelection.caret(0));
         final blank = text;
         final historyWithBreak = editor.history.checkpoint();
         _finishBoundaryInput = () {
           if (editor.composing) return;
           _finishBoundaryInput = null;
-          if (text == blank) {
-            editor.replaceSourceRange(edge, edge + 1, '');
-            editor.history.restore(historyBefore);
-            onBoundaryHistoryRestored?.call(null);
-            _boundaryCaret = (before: leading, revision: editor.revision);
-          } else if (editor.history.undoTarget?.source == blank &&
-              historyWithBreak.undo.lastOrNull?.source == original) {
-            final absorbed = editor.history.undoTarget?.group;
-            editor.history.restore(historyWithBreak);
-            onBoundaryHistoryRestored?.call(absorbed);
+          int? absorbed;
+          try {
+            if (text == blank) {
+              editor.replaceSourceRange(edge, edge + 1, '');
+              editor.history.restore(historyBefore);
+              _boundaryCaret = (before: leading, revision: editor.revision);
+            } else if (editor.history.undoTarget?.source == blank &&
+                historyWithBreak.undo.lastOrNull?.source == original) {
+              absorbed = editor.history.undoTarget?.group;
+              editor.history.restore(historyWithBreak);
+            }
+          } finally {
+            onBoundaryHistoryFinished?.call(absorbed);
           }
         };
         final gap = leading ? insertedLength : end;

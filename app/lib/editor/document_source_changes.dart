@@ -24,6 +24,7 @@ class DocumentSourceChanges {
   final _history =
       <int, ({String before, String after, List<SourceSplice> edits})>{};
   final _listeners = <SourceChangeListener>{};
+  Set<int> _boundaryRedoGroups = const {};
   List<SourceReplacement>? _replacements;
   ({String before, List<SourceSplice> edits})? _composition;
 
@@ -157,7 +158,10 @@ class DocumentSourceChanges {
         }
       }
     }
-    if (call is LoadMarkdownCall) _composition = null;
+    if (call is LoadMarkdownCall) {
+      _composition = null;
+      _boundaryRedoGroups = const {};
+    }
     if (before == _text) return;
     final previous = _history[undo];
     final following = _history[redo];
@@ -216,7 +220,14 @@ class DocumentSourceChanges {
     _publish(finish);
   }
 
-  void foldBoundaryHistory(int? absorbedGroup) {
+  void beginBoundaryHistory() {
+    _boundaryRedoGroups = {
+      for (final entry in _editor.history.checkpoint().redo) entry.group,
+    };
+  }
+
+  void finishBoundaryHistory(int? absorbedGroup) {
+    _boundaryRedoGroups = const {};
     _undoGroup = _editor.history.undoTarget?.group;
     _redoGroup = _editor.history.redoTarget?.group;
     if (absorbedGroup != null && absorbedGroup != _undoGroup) {
@@ -270,6 +281,7 @@ class DocumentSourceChanges {
   void _trimGroups() {
     final checkpoint = _editor.history.checkpoint();
     final groups = {
+      ..._boundaryRedoGroups,
       for (final entry in checkpoint.undo) entry.group,
       for (final entry in checkpoint.redo) entry.group,
     };
