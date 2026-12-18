@@ -2,11 +2,17 @@
 
 本轮负责正式 Flutter 编辑器。Dot 负责实现、自测、提交和整改。Codex 在原会话拉取指定提交、独立验收、逐项反馈并决定是否放行。与既有 Agent 移植计划分别跟踪。
 
-**本地 HTML 与 JS 离线运行首次提验退回。** Dot 从 `da6e5fb1ddfbf7bf702409bcf3a73e31e93380db` 继续，只处理[功能整改和回归](acceptance/OFFLINE_REVIEW.md)，在 `dot/md-inline-html` 提交并回报完整 SHA。不得启动正文原位渲染（节点 4）及后续任务。
+**用户已通过[源码、反查、依赖及单次运行确认原型](inline-html/references.html)验收，Dot 现在可以修改这部分正式 UI。** 采用设计提交 `498e09e7b7cc169b9e9f66adcc5d6e39ff218cef`。文件查看以 `references.html` 为准，不沿用早期插入样稿的文件弹窗。样稿中的审阅工具、固定样例、默认展开反查和「演示结束」均不进入产品。
 
-**用户要求先复验，再审查样稿，最后才改项目界面。** [文件树与本地引用](acceptance/REFERENCES_REVIEW_3.md)功能通过，脚本反查已再次复验。[新版反查与运行确认样稿](INLINE_HTML.md#哪些页面引用了这个脚本)待用户亲自确认。不得照稿改动项目 UI，暂不改变入口、布局、文案或交互设计。可修复原生视图可见性、资源判定、运行版本一致性和已有通知逻辑。若有必须新增的界面，先说明并等待用户审查。
+**本地 HTML 与 JS 离线运行仍需整改，当前停留在节点 3。** 在 GitHub `dot/md-inline-html` 从 `da6e5fb1ddfbf7bf702409bcf3a73e31e93380db` 继续。上次功能验收通过的提交为 `d818d03636b314229d982003058c7adf2f395c1f`。本轮将[离线运行五项整改](acceptance/OFFLINE_REVIEW.md)与已批准界面的实现分开提交，分别回报完整 SHA 和验证结果。两部分由 Codex 在最终版本分别复验。未明确放行前，不启动正文原位渲染（节点 4）、插入面板或菜单改版。
 
-用户补充要求 HTML 和 JS 的源码都沿用 Markdown 同语言围栏的语法高亮。待用户批准 UI 后，复用编辑器的 FlarkCodeMirror、codeSyntaxRole 和 FlarkThemeData.syntaxColors，核对深浅主题、只读、行号、复制原文和返回位置。大文件继续按需显示，勿把代码块高亮器的短片段限制用作文件大小上限，跨行注释、字符串等要保持上下文。样稿内是固定演示数据，不可当作正式文件读取逻辑。这项要求不改变本轮只做离线运行整改的范围。
+## 本轮界面实施与验收
+
+1. 从项目文件树、文件搜索或现有引用入口进入真实 HTML 和 JS 文件。只读显示行号和源码，复制保留原文。沿用 Markdown 同语言代码块的 FlarkCodeMirror、codeSyntaxRole 和 FlarkThemeData.syntaxColors。语法颜色随深浅主题变化，其他控件保持项目原有黑白灰风格。大文件继续按需显示，避免把高亮器的片段限制用作文件上限，检查跨行注释和字符串。
+2. 打开 JS 时不扫描。点击「查找引用」才反查，结果用相对目录区分同名 HTML。点页面在同一面板内查看依赖，标出当前脚本，提供「查看源码」和「离线运行」。返回保留原结果、源码及列表位置。覆盖加载、刷新、完整空结果、部分命中和未命中但检查不完整，保留不可读和无法解析的路径。
+3. [Windows](inline-html/screens/references-html.png)保留文件树、源码和可收起的右侧栏，打开 HTML 时并排显示依赖。[手机](inline-html/screens/references-syntax-android.png)先展示源码，点「本地依赖」打开底部面板，支持逐级返回和下滑收起。脚本、样式、图片分组展示。查看、复制和反查不得执行脚本、修改文件或触发保存。
+4. 依赖页的[单次确认](inline-html/screens/references-trust.png)显示当前文件路径。取消留在原处，确认后只运行本次核对的页面，返回后重新运行仍需确认。保持原有项目授权边界，严禁使用外部网站。
+5. 提验附同名页面、异常结果、深浅主题、复制内容和返回位置的测试，以及从正式入口复现的步骤。按项目规则只做主机测试和 Dart 驱动的 Windows Debug，手机布局用窄屏主机测试并标明范围。Codex 拉取完整 SHA 后核对实际画面、操作和离线运行回归。
 
 [代码块前后输入正文](acceptance/FENCE_REVIEW_3.md)和[自动保存提示](acceptance/AUTO_SAVE_REVIEW.md)的验收结论维持。
 
@@ -50,7 +56,7 @@ git ls-remote --heads github refs/heads/dot/md-inline-html
 
 ### 2. 项目文件树和本地引用
 
-已[通过功能验收](acceptance/REFERENCES_REVIEW_3.md)。保留[插入和查看文件](INLINE_HTML.md#插入和查看文件)中的文件发现、分类和本地路径解析。本项不含页面运行。反查 UI 待用户审查。
+已[通过功能验收](acceptance/REFERENCES_REVIEW_3.md)。保留[插入和查看文件](INLINE_HTML.md#插入和查看文件)中的文件发现、分类和本地路径解析。本项不含页面运行。反查原型已通过，正式 UI 按本轮交接实施。
 
 - 文件树和文件名搜索覆盖 `.md`、`.html` 和 `.js`。保留只有脚本的目录，搜索结果能区分同名文件。沿用已有目录懒加载、项目切换和文件访问范围。
 - Markdown 照常打开、编辑、保存和显示大纲。HTML 可查看本地依赖，JS 只读查看源码和引用它的页面。浏览文件、搜索和解析不得执行脚本、访问外站或把它们交给 Markdown 自动保存。
@@ -60,7 +66,7 @@ git ls-remote --heads github refs/heads/dot/md-inline-html
 
 ### 3. 本地 HTML 与 JS 的离线运行边界
 
-当前只允许按[首次验收结论](acceptance/OFFLINE_REVIEW.md)整改。交付能在正式客户端内复验、可供后续 Markdown 正文复用的本地页面运行能力。现有 Debug 快照预览只可作为对照。请说明从 `lib/main.dart` 到达实际运行界面的操作路径。
+按[首次验收结论](acceptance/OFFLINE_REVIEW.md)整改，同时落实本轮批准的文件查看和运行确认界面。交付能在正式客户端内复验、可供后续 Markdown 正文复用的本地页面运行能力。现有 Debug 快照预览只可作为对照。请说明从 `lib/main.dart` 到达实际运行界面的操作路径。
 
 - 用设计分支的[选座页](inline-html/原型/选座.html)和[独立脚本](inline-html/原型/scripts/seats.js)做离线样例。原始选中 C4、C5，合计 76 元。再选 C6 应变为 114 元，能取消、确认并返回改选。用户只引用 HTML，页面自己加载相对 JS。另验同目录及跨目录的本地样式和图片，资源路径以声明它的文件为起点。
 - 复用用户授权和信任约束，浏览文件树、检查依赖、读取源码均不执行脚本。未信任内容不能自动运行。允许项目内合法相对路径，保持目录、符号链接和单文件授权边界。打开的页面不能获取宿主文件、文档写入、凭据、Git 或 Agent 工具权限。

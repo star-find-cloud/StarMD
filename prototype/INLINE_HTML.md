@@ -10,7 +10,7 @@
 
 [打开离线交互样稿](inline-html/references.html) · [Windows 右侧栏](inline-html/screens/references-windows.png) · [手机操作过程](inline-html/screens/references-android.png) · [查找不完整](inline-html/screens/references-partial.png) · [深色主题](inline-html/screens/references-dark.png) · [单次运行确认](inline-html/screens/references-trust.png)
 
-**这版界面待用户审查。** 样稿打开时已展示反查结果，顶部的设备、场景和主题控件仅供审阅。切到「JS 源码」可从头操作。正式使用时打开 JS 只显示只读源码，点「查找引用」才检查当前项目里的 HTML。
+**用户已通过双端界面原型验收。** 设计基准为 `498e09e7b7cc169b9e9f66adcc5d6e39ff218cef` 的 [references.html](inline-html/references.html)。样稿打开时已展示反查结果，顶部的设备、场景和主题控件仅供审阅。切到「JS 源码」可从头操作。正式使用时打开 JS 只显示只读源码，点「查找引用」才检查当前项目里的 HTML。
 
 [HTML 源码与本地依赖](inline-html/screens/references-html.png) · [HTML 深色主题](inline-html/screens/references-html-dark.png) · [手机端 HTML 和 JS 源码](inline-html/screens/references-syntax-android.png)
 
@@ -23,7 +23,7 @@
 3. 切到「结果不完整」和「未命中且不完整」。前者保留已找到的页面，后者只说明哪些路径未能检查。完整查完且没有命中才显示「没有找到引用」。另可试多个同名页、读取失败、解析失败，以及从 Markdown 文件的「HTML 引用」进入。
 4. 在依赖页点「离线运行」，确认框明确列出文件和单次授权。取消回到原处。样稿选「仅运行这一次」只模拟确认，不运行用户文件。选座交互见本页开头的独立样稿。
 
-样稿使用虚构的本地目录和引用关系。当前反查范围是静态声明的脚本及脚本预加载，不推断脚本执行时才产生的引用。Windows 和手机布局都是设计提案，需经用户审查后再接入应用。
+样稿使用虚构的本地目录和引用关系。当前反查范围是静态声明的脚本及脚本预加载，不推断脚本执行时才产生的引用。正式应用读取真实项目文件，运行入口接入本地离线运行。实现范围和复验要求见[给 Dot 的交接说明](MD_EDITOR_HANDOFF.md)。
 
 ## 右键和长按菜单
 
