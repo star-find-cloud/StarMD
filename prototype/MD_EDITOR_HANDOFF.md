@@ -2,13 +2,13 @@
 
 本轮负责正式 Flutter 编辑器。Dot 负责实现、自测、提交和整改。Codex 在原会话拉取指定提交、独立验收、逐项反馈并决定是否放行。与既有 Agent 移植计划分别跟踪。
 
-**用户已通过[源码、反查、依赖及单次运行确认原型](inline-html/references.html)验收，Dot 现在可以修改这部分正式 UI。** 采用设计提交 `498e09e7b7cc169b9e9f66adcc5d6e39ff218cef`。文件查看以 `references.html` 为准，不沿用早期插入样稿的文件弹窗。样稿中的审阅工具、固定样例、默认展开反查和「演示结束」均不进入产品。
+**Markdown 正文原位渲染[验收通过](acceptance/INLINE_REVIEW_5.md)，放行节点 5「插入和跨目录选择」。** Dot 从 GitHub `dot/md-inline-html` 的 `7e16fae37dfd81eb66ae8fb6037d2562f4d64091` 继续。只做下文第 5 节，完成后推送同一分支，按完整 SHA 提验并等待本会话放行。暂不启动平台专项适配和右键、长按菜单改版。
 
-**正文原位渲染只剩一处已复现的问题，仍在节点 4。** 上轮四类整改通过。Dot 从 GitHub `dot/md-inline-html` 的 `d20b35ae5de6dadc2489d2e1bef6647b7746a674` 继续，按[复验报告](acceptance/INLINE_REVIEW_4.md)修复在首尾代码块外取消首次组合输入后，重做之前的正文编辑会关闭网页的问题。保留已通过的功能。上次放行提交为 `e4dc68ce3ad34cef16784ffec4bfab2938d028a8`。提交后告知完整 SHA，等待本会话复验。暂不开始插入和跨目录选择、平台专项适配或菜单改版。
+用户已通过[源码、反查、依赖及单次运行确认原型](inline-html/references.html)验收。文件查看沿用设计提交 `498e09e7b7cc169b9e9f66adcc5d6e39ff218cef` 的 `references.html` 和已验收的正式 UI。样稿中的审阅工具、固定样例、默认展开反查和「演示结束」均不进入产品。
 
 StarMD 的黑白灰样式只适用于应用控件。项目内 HTML 画面始终按页面自身 CSS 和资源呈现，保留原始颜色、滤镜及交互状态。不要统一去色或强制恢复彩色。原选座示例明确声明了灰度滤镜，验收时也要用彩色对照样本核对。
 
-## 本轮界面实施与验收
+## 已验收的文件查看与运行交互
 
 1. 从项目文件树、文件搜索或现有引用入口进入真实 HTML 和 JS 文件。只读显示行号和源码，复制保留原文。沿用 Markdown 同语言代码块的 FlarkCodeMirror、codeSyntaxRole 和 FlarkThemeData.syntaxColors。语法颜色随深浅主题变化，其他控件保持项目原有黑白灰风格。大文件继续按需显示，避免把高亮器的片段限制用作文件上限，检查跨行注释和字符串。
 2. 打开 JS 时不扫描。点击「查找引用」才反查，结果用相对目录区分同名 HTML。点页面在同一面板内查看依赖，标出当前脚本，提供「查看源码」和「离线运行」。返回保留原结果、源码及列表位置。覆盖加载、刷新、完整空结果、部分命中和未命中但检查不完整，保留不可读和无法解析的路径。
@@ -77,7 +77,7 @@ git ls-remote --heads github refs/heads/dot/md-inline-html
 
 ### 4. Markdown 正文原位渲染
 
-按[本轮报告](acceptance/INLINE_REVIEW_4.md)复跑[取消输入后重做](acceptance/inline_cancel_redo_test.dart)和前三轮共 23 项独立补测，保留[编辑与链接](acceptance/INLINE_REVIEW_3.md)、[输入与排版](acceptance/INLINE_REVIEW_2.md)、[首次验收](acceptance/INLINE_REVIEW.md)的通过项。从正式 `lib/main.dart` 打开[选座流程.md](inline-html/需求/选座流程.md)，对照[文档样稿](inline-html/index.html)和[阅读和操作](INLINE_HTML.md#阅读和操作)。本轮可使用已有文档或直接输入引用。
+已[通过独立复验](acceptance/INLINE_REVIEW_5.md)。保留[取消组合输入后重做](acceptance/INLINE_REVIEW_4.md)、[编辑与链接](acceptance/INLINE_REVIEW_3.md)、[输入与排版](acceptance/INLINE_REVIEW_2.md)、[首次验收](acceptance/INLINE_REVIEW.md)的回归。使用[选座流程.md](inline-html/需求/选座流程.md)，对照[文档样稿](inline-html/index.html)和[阅读和操作](INLINE_HTML.md#阅读和操作)验证。
 
 - 在需求说明和选座规则之间原位呈现独立行 `![[../原型/选座.html]]`。只引用 HTML，按它自己的相对路径加载本地 JS、样式和图片。保持页面自身颜色和布局。未信任时在原位提供核对入口，沿用单次运行确认、版本检查、项目授权和离线限制，确认后在正文内操作。外部资源保持阻断。
 - 在正文内完成 C4、C5 共 76 元，加入 C6 后 114 元，取消回 76 元，再选、确认和返回改选。编辑引用前后正文、滚动离开再回来时保留页面状态。验证同一页引用两次时状态独立，检查焦点、滚动、可见区域裁切和离开文档时的资源释放。
@@ -86,7 +86,13 @@ git ls-remote --heads github refs/heads/dot/md-inline-html
 
 ### 5. 插入和跨目录选择
 
-工具栏用「插入」，弹窗用「引用 HTML」，不使用「插入原型」。显示当前文档位置并从项目根目录浏览，支持目录跳转、面包屑、返回上级、全项目搜索和同名路径辨认。确认前显示相对引用。只选 HTML，自动加载其本地依赖。覆盖取消、插入、更换、移除、丢失后重选和撤销，移除引用不能删除源文件。
+**当前放行范围。** 对照[交互样稿](inline-html/index.html)与[插入和查看文件](INLINE_HTML.md#插入和查看文件)，将选择器接入已验收的正式 Markdown 编辑器。
+
+1. 工具栏用「插入」，弹窗标题用「引用 HTML」，不用「插入原型」。[从授权项目根目录开始](inline-html/screens/browse.png)，始终显示当前 Markdown 的位置。Windows 可点左侧目录树直接跳转，窄屏用[底部面板逐层进入](inline-html/screens/flow.png)。提供上一级和可点击的面包屑。不要把浏览限制在当前文档目录。
+2. 在任意目录都能按文件名或路径[搜索整个项目](inline-html/screens/search.png)。同名结果显示项目内完整路径。清空搜索回到先前目录。切换目录时清除旧选择，未选文件时禁用「插入」。只能选 HTML，JS 由页面引用。浏览、搜索和选择均不执行脚本。
+3. [确认前预览相对引用](inline-html/screens/picker.png)。从 `需求/选座流程.md` 选择 `原型/选座.html` 应生成独立行 `![[../原型/选座.html]]`。按样稿放在当前顶层块之后。跨层选择 `原型/订单/票根.html` 也要正确。Windows 从项目树拖入 HTML 和文件查看页的插入操作复用同一套路径和编辑逻辑。新引用沿用已通过的本地依赖核对与单次运行确认。禁止联网、越权读取或自动执行。
+4. 更换从原 HTML 所在目录开始。缺失时保留原路径并提供「重新选择」。更换和移除只作用于选中的那一处，不删除源文件，不影响其他已运行的引用。取消不改原文、选区、保存状态或撤销历史。插入、更换、移除分别可一次撤销和重做，保存重开仍保留相对引用。
+5. 提验附正式入口的跨目录操作、同名消歧、取消、缺失重选、撤销重做与保存重开证据。在已有网页运行时打开选择器，检查弹窗可见、可点、可输入，取消后仍能继续选座。覆盖空文档与已有正文、授权边界及窗口宽窄切换。按项目约定仅做主机测试和 Dart 驱动的 Windows Debug。右键与长按菜单的整体改版保留到第 7 节。
 
 ### 6. Windows 和 Android 展示适配
 
