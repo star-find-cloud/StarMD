@@ -2,7 +2,7 @@
 
 本轮负责正式 Flutter 编辑器。Dot 负责实现、自测、提交和整改。Codex 在原会话拉取指定提交、独立验收、逐项反馈并决定是否放行。与既有 Agent 移植计划分别跟踪。
 
-**Windows 和 Android 展示适配[复验通过](acceptance/PLATFORM_REVIEW_3.md)，放行节点 7「重做右键和长按菜单」。** Dot 从 GitHub `dot/md-inline-html` 的 `ab20f2e04fd2378eb4d205069cd47f2588f46994` 继续，只做第 7 节。保留已经验收的 HTML 展示、输入隔离、返回顺序和原文保存行为。快进推送同一分支，按完整 SHA 提验，等待明确放行后再做第 8 节联合回归。
+**右键和长按菜单[首轮验收退回](acceptance/MENU_REVIEW.md)，暂不放行第 8 节。** Dot 从 GitHub `dot/md-inline-html` 的 `62ee62de3c68577297b68b484973517072906d18` 继续，只处理报告中的五类菜单问题。优先修复段落命令改错范围与源码模式异常。保持[第 6 节已验收](acceptance/PLATFORM_REVIEW_3.md)的显示、输入隔离和返回行为。快进推送同一分支，按完整 SHA 重新提验。
 
 用户已通过[源码、反查、依赖及单次运行确认原型](inline-html/references.html)验收。文件查看沿用设计提交 `498e09e7b7cc169b9e9f66adcc5d6e39ff218cef` 的 `references.html` 和已验收的正式 UI。样稿中的审阅工具、固定样例、默认展开反查和「演示结束」均不进入产品。
 
@@ -106,7 +106,7 @@ git ls-remote --heads github refs/heads/dot/md-inline-html
 
 ### 7. 重做右键和长按菜单
 
-**当前放行范围。** 对照[双端交互样稿](inline-html/menus.html)和[菜单设计说明](INLINE_HTML.md#右键和长按菜单)。沿用 StarMD 系统字体、Material 图标、白色浮层、灰色分隔线和禁用态。样稿中的场景切换、重置工具和临时剪贴板不进入产品。
+**本轮按[首轮验收记录](acceptance/MENU_REVIEW.md)整改。** 对照[双端交互样稿](inline-html/menus.html)和[菜单设计说明](INLINE_HTML.md#右键和长按菜单)。沿用 StarMD 系统字体、Material 图标、白色浮层、灰色分隔线和禁用态。样稿中的场景切换、重置工具和临时剪贴板不进入产品。
 
 1. Windows 正文右键在光标或选区旁打开紧凑菜单。首行剪切、复制、粘贴、全选，悬停显示快捷键。有选中文字时提供加粗、斜体、删除线、行内代码和链接。「段落」「插入」可悬停或点击展开，避开窗口边缘。通过「插入 → 引用 HTML」打开已有跨目录选择器。
 2. Android 正文长按打开易触达的底部面板，保留剪贴板操作和文字样式、段落切换。表格、代码块、引用块和「引用 HTML」各有独立触控位置。支持下滑收起。复用已有选择器、离线核对和单次运行确认。
