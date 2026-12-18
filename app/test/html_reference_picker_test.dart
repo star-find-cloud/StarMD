@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flark_flutter/flark_flutter_legacy.dart' as live;
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:starmd/editor/inline_html_block.dart';
@@ -118,8 +119,10 @@ class Fixture {
     await tester.runAsync(() => tester.tap(target.hitTestable()));
   }
 
-  Future<void> visible(Finder target) =>
-      wait(() => target.hitTestable().evaluate().isNotEmpty, '$target');
+  Future<void> visible(Finder target) => wait(
+    () => target.hitTestable().evaluate().isNotEmpty,
+    '${target.description}',
+  );
 
   Future<void> closed() =>
       wait(() => search.evaluate().isEmpty, 'picker to close');
@@ -140,6 +143,101 @@ class Fixture {
 }
 
 void main() {
+  for (final desktop in [true, false]) {
+    testWidgets(
+      'menu opens the existing project picker and preserves runtime ($desktop)',
+      (tester) async {
+        const raw = 'Before preview\n\n$seat\n\nAfter';
+        final app = await Fixture.open(
+          tester,
+          raw,
+          width: desktop ? 1260 : 390,
+          platform: desktop ? TargetPlatform.windows : TargetPlatform.android,
+          brightness: Brightness.dark,
+        );
+        for (final button in [
+          'Review local dependencies',
+          'Run offline',
+          'Run just once',
+        ]) {
+          final target = find.text(button);
+          await app.visible(target);
+          await app.tap(target);
+        }
+        final page = find.byType(OfflineHtmlSurface, skipOffstage: false);
+        await app.wait(
+          () => page.evaluate().isNotEmpty,
+          'inline preview running',
+        );
+        final instance = tester.state(page);
+        final editorSurface = find.byType(live.FlarkEditorWidget);
+        final menu = key(desktop ? 'editor-desktop-menu' : 'editor-touch-menu');
+        final html = key('editor-menu-referenceHtml');
+
+        Future<void> openPicker() async {
+          final point = tester.getTopLeft(editorSurface) + const Offset(38, 23);
+          if (desktop) {
+            final pointer = await tester.createGesture(
+              kind: PointerDeviceKind.mouse,
+              buttons: kSecondaryMouseButton,
+            );
+            await pointer.down(point);
+            await pointer.up();
+            await pointer.removePointer();
+            await app.visible(menu);
+            final insertGroup = key('editor-menu-group-insert');
+            final mouse = await tester.createGesture(
+              kind: PointerDeviceKind.mouse,
+            );
+            await mouse.addPointer(location: tester.getCenter(insertGroup));
+            await mouse.moveTo(tester.getCenter(insertGroup));
+            await tester.pumpAndSettle();
+            await app.visible(html);
+            expect(tester.widget<OfflineHtmlSurface>(page).visible, isFalse);
+            final popup = tester.getRect(key('editor-desktop-submenu'));
+            expect(popup.left, greaterThanOrEqualTo(0));
+            expect(popup.right, lessThanOrEqualTo(1260));
+            await mouse.removePointer();
+          } else {
+            await tester.longPressAt(point);
+            await app.visible(menu);
+          }
+          await app.tap(html);
+          await app.visible(search);
+          expect(tester.state(page), same(instance));
+        }
+
+        await openPicker();
+        await app.tap(find.text('Cancel'));
+        await app.closed();
+        expect(app.text, raw);
+        expect(tester.state(page), same(instance));
+        await openPicker();
+        await app.enterSearch('receipt');
+        final receiptResult = key(
+          'html-reference-file:prototype/orders/receipt.html',
+        );
+        await app.visible(receiptResult);
+        await app.tap(receiptResult);
+        await app.wait(
+          () =>
+              apply.evaluate().isNotEmpty &&
+              tester.widget<FilledButton>(apply).onPressed != null,
+          'receipt selection verified',
+        );
+        await app.tap(apply);
+        await app.closed();
+        expect(app.text, contains(receipt));
+        expect(tester.state(page), same(instance));
+        await app.step(const live.Undo());
+        expect(app.text, raw);
+        await app.step(const live.Redo());
+        expect(app.text, contains(receipt));
+        await tester.pumpWidget(const SizedBox());
+      },
+    );
+  }
+
   testWidgets('browse, search the project, resize, then insert and save', (
     tester,
   ) async {

@@ -2415,6 +2415,9 @@ extension _HomeViews on _HomeState {
                       ),
                     );
                   },
+            onInsertHtmlReference: localReference && canReferenceHtml(session)
+                ? () => changeHtmlReference(session, collection)
+                : null,
             previewReturnFocus: () => documentFindSheetOpen(layout)
                 ? _documentSearch.resultsFocus
                 : null,

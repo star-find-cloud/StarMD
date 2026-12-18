@@ -162,11 +162,8 @@ void main() {
       await tester.pumpAndSettle();
       expect(doc.input.fenceBoundaryBefore, before);
       expect(doc.input.selectedText, isEmpty);
-      final cut = find.ancestor(
-        of: find.text('Cut'),
-        matching: find.byWidgetPredicate((widget) => widget is PopupMenuItem),
-      );
-      expect(tester.widget<PopupMenuItem>(cut).enabled, isFalse);
+      final cut = find.byKey(const ValueKey('editor-menu-cut'));
+      expect(tester.widget<TextButton>(cut).onPressed, isNull);
       expect(session.revision, 0);
       await tester.tap(find.text('Paste'));
       await tester.pumpAndSettle();

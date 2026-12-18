@@ -8,13 +8,15 @@ import 'package:starmd/editor/live_document_editor.dart';
 import 'package:starmd/editor/live_document_controller.dart';
 import 'package:starmd/editor/source_text_controller.dart';
 import 'package:starmd/files/document_store.dart';
+import 'package:starmd/l10n/strings.dart';
 import 'package:flutter/services.dart';
 
 void main() {
-  Future<void> openMenu(WidgetTester tester, bool mouse) async {
+  Future<void> openMenu(WidgetTester tester, bool mouse, {Offset? at}) async {
     final point =
+        at ??
         tester.getTopLeft(find.byType(LiveDocumentEditor)) +
-        const Offset(24, 24);
+            const Offset(24, 24);
     if (mouse) {
       final gesture = await tester.createGesture(
         kind: PointerDeviceKind.mouse,
@@ -148,6 +150,160 @@ void main() {
     session.dispose();
   });
 
+  for (final desktop in [true, false]) {
+    testWidgets(
+      'selected text uses real styles; cancel and undo preserve source ($desktop)',
+      (tester) async {
+        const raw = 'Alpha beta';
+        final session = DocumentSession('note.md', raw, Uint8List(0), false);
+        final source = SourceTextController(session);
+        final controller = (await tester.runAsync(
+          () => LiveDocumentController.create(source),
+        ))!;
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: ThemeData(
+              brightness: Brightness.dark,
+              platform: desktop
+                  ? TargetPlatform.windows
+                  : TargetPlatform.android,
+            ),
+            home: Scaffold(body: LiveDocumentEditor(controller: controller)),
+          ),
+        );
+        await tester.pumpAndSettle();
+        final render = tester.renderObject<RenderFlarkSurface>(
+          find.byType(FlarkSurface),
+        );
+        final point = render.localToGlobal(render.caretRectAt(2).center);
+        final menu = find.byKey(
+          ValueKey(desktop ? 'editor-desktop-menu' : 'editor-touch-menu'),
+        );
+        final bold = find.byKey(const ValueKey('editor-menu-bold'));
+        final editor = tester.widget<live.FlarkEditorWidget>(
+          find.byType(live.FlarkEditorWidget),
+        );
+        editor.focusNode!.requestFocus();
+        controller.input.command(const live.SetSelection(0, 5));
+        await tester.pumpAndSettle();
+        await openMenu(tester, desktop, at: point);
+        final selection = controller.engine.selection;
+        expect(tester.widget<Material>(menu).color, Colors.white);
+        if (desktop) {
+          await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+        } else {
+          final sheet = find.byType(BottomSheet);
+          await tester.dragFrom(
+            tester.getRect(sheet).topCenter + const Offset(0, 14),
+            const Offset(0, 250),
+          );
+        }
+        await tester.pumpAndSettle();
+        expect(menu, findsNothing);
+        expect(source.text, raw);
+        expect(controller.engine.selection, selection);
+        expect(controller.engine.history.canUndo, isFalse);
+
+        await openMenu(tester, desktop, at: point);
+        expect(tester.widget<TextButton>(bold).onPressed, isNotNull);
+        await tester.tap(bold);
+        await tester.pumpAndSettle();
+        expect(source.text, '**Alpha** beta');
+        expect(editor.focusNode!.hasPrimaryFocus, isTrue);
+        expect(controller.input.command(const live.Undo()), isTrue);
+        expect(source.text, raw);
+        expect(controller.input.command(const live.Redo()), isTrue);
+        expect(source.text, '**Alpha** beta');
+
+        await tester.pumpWidget(const SizedBox());
+        controller.dispose();
+        source.dispose();
+        session.dispose();
+      },
+    );
+  }
+
+  for (final width in [630.0, 320.0]) {
+    testWidgets(
+      'desktop submenu stays in bounds near the lower right ($width)',
+      (tester) async {
+        final session = DocumentSession(
+          'note.md',
+          'Alpha beta',
+          Uint8List(0),
+          false,
+        );
+        final source = SourceTextController(session);
+        final controller = (await tester.runAsync(
+          () => LiveDocumentController.create(source),
+        ))!;
+        await tester.binding.setSurfaceSize(Size(width, 340));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: ThemeData(platform: TargetPlatform.windows),
+            home: Scaffold(body: LiveDocumentEditor(controller: controller)),
+          ),
+        );
+        await tester.pumpAndSettle();
+        await openMenu(tester, true, at: Offset(width - 4, 315));
+        final bold = find.byKey(const ValueKey('editor-menu-bold'));
+        expect(bold, findsNothing);
+        final cut = find.byKey(const ValueKey('editor-menu-cut'));
+        expect(tester.widget<TextButton>(cut).onPressed, isNull);
+        final group = find.byKey(const ValueKey('editor-menu-group-paragraph'));
+        await tester.tap(group);
+        await tester.pumpAndSettle();
+        final main = tester.getRect(
+          find.byKey(const ValueKey('editor-desktop-menu')),
+        );
+        final sub = tester.getRect(
+          find.byKey(const ValueKey('editor-desktop-submenu')),
+        );
+        expect(sub.left, greaterThanOrEqualTo(0));
+        expect(sub.top, greaterThanOrEqualTo(0));
+        expect(sub.right, lessThanOrEqualTo(width));
+        expect(sub.bottom, lessThanOrEqualTo(340));
+        expect(sub.overlaps(main), isFalse);
+        if (width > 400) {
+          expect(sub.right, lessThan(main.left));
+        } else {
+          expect(sub.bottom, lessThan(main.top));
+        }
+        final heading = find.byKey(const ValueKey('editor-menu-heading1'));
+        await tester.ensureVisible(heading);
+        await tester.tap(heading);
+        await tester.pumpAndSettle();
+        expect(source.text, '# Alpha beta');
+        expect(controller.input.command(const live.Undo()), isTrue);
+        expect(source.text, 'Alpha beta');
+        await tester.pumpAndSettle();
+        if (width > 400) {
+          await openMenu(tester, true);
+          await tester.tap(group);
+          await tester.pumpAndSettle();
+          await tester.tap(find.byKey(const ValueKey('editor-menu-bullets')));
+          await tester.pumpAndSettle();
+          expect(source.text, '- Alpha beta');
+          await openMenu(tester, true);
+          await tester.tap(group);
+          await tester.pumpAndSettle();
+          await tester.tap(find.byKey(const ValueKey('editor-menu-paragraph')));
+          await tester.pumpAndSettle();
+          expect(source.text, 'Alpha beta');
+          expect(controller.input.command(const live.Undo()), isTrue);
+          expect(source.text, '- Alpha beta');
+          expect(controller.input.command(const live.Undo()), isTrue);
+          expect(source.text, 'Alpha beta');
+        }
+        await tester.pumpWidget(const SizedBox());
+        controller.dispose();
+        source.dispose();
+        session.dispose();
+      },
+    );
+  }
+
   testWidgets('clicking the language edits it in place and supports undo', (
     tester,
   ) async {
@@ -211,7 +367,7 @@ void main() {
           () => LiveDocumentController.create(source),
         ))!;
         final theme = ThemeData(
-          platform: TargetPlatform.windows,
+          platform: mouse ? TargetPlatform.windows : TargetPlatform.android,
           fontFamily: mouse ? 'TestMouseFont' : 'TestTouchFont',
         );
         await tester.pumpWidget(
@@ -225,28 +381,38 @@ void main() {
         );
         await tester.pumpAndSettle();
         await openMenu(tester, mouse);
-        final items = find.byWidgetPredicate((w) => w is PopupMenuItem);
-        expect(
-          tester
-              .widgetList<PopupMenuItem>(items)
-              .map((item) => (item.child as Text).data),
-          ['向上添加一行', '向下添加一行', '向左添加一列', '向右添加一列', '删除该行', '删除该列'],
+        final labels = [
+          for (final action in [
+            'rowAbove',
+            'rowBelow',
+            'columnLeft',
+            'columnRight',
+            'deleteRow',
+            'deleteColumn',
+          ])
+            const Strings(true).get(action),
+        ];
+        final edits = find.byWidgetPredicate(
+          (w) =>
+              w is TextButton &&
+              w.key is ValueKey<String> &&
+              (w.key! as ValueKey<String>).value.startsWith('editor-menu-'),
         );
-        final labels = find.descendant(
-          of: items,
-          matching: find.byType(RichText),
-        );
-        final styles = tester
-            .widgetList<RichText>(labels)
-            .map((label) => label.text.style)
-            .toSet();
-        expect(styles, hasLength(1));
-        expect(
-          styles.single?.fontFamily,
-          theme.textTheme.bodyMedium!.fontFamily,
-        );
-        expect(styles.single?.fontWeight, FontWeight.w400);
+        expect(edits, findsNWidgets(6));
+        for (final label in labels) {
+          final text = find.text(label);
+          expect(text, findsOneWidget);
+          final effective = DefaultTextStyle.of(tester.element(text)).style;
+          expect(effective.fontFamily, theme.textTheme.bodyMedium!.fontFamily);
+          expect(effective.fontWeight, FontWeight.w400);
+        }
         expect(session.dirty, false);
+        await tester.tap(find.byKey(const ValueKey('editor-menu-rowBelow')));
+        await tester.pumpAndSettle();
+        expect(source.text, isNot(markdown));
+        expect(controller.input.command(const live.Undo()), isTrue);
+        expect(source.text, markdown);
+
         await tester.pumpWidget(const SizedBox());
         controller.dispose();
         source.dispose();
@@ -263,11 +429,20 @@ void main() {
         ))!;
         await tester.pumpWidget(
           MaterialApp(
+            theme: ThemeData(
+              platform: mouse ? TargetPlatform.windows : TargetPlatform.android,
+            ),
             home: Scaffold(body: LiveDocumentEditor(controller: controller)),
           ),
         );
         await tester.pumpAndSettle();
         await openMenu(tester, mouse);
+        if (mouse) {
+          await tester.tap(
+            find.byKey(const ValueKey('editor-menu-group-insert')),
+          );
+          await tester.pumpAndSettle();
+        }
         for (final label in ['Table', 'Code block', 'Quote']) {
           expect(find.text(label), findsOneWidget);
         }

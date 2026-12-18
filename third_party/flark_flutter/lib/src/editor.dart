@@ -1238,7 +1238,13 @@ class FlarkEditorWidgetState extends State<FlarkEditorWidget> {
         surface.fenceBoundaryAt(point) == null) {
       final offset = surface.sourceAt(point);
       if (selection.start <= offset && offset < selection.end) {
-        menu(details.globalPosition);
+        final row = surface.projectedRowAt(point);
+        final codeMenu = widget.onCodeBlockContextMenuRequested;
+        if (row != null && row.fenced && codeMenu != null) {
+          codeMenu(details.globalPosition, row);
+        } else {
+          menu(details.globalPosition);
+        }
         return;
       }
     }
@@ -1456,6 +1462,9 @@ class FlarkEditorWidgetState extends State<FlarkEditorWidget> {
   /// Opens the link or image editor where the kernel can set one: the same
   /// test that enables the toolbar's buttons, so Command-K and the session's
   /// presenter never open a form whose Save can only fail.
+  /// Opens the same link editor as the toolbar and Ctrl+K.
+  Future<FlarkEditResult> editSelectionLink() => _editResource(false);
+
   Future<FlarkEditResult> _editResource(bool image) async {
     if (_resourceDialogOpen ||
         widget.readOnly ||
