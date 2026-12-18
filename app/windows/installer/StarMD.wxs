@@ -1,7 +1,26 @@
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs" xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
   <Package Name="StarMD" Manufacturer="dev.starmd" Version="!(bind.fileVersion.StarMDExecutable)"
            UpgradeCode="DEFD9C60-C74A-42EF-B9D1-07426A510A8D" Scope="perMachine" Language="2052" Codepage="936">
-    <MajorUpgrade AllowSameVersionUpgrades="yes" IgnoreLanguage="yes" DowngradeErrorMessage="此电脑已安装更新版本的 StarMD。" />
+    <MajorUpgrade AllowSameVersionUpgrades="yes" IgnoreLanguage="yes" Schedule="afterInstallInitialize"
+                  DowngradeErrorMessage="此电脑已安装更新版本的 StarMD。" />
+    <!-- Only a related MSI can trigger an upgrade. Keep an explicit INSTALLFOLDER. -->
+    <Property Id="INSTALLFOLDER" Secure="yes" />
+    <Property Id="ST_ARP_LOCATION">
+      <RegistrySearch Id="StarMDInstallLocation" Root="HKLM" Bitness="always64" Type="raw"
+                      Key="Software\Microsoft\Windows\CurrentVersion\Uninstall\StarMD" Name="InstallLocation" />
+    </Property>
+    <Property Id="ST_ARP_VERSION">
+      <RegistrySearch Id="StarMDDisplayVersion" Root="HKLM" Bitness="always64" Type="raw"
+                      Key="Software\Microsoft\Windows\CurrentVersion\Uninstall\StarMD" Name="DisplayVersion" />
+    </Property>
+    <SetProperty Id="INSTALLFOLDER" Value="[ST_ARP_LOCATION]" After="AppSearch" Sequence="both"
+                 Condition="WIX_UPGRADE_DETECTED AND ST_ARP_LOCATION AND NOT INSTALLFOLDER" />
+    <Property Id="StarMDAction" Value="!(loc.StarMDInstall)" />
+    <Property Id="StarMDWelcomeText" Value="!(loc.StarMDWelcome)" />
+    <SetProperty Id="StarMDAction" Value="!(loc.StarMDUpgrade)" After="CostFinalize" Sequence="ui"
+                 Condition="WIX_UPGRADE_DETECTED" />
+    <SetProperty Id="StarMDWelcomeText" Value="!(loc.StarMDUpgradeWelcome)" After="CostFinalize" Sequence="ui"
+                 Condition="WIX_UPGRADE_DETECTED" />
     <ui:WixUI Id="WixUI_InstallDir" InstallDirectory="INSTALLFOLDER" />
     <WixVariable Id="WixUILicenseRtf" Value="$(LicenseRtf)" />
     <Property Id="ARPSYSTEMCOMPONENT" Value="1" />

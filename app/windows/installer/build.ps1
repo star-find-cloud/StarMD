@@ -44,7 +44,7 @@ foreach ($program in @(@('UninstallLauncher','Uninstall.exe'), @('StarMDCleanup'
 }
 $version = (Get-Item (Join-Path $release 'starmd.exe')).VersionInfo.ProductVersion.Split('+')[0]
 $output = Join-Path $stage "StarMD-$version-windows-x64.msi"
-& $Wix build (Join-Path $PSScriptRoot 'StarMD.wxs') -arch x64 -ext $UiExtension -culture zh-CN -d "ReleaseDir=$release" -d "CrtDir=$CrtDir" -d "LicenseRtf=$licensePath" -d "Uninstaller=$stage\Uninstall.exe" -d "CleanupTool=$stage\Cleanup.exe" -intermediateFolder (Join-Path $stage 'obj') -pdbtype none -o $output
+& $Wix build (Join-Path $PSScriptRoot 'StarMD.wxs') -arch x64 -ext $UiExtension -culture zh-CN -loc (Join-Path $PSScriptRoot 'StarMD.zh-CN.wxl') -d "ReleaseDir=$release" -d "CrtDir=$CrtDir" -d "LicenseRtf=$licensePath" -d "Uninstaller=$stage\Uninstall.exe" -d "CleanupTool=$stage\Cleanup.exe" -intermediateFolder (Join-Path $stage 'obj') -pdbtype none -o $output
 if ($LASTEXITCODE) { throw 'WiX failed to build the installer.' }
 
 # Read the shipped dialog through RichEdit so a malformed escape fails the build.
