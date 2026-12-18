@@ -24,6 +24,7 @@ class InlineHtmlReference extends StatefulWidget {
     required this.onRunning,
     required this.onDesktopViewport,
     required this.onExpanded,
+    required this.captureReturnFocus,
     this.onReplace,
     this.onRemove,
   });
@@ -37,6 +38,7 @@ class InlineHtmlReference extends StatefulWidget {
   final ValueChanged<bool> onRunning;
   final ValueChanged<OfflineHtmlViewport> onDesktopViewport;
   final ValueChanged<VoidCallback?> onExpanded;
+  final VoidCallback Function() captureReturnFocus;
   final VoidCallback? onReplace;
   final VoidCallback? onRemove;
 
@@ -57,7 +59,7 @@ class _InlineHtmlReferenceState extends State<InlineHtmlReference> {
   final _previewFocus = FocusScopeNode(debugLabel: 'Expanded HTML preview');
   OfflineHtmlViewport? _desktopViewport;
   LocalHistoryEntry? _expandedHistory;
-  FocusNode? _returnFocus;
+  VoidCallback? _returnFocus;
   bool _disposing = false;
 
   @override
@@ -102,7 +104,7 @@ class _InlineHtmlReferenceState extends State<InlineHtmlReference> {
   void _expand() {
     if (!_current || !_running || !widget.visible || _portal.isShowing) return;
     final route = ModalRoute.of(context);
-    _returnFocus = FocusManager.instance.primaryFocus;
+    _returnFocus = widget.captureReturnFocus();
     if (route != null) {
       _expandedHistory = LocalHistoryEntry(onRemove: _returnToDocument);
       route.addLocalHistoryEntry(_expandedHistory!);
@@ -133,9 +135,7 @@ class _InlineHtmlReferenceState extends State<InlineHtmlReference> {
     final previous = _returnFocus;
     _returnFocus = null;
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (_current && !_portal.isShowing && previous?.context != null) {
-        previous!.requestFocus();
-      }
+      if (_current && !_portal.isShowing) previous?.call();
     });
   }
 
@@ -190,6 +190,9 @@ class _InlineHtmlReferenceState extends State<InlineHtmlReference> {
                 : 0,
             child: FocusScope(
               node: _previewFocus,
+              // The portal is painted above workspace sheets. Its focus
+              // must not sit inside the editor's covered focus subtree.
+              parentNode: FocusScope.of(context),
               onKeyEvent: (_, event) {
                 if (event is KeyDownEvent &&
                     event.logicalKey == LogicalKeyboardKey.escape) {

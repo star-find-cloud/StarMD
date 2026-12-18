@@ -57,6 +57,7 @@ class InlineHtmlFlow extends StatefulWidget {
     required this.document,
     required this.references,
     required this.current,
+    required this.captureReturnFocus,
     this.covered = false,
     this.onReferenceEdit,
   });
@@ -74,6 +75,7 @@ class InlineHtmlFlow extends StatefulWidget {
   final String? document;
   final WorkspaceReferences? references;
   final bool Function()? current;
+  final VoidCallback Function() captureReturnFocus;
   final bool covered;
   final InlineHtmlEdit? onReferenceEdit;
 
@@ -420,6 +422,7 @@ class _InlineHtmlFlowState extends State<InlineHtmlFlow> {
             _slots.containsValue(slot) &&
             (widget.current?.call() ?? true),
         clip: _clip,
+        captureReturnFocus: widget.captureReturnFocus,
         // Workspace panels may cover the inline cards, not the preview
         // above them. The native surface also checks the current route.
         visible:

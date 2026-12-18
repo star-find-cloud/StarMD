@@ -13,7 +13,9 @@ import 'package:starmd/editor/live_document_editor.dart';
 import 'package:starmd/editor/source_text_controller.dart';
 import 'package:starmd/files/document_store.dart';
 import 'package:starmd/files/workspace_browser.dart';
+import 'package:starmd/files/workspace_manager.dart';
 import 'package:starmd/files/workspace_references.dart';
+import 'package:starmd/main.dart';
 import 'package:starmd/ui/offline_html_page.dart';
 import 'package:starmd/ui/offline_html_viewport.dart';
 
@@ -163,6 +165,110 @@ void main() {
     expect(session.text, raw);
     expect(session.dirty, isFalse);
   });
+
+  for (final platform in [TargetPlatform.android, TargetPlatform.windows]) {
+    testWidgets('Home restores the layer below expanded HTML ($platform)', (
+      tester,
+    ) async {
+      final android = platform == TargetPlatform.android;
+      const marker = '![[../samples/counter.html]]';
+      final raw =
+          'Alpha beta\n\n'
+          '${android ? List.filled(42, 'Reading paragraph').join('\n\n') : ''}\n\n'
+          '$marker\n\nAfter';
+      final fixture = (await tester.runAsync(IsolatedWorkspace.create))!;
+      addTearDown(fixture.dispose);
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await tester.binding.setSurfaceSize(const Size(1260, 800));
+      await tester.runAsync(() async {
+        final root = fixture.store.root.path;
+        await WorkspaceManager(fixture.store).load();
+        await Directory('$root/notes').create();
+        await Directory('$root/samples').create();
+        await File('$root/notes/preview.md').writeAsString(raw);
+        await File('$root/samples/counter.html')
+            .writeAsString('<p>Counter</p>');
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: ThemeData(platform: platform),
+            home: Home(store: fixture.store, onLocale: (_) {}),
+          ),
+        );
+      });
+
+      Future<void> tap(Finder target) async {
+        await waitFor(tester, target.hitTestable());
+        await tester.runAsync(() => tester.tap(target.hitTestable()));
+        await tester.pump();
+      }
+
+      await tap(find.byKey(const ValueKey('directory:notes')));
+      await tap(find.byKey(const ValueKey('document:notes/preview.md')));
+      final editor = find.byType(live.FlarkEditorWidget);
+      await waitFor(tester, editor);
+      if (android) {
+        await tester.binding.setSurfaceSize(const Size(390, 800));
+        await tester.pumpAndSettle();
+      }
+      final surface = tester.state<live.FlarkEditorWidgetState>(editor);
+      final owner = tester.widget<LiveDocumentEditor>(
+        find.byType(LiveDocumentEditor),
+      );
+      surface.revealSource(raw.indexOf(marker), viewportY: 55);
+      await tester.pumpAndSettle();
+      await tap(find.text('Review local dependencies'));
+      await tap(find.text('Run offline'));
+      await tap(find.text('Run just once'));
+
+      final offline = find.byType(OfflineHtmlSurface, skipOffstage: false);
+      await waitFor(tester, offline);
+      final instance = tester.state(offline);
+      final focus = tester.widget<live.FlarkEditorWidget>(editor).focusNode!;
+      focus.requestFocus();
+      await tester.runAsync(() async {
+        owner.controller.input.command(const live.SetSelection(0, 4));
+      });
+      await tester.pumpAndSettle();
+      final selection = owner.controller.engine.selection;
+      final back = find.text('Back to document');
+      if (android) {
+        surface.revealSource(raw.indexOf(marker), viewportY: 61);
+        await tester.pumpAndSettle();
+        final anchor = surface.viewportAnchor!;
+        expect(anchor.offset, greaterThan(32));
+        await tap(find.byTooltip('Expand preview'));
+        await tap(back);
+        await tester.pumpAndSettle();
+        final restored = surface.viewportAnchor!;
+        expect(restored.offset, anchor.offset);
+        expect(restored.y, closeTo(anchor.y, 1));
+        expect(focus.hasPrimaryFocus, isTrue);
+      } else {
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+        await tester.sendKeyEvent(LogicalKeyboardKey.keyF);
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+        final results = find.byKey(const ValueKey('document-find-results'));
+        await waitFor(tester, results.hitTestable());
+        await tap(find.byTooltip('Expand preview'));
+        await tester.pumpAndSettle();
+        await tester.binding.setSurfaceSize(const Size(617, 660));
+        await tester.pumpAndSettle();
+        expect(tester.widget<OfflineHtmlSurface>(offline).visible, isTrue);
+        await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+        await tester.pumpAndSettle();
+        expect(results.hitTestable(), findsOneWidget);
+        expect(
+          FocusManager.instance.primaryFocus?.debugLabel,
+          'Document find results',
+        );
+        expect(tester.widget<OfflineHtmlSurface>(offline).visible, isFalse);
+      }
+      expect(back, findsNothing);
+      expect(tester.state(offline), same(instance));
+      expect(owner.controller.engine.selection, selection);
+      expect(owner.controller.engine.source, raw);
+    });
+  }
 
   testWidgets('local embeds are mounted in order without editing Markdown', (
     tester,

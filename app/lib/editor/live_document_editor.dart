@@ -53,6 +53,7 @@ class LiveDocumentEditor extends StatefulWidget {
     this.documentPath,
     this.currentDocument,
     this.onHtmlReferenceEdit,
+    this.previewReturnFocus,
   });
   final LiveDocumentController controller;
   final WorkspaceReferences? workspaceReferences;
@@ -63,6 +64,9 @@ class LiveDocumentEditor extends StatefulWidget {
   final ValueChanged<String>? onOpenLink;
   final ValueListenable<live.FlarkSearchHighlights>? searchHighlights;
   final bool coveredByWorkspaceOverlay;
+
+  /// Resolves a workspace overlay under the preview at the moment it closes.
+  final FocusNode? Function()? previewReturnFocus;
 
   /// Opens a read-only preview of the current fence body. Completes on close.
   final Future<void> Function(String html)? onPreviewHtml;
@@ -85,18 +89,7 @@ class _LiveDocumentEditorState extends State<LiveDocumentEditor> {
   void _bindViewport() {
     final controller = widget.controller;
     controller.readViewport = () => _surface.currentState?.viewportAnchor;
-    controller.returnEditorFocus = () {
-      final surface = _surface.currentState;
-      final viewport = surface?.viewportAnchor;
-      if (viewport != null) {
-        surface!.revealSource(
-          viewport.offset,
-          viewportY: viewport.y,
-          restoringFocus: true,
-        );
-      }
-      focus.requestFocus();
-    };
+    controller.returnEditorFocus = _restoreEditorFocus;
     final anchor = controller.pendingViewport;
     if (anchor == null) return;
     controller.pendingViewport = null;
@@ -114,6 +107,35 @@ class _LiveDocumentEditorState extends State<LiveDocumentEditor> {
         restoringFocus: anchor.focused,
       );
     });
+  }
+
+  void _restoreEditorFocus({({int offset, double y, bool focused})? anchor}) {
+    final surface = _surface.currentState;
+    final viewport = anchor ?? surface?.viewportAnchor;
+    if (viewport != null) {
+      surface?.revealSource(
+        viewport.offset,
+        viewportY: viewport.y,
+        restoringFocus: true,
+      );
+    }
+    focus.requestFocus();
+  }
+
+  VoidCallback _capturePreviewReturnFocus() {
+    final previous = FocusManager.instance.primaryFocus;
+    final wasEditing = previous == focus;
+    final anchor = wasEditing ? _surface.currentState?.viewportAnchor : null;
+    return () {
+      final overlay = widget.previewReturnFocus?.call();
+      if (overlay != null) {
+        overlay.requestFocus();
+      } else if (wasEditing) {
+        _restoreEditorFocus(anchor: anchor);
+      } else if (previous?.context != null) {
+        previous!.requestFocus();
+      }
+    };
   }
 
   void _unbindViewport(LiveDocumentController controller) {
@@ -706,6 +728,7 @@ class _LiveDocumentEditorState extends State<LiveDocumentEditor> {
             document: widget.documentPath,
             references: widget.workspaceReferences,
             current: widget.currentDocument,
+            captureReturnFocus: _capturePreviewReturnFocus,
             onReferenceEdit: widget.onHtmlReferenceEdit,
             covered:
                 widget.coveredByWorkspaceOverlay ||

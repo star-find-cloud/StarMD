@@ -2415,6 +2415,9 @@ extension _HomeViews on _HomeState {
                       ),
                     );
                   },
+            previewReturnFocus: () => documentFindSheetOpen(layout)
+                ? _documentSearch.resultsFocus
+                : null,
             coveredByWorkspaceOverlay:
                 Theme.of(context).platform == TargetPlatform.windows &&
                 (_htmlReferencePickerOpen ||
