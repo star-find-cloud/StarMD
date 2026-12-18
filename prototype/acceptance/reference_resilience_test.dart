@@ -108,6 +108,8 @@ void main() {
           ),
         );
       });
+      await t.runAsync(() => t.tap(find.text('Local dependencies')));
+      await t.pump(const Duration(milliseconds: 350));
       for (var i = 0; i < 160; i++) {
         await t.runAsync(
           () => Future<void>.delayed(const Duration(milliseconds: 25)),

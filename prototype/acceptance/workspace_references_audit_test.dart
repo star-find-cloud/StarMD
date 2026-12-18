@@ -203,7 +203,7 @@ void main() {
       ),
     );
     await waitFor(t, find.byKey(const ValueKey('project-resource-path')));
-    final open = find.text('Referencing pages');
+    final open = find.text('Find references');
     await t.runAsync(() => t.tap(open));
     await t.pump(const Duration(milliseconds: 350));
     await waitFor(t, find.byType(CircularProgressIndicator), absent: true);
@@ -247,12 +247,12 @@ void main() {
       await t.runAsync(() => t.tap(entry.hitTestable().first));
       await t.pump(const Duration(milliseconds: 350));
     }
-    await waitFor(t, find.byKey(const ValueKey('project-resource-path')));
-    final header = t
-        .widget<SelectableText>(
-          find.byKey(const ValueKey('project-resource-path')),
-        )
-        .data;
+    final title = find.descendant(
+      of: find.byType(WorkspaceResourcePage),
+      matching: find.byType(SelectableText),
+    );
+    await waitFor(t, title);
+    final header = t.widget<SelectableText>(title.first).data;
     expect(find.text('Not available within this project'), findsOneWidget);
     await t.pumpWidget(const SizedBox());
     expect(header, linked.name);
