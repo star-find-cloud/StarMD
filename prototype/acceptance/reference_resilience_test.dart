@@ -36,9 +36,9 @@ void main() {
     await write('c.html', '<link rel="modulepreload" href="./main.js">');
     final result = await refs.scriptUsers('main.js', current: () => true);
     expect(result.pages, ['a.html', 'c.html']);
-    if (result.incomplete) {
-      expect(result.unreadablePages, ['b.html']);
-    }
+    expect(result.incomplete, isTrue);
+    expect(result.unreadablePages, isEmpty);
+    expect(result.unparseablePages, ['b.html']);
   });
 
   test(
@@ -51,11 +51,38 @@ void main() {
             '<script src="main.js"></script>',
       );
       final result = await refs.scriptUsers('main.js', current: () => true);
-      if (result.incomplete) {
-        expect(result.unreadablePages, ['only.html']);
-      } else {
-        // A parser that recovers from the invalid entity must still see the script.
-        expect(result.pages, ['only.html']);
+      expect(result.incomplete, isTrue);
+      expect(result.pages, isEmpty);
+      expect(result.unreadablePages, isEmpty);
+      expect(result.unparseablePages, ['only.html']);
+    },
+  );
+
+  test(
+    'a missing page and a malformed one remain separate during one scan',
+    () async {
+      const bad = '<p>&#999999999999999999999999999999;</p>';
+      await write('main.js', '');
+      await write('a.html', '<script src="main.js"></script>');
+      await write('b.html', bad);
+      await write('c.html', '<p>Removed after discovery</p>');
+      await write('d.html', '<link rel="preload" as="script" href="main.js">');
+      await browser.discover();
+      await File('${env.store.root.path}/c.html').delete();
+      final result = await refs.scriptUsers('main.js', current: () => true);
+      expect(result.pages, ['a.html', 'd.html']);
+      expect(result.incomplete, isTrue);
+      expect(result.unreadablePages, ['c.html']);
+      expect(result.unparseablePages, ['b.html']);
+      expect(await refs.readSource('b.html'), bad);
+      for (final (path, code) in [
+        ('b.html', AppErrorCode.htmlDependenciesUnparseable),
+        ('c.html', AppErrorCode.storageFailed),
+      ]) {
+        await expectLater(
+          refs.htmlDependencies(path),
+          throwsA(isA<AppError>().having((e) => e.code, 'code', code)),
+        );
       }
     },
   );
@@ -90,6 +117,10 @@ void main() {
       }
       final strings = Strings(false);
       expect(find.byType(CircularProgressIndicator), findsNothing);
+      expect(
+        find.text(strings.error(AppErrorCode.htmlDependenciesUnparseable)),
+        findsOneWidget,
+      );
       expect(
         find.text(strings.error(AppErrorCode.storageFailed)),
         findsNothing,
