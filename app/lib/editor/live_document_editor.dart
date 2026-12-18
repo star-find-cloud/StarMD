@@ -520,7 +520,7 @@ class _LiveDocumentEditorState extends State<LiveDocumentEditor> {
     }
     if (_headerBounds != bounds) setState(() => _headerBounds = bounds);
     if (!_headerPopup.isShowing) {
-      _headerPopup.show();
+      setState(_headerPopup.show);
       _headerFocus.requestFocus();
     }
   }
@@ -695,10 +695,15 @@ class _LiveDocumentEditorState extends State<LiveDocumentEditor> {
             document: widget.documentPath,
             references: widget.workspaceReferences,
             current: widget.currentDocument,
-            covered: widget.coveredByWorkspaceOverlay,
-            editor: (insets, hiddenSources, hostPaint) =>
+            covered:
+                widget.coveredByWorkspaceOverlay ||
+                (Theme.of(context).platform == TargetPlatform.windows &&
+                    (_editing != null ||
+                        (_languageAnchor != null && _languagePopup.isShowing))),
+            editor: (insets, inlineBlocks, hiddenSources, hostPaint) =>
                 live.FlarkEditorWidget(
                   blockInsets: insets,
+                  inlineBlocks: inlineBlocks,
                   hiddenBlockSources: hiddenSources,
                   onHostBlockPaint: hostPaint,
                   key: _surface,

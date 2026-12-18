@@ -25,6 +25,7 @@ class DocumentSourceChanges {
       <int, ({String before, String after, List<SourceSplice> edits})>{};
   final _listeners = <SourceChangeListener>{};
   List<SourceReplacement>? _replacements;
+  ({String before, List<SourceSplice> edits})? _composition;
 
   void addListener(SourceChangeListener listener) => _listeners.add(listener);
   void removeListener(SourceChangeListener listener) =>
@@ -51,7 +52,62 @@ class DocumentSourceChanges {
     _selection = _editor.selection;
     _undoGroup = _editor.history.undoTarget?.group;
     _redoGroup = _editor.history.redoTarget?.group;
-    if (error != null || before == _text) return;
+    if (error != null) return;
+    if (call case CompositionCall(:final step)) {
+      switch (step) {
+        case CompositionStep.begin:
+          _composition = (before: before, edits: []);
+        case CompositionStep.cancel:
+          final composing = _composition;
+          _composition = null;
+          if (composing != null && _text == composing.before) {
+            _publish(_inverse(composing.edits));
+            return;
+          }
+        case CompositionStep.commit:
+          final composing = _composition;
+          _composition = null;
+          if (composing != null) {
+            if (_text == composing.before) {
+              _publish(_inverse(composing.edits));
+              return;
+            }
+            // Commit can create history without changing the last preedit
+            // text. Its positions were already published one edit at a time.
+            final List<SourceSplice> finish = before == _text
+                ? const []
+                : [_edit(call, before, _text, selection)];
+            _record(composing.before, [...composing.edits, ...finish]);
+            _publish(finish);
+            return;
+          }
+      }
+    }
+    final active = _composition;
+    if (active != null &&
+        !_editor.composing &&
+        call is ApplyCall &&
+        call.command is Undo) {
+      _composition = null;
+      // Flark commits ongoing composition internally when Undo is invoked.
+      // The redo snapshot may include markup added by that implicit commit.
+      final redo = _editor.history.redoTarget;
+      if (redo != null && _text == active.before) {
+        _history[redo.group] = (
+          before: _text,
+          after: redo.source,
+          edits: [
+            ...active.edits,
+            if (redo.source != before)
+              _edit(call, before, redo.source, selection),
+          ],
+        );
+        _publish(_inverse(active.edits));
+        return;
+      }
+    }
+    if (call is LoadMarkdownCall) _composition = null;
+    if (before == _text) return;
     final previous = _history[undo];
     final following = _history[redo];
     final List<SourceSplice> edits;
@@ -63,10 +119,7 @@ class DocumentSourceChanges {
           when previous != null &&
               previous.after == before &&
               previous.before == _text:
-        edits = [
-          for (final e in previous.edits.reversed)
-            (start: e.start, end: e.start + e.length, length: e.end - e.start),
-        ];
+        edits = _inverse(previous.edits);
       case ApplyCall(command: Redo())
           when following != null &&
               following.before == before &&
@@ -84,32 +137,41 @@ class DocumentSourceChanges {
                 for (final e in replacements.reversed)
                   (start: e.start, end: e.end, length: e.value.length),
               ];
-        final group = _undoGroup;
-        if (group != null &&
-            !_editor.composing &&
-            applied != false &&
-            call is! CompositionCall) {
-          final existing = _history[group];
-          if (existing == null) {
-            if (_editor.history.undoTarget?.source == before) {
-              _history[group] = (
-                before: before,
-                after: _text,
-                edits: [...edits],
-              );
-            }
-          } else if (existing.after == before) {
-            existing.edits.addAll(edits);
-            _history[group] = (
-              before: existing.before,
-              after: _text,
-              edits: existing.edits,
-            );
-          } else {
-            _history.remove(group);
-          }
+        if (_editor.composing) {
+          _composition?.edits.addAll(edits);
+        } else if (applied != false && call is! CompositionCall) {
+          _composition = null;
+          _record(before, edits);
         }
     }
+    _publish(edits, reset: edits.isEmpty);
+  }
+
+  void _record(String before, List<SourceSplice> edits) {
+    final group = _undoGroup;
+    if (group == null) return;
+    final existing = _history[group];
+    if (existing == null && _editor.history.undoTarget?.source == before) {
+      _history[group] = (before: before, after: _text, edits: [...edits]);
+    } else if (existing != null && existing.after == before) {
+      existing.edits.addAll(edits);
+      _history[group] = (
+        before: existing.before,
+        after: _text,
+        edits: existing.edits,
+      );
+    } else {
+      _history.remove(group);
+    }
+  }
+
+  static List<SourceSplice> _inverse(List<SourceSplice> edits) => [
+    for (final e in edits.reversed)
+      (start: e.start, end: e.start + e.length, length: e.end - e.start),
+  ];
+
+  void _publish(List<SourceSplice> edits, {bool reset = false}) {
+    if (edits.isEmpty && !reset) return;
     final checkpoint = _editor.history.checkpoint();
     final groups = {
       for (final entry in checkpoint.undo) entry.group,

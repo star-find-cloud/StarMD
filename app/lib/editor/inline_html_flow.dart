@@ -43,7 +43,8 @@ class InlineHtmlFlow extends StatefulWidget {
 
   final LiveDocumentController controller;
   final Widget Function(
-    Map<int, double> insets,
+    Map<int, live.FlarkBlockInset> insets,
+    Map<int, List<live.FlarkInlineBlock>> inlineBlocks,
     Set<int> hiddenSources,
     VoidCallback? onPaint,
   )
@@ -63,7 +64,8 @@ class _InlineHtmlFlowState extends State<InlineHtmlFlow> {
   static final _marker = RegExp(r'^ {0,3}!\[\[([^\[\]]+)\]\][ \t]*$');
   Map<int, _Slot> _slots = {};
   Map<int, Rect> _positions = {};
-  Map<int, List<int>> _rows = {};
+  Map<int, int> _blockRows = {};
+  Map<int, List<({int source, int after})>> _lineAnchors = {};
   Rect _clip = Rect.zero;
   String? _source;
   bool? _sourceMode;
@@ -125,7 +127,8 @@ class _InlineHtmlFlowState extends State<InlineHtmlFlow> {
       _positions = {};
       _source = null;
       _sourceMode = null;
-      _rows = {};
+      _blockRows = {};
+      _lineAnchors = {};
     }
   }
 
@@ -144,14 +147,16 @@ class _InlineHtmlFlowState extends State<InlineHtmlFlow> {
     _source = source;
     final next = <int, _Slot>{};
     final positions = <int, Rect>{};
-    final rows = <int, List<int>>{};
+    final blocks = <int, int>{};
+    final lines = <int, List<({int source, int after})>>{};
     void register(
       live.ProjectedRow row,
       int start,
       int end,
       _HtmlSlotKind kind,
-      String text,
-    ) {
+      String text, {
+      int? after,
+    }) {
       final old = _slots[start];
       final slot =
           old != null &&
@@ -162,7 +167,11 @@ class _InlineHtmlFlowState extends State<InlineHtmlFlow> {
                 : _Slot(kind, text)
             ..length = end - start;
       next[start] = slot;
-      (rows[row.sourceStart] ??= []).add(start);
+      if (after == null) {
+        blocks[row.sourceStart] = start;
+      } else {
+        (lines[row.sourceStart] ??= []).add((source: start, after: after));
+      }
       final rect = _positions[start];
       if (identical(slot, old) && rect != null) positions[start] = rect;
     }
@@ -173,6 +182,10 @@ class _InlineHtmlFlowState extends State<InlineHtmlFlow> {
       if (row.kind == live.RowKind.paragraph &&
           widget.document != null &&
           widget.references != null) {
+        final code = row.segments
+            .where((segment) => segment.styles & live.Style.code != 0)
+            .iterator;
+        var hasCode = code.moveNext();
         for (
           var line = row.firstLine;
           line < row.firstLine + row.lineCount;
@@ -182,10 +195,24 @@ class _InlineHtmlFlowState extends State<InlineHtmlFlow> {
           final end = doc.projection.lineContentEnd(line);
           final match = _marker.firstMatch(source.substring(start, end));
           if (match == null) continue;
+          while (hasCode && code.current.sourceEnd <= start) {
+            hasCode = code.moveNext();
+          }
+          if (hasCode && code.current.sourceStart < end) continue;
           final text = match[1]!.trim();
           if (WorkspaceResourceKind.of(Uri.tryParse(text)?.path ?? '') ==
               WorkspaceResourceKind.html) {
-            register(row, start, end, _HtmlSlotKind.reference, text);
+            final hasFollowingLine = line + 1 < row.firstLine + row.lineCount;
+            register(
+              row,
+              start,
+              end,
+              _HtmlSlotKind.reference,
+              text,
+              after: hasFollowingLine
+                  ? row.displayForSource(doc.model.lineStartUtf16(line + 1)).$1
+                  : null,
+            );
           }
         }
       } else if (row.kind == live.RowKind.htmlBlock) {
@@ -207,7 +234,8 @@ class _InlineHtmlFlowState extends State<InlineHtmlFlow> {
         );
       }
     }
-    _rows = rows;
+    _blockRows = blocks;
+    _lineAnchors = lines;
     _slots = next;
     _positions = positions;
   }
@@ -221,16 +249,7 @@ class _InlineHtmlFlowState extends State<InlineHtmlFlow> {
       final geometry = widget.editorKey.currentState?.hostBlockGeometry;
       final box = _host.currentContext?.findRenderObject();
       if (box is! RenderBox || !box.hasSize || geometry == null) return;
-      final next = <int, Rect>{};
-      for (final MapEntry(key: row, value: band) in geometry.blocks.entries) {
-        var top = band.top;
-        for (final start in _rows[row] ?? const <int>[]) {
-          final height = _slots[start]!.height;
-          final rect = Rect.fromLTWH(band.left, top, band.width, height);
-          if (geometry.clip.overlaps(rect)) next[start] = rect;
-          top += height;
-        }
-      }
+      final next = geometry.blocks;
       if (mapEquals(_positions, next) && _clip == geometry.clip) return;
       setState(() {
         _clip = geometry.clip;
@@ -259,14 +278,23 @@ class _InlineHtmlFlowState extends State<InlineHtmlFlow> {
         children: [
           widget.editor(
             enabled
-                ? _rows.map(
-                    (pos, children) => MapEntry(
-                      pos,
-                      children.fold<double>(
-                        0,
-                        (sum, start) => sum + _slots[start]!.height,
-                      ),
-                    ),
+                ? _blockRows.map(
+                    (row, source) => MapEntry(row, (
+                      source: source,
+                      height: _slots[source]!.height,
+                    )),
+                  )
+                : const {},
+            enabled
+                ? _lineAnchors.map(
+                    (row, anchors) => MapEntry(row, [
+                      for (final anchor in anchors)
+                        (
+                          source: anchor.source,
+                          after: anchor.after,
+                          height: _slots[anchor.source]!.height,
+                        ),
+                    ]),
                   )
                 : const {},
             enabled

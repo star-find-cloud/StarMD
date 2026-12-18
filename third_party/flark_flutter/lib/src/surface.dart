@@ -7,7 +7,7 @@ import 'package:flark/render_model.dart' show BlockFlag;
 
 import 'package:flutter/rendering.dart';
 import 'package:flutter/foundation.dart'
-    show ValueListenable, kIsWeb, mapEquals, setEquals;
+    show ValueListenable, kIsWeb, listEquals, mapEquals, setEquals;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
@@ -64,6 +64,9 @@ typedef FencePreview = ({Size size, CustomPainter painter});
 typedef FencePreviewBuilder =
     FencePreview? Function(String language, String source);
 
+typedef FlarkBlockInset = ({int source, double height});
+typedef FlarkInlineBlock = ({int source, int after, double height});
+
 /// Ordered, non-overlapping UTF-16 matches, independent of editor selection.
 class FlarkSearchHighlights {
   const FlarkSearchHighlights({this.ranges = const [], this.active});
@@ -98,6 +101,7 @@ class FlarkSurface extends LeafRenderObjectWidget {
     this.editingCodeRow,
     this.fencePreviewBuilder,
     this.blockInsets = const {},
+    this.inlineBlocks = const {},
     this.hiddenBlockSources = const {},
     this.onHostBlockPaint,
     this.emptyCodeLanguageLabel,
@@ -110,7 +114,11 @@ class FlarkSurface extends LeafRenderObjectWidget {
   final FencePreviewBuilder? fencePreviewBuilder;
 
   /// Host-owned space below a row, keyed by UTF-16 source start.
-  final Map<int, double> blockInsets;
+  final Map<int, FlarkBlockInset> blockInsets;
+
+  /// Physical-line host slots by owning projected row. [FlarkInlineBlock.after]
+  /// is the display offset after the real line break, not a source offset.
+  final Map<int, List<FlarkInlineBlock>> inlineBlocks;
   final Set<int> hiddenBlockSources;
   final VoidCallback? onHostBlockPaint;
   final String? emptyCodeLanguageLabel;
@@ -159,6 +167,7 @@ class FlarkSurface extends LeafRenderObjectWidget {
         editingCodeRow: editingCodeRow,
         fencePreviewBuilder: fencePreviewBuilder,
         blockInsets: blockInsets,
+        inlineBlocks: inlineBlocks,
         hiddenBlockSources: hiddenBlockSources,
         onHostBlockPaint: onHostBlockPaint,
         emptyCodeLanguageLabel: emptyCodeLanguageLabel,
@@ -193,6 +202,7 @@ class FlarkSurface extends LeafRenderObjectWidget {
     editingCodeRow: editingCodeRow,
     fencePreviewBuilder: fencePreviewBuilder,
     blockInsets: blockInsets,
+    inlineBlocks: inlineBlocks,
     hiddenBlockSources: hiddenBlockSources,
     onHostBlockPaint: onHostBlockPaint,
     emptyCodeLanguageLabel: emptyCodeLanguageLabel,
@@ -313,6 +323,7 @@ class _RowLayout {
   FencePreview? preview;
   Rect previewRect = Rect.zero;
   Rect? hostBlockRect;
+  Map<int, Rect> hostLineRects = const {};
   bool hostSourceHidden = false;
   bool showSource = true;
 
@@ -368,6 +379,7 @@ class RenderFlarkSurface extends RenderBox
     this.editingCodeRow,
     this.fencePreviewBuilder,
     this.blockInsets = const {},
+    this.inlineBlocks = const {},
     this.hiddenBlockSources = const {},
     this.onHostBlockPaint,
     this.emptyCodeLanguageLabel,
@@ -387,7 +399,8 @@ class RenderFlarkSurface extends RenderBox
   bool showImagePreviews;
   int? editingCodeRow;
   FencePreviewBuilder? fencePreviewBuilder;
-  Map<int, double> blockInsets;
+  Map<int, FlarkBlockInset> blockInsets;
+  Map<int, List<FlarkInlineBlock>> inlineBlocks;
   Set<int> hiddenBlockSources;
   VoidCallback? onHostBlockPaint;
   String? emptyCodeLanguageLabel;
@@ -530,7 +543,8 @@ class RenderFlarkSurface extends RenderBox
     bool showImagePreviews = true,
     int? editingCodeRow,
     FencePreviewBuilder? fencePreviewBuilder,
-    Map<int, double> blockInsets = const {},
+    Map<int, FlarkBlockInset> blockInsets = const {},
+    Map<int, List<FlarkInlineBlock>> inlineBlocks = const {},
     Set<int> hiddenBlockSources = const {},
     VoidCallback? onHostBlockPaint,
     String? emptyCodeLanguageLabel,
@@ -590,8 +604,13 @@ class RenderFlarkSurface extends RenderBox
     }
     this.onHostBlockPaint = onHostBlockPaint;
     if (!mapEquals(this.blockInsets, blockInsets) ||
+        this.inlineBlocks.length != inlineBlocks.length ||
+        inlineBlocks.entries.any(
+          (e) => !listEquals(this.inlineBlocks[e.key], e.value),
+        ) ||
         !setEquals(this.hiddenBlockSources, hiddenBlockSources)) {
       this.blockInsets = blockInsets;
+      this.inlineBlocks = inlineBlocks;
       this.hiddenBlockSources = hiddenBlockSources;
       _clearRows();
       layout = true;
@@ -967,6 +986,9 @@ class RenderFlarkSurface extends RenderBox
   }
 
   static const _inlineCodeInset = 2.0;
+  // Leave visual breathing room on both sides, including font rounding at
+  // the following line's caret. The host itself keeps its requested height.
+  static const _inlineBlockMargin = 2.0;
 
   List<InlineSpan> _inlineSpans(
     ProjectedRow row,
@@ -974,13 +996,32 @@ class RenderFlarkSurface extends RenderBox
     List<int> gaps,
     Map<TextStyle, (double, double)> widths, [
     Set<int> breaks = const {},
+    List<FlarkInlineBlock> hosts = const [],
   ]) {
     final spans = <InlineSpan>[];
+    var host = 0;
+    void appendHost(int at) {
+      // The existing Markdown newline has already put us on a new line.
+      // Reserve that line for the card, then start the next original line.
+      gaps.addAll([at, at]);
+      spans.add(
+        const WidgetSpan(
+          child: SizedBox(),
+          alignment: ui.PlaceholderAlignment.top,
+        ),
+      );
+      spans.add(TextSpan(text: '\n', style: base));
+      host++;
+    }
+
     bool? previousCode;
     for (final segment in row.segments) {
       final start = segment.displayStart;
       if (start == segment.displayEnd) continue;
       final code = segment.styles & Style.code != 0;
+      while (host < hosts.length && hosts[host].after == start) {
+        appendHost(start);
+      }
       if (breaks.contains(start)) {
         gaps.add(start);
         spans.add(_InlineCodeGap(base, wrap: true));
@@ -1024,15 +1065,52 @@ class RenderFlarkSurface extends RenderBox
           );
         }
       }
-      spans.add(
-        TextSpan(
-          text: row.text.substring(start, segment.displayEnd),
-          style: _inlineStyle(base, segment.styles),
-        ),
-      );
+      final segmentStyle = _inlineStyle(base, segment.styles);
+      var cursor = start;
+      while (host < hosts.length && hosts[host].after < segment.displayEnd) {
+        final next = hosts[host].after;
+        if (next < cursor) {
+          // The projection omits source delimiters, but each host's display
+          // anchor should still be reached in its original segment order.
+          assert(false, 'Out-of-order inline block anchor');
+          break;
+        }
+        if (next > cursor) {
+          spans.add(
+            TextSpan(
+              text: row.text.substring(cursor, next),
+              style: segmentStyle,
+            ),
+          );
+        }
+        appendHost(next);
+        cursor = next;
+      }
+      if (cursor < segment.displayEnd) {
+        spans.add(
+          TextSpan(
+            text: row.text.substring(cursor, segment.displayEnd),
+            style: segmentStyle,
+          ),
+        );
+      }
       previousCode = code;
     }
     return spans;
+  }
+
+  void _setInlineBlockDimensions(
+    TextPainter painter,
+    List<FlarkInlineBlock> hosts,
+    double width,
+  ) {
+    painter.setPlaceholderDimensions([
+      for (final host in hosts)
+        PlaceholderDimensions(
+          size: Size(width, host.height + 2 * _inlineBlockMargin),
+          alignment: ui.PlaceholderAlignment.top,
+        ),
+    ]);
   }
 
   List<TextSpan> _codeSpans(
@@ -1128,7 +1206,15 @@ class RenderFlarkSurface extends RenderBox
           all,
           line + metric(FlarkMetric.rowSpacing),
           sameWidth ? oldHeights : null,
-          blockInsets,
+          {
+            for (final entry in blockInsets.entries)
+              entry.key: entry.value.height,
+            for (final entry in inlineBlocks.entries)
+              entry.key: entry.value.fold<double>(
+                blockInsets[entry.key]?.height ?? 0,
+                (sum, block) => sum + block.height,
+              ),
+          },
         );
       }
       final heights = _heights!;
@@ -1297,6 +1383,8 @@ class RenderFlarkSurface extends RenderBox
     var tableRow = -1, tableTop = 0.0, tableHeight = 0.0;
     for (var i = 0; i < count; i++) {
       final row = projected?[i];
+      final hosts =
+          inlineBlocks[row?.sourceStart] ?? const <FlarkInlineBlock>[];
 
       final shells =
           row?.shells
@@ -1371,6 +1459,8 @@ class RenderFlarkSurface extends RenderBox
         layout.row = row;
         layout.sourceStart = row?.sourceStart ?? sourceOffset;
         if (layout.width != width) {
+          if (hosts.isNotEmpty)
+            _setInlineBlockDimensions(layout.painter, hosts, width);
           // TextPainter can reflow its existing paragraph at a new width;
           // rebuilding all spans and shaping again makes a resize expensive.
           layout.painter.layout(maxWidth: width);
@@ -1391,7 +1481,7 @@ class RenderFlarkSurface extends RenderBox
               ? _codeSpans(text, codeInfo, base, tabs)
               : row == null
               ? [TextSpan(text: text)]
-              : _inlineSpans(row, base, gaps, inlineWidths),
+              : _inlineSpans(row, base, gaps, inlineWidths, const {}, hosts),
         );
         shapedRows++;
         final painter = TextPainter(
@@ -1405,6 +1495,7 @@ class RenderFlarkSurface extends RenderBox
               : TextAlign.left,
         );
 
+        if (hosts.isNotEmpty) _setInlineBlockDimensions(painter, hosts, width);
         painter.layout(maxWidth: width);
         layout = _RowLayout(
           row,
@@ -1442,7 +1533,14 @@ class RenderFlarkSurface extends RenderBox
             gaps.clear();
             painter.text = TextSpan(
               style: base,
-              children: _inlineSpans(row, base, gaps, inlineWidths, breaks),
+              children: _inlineSpans(
+                row,
+                base,
+                gaps,
+                inlineWidths,
+                breaks,
+                hosts,
+              ),
             );
             painter.layout(maxWidth: width);
           }
@@ -1536,7 +1634,7 @@ class RenderFlarkSurface extends RenderBox
               (metric(FlarkMetric.imageHeight) +
                   metric(FlarkMetric.imageSpacing));
 
-      final extra = row == null ? null : blockInsets[row.sourceStart];
+      final extra = row == null ? null : blockInsets[row.sourceStart]?.height;
       layout.hostBlockRect = extra == null
           ? null
           : Rect.fromLTWH(x, top + textAndDecorationHeight, width, extra);
@@ -1550,6 +1648,20 @@ class RenderFlarkSurface extends RenderBox
             codePadding +
             labelHeight,
       );
+      if (hosts.isNotEmpty) {
+        final boxes = layout.painter.inlinePlaceholderBoxes!;
+        layout.hostLineRects = {
+          for (var i = 0; i < boxes.length; i++)
+            hosts[i].source: Rect.fromLTWH(
+              layout.origin.dx + boxes[i].left,
+              layout.origin.dy + boxes[i].top + _inlineBlockMargin,
+              boxes[i].right - boxes[i].left,
+              hosts[i].height,
+            ),
+        };
+      } else {
+        layout.hostLineRects = const {};
+      }
       layout.rect = Rect.fromLTWH(
         x - (row?.kind == RowKind.tableCell ? tablePadding : codePadding),
         top,
@@ -1883,9 +1995,12 @@ class RenderFlarkSurface extends RenderBox
 
   /// Laid-out embedded slots and their clip, in surface logical coordinates.
   Map<int, Rect> get visibleHostBlocks => {
-    for (final layout in _rows)
+    for (final layout in _rows) ...{
       if (layout.hostBlockRect case final rect? when visibleRect.overlaps(rect))
-        layout.sourceStart: rect,
+        blockInsets[layout.sourceStart]!.source: rect,
+      for (final entry in layout.hostLineRects.entries)
+        if (visibleRect.overlaps(entry.value)) entry.key: entry.value,
+    },
   };
 
   /// Editable header in surface coordinates, excluding the code body.
@@ -2254,7 +2369,24 @@ class RenderFlarkSurface extends RenderBox
         distance = delta;
       }
     }
-    final adjacent = line + (down ? 1 : -1);
+    final step = down ? 1 : -1;
+    var adjacent = line + step;
+    // Placeholder-only lines have a paint position but no editable text.
+    // Skip them when traversing with arrows so moving up and down is symmetric.
+    while (adjacent >= 0 && adjacent < lines.length) {
+      final candidate = lines[adjacent];
+      final center =
+          row.origin.dy +
+          candidate.baseline -
+          candidate.ascent +
+          candidate.height / 2;
+      if (!row.hostLineRects.values.any(
+        (r) => center >= r.top && center <= r.bottom,
+      )) {
+        break;
+      }
+      adjacent += step;
+    }
     // Up on the first line or Down on the last has nowhere to go. It is no
     // press: a pending style and the typing's undo step outlast it, as they
     // do Left at the document's start.

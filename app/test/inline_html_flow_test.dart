@@ -3,6 +3,9 @@ import 'dart:io';
 
 import 'package:flark_flutter/flark_flutter_legacy.dart' as live;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flark_flutter/src/surface.dart'
+    show FlarkSurface, RenderFlarkSurface;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:starmd/editor/inline_html_block.dart';
 import 'package:starmd/editor/live_document_controller.dart';
@@ -147,6 +150,143 @@ void main() {
     await tester.pumpWidget(const SizedBox());
     expect(running.mounted, false);
   });
+
+  testWidgets(
+    'in-paragraph cards preserve text positions, IME cancel and language menu',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(1110, 1500));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final fixture = (await tester.runAsync(IsolatedWorkspace.create))!;
+      addTearDown(fixture.dispose);
+      final browser = WorkspaceBrowser(fixture.store);
+      addTearDown(browser.dispose);
+      await tester.runAsync(() async {
+        await File('${fixture.store.root.path}/seat.html')
+            .writeAsString('<p>Seats</p>');
+      });
+      const marker = '![[seat.html]]';
+      const raw = '```dart\nint x = 1;\n```\n\n前文\n$marker\n$marker\n后文';
+      final session = DocumentSession('flow.md', raw, utf8.encode(raw), false);
+      final source = SourceTextController(session);
+      final controller = (await tester.runAsync(
+        () => LiveDocumentController.create(source),
+      ))!;
+      addTearDown(() {
+        controller.dispose();
+        source.dispose();
+        session.dispose();
+      });
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: ThemeData(platform: TargetPlatform.windows),
+          home: Scaffold(
+            body: LiveDocumentEditor(
+              controller: controller,
+              workspaceReferences: WorkspaceReferences(browser),
+              documentPath: session.path,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final refs = find.byType(InlineHtmlReference);
+      final surface = tester.renderObject<RenderFlarkSurface>(
+        find.byType(FlarkSurface),
+      );
+      final after = raw.indexOf('后文');
+      final first = raw.indexOf(marker);
+      final second = raw.lastIndexOf(marker);
+      void checkLayout() {
+        expect(refs, findsNWidgets(2));
+        final one = tester.getRect(refs.first);
+        final two = tester.getRect(refs.last);
+        final caret = surface.caretRectAt(after);
+        expect(one.bottom, lessThanOrEqualTo(two.top));
+        expect(
+          two.bottom,
+          lessThanOrEqualTo(surface.localToGlobal(caret.topLeft).dy),
+        );
+        expect(surface.sourceAt(caret.center), after);
+      }
+
+      checkLayout();
+      controller.input.command(live.SetSelection(first, first));
+      await tester.pumpAndSettle();
+      expect(surface.vertical(true), isTrue);
+      expect(controller.engine.selection.extent, second);
+      await tester.pumpAndSettle();
+      expect(surface.vertical(true), isTrue);
+      expect(controller.engine.selection.extent, after);
+      await tester.pumpAndSettle();
+      expect(surface.vertical(false), isTrue);
+      expect(controller.engine.selection.extent, second);
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Review local dependencies').first);
+      await waitFor(tester, find.text('Run offline'));
+      await tester.tap(find.text('Run offline'));
+      await waitFor(tester, find.text('Run just once'));
+      await tester.tap(find.text('Run just once'));
+      final pages = find.byType(OfflineHtmlSurface);
+      await waitFor(tester, pages);
+      await tester.pumpAndSettle();
+      checkLayout();
+      final page = tester.element(pages);
+      final textStart = raw.indexOf('前文');
+      final input = controller.input;
+      input.command(live.SetSelection(textStart, textStart));
+      input.receive(
+        input.value
+            .replaced(input.value.selection, 'n')
+            .copyWith(
+              composing: TextRange(start: textStart, end: textStart + 1),
+            ),
+      );
+      await tester.pumpAndSettle();
+      expect(tester.element(pages), same(page));
+      input.receive(
+        input.value
+            .replaced(input.value.composing, 'ni')
+            .copyWith(
+              composing: TextRange(start: textStart, end: textStart + 2),
+            ),
+      );
+      await tester.pumpAndSettle();
+      expect(tester.element(pages), same(page));
+      input.finishComposition(cancel: true);
+      await tester.pumpAndSettle();
+      expect(session.text, raw);
+      expect(tester.element(pages), same(page));
+
+      final row = controller.engine.document.projection.rows.firstWhere(
+        (row) => row.fenced,
+      );
+      Future<void> languageMenu() async {
+        final label = surface.codeLanguageRect(row.index)!;
+        await tester.tapAt(
+          surface.localToGlobal(label.centerLeft + const Offset(10, 0)),
+        );
+        await tester.pumpAndSettle();
+        expect(find.byType(TextField), findsOneWidget);
+        expect((page.widget as OfflineHtmlSurface).visible, isFalse);
+      }
+
+      await languageMenu();
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      expect(find.byType(TextField), findsNothing);
+      expect((page.widget as OfflineHtmlSurface).visible, isTrue);
+      await languageMenu();
+      await tester.enterText(find.byType(TextField), 'py');
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Python'));
+      await tester.pumpAndSettle();
+      expect(session.text, raw.replaceFirst('dart', 'python'));
+      expect(tester.element(pages), same(page));
+      expect((page.widget as OfflineHtmlSurface).visible, isTrue);
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
 
   testWidgets('missing or changed HTML never runs the unreviewed version', (
     tester,

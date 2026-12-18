@@ -64,6 +64,7 @@ class FlarkEditorWidget extends StatefulWidget {
     this.onCodeLanguagePressed,
     this.fencePreviewBuilder,
     this.blockInsets = const {},
+    this.inlineBlocks = const {},
     this.hiddenBlockSources = const {},
     this.onHostBlockPaint,
     this.onOpenFencePreview,
@@ -124,7 +125,8 @@ class FlarkEditorWidget extends StatefulWidget {
   final void Function(Offset, ProjectedRow)? onCodeBlockContextMenuRequested;
   final ValueChanged<ProjectedRow>? onCodeLanguagePressed;
   final FencePreviewBuilder? fencePreviewBuilder;
-  final Map<int, double> blockInsets;
+  final Map<int, FlarkBlockInset> blockInsets;
+  final Map<int, List<FlarkInlineBlock>> inlineBlocks;
   final Set<int> hiddenBlockSources;
   final VoidCallback? onHostBlockPaint;
 
@@ -2494,6 +2496,7 @@ class FlarkEditorWidgetState extends State<FlarkEditorWidget> {
                                     controller: c,
                                     editingCodeRow: widget.editingCodeRow,
                                     blockInsets: widget.blockInsets,
+                                    inlineBlocks: widget.inlineBlocks,
                                     hiddenBlockSources:
                                         widget.hiddenBlockSources,
                                     onHostBlockPaint: widget.onHostBlockPaint,

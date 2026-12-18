@@ -12,6 +12,8 @@ export 'src/surface.dart'
         FencePreview,
         FencePreviewBuilder,
         FlarkPaintObservation,
+        FlarkInlineBlock,
+        FlarkBlockInset,
         FlarkSearchHighlights,
         FlarkImageObservation;
 
