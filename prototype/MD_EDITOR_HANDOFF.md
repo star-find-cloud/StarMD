@@ -4,7 +4,7 @@
 
 **用户已通过[源码、反查、依赖及单次运行确认原型](inline-html/references.html)验收，Dot 现在可以修改这部分正式 UI。** 采用设计提交 `498e09e7b7cc169b9e9f66adcc5d6e39ff218cef`。文件查看以 `references.html` 为准，不沿用早期插入样稿的文件弹窗。样稿中的审阅工具、固定样例、默认展开反查和「演示结束」均不进入产品。
 
-**离线运行与文件查看界面复验退回，仍在节点 3。** Dot 在 GitHub `dot/md-inline-html` 从 `a2c2bef3acc110d441bb34c79ec1558cc1855709` 继续，按[本次复验结论、截图及补测](acceptance/OFFLINE_REVIEW_2.md)整改后回报完整 SHA。优先解决窄屏显示旧版却运行新版、刷新结果过期和压缩源码分页卡顿，再核对已批准的界面细节。上次功能验收通过的提交仍为 `d818d03636b314229d982003058c7adf2f395c1f`。保留通过的修复，未明确放行前不启动正文原位渲染（节点 4）、插入面板或菜单改版。
+**离线运行与文件查看界面还需整改，仍在节点 3。** Dot 在 GitHub `dot/md-inline-html` 从 `587d6f82b1103cd6b34d0460709e919b449e7a16` 继续。上轮 7 项补测已通过。按[本次复验结论、截图及补测](acceptance/OFFLINE_REVIEW_3.md)修复旧检查覆盖新详情、关闭后再次查找沿用旧结果、窄屏变更提示被挡住这三处问题，回报完整 SHA。上次放行的提交仍为 `d818d03636b314229d982003058c7adf2f395c1f`。保留通过的修复，未明确放行前不启动正文原位渲染（节点 4）、插入面板或菜单改版。
 
 StarMD 的黑白灰样式只适用于应用控件。项目内 HTML 画面始终按页面自身 CSS 和资源呈现，保留原始颜色、滤镜及交互状态。不要统一去色或强制恢复彩色。原选座示例明确声明了灰度滤镜，验收时也要用彩色对照样本核对。
 
@@ -68,7 +68,7 @@ git ls-remote --heads github refs/heads/dot/md-inline-html
 
 ### 3. 本地 HTML 与 JS 的离线运行边界
 
-按[最新复验结论](acceptance/OFFLINE_REVIEW_2.md)整改，并保留[首次验收](acceptance/OFFLINE_REVIEW.md)涉及的回归。交付能在正式客户端内复验、可供后续 Markdown 正文复用的本地页面运行能力。现有 Debug 快照预览只可作为对照。请说明从 `lib/main.dart` 到达实际运行界面的操作路径。
+按[最新复验结论](acceptance/OFFLINE_REVIEW_3.md)整改，并保留[上轮复验](acceptance/OFFLINE_REVIEW_2.md)和[首次验收](acceptance/OFFLINE_REVIEW.md)涉及的回归。交付能在正式客户端内复验、可供后续 Markdown 正文复用的本地页面运行能力。现有 Debug 快照预览只可作为对照。请说明从 `lib/main.dart` 到达实际运行界面的操作路径。
 
 - 用设计分支的[选座页](inline-html/原型/选座.html)和[独立脚本](inline-html/原型/scripts/seats.js)做离线样例。原始选中 C4、C5，合计 76 元。再选 C6 应变为 114 元，能取消、确认并返回改选。用户只引用 HTML，页面自己加载相对 JS。另验同目录及跨目录的本地样式和图片，资源路径以声明它的文件为起点。
 - 复用用户授权和信任约束，浏览文件树、检查依赖、读取源码均不执行脚本。未信任内容不能自动运行。允许项目内合法相对路径，保持目录、符号链接和单文件授权边界。打开的页面不能获取宿主文件、文档写入、凭据、Git 或 Agent 工具权限。
