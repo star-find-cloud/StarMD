@@ -1978,12 +1978,29 @@ class RenderFlarkSurface extends RenderBox
     return _fenceBoundaryAt(point);
   }
 
-  bool place(Offset point, {bool extend = false}) {
+  bool place(Offset point, {bool extend = false, int? extendFrom}) {
     _prepareRows();
-    if (_fenceBoundaryAt(point) case final before? when !extend) {
-      return (controller as FlarkController).placeAtFenceBoundary(
-        before: before,
-      );
+    if (_fenceBoundaryAt(point) case final before?) {
+      final edge = before ? 0 : controller.text.length;
+      final base =
+          extendFrom ??
+          switch (_fenceBoundaryBefore) {
+            true => 0,
+            false => controller.text.length,
+            null => _snapshot.selection.base,
+          };
+      if (!extend || base == edge) {
+        return (controller as FlarkController).placeAtFenceBoundary(
+          before: before,
+        );
+      }
+      return controller.command(SetSelection(base, edge));
+    }
+    if (extendFrom != null) {
+      final hit = _hitAt(point);
+      final changed = controller.command(SetSelection(extendFrom, hit.source));
+      _placed(upstream: hit.lineEnd);
+      return changed;
     }
     final layout = _rowAt(point), row = layout.row;
     if (!layout.showSource || layout.previewRect.contains(point)) {

@@ -245,6 +245,139 @@ void main() {
     });
   }
 
+  for (final before in [true, false]) {
+    for (final dx in [1.0, 24.0]) {
+      testWidgets(
+        'mouse movement within the same fence margin ($before, $dx)',
+        (tester) async {
+          const text = '~~~dart\ncode\n~~~';
+          final (session, doc) = await _open(tester, text);
+          final surface = _surface(tester);
+          final origin = surface.localToGlobal(Offset(35, before ? 12 : 300));
+          final gesture = await tester.startGesture(
+            origin,
+            kind: PointerDeviceKind.mouse,
+          );
+          await gesture.moveBy(Offset(dx, 0));
+          await gesture.up();
+          await tester.pumpAndSettle();
+          expect(doc.input.fenceBoundaryBefore, before);
+          expect(doc.input.selectedText, isEmpty);
+          expect(session.revision, 0);
+          doc.input.command(const live.InsertText('正文'));
+          expect(session.text, before ? '正文\n$text' : '$text\n正文');
+          doc.input.command(const live.Undo());
+          expect(session.text, text);
+          await tester.pumpWidget(const SizedBox());
+        },
+      );
+    }
+
+    testWidgets(
+      'dragging across the fence edge selects from the real edge ($before)',
+      (tester) async {
+        const text = '~~~dart\ncode\n~~~';
+        final (session, doc) = await _open(tester, text);
+        final surface = _surface(tester);
+        final origin = surface.localToGlobal(Offset(35, before ? 12 : 300));
+        final body = surface.localToGlobal(
+          surface.caretRectAt(text.indexOf('code') + 2).center,
+        );
+        final gesture = await tester.startGesture(
+          origin,
+          kind: PointerDeviceKind.mouse,
+        );
+        await gesture.moveTo(body);
+        await tester.pumpAndSettle();
+        expect(doc.input.fenceBoundaryBefore, isNull);
+        expect(doc.input.selectedText, before ? 'co' : 'de');
+        expect(doc.engine.selection.isCollapsed, isFalse);
+        await gesture.moveTo(origin);
+        await gesture.up();
+        await tester.pumpAndSettle();
+        expect(doc.input.fenceBoundaryBefore, before);
+        expect(doc.input.selectedText, isEmpty);
+        expect(session.revision, 0);
+        await tester.pumpWidget(const SizedBox());
+      },
+    );
+
+    testWidgets('fence margin ignores formatting and outdent keys ($before)', (
+      tester,
+    ) async {
+      const text = '~~~dart\n    code\n~~~';
+      final (session, doc) = await _open(tester, text);
+      final surface = _surface(tester);
+      await tester.tapAt(
+        surface.localToGlobal(Offset(35, before ? 12 : 300)),
+        kind: PointerDeviceKind.mouse,
+      );
+      await tester.pumpAndSettle();
+      for (final (modifier, key) in [
+        (LogicalKeyboardKey.shiftLeft, LogicalKeyboardKey.tab),
+        (LogicalKeyboardKey.controlLeft, LogicalKeyboardKey.keyB),
+        (LogicalKeyboardKey.controlLeft, LogicalKeyboardKey.keyI),
+      ]) {
+        await _shortcut(tester, modifier, key);
+        expect(doc.input.fenceBoundaryBefore, before);
+        expect(doc.input.selectedText, isEmpty);
+        expect(session.text, text);
+        expect(session.revision, 0);
+        expect(doc.engine.history.canUndo, isFalse);
+      }
+      doc.input.command(const live.Paste('正文'));
+      expect(session.text, before ? '正文\n$text' : '$text\n正文');
+      await tester.pumpWidget(const SizedBox());
+    });
+
+    testWidgets(
+      'Ctrl+A from a fence margin includes the whole source ($before)',
+      (tester) async {
+        const code = '~~~dart\n    code\n~~~';
+        final text = before ? '$code\nafter' : 'above\n$code';
+        final (session, doc) = await _open(tester, text);
+        final surface = _surface(tester);
+        await tester.tapAt(
+          surface.localToGlobal(Offset(35, before ? 12 : 300)),
+          kind: PointerDeviceKind.mouse,
+        );
+        await tester.pumpAndSettle();
+        expect(doc.input.fenceBoundaryBefore, before);
+        await _shortcut(
+          tester,
+          LogicalKeyboardKey.controlLeft,
+          LogicalKeyboardKey.keyA,
+        );
+        expect(doc.copySelectionText(), text);
+        expect(session.revision, 0);
+        expect(doc.engine.history.canUndo, isFalse);
+        await tester.pumpWidget(const SizedBox());
+      },
+    );
+  }
+
+  testWidgets('Ctrl+A inside a fence selects code before the whole source', (
+    tester,
+  ) async {
+    const text = '~~~dart\ncode\n~~~\nafter';
+    final (session, doc) = await _open(tester, text);
+    doc.input.command(const live.PlaceCaret(0, 1));
+    await _shortcut(
+      tester,
+      LogicalKeyboardKey.controlLeft,
+      LogicalKeyboardKey.keyA,
+    );
+    expect(doc.input.selectedText, 'code');
+    await _shortcut(
+      tester,
+      LogicalKeyboardKey.controlLeft,
+      LogicalKeyboardKey.keyA,
+    );
+    expect(doc.copySelectionText(), text);
+    expect(session.revision, 0);
+    await tester.pumpWidget(const SizedBox());
+  });
+
   testWidgets('hand-typed fence completion exits in both directions', (
     tester,
   ) async {
@@ -402,6 +535,20 @@ void main() {
       },
     );
   }
+}
+
+Future<void> _shortcut(
+  WidgetTester tester,
+  LogicalKeyboardKey modifier,
+  LogicalKeyboardKey key,
+) async {
+  await tester.sendKeyDownEvent(modifier);
+  try {
+    await tester.sendKeyEvent(key);
+  } finally {
+    await tester.sendKeyUpEvent(modifier);
+  }
+  await tester.pumpAndSettle();
 }
 
 RenderFlarkSurface _surface(WidgetTester tester) =>

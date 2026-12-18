@@ -229,6 +229,7 @@ class FlarkController extends ChangeNotifier implements FlarkSurfaceController {
       if (expectedRevision != null && expectedRevision != editor.revision) {
         return false;
       }
+      final edge = before ? 0 : text.length;
       final inserted = switch (command) {
         InsertText(:final text) || Paste(:final text) =>
           text.replaceAll('\r\n', '\n').replaceAll('\r', '\n'),
@@ -237,7 +238,6 @@ class FlarkController extends ChangeNotifier implements FlarkSurfaceController {
       };
       if (inserted != null) {
         if (inserted.isEmpty) return false;
-        final edge = before ? 0 : text.length;
         final changed = editor.replaceSourceRange(
           edge,
           edge,
@@ -248,24 +248,56 @@ class FlarkController extends ChangeNotifier implements FlarkSurfaceController {
           editor.apply(SetSelection.caret(inserted.length));
         return changed;
       }
-      if ((before ? command is DeleteBackward : command is DeleteForward) ||
-          command is Undo && !editor.history.canUndo ||
-          command is Redo && !editor.history.canRedo ||
-          command is MoveCaret &&
-              command.direction ==
-                  (before ? MoveDirection.backward : MoveDirection.forward) &&
-              !command.extend) {
-        return false;
+      // The kernel caret is parked in the adjacent code row. Only explicit
+      // movement, selection or history commands may use it; paragraph-local
+      // commands must not fall through and edit or retarget the code.
+      switch (command) {
+        case DeleteBackward() || DeleteForward() || MoveCaret():
+          final outward = switch (command) {
+            DeleteBackward() => before,
+            DeleteForward() => !before,
+            MoveCaret(:final direction) =>
+              direction ==
+                  (before ? MoveDirection.backward : MoveDirection.forward),
+            _ => false,
+          };
+          if (outward) return false;
+          final rows = editor.document.projection.rows;
+          final row = before ? rows.first : rows.last;
+          final offset = before ? 0 : row.text.length;
+          if (command case MoveCaret(extend: true)) {
+            final target = row.sourceForDisplay(offset);
+            if (target == edge) return false;
+            command = SetSelection(edge, target);
+          } else {
+            command = PlaceCaret(row.index, offset);
+          }
+        case SelectAll():
+          command = SetSelection(0, text.length);
+        case PlaceCaret(
+          :final row,
+          :final offset,
+          :final leadingHalf,
+          extend: true,
+        ):
+          final target = editor.document.pointerAnchorAt(
+            row,
+            offset,
+            leadingHalf: leadingHalf,
+          );
+          if (target == edge) return false;
+          command = SetSelection(edge, target);
+        case SetSelection(:final base, :final extent):
+          if (base == edge && extent == edge) return false;
+        case Undo() when editor.history.canUndo:
+        case Redo() when editor.history.canRedo:
+        case PlaceCaret():
+        case ReplaceRange():
+          break;
+        default:
+          return false;
       }
       _boundaryCaret = null;
-      if (command is DeleteBackward ||
-          command is DeleteForward ||
-          command is MoveCaret && !command.extend) {
-        final rows = editor.document.projection.rows;
-        final row = before ? rows.first : rows.last;
-        editor.apply(PlaceCaret(row.index, before ? 0 : row.text.length));
-        return true;
-      }
     }
     // Undo with nothing to undo (Command-Z on a fresh document) is no edit
     // refused: it said "This edit needs source mode."

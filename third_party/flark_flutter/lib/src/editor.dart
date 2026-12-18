@@ -403,6 +403,7 @@ class FlarkEditorWidgetState extends State<FlarkEditorWidget> {
   /// starts from wherever the caret then is.
   ({double x, FlarkController controller, int revision})? _goal;
   bool _dragging = false;
+  int? _dragFenceAnchor;
 
   /// A touch on the document that has not moved past the touch slop, and
   /// how far the document has scrolled under it. Touch presses when it
@@ -958,7 +959,11 @@ class FlarkEditorWidgetState extends State<FlarkEditorWidget> {
       return;
     }
     _dragging = drag;
-    surface.place(point, extend: HardwareKeyboard.instance.isShiftPressed);
+    final extend = HardwareKeyboard.instance.isShiftPressed;
+    surface.place(point, extend: extend);
+    _dragFenceAnchor = drag && !extend && c.fenceBoundaryBefore != null
+        ? c.value.selection.baseOffset
+        : null;
     // A hit past a wrapped line's end can leave the caret where it was and
     // move only the line it is drawn on, which the input method follows.
     _scheduleGeometry();
@@ -1632,6 +1637,7 @@ class FlarkEditorWidgetState extends State<FlarkEditorWidget> {
   }
 
   void _tab(bool backward) {
+    if (c.fenceBoundaryBefore != null) return;
     if (!c.editor.sourceMode) {
       final row = c.editor.document.caretRow;
       if (row.kind == RowKind.tableCell) {
@@ -1815,7 +1821,7 @@ class FlarkEditorWidgetState extends State<FlarkEditorWidget> {
       if (documentStart || documentEnd) {
         final target = documentEnd ? c.text.length : 0;
         _command(
-          SetSelection(shift ? c.editor.selection.base : target, target),
+          SetSelection(shift ? c.value.selection.baseOffset : target, target),
         );
       } else if (key == LogicalKeyboardKey.keyA) {
         _selectAll();
@@ -2390,6 +2396,7 @@ class FlarkEditorWidgetState extends State<FlarkEditorWidget> {
                               surface.place(
                                 surface.globalToLocal(event.position),
                                 extend: true,
+                                extendFrom: _dragFenceAnchor,
                               );
                               _scheduleGeometry();
                             }
@@ -2407,6 +2414,7 @@ class FlarkEditorWidgetState extends State<FlarkEditorWidget> {
                             _press(touch.position, touch: true);
                           }
                           _dragging = false;
+                          _dragFenceAnchor = null;
                           final pressedLink = _pressedLink;
                           _pressedLink = null;
                           if (pressedLink != null) {
@@ -2431,6 +2439,7 @@ class FlarkEditorWidgetState extends State<FlarkEditorWidget> {
                           _touch = null;
                           _pressedLink = null;
                           _dragging = false;
+                          _dragFenceAnchor = null;
                           _pressedImage = null;
                         },
                         child: NotificationListener<Notification>(
