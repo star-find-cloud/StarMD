@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:convert';
 
 import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/material.dart';
@@ -42,7 +41,10 @@ class _WorkspaceResourcePageState extends State<WorkspaceResourcePage> {
 
   late final Future<List<WorkspaceReference>> _markdownLinks = widget.references
       .markdownReferences(widget.path, widget.markdownSource!);
-  late Future<String> _source = widget.references.readSource(widget.path);
+  late var _entry = widget.references.readHtmlSource(widget.path);
+  late Future<String> _source = kind == WorkspaceResourceKind.html
+      ? _entry.then((entry) => entry.text)
+      : widget.references.readSource(widget.path);
   late bool _panel = kind == WorkspaceResourceKind.html;
   bool _tree = true;
   bool _running = false;
@@ -64,7 +66,13 @@ class _WorkspaceResourcePageState extends State<WorkspaceResourcePage> {
   ValueNotifier<Future<HtmlInspection>> _inspect(String path) =>
       _inspections.putIfAbsent(
         path,
-        () => ValueNotifier(widget.references.inspectHtml(path)),
+        () => ValueNotifier(
+          path == widget.path && kind == WorkspaceResourceKind.html
+              ? _entry.then(
+                  (entry) => widget.references.inspectHtml(path, source: entry),
+                )
+              : widget.references.inspectHtml(path),
+        ),
       );
 
   void _open(String path) {
@@ -87,6 +95,13 @@ class _WorkspaceResourcePageState extends State<WorkspaceResourcePage> {
 
   void _lookup({bool fresh = false}) {
     if (!active || !fresh && _users.value != null) return;
+    if (fresh) {
+      // The published list and any re-opened detail belong to this lookup.
+      for (final inspection in _inspections.values) {
+        inspection.dispose();
+      }
+      _inspections.clear();
+    }
     late final Future<ScriptUsers> search;
     bool current() => active && identical(_users.value, search);
     search = Future<void>.value().then((_) async {
@@ -101,7 +116,10 @@ class _WorkspaceResourcePageState extends State<WorkspaceResourcePage> {
     String path,
     HtmlInspection seen,
   ) async {
-    final refreshed = widget.references.inspectHtml(path);
+    final entry = widget.references.readHtmlSource(path);
+    final refreshed = entry.then(
+      (source) => widget.references.inspectHtml(path, source: source),
+    );
     try {
       final latest = await refreshed;
       if (!mounted || !widget.current()) return false;
@@ -114,9 +132,8 @@ class _WorkspaceResourcePageState extends State<WorkspaceResourcePage> {
       }
       if (path == widget.path && !listEquals(seen.bytes, latest.bytes)) {
         setState(() {
-          _source = Future.value(
-            utf8.decode(latest.bytes, allowMalformed: true),
-          );
+          _entry = entry;
+          _source = entry.then((source) => source.text);
         });
       }
       ScaffoldMessenger.of(context)
@@ -197,7 +214,10 @@ class _WorkspaceResourcePageState extends State<WorkspaceResourcePage> {
 
   void _showPanel(Strings strings, bool desktop) {
     if (!active) return;
-    if (kind == WorkspaceResourceKind.script) _lookup();
+    if (kind == WorkspaceResourceKind.script) {
+      _details.value = null;
+      _lookup();
+    }
     if (desktop) {
       setState(() => _panel = !_panel);
       return;
@@ -354,10 +374,21 @@ class _WorkspaceResourcePageState extends State<WorkspaceResourcePage> {
     children: [
       Padding(
         padding: const EdgeInsets.fromLTRB(16, 6, 16, 10),
-        child: SelectableText(
-          widget.displayPath ?? widget.path,
-          key: const ValueKey('project-resource-path'),
-          style: Theme.of(context).textTheme.bodySmall,
+        child: Row(
+          children: [
+            Expanded(
+              child: SelectableText(
+                widget.displayPath ?? widget.path,
+                key: const ValueKey('project-resource-path'),
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
+            ),
+            const SizedBox(width: 8),
+            Text(
+              strings.get('projectReadOnlySource'),
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
+          ],
         ),
       ),
       const Divider(height: 1),
@@ -445,62 +476,76 @@ class _WorkspaceResourcePageState extends State<WorkspaceResourcePage> {
     ),
   );
 
-  Widget _scriptUsers(
-    Strings strings,
-  ) => ValueListenableBuilder<Future<ScriptUsers>?>(
-    valueListenable: _users,
-    builder: (context, future, _) => FutureBuilder<ScriptUsers>(
-      future: future,
-      builder: (_, snapshot) => _result(strings, snapshot, (data) {
-        final missing = [
-          for (final directory in data.unreadableDirectories)
-            (
-              directory.isEmpty ? strings.get('workspaceRoot') : '$directory/',
-              strings.get('projectReferenceUnreadable'),
-            ),
-          for (final path in data.unreadablePages)
-            (path, strings.get('projectReferenceUnreadable')),
-          for (final path in data.unparseablePages)
-            (path, strings.get('error_htmlDependenciesUnparseable')),
-        ];
-        return ListView.builder(
-          key: const PageStorageKey('project-script-users'),
-          padding: const EdgeInsets.all(8),
-          itemCount: 1 + missing.length + data.pages.length,
-          itemBuilder: (_, index) {
-            if (index == 0) {
-              if (data.incomplete) {
+  Widget _scriptUsers(Strings strings) =>
+      ValueListenableBuilder<Future<ScriptUsers>?>(
+        valueListenable: _users,
+        builder: (context, future, _) => FutureBuilder<ScriptUsers>(
+          future: future,
+          builder: (_, snapshot) => _result(strings, snapshot, (data) {
+            final missing = [
+              for (final directory in data.unreadableDirectories)
+                (
+                  directory.isEmpty
+                      ? strings.get('workspaceRoot')
+                      : '$directory/',
+                  strings.get('projectReferenceUnreadable'),
+                ),
+              for (final path in data.unreadablePages)
+                (path, strings.get('projectReferenceUnreadable')),
+              for (final path in data.unparseablePages)
+                (path, strings.get('error_htmlDependenciesUnparseable')),
+            ];
+            return ListView.builder(
+              key: const PageStorageKey('project-script-users'),
+              padding: const EdgeInsets.all(8),
+              itemCount: 1 + missing.length + data.pages.length,
+              itemBuilder: (_, index) {
+                if (index == 0) {
+                  if (data.incomplete) {
+                    return ListTile(
+                      leading: const Icon(Icons.warning_amber_outlined),
+                      title: Text(strings.get('projectScriptLookupIncomplete')),
+                      subtitle: data.unparseablePages.isEmpty
+                          ? null
+                          : Text(strings.get('projectUnparseableHtmlPages')),
+                      trailing: _retryLookup(strings),
+                    );
+                  }
+                  return data.pages.isEmpty
+                      ? ListTile(
+                          title: Text(strings.get('projectNoReferences')),
+                          trailing: _retryLookup(strings),
+                        )
+                      : ListTile(
+                          title: Text(
+                            strings.projectReferenceCount(data.pages.length),
+                          ),
+                        );
+                }
+                final row = index - 1;
+                if (row < missing.length) {
+                  return ListTile(
+                    title: Text(missing[row].$1),
+                    subtitle: Text(missing[row].$2),
+                  );
+                }
+                final path = data.pages[row - missing.length];
                 return ListTile(
-                  leading: const Icon(Icons.warning_amber_outlined),
-                  title: Text(strings.get('projectScriptLookupIncomplete')),
-                  subtitle: data.unparseablePages.isEmpty
-                      ? null
-                      : Text(strings.get('projectUnparseableHtmlPages')),
+                  leading: const Icon(Icons.web_outlined),
+                  title: Text(p.posix.basename(path)),
+                  subtitle: Text(path),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: active ? () => _details.value = path : null,
                 );
-              }
-              return data.pages.isEmpty
-                  ? ListTile(title: Text(strings.get('projectNoReferences')))
-                  : const SizedBox.shrink();
-            }
-            final row = index - 1;
-            if (row < missing.length) {
-              return ListTile(
-                title: Text(missing[row].$1),
-                subtitle: Text(missing[row].$2),
-              );
-            }
-            final path = data.pages[row - missing.length];
-            return ListTile(
-              leading: const Icon(Icons.web_outlined),
-              title: Text(p.posix.basename(path)),
-              subtitle: Text(path),
-              trailing: const Icon(Icons.chevron_right),
-              onTap: active ? () => _details.value = path : null,
+              },
             );
-          },
-        );
-      }),
-    ),
+          }),
+        ),
+      );
+
+  Widget _retryLookup(Strings strings) => TextButton(
+    onPressed: () => _lookup(fresh: true),
+    child: Text(strings.get('projectScriptLookupAgain')),
   );
 
   Widget _dependencies(
@@ -641,7 +686,8 @@ class _WorkspaceResourcePageState extends State<WorkspaceResourcePage> {
     bool selected = false,
   }) {
     final path = reference.path;
-    final opening = path != null && WorkspaceResourceKind.of(path) != null;
+    final opening =
+        !selected && path != null && WorkspaceResourceKind.of(path) != null;
     final message = switch (reference.status) {
       ReferenceStatus.local => null,
       ReferenceStatus.missing => strings.get('projectReferenceMissing'),
@@ -657,7 +703,11 @@ class _WorkspaceResourcePageState extends State<WorkspaceResourcePage> {
         reference.status == ReferenceStatus.local ? Icons.link : Icons.link_off,
       ),
       title: Text(path ?? reference.label ?? message!),
-      subtitle: path == null && reference.label != null ? Text(message!) : null,
+      subtitle: selected
+          ? Text(strings.get('projectCurrentScript'))
+          : path == null && reference.label != null
+          ? Text(message!)
+          : null,
       trailing: opening ? const Icon(Icons.chevron_right) : null,
       onTap: opening && active ? () => _open(path) : null,
     );

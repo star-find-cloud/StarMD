@@ -115,6 +115,12 @@ class Strings {
     return zh ? '刚刚' : 'Now';
   }
 
+  String projectReferenceCount(int count) => zh
+      ? '$count 个引用页面'
+      : count == 1
+      ? '1 referencing page'
+      : '$count referencing pages';
+
   String sourcePage(int page, int count) =>
       get('sourcePage')
           .replaceAll('{page}', '$page')
@@ -127,6 +133,8 @@ class Strings {
     'projectScriptUsers': 'Referencing pages',
     'projectReadOnlySource': 'Read-only source',
     'projectScriptLookup': 'Find references',
+    'projectScriptLookupAgain': 'Find again',
+    'projectCurrentScript': 'Current script',
     'projectCopySource': 'Copy source',
     'projectViewSource': 'View source',
     'projectDependencyScripts': 'Scripts',
@@ -141,8 +149,7 @@ class Strings {
     'offlineHtmlBlocked':
         'External or unauthorized resources or navigation were blocked.',
     'offlineHtmlUnavailable': 'Could not start or load the local page.',
-    'offlineHtmlDependenciesChanged':
-        'The page or its dependencies changed. Review the updated list before running.',
+    'offlineHtmlDependenciesChanged': 'The page or its dependencies changed. Review the updated list before running.',
     'projectNoReferences': 'No references found.',
     'projectUnparseableHtmlPages': 'HTML pages that could not be parsed:',
     'error_htmlDependenciesUnparseable': 'The HTML page could not be parsed.',
@@ -925,6 +932,8 @@ class Strings {
     'projectScriptUsers': '引用此脚本的页面',
     'projectReadOnlySource': '只读源码',
     'projectScriptLookup': '查找引用',
+    'projectScriptLookupAgain': '重新查找',
+    'projectCurrentScript': '当前脚本',
     'projectCopySource': '复制源码',
     'projectViewSource': '查看源码',
     'projectDependencyScripts': '脚本',

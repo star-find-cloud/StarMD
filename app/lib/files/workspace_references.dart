@@ -175,23 +175,30 @@ final class WorkspaceReferences {
   Future<List<WorkspaceReference>> htmlDependencies(String path) async =>
       (await inspectHtml(path)).links;
 
-  Future<HtmlInspection> inspectHtml(String path) async {
+  Future<({Uint8List bytes, String text})> readHtmlSource(String path) async {
     if (WorkspaceResourceKind.of(path) != WorkspaceResourceKind.html ||
         !visiblePath(path)) {
       throw const AppError(AppErrorCode.linkUnavailable);
     }
-    final Uint8List bytes;
     try {
       final file = await _store.resolve(path, markdownOnly: false);
-      bytes = await file.readAsBytes();
+      final bytes = await file.readAsBytes();
+      return (bytes: bytes, text: utf8.decode(bytes, allowMalformed: true));
     } on FileSystemException {
       throw const AppError(AppErrorCode.storageFailed);
     }
+  }
+
+  Future<HtmlInspection> inspectHtml(
+    String path, {
+    ({Uint8List bytes, String text})? source,
+  }) async {
+    final snapshot = source ?? await readHtmlSource(path);
     return (
-      bytes: bytes,
+      bytes: snapshot.bytes,
       links: [
         for (final reference in await _parseSource(
-          utf8.decode(bytes, allowMalformed: true),
+          snapshot.text,
           scriptsOnly: false,
         ))
           await resolve(path, reference),

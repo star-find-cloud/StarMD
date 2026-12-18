@@ -37,15 +37,22 @@ class _WorkspaceResourceSourceState extends State<WorkspaceResourceSource> {
   int _page = 0;
   final _scroll = ScrollController();
 
-  static List<({int start, int end, int firstLine})> _split(String source) {
-    final pages = <({int start, int end, int firstLine})>[];
+  static List<({int start, int end, int firstLine, int lineCount})> _split(
+    String source,
+  ) {
+    final pages = <({int start, int end, int firstLine, int lineCount})>[];
     var start = 0;
     var line = 1;
     do {
       var end = math.min(start + _pageUnits, source.length);
       if (end < source.length) {
-        final newline = source.lastIndexOf('\n', end - 1);
-        if (newline > start) {
+        // Search only this page, not the entire file prefix. A compressed
+        // single line must have the same linear cost as multiline source.
+        var newline = end - 1;
+        while (newline >= start && !_endsLine(source, newline)) {
+          newline--;
+        }
+        if (newline >= start) {
           end = newline + 1;
         } else {
           final unit = source.codeUnitAt(end);
@@ -55,19 +62,32 @@ class _WorkspaceResourceSourceState extends State<WorkspaceResourceSource> {
           }
         }
       }
-      pages.add((start: start, end: end, firstLine: line));
+      var breaks = 0;
       for (var position = start; position < end; position++) {
-        final unit = source.codeUnitAt(position);
-        if (unit == 10 ||
-            unit == 13 &&
-                (position + 1 == source.length ||
-                    source.codeUnitAt(position + 1) != 10)) {
-          line++;
-        }
+        if (_endsLine(source, position)) breaks++;
       }
+      // A nonfinal page ending at a line break doesn't own the blank row
+      // after it. At EOF, retain the empty last line when there is one.
+      final continuesOnNextLine =
+          end < source.length && _endsLine(source, end - 1);
+      pages.add((
+        start: start,
+        end: end,
+        firstLine: line,
+        lineCount: breaks + (continuesOnNextLine ? 0 : 1),
+      ));
+      line += breaks;
       start = end;
     } while (start < source.length);
     return pages;
+  }
+
+  static bool _endsLine(String source, int position) {
+    final unit = source.codeUnitAt(position);
+    return unit == 10 ||
+        unit == 13 &&
+            (position + 1 == source.length ||
+                source.codeUnitAt(position + 1) != 10);
   }
 
   Future<List<CodeToken>> _highlight(int page) {
@@ -110,12 +130,6 @@ class _WorkspaceResourceSourceState extends State<WorkspaceResourceSource> {
   @override
   Widget build(BuildContext context) {
     final part = _pages[_page];
-    final value = widget.source.substring(part.start, part.end);
-    final count =
-        '\n'
-            .allMatches(value.replaceAll('\r\n', '\n').replaceAll('\r', '\n'))
-            .length +
-        1;
     final theme = FlarkThemeData.resolve(context);
     final style = TextStyle(
       fontFamily: 'monospace',
@@ -162,7 +176,7 @@ class _WorkspaceResourceSourceState extends State<WorkspaceResourceSource> {
                       color: context.panelColor,
                       child: Text(
                         List.generate(
-                          count,
+                          part.lineCount,
                           (i) => '${part.firstLine + i}',
                         ).join('\n'),
                         textAlign: TextAlign.right,

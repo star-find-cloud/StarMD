@@ -47,23 +47,35 @@ void main() {
             widget.textSpan?.toPlainText() == 'const seats = 1;',
       );
       await _wait(tester, script.hitTestable());
+      expect(
+        find.descendant(
+          of: find.byWidgetPredicate(
+            (widget) =>
+                widget is WorkspaceResourcePage &&
+                widget.path == 'scripts/seats.js',
+          ),
+          matching: find.text('Read-only source'),
+        ),
+        findsOneWidget,
+      );
       expect(find.byType(TextField), findsNothing);
       await _tap(tester, find.text('Find references'));
       await _wait(tester, find.text('demo/seat.html'));
+      expect(find.text('1 referencing page'), findsOneWidget);
       expect(find.text('other/seat.html'), findsNothing);
       await _tap(tester, find.text('demo/seat.html'));
       await _wait(tester, find.text('View source'));
-      expect(
-        tester
-            .widgetList<ListTile>(find.byType(ListTile))
-            .any(
-              (tile) =>
-                  tile.selected &&
-                  tile.title is Text &&
-                  (tile.title! as Text).data == 'scripts/seats.js',
-            ),
-        isTrue,
-      );
+      final currentScript = tester
+          .widgetList<ListTile>(find.byType(ListTile))
+          .singleWhere(
+            (tile) =>
+                tile.selected &&
+                tile.title is Text &&
+                (tile.title! as Text).data == 'scripts/seats.js',
+          );
+      expect(currentScript.onTap, isNull);
+      expect(currentScript.trailing, isNull);
+      expect(find.text('Current script'), findsOneWidget);
       await tester.binding.setSurfaceSize(const Size(760, 850));
       await tester.pump(const Duration(milliseconds: 350));
       expect(script.hitTestable(), findsOneWidget);
@@ -71,6 +83,10 @@ void main() {
       await tester.binding.setSurfaceSize(const Size(1150, 850));
       await _wait(tester, find.text('View source'));
       expect(script.hitTestable(), findsOneWidget);
+      await _tap(tester, find.byType(CloseButton));
+      await _tap(tester, find.text('Find references'));
+      expect(find.text('Referencing pages'), findsOneWidget);
+      expect(find.text('View source'), findsNothing);
       await tester.pumpWidget(const SizedBox());
     },
   );
@@ -111,6 +127,7 @@ void main() {
       findsOneWidget,
     );
     expect(find.text('No references found.'), findsNothing);
+    expect(find.text('Find again'), findsOneWidget);
     await tester.pumpWidget(const SizedBox());
   });
 
@@ -227,6 +244,52 @@ void main() {
       await tester.pumpWidget(const SizedBox());
     });
   }
+
+  testWidgets('first narrow dependency view uses the visible HTML snapshot', (
+    tester,
+  ) async {
+    final fixture = (await tester.runAsync(IsolatedWorkspace.create))!;
+    addTearDown(fixture.dispose);
+    final browser = WorkspaceBrowser(fixture.store);
+    addTearDown(browser.dispose);
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.binding.setSurfaceSize(const Size(390, 840));
+    final entry = File('${fixture.store.root.path}/index.html');
+    await tester.runAsync(() async {
+      await entry.writeAsString('<h1>A</h1>');
+      await tester.pumpWidget(
+        MaterialApp(
+          locale: const Locale('en'),
+          theme: ThemeData(platform: TargetPlatform.windows),
+          home: WorkspaceResourcePage(
+            references: WorkspaceReferences(browser),
+            path: 'index.html',
+            current: () => true,
+          ),
+        ),
+      );
+    });
+    Finder matchingSource(String source) => find.byWidgetPredicate(
+      (widget) =>
+          widget is SelectableText && widget.textSpan?.toPlainText() == source,
+      skipOffstage: false,
+    );
+    await _wait(tester, matchingSource('<h1>A</h1>'));
+    await tester.runAsync(() => entry.writeAsString('<h1>B</h1>'));
+    await _tap(tester, find.text('Local dependencies'));
+    await _tap(tester, find.text('Run offline'));
+    await _wait(tester, matchingSource('<h1>B</h1>'));
+    expect(find.text('Run just once'), findsNothing);
+    expect(find.byType(OfflineHtmlPage), findsNothing);
+    await _tap(tester, find.text('Run offline'));
+    await _tap(tester, find.text('Run just once'));
+    await _wait(tester, find.byType(OfflineHtmlPage));
+    final runtime = tester.widget<OfflineHtmlPage>(
+      find.byType(OfflineHtmlPage),
+    );
+    expect(String.fromCharCodes(runtime.approvedBytes!), '<h1>B</h1>');
+    await tester.pumpWidget(const SizedBox());
+  });
 
   testWidgets(
     'phone keeps source behind dependency sheet, copies original text without line numbers',

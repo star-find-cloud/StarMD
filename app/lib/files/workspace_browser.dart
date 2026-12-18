@@ -259,6 +259,8 @@ class WorkspaceBrowser extends ChangeNotifier {
     final indexed = _directories.toList()..sort();
     for (final path in ['', ...indexed]) {
       if (_disposed || !current()) return;
+      // Refreshing a parent can remove a subtree from this older snapshot.
+      if (path.isNotEmpty && !_directories.contains(path)) continue;
       try {
         await _refresh(path);
       } on AppError {

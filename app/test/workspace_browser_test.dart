@@ -52,6 +52,23 @@ void main() {
   });
   tearDown(() => browser.dispose());
 
+  test('refresh does not re-read a removed directory as unreadable', () async {
+    await browser.discover();
+    store.pages[''] = DirectoryPage(['other', 'updated'], ['readme.md'], false);
+    store.pages.remove('project');
+    store.pages.remove('project/deep');
+    store.pages['updated'] = DirectoryPage([], ['updated/note.md'], false);
+    store.pages.remove('other');
+    for (var i = 0; i < 2; i++) {
+      await browser.refreshIndex(current: () => true);
+      await browser.discover();
+      expect(browser.files, contains('updated/note.md'));
+      expect(browser.unreadableDirectories, ['other']);
+    }
+    expect(store.reads['project'], 1);
+    expect(store.reads['project/deep'], 1);
+  });
+
   test('root, expansion, indexing and preview share work on demand', () async {
     await browser.load('');
     expect(store.reads, {'': 1});
