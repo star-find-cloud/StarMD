@@ -6,6 +6,7 @@ extension _DocumentSaving on _HomeState {
     final session = sessions[selected];
     if (!mounted ||
         session == null ||
+        liveControllers[selected]?.dismissExpandedHtml != null ||
         event is! KeyDownEvent ||
         event.logicalKey != LogicalKeyboardKey.keyS ||
         !keys.isControlPressed ||

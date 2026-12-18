@@ -285,7 +285,9 @@ extension _DesktopDocumentWorkspace on _HomeState {
     _DocumentWorkspaceLayout layout,
     KeyEvent event,
   ) {
-    if (event is! KeyDownEvent || ModalRoute.of(context)?.isCurrent != true) {
+    if (event is! KeyDownEvent ||
+        ModalRoute.of(context)?.isCurrent != true ||
+        liveControllers[selected]?.dismissExpandedHtml != null) {
       return KeyEventResult.ignored;
     }
     final keys = HardwareKeyboard.instance;

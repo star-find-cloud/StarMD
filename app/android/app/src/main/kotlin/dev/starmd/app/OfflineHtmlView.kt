@@ -189,24 +189,29 @@ private class OfflineHtmlView(
             else declaredHeight = Number(match[2]);
           }
           let layoutWidth = viewport;
-          const columns = (node) => {
-            let previous;
+          const columnWidth = (node) => {
+            const shell = node.getBoundingClientRect();
+            let previous, left = shell.left, right = shell.right, paired = false;
             for (const child of node.children) {
               if (child.matches('img,table,svg,video,canvas,iframe,script,style')) continue;
               const rect = child.getBoundingClientRect();
               if (!rect.width || !rect.height) continue;
               if (previous && (rect.left >= previous.right || rect.right <= previous.left) &&
-                    rect.top < previous.bottom && rect.bottom > previous.top) return true;
+                    rect.top < previous.bottom && rect.bottom > previous.top) {
+                paired = true;
+                left = Math.min(left, previous.left, rect.left);
+                right = Math.max(right, previous.right, rect.right);
+              }
               previous = rect;
             }
-            return false;
+            return paired ? right - left : 0;
           };
           for (const node of [root, body]) {
             if (!node) continue;
             const minimum = getComputedStyle(node).minWidth;
             if (minimum.endsWith('px')) layoutWidth = Math.max(layoutWidth, parseFloat(minimum));
           }
-          if (body && columns(body)) layoutWidth = Math.max(layoutWidth, body.getBoundingClientRect().width);
+          if (body) layoutWidth = Math.max(layoutWidth, columnWidth(body));
           // Only consider the page shell, not nested overflows such as a
           // wide image or a table inside an otherwise responsive page.
           const sections = body ? Array.from(body.children).filter((child) =>
@@ -216,7 +221,7 @@ private class OfflineHtmlView(
           for (const section of sections) {
             if (!section.matches('main') &&
                 !(sections.length === 1 && section.matches('div,section,article'))) continue;
-            if (columns(section)) layoutWidth = Math.max(layoutWidth, section.getBoundingClientRect().width);
+            layoutWidth = Math.max(layoutWidth, columnWidth(section));
           }
           return {viewport, declaredWidth, declaredHeight, layoutWidth};
         })()

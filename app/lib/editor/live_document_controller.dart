@@ -48,6 +48,8 @@ class LiveDocumentController {
   ({int offset, double y, bool focused})? Function()? readViewport;
   ({int offset, double y, bool focused})? pendingViewport;
   VoidCallback? returnEditorFocus;
+  // Home intercepts route pops while a document is open.
+  bool Function()? dismissExpandedHtml;
   bool _editingFenceLanguage = false;
   void Function()? inputStateChanged;
   bool get editingFenceLanguage => _editingFenceLanguage;

@@ -36,7 +36,7 @@ class InlineHtmlReference extends StatefulWidget {
   final Rect clip;
   final ValueChanged<bool> onRunning;
   final ValueChanged<OfflineHtmlViewport> onDesktopViewport;
-  final ValueChanged<bool> onExpanded;
+  final ValueChanged<VoidCallback?> onExpanded;
   final VoidCallback? onReplace;
   final VoidCallback? onRemove;
 
@@ -54,6 +54,7 @@ class _InlineHtmlReferenceState extends State<InlineHtmlReference> {
   bool _running = false;
   final _portal = OverlayPortalController();
   final _runtime = GlobalKey();
+  final _previewFocus = FocusScopeNode(debugLabel: 'Expanded HTML preview');
   OfflineHtmlViewport? _desktopViewport;
   LocalHistoryEntry? _expandedHistory;
   FocusNode? _returnFocus;
@@ -86,11 +87,12 @@ class _InlineHtmlReferenceState extends State<InlineHtmlReference> {
       Theme.of(context).platform == TargetPlatform.android;
 
   void _setDesktopViewport(OfflineHtmlViewport viewport) {
-    final old = _desktopViewport;
+    // Fix the CSS size for this run. Measuring the fitted native view
+    // again must not recursively enlarge a page that uses viewport units.
     if (!_current ||
         !_running ||
         _portal.isShowing ||
-        old?.width == viewport.width && old?.height == viewport.height) {
+        _desktopViewport != null) {
       return;
     }
     setState(() => _desktopViewport = viewport);
@@ -106,7 +108,12 @@ class _InlineHtmlReferenceState extends State<InlineHtmlReference> {
       route.addLocalHistoryEntry(_expandedHistory!);
     }
     setState(_portal.show);
-    widget.onExpanded(true);
+    widget.onExpanded(_collapse);
+    // Let the overlay attach and the editor's ExcludeFocus take effect
+    // before moving focus. Otherwise the editor's blur can win this frame.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (_current && _portal.isShowing) _previewFocus.requestFocus();
+    });
   }
 
   void _collapse() {
@@ -122,7 +129,7 @@ class _InlineHtmlReferenceState extends State<InlineHtmlReference> {
     _expandedHistory = null;
     if (!mounted || _disposing || !_portal.isShowing) return;
     setState(_portal.hide);
-    widget.onExpanded(false);
+    widget.onExpanded(null);
     final previous = _returnFocus;
     _returnFocus = null;
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -136,6 +143,7 @@ class _InlineHtmlReferenceState extends State<InlineHtmlReference> {
   void dispose() {
     _disposing = true;
     _expandedHistory?.remove();
+    _previewFocus.dispose();
     super.dispose();
   }
 
@@ -181,35 +189,38 @@ class _InlineHtmlReferenceState extends State<InlineHtmlReference> {
                 ? 1
                 : 0,
             child: FocusScope(
-              autofocus: true,
-              child: CallbackShortcuts(
-                bindings: {
-                  const SingleActivator(LogicalKeyboardKey.escape): _collapse,
-                },
-                child: Material(
-                  color: Theme.of(context).colorScheme.surface,
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      Row(
-                        children: [
-                          TextButton.icon(
-                            onPressed: _collapse,
-                            icon: const Icon(Icons.arrow_back),
-                            label: Text(back),
+              node: _previewFocus,
+              onKeyEvent: (_, event) {
+                if (event is KeyDownEvent &&
+                    event.logicalKey == LogicalKeyboardKey.escape) {
+                  _collapse();
+                  return KeyEventResult.handled;
+                }
+                return KeyEventResult.ignored;
+              },
+              child: Material(
+                color: Theme.of(context).colorScheme.surface,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Row(
+                      children: [
+                        TextButton.icon(
+                          onPressed: _collapse,
+                          icon: const Icon(Icons.arrow_back),
+                          label: Text(back),
+                        ),
+                        Expanded(
+                          child: Text(
+                            _seen!.path,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
                           ),
-                          Expanded(
-                            child: Text(
-                              _seen!.path,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                          ),
-                        ],
-                      ),
-                      Expanded(child: _surface(expanded: true)),
-                    ],
-                  ),
+                        ),
+                      ],
+                    ),
+                    Expanded(child: _surface(expanded: true)),
+                  ],
                 ),
               ),
             ),

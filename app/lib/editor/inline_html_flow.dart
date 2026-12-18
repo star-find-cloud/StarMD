@@ -93,6 +93,31 @@ class _InlineHtmlFlowState extends State<InlineHtmlFlow> {
   bool? _sourceMode;
   bool _pending = false;
   _Slot? _expanded;
+  VoidCallback? _collapsePreview;
+
+  _Slot? get _activePreview {
+    final slot = _expanded;
+    return slot != null &&
+            !widget.controller.engine.sourceMode &&
+            _slots.containsValue(slot)
+        ? slot
+        : null;
+  }
+
+  bool _dismissExpandedHtml() {
+    final collapse = _collapsePreview;
+    if (_activePreview == null || collapse == null) return false;
+    collapse();
+    return true;
+  }
+
+  void _unbindPreview(LiveDocumentController controller) {
+    if (controller.dismissExpandedHtml == _dismissExpandedHtml) {
+      controller.dismissExpandedHtml = null;
+    }
+    _collapsePreview = null;
+    _expanded = null;
+  }
 
   @override
   void initState() {
@@ -103,6 +128,7 @@ class _InlineHtmlFlowState extends State<InlineHtmlFlow> {
   @override
   void dispose() {
     widget.controller.sourceChanges.removeListener(_moveSlots);
+    _unbindPreview(widget.controller);
     super.dispose();
   }
 
@@ -152,7 +178,7 @@ class _InlineHtmlFlowState extends State<InlineHtmlFlow> {
       _sourceMode = null;
       _blockRows = {};
       _lineAnchors = {};
-      _expanded = null;
+      _unbindPreview(oldWidget.controller);
     }
   }
 
@@ -170,7 +196,7 @@ class _InlineHtmlFlowState extends State<InlineHtmlFlow> {
       // Returning from source mode requires another explicit run.
       _slots = {};
       _projection = null;
-      _expanded = null;
+      _unbindPreview(widget.controller);
       return;
     }
     _projection = projection;
@@ -275,7 +301,9 @@ class _InlineHtmlFlowState extends State<InlineHtmlFlow> {
     _lineAnchors = lines;
     _slots = next;
     _positions = positions;
-    if (!_slots.containsValue(_expanded)) _expanded = null;
+    if (_expanded != null && _activePreview == null) {
+      _unbindPreview(widget.controller);
+    }
   }
 
   void _paint() {
@@ -314,37 +342,40 @@ class _InlineHtmlFlowState extends State<InlineHtmlFlow> {
         key: _host,
         fit: StackFit.expand,
         children: [
-          widget.editor(
-            _projection,
-            enabled
-                ? _blockRows.map(
-                    (row, source) => MapEntry(row, (
-                      source: source,
-                      height: _slots[source]!.height,
-                    )),
-                  )
-                : const {},
-            enabled
-                ? _lineAnchors.map(
-                    (row, anchors) => MapEntry(row, [
-                      for (final anchor in anchors)
-                        (
-                          source: anchor.source,
-                          after: anchor.after,
-                          height: _slots[anchor.source]!.height,
-                        ),
-                    ]),
-                  )
-                : const {},
-            enabled
-                ? {
-                    for (final entry in _slots.entries)
-                      if (entry.value.kind != _HtmlSlotKind.reference &&
-                          !entry.value.showSource)
-                        entry.key,
-                  }
-                : const {},
-            enabled && _slots.isNotEmpty ? _paint : null,
+          ExcludeFocus(
+            excluding: _activePreview != null,
+            child: widget.editor(
+              _projection,
+              enabled
+                  ? _blockRows.map(
+                      (row, source) => MapEntry(row, (
+                        source: source,
+                        height: _slots[source]!.height,
+                      )),
+                    )
+                  : const {},
+              enabled
+                  ? _lineAnchors.map(
+                      (row, anchors) => MapEntry(row, [
+                        for (final anchor in anchors)
+                          (
+                            source: anchor.source,
+                            after: anchor.after,
+                            height: _slots[anchor.source]!.height,
+                          ),
+                      ]),
+                    )
+                  : const {},
+              enabled
+                  ? {
+                      for (final entry in _slots.entries)
+                        if (entry.value.kind != _HtmlSlotKind.reference &&
+                            !entry.value.showSource)
+                          entry.key,
+                    }
+                  : const {},
+              enabled && _slots.isNotEmpty ? _paint : null,
+            ),
           ),
           if (enabled)
             for (final entry in _slots.entries)
@@ -377,6 +408,7 @@ class _InlineHtmlFlowState extends State<InlineHtmlFlow> {
         );
       }
 
+      final active = _activePreview;
       return InlineHtmlReference(
         references: widget.references!,
         document: widget.document!,
@@ -388,21 +420,26 @@ class _InlineHtmlFlowState extends State<InlineHtmlFlow> {
             _slots.containsValue(slot) &&
             (widget.current?.call() ?? true),
         clip: _clip,
+        // Workspace panels may cover the inline cards, not the preview
+        // above them. The native surface also checks the current route.
         visible:
-            !widget.covered &&
-            (_expanded == slot ||
-                (_expanded == null && _positions.containsKey(start))),
+            active == slot ||
+            (!widget.covered &&
+                active == null &&
+                _positions.containsKey(start)),
         onRunning: (value) => setState(() {
           slot.running = value;
           if (!value) slot.desktopViewport = null;
         }),
         onDesktopViewport: (layout) =>
             setState(() => slot.desktopViewport = layout),
-        onExpanded: (value) => setState(() {
-          if (value) {
+        onExpanded: (collapse) => setState(() {
+          if (collapse != null) {
             _expanded = slot;
+            _collapsePreview = collapse;
+            widget.controller.dismissExpandedHtml = _dismissExpandedHtml;
           } else if (_expanded == slot) {
-            _expanded = null;
+            _unbindPreview(widget.controller);
           }
         }),
       );

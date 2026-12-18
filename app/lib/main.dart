@@ -1145,6 +1145,7 @@ class _HomeState extends State<Home> {
         keys.isMetaPressed ||
         !documentFindActive ||
         !documentFindCanEdit ||
+        liveControllers[selected]?.dismissExpandedHtml != null ||
         !_documentSearch.replacementUndoShortcut) {
       return KeyEventResult.ignored;
     }

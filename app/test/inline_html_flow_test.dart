@@ -96,6 +96,14 @@ void main() {
       const OfflineHtmlViewport(960, 480),
     );
     await tester.pumpAndSettle();
+    // A CSS minimum in vw grows with a fitted native view. Its second
+    // measurement cannot resize the same run again.
+    (first.widget as OfflineHtmlSurface).onDesktopViewport!(
+      const OfflineHtmlViewport(1056, 528),
+    );
+    await tester.pumpAndSettle();
+    expect((first.widget as OfflineHtmlSurface).desktopViewport?.width, 960);
+    expect((first.widget as OfflineHtmlSurface).desktopViewport?.height, 480);
     await runReference(2);
     expect(browsers, findsNWidgets(2));
     final second = tester.element(browsers.last);
@@ -106,8 +114,13 @@ void main() {
     final editor = tester.state<live.FlarkEditorWidgetState>(
       find.byType(live.FlarkEditorWidget),
     );
+    final editorFocus = tester
+        .widget<live.FlarkEditorWidget>(find.byType(live.FlarkEditorWidget))
+        .focusNode!;
+    editorFocus.requestFocus();
     controller.input.command(const live.SetSelection(0, 4));
     await tester.pumpAndSettle();
+    expect(editorFocus.hasPrimaryFocus, isTrue);
     final selection = controller.engine.selection;
     final revision = controller.engine.revision;
     final positions = editor.hostBlockGeometry!.blocks;
@@ -119,6 +132,11 @@ void main() {
     expect(tester.widget<RotatedBox>(find.byType(RotatedBox)).quarterTurns, 1);
     expect((first.widget as OfflineHtmlSurface).globalClip, isNull);
     expect((second.widget as OfflineHtmlSurface).visible, isFalse);
+    expect(editorFocus.hasFocus, isFalse);
+    await tester.sendKeyEvent(LogicalKeyboardKey.backspace);
+    await tester.pumpAndSettle();
+    expect(session.text, raw);
+    expect(controller.engine.revision, revision);
     expect(editor.hostBlockGeometry!.blocks, positions);
     expect(controller.engine.selection, selection);
 
@@ -128,6 +146,7 @@ void main() {
     expect(tester.element(browsers.first), same(first));
     expect(tester.element(browsers.last), same(second));
     expect((second.widget as OfflineHtmlSurface).visible, isTrue);
+    expect(editorFocus.hasPrimaryFocus, isTrue);
     expect(editor.hostBlockGeometry!.blocks, positions);
 
     tester.view.physicalSize = const Size(840, 390);
@@ -223,6 +242,20 @@ void main() {
     covered.value = false;
     await tester.pumpAndSettle();
     expect((running.widget as OfflineHtmlSurface).visible, isTrue);
+
+    await tester.tap(find.byTooltip('Expand preview'));
+    await tester.pumpAndSettle();
+    covered.value = true;
+    await tester.pumpAndSettle();
+    expect((running.widget as OfflineHtmlSurface).visible, isTrue);
+    final close = controller.dismissExpandedHtml;
+    expect(close, isNotNull);
+    expect(close!(), isTrue);
+    await tester.pumpAndSettle();
+    expect(controller.dismissExpandedHtml, isNull);
+    expect((running.widget as OfflineHtmlSurface).visible, isFalse);
+    covered.value = false;
+    await tester.pumpAndSettle();
 
     final hits = await tester.runAsync(
       () => controller.find.scan('Before|After', from: 0, regex: true),

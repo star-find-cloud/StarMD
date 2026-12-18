@@ -426,6 +426,7 @@ extension _HomeViews on _HomeState {
       canPop: !nested,
       onPopInvokedWithResult: (didPop, _) {
         if (didPop ||
+            controller?.dismissExpandedHtml?.call() == true ||
             _desktopFiles.currentState?.closeIfOpen() == true ||
             _desktopOutline.currentState?.closeIfOpen() == true) {
           return;
