@@ -12,12 +12,14 @@ class WorkspaceResourcePage extends StatefulWidget {
     required this.path,
     required this.current,
     this.markdownSource,
+    this.displayPath,
   });
 
   final WorkspaceReferences references;
   final String path;
   final bool Function() current;
   final String? markdownSource;
+  final String? displayPath;
 
   @override
   State<WorkspaceResourcePage> createState() => _WorkspaceResourcePageState();
@@ -92,7 +94,7 @@ class _WorkspaceResourcePageState extends State<WorkspaceResourcePage> {
   Widget pathHeader() => Padding(
     padding: const EdgeInsets.only(bottom: 12),
     child: SelectableText(
-      widget.path,
+      widget.displayPath ?? widget.path,
       key: const ValueKey('project-resource-path'),
       style: Theme.of(context).textTheme.titleMedium,
     ),
@@ -169,8 +171,15 @@ class _WorkspaceResourcePageState extends State<WorkspaceResourcePage> {
                     (data) => Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
-                        if (data.incomplete) Text(s.get('listingIncomplete')),
-                        if (data.pages.isEmpty)
+                        if (data.incomplete) ...[
+                          Text(s.get('projectScriptLookupIncomplete')),
+                          for (final path in data.unreadableDirectories)
+                            Text(
+                              path.isEmpty ? s.get('workspaceRoot') : '$path/',
+                            ),
+                          for (final path in data.unreadablePages) Text(path),
+                        ],
+                        if (!data.incomplete && data.pages.isEmpty)
                           Text(s.get('projectNoReferences')),
                         for (final path in data.pages)
                           referenceTile(

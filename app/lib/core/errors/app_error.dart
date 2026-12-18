@@ -3,7 +3,6 @@ enum AppErrorCode {
 
   /// Link is unsupported, outside the workspace, missing or has no handler.
   linkUnavailable,
-  resourceSourceTooLarge,
 
   /// The platform could not launch a file manager for the selected directory.
   fileManagerUnavailable,

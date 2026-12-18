@@ -4,6 +4,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:starmd/editor/html_preview_page.dart';
 import 'package:starmd/editor/live_document_editor.dart';
+import 'package:starmd/files/workspace_browser.dart';
+import 'package:starmd/files/workspace_references.dart';
 import 'package:starmd/main.dart';
 import 'package:starmd/ui/workspace_resource_page.dart';
 
@@ -52,6 +54,45 @@ void main() {
       await tester.pumpWidget(const SizedBox());
     },
   );
+
+  testWidgets('partial script lookup keeps matches and names skipped pages', (
+    tester,
+  ) async {
+    final fixture = (await tester.runAsync(IsolatedWorkspace.create))!;
+    addTearDown(fixture.dispose);
+    final browser = WorkspaceBrowser(fixture.store);
+    addTearDown(browser.dispose);
+    await tester.runAsync(() async {
+      final base = fixture.store.root.path;
+      await File('$base/main.js').writeAsString('const seats = [];');
+      const html = '<script src="main.js"></script>';
+      await File('$base/found.html').writeAsString(html);
+      final missing = await File('$base/missing.html').writeAsString(html);
+      await browser.discover();
+      await missing.delete();
+      await tester.pumpWidget(
+        MaterialApp(
+          locale: const Locale('en'),
+          home: WorkspaceResourcePage(
+            references: WorkspaceReferences(browser),
+            path: 'main.js',
+            current: () => true,
+          ),
+        ),
+      );
+    });
+    await _tap(tester, find.text('Referencing pages'));
+    await _wait(tester, find.text('found.html'));
+    expect(find.text('missing.html'), findsOneWidget);
+    expect(
+      find.text(
+        'Results are incomplete. Some pages or folders could not be checked.',
+      ),
+      findsOneWidget,
+    );
+    expect(find.text('No references found.'), findsNothing);
+    await tester.pumpWidget(const SizedBox());
+  });
 
   testWidgets(
     'Markdown HTML references use current source without modifying it',

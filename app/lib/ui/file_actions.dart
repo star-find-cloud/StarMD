@@ -73,6 +73,7 @@ extension _FileActions on _HomeState {
           references: WorkspaceReferences(collection),
           path: path,
           markdownSource: markdownSource,
+          displayPath: displayPath(path),
           current: () =>
               mounted &&
               identical(browser, collection) &&

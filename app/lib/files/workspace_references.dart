@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:html/parser.dart' as html;
 import 'package:markdown/markdown.dart' as md;
 import 'package:path/path.dart' as p;
@@ -31,7 +32,12 @@ class WorkspaceReference {
   final String? path;
 }
 
-typedef ScriptUsers = ({List<String> pages, bool incomplete});
+typedef ScriptUsers = ({
+  List<String> pages,
+  bool incomplete,
+  List<String> unreadableDirectories,
+  List<String> unreadablePages,
+});
 
 /// Inspect reference declarations without creating a document/editor session
 /// or invoking a WebView. Paths are checked against the active project again
@@ -41,7 +47,6 @@ final class WorkspaceReferences {
 
   final WorkspaceBrowser browser;
   DocumentStore get _store => browser.store;
-  static const _sourceLimit = 2 * 1024 * 1024;
 
   bool _visible(String relative) =>
       DocumentStore.validRelativePath(relative) &&
@@ -128,16 +133,9 @@ final class WorkspaceReferences {
     }
     try {
       final file = await _store.resolve(path, markdownOnly: false);
-      final handle = await file.open();
-      try {
-        final bytes = await handle.read(_sourceLimit + 1);
-        if (bytes.length > _sourceLimit) {
-          throw const AppError(AppErrorCode.resourceSourceTooLarge);
-        }
-        return utf8.decode(bytes, allowMalformed: true);
-      } finally {
-        await handle.close();
-      }
+      return await const Utf8Decoder(allowMalformed: true)
+          .bind(file.openRead())
+          .join();
     } on FileSystemException {
       throw const AppError(AppErrorCode.storageFailed);
     }
@@ -173,7 +171,10 @@ final class WorkspaceReferences {
       throw const AppError(AppErrorCode.linkUnavailable);
     }
     return [
-      for (final reference in _htmlTargets(await readSource(path)))
+      for (final reference in await compute(
+        _htmlDependencies,
+        await readSource(path),
+      ))
         await resolve(path, reference),
     ];
   }
@@ -184,7 +185,27 @@ final class WorkspaceReferences {
     String path, {
     required bool Function() current,
   }) async {
-    await browser.discover();
+    var enumerationFailed = false;
+    try {
+      await browser.discover();
+    } on AppError {
+      enumerationFailed = true;
+    }
+    final unreadableDirectories = browser.unreadableDirectories.toList()
+      ..sort();
+    final unreadablePages = <String>[];
+    final pages = <String>[];
+    ScriptUsers result({bool cancelled = false}) => (
+      pages: pages,
+      incomplete:
+          cancelled ||
+          enumerationFailed ||
+          unreadableDirectories.isNotEmpty ||
+          unreadablePages.isNotEmpty,
+      unreadableDirectories: unreadableDirectories,
+      unreadablePages: unreadablePages,
+    );
+
     final candidates =
         browser.resourceFiles
             .where(
@@ -192,70 +213,83 @@ final class WorkspaceReferences {
             )
             .toList()
           ..sort();
-    var incomplete = browser.indexIncomplete;
-    final pages = <String>[];
     for (final candidate in candidates) {
-      if (!current()) return (pages: pages, incomplete: true);
+      if (!current()) return result(cancelled: true);
       try {
         final source = await readSource(candidate);
-        if (!current()) return (pages: pages, incomplete: true);
-        for (final reference in _htmlTargets(source, scriptsOnly: true)) {
+        if (!current()) return result(cancelled: true);
+        final targets = await compute(_htmlScripts, source);
+        if (!current()) return result(cancelled: true);
+        var unreadable = false;
+        var matched = false;
+        for (final reference in targets) {
           final target = await resolve(
             candidate,
             reference,
             kind: WorkspaceResourceKind.script,
           );
+          if (!current()) return result(cancelled: true);
+          unreadable |= target.status == ReferenceStatus.unreadable;
           final targetPath = target.path;
           if (targetPath != null &&
               (Platform.isWindows
                   ? p.windows.equals(targetPath, path)
                   : targetPath == path)) {
             pages.add(candidate);
+            matched = true;
             break;
           }
         }
+        if (unreadable && !matched) unreadablePages.add(candidate);
       } on AppError {
-        incomplete = true;
+        unreadablePages.add(candidate);
       }
     }
-    return (pages: pages, incomplete: incomplete);
+    return result(cancelled: !current());
+  }
+}
+
+Set<String> _htmlDependencies(String source) => _htmlTargets(source);
+Set<String> _htmlScripts(String source) =>
+    _htmlTargets(source, scriptsOnly: true);
+
+// Both inspectors use exactly the same static script declarations. Parsing
+// runs off the UI isolate and returns only paths, not the temporary DOM.
+Set<String> _htmlTargets(String source, {bool scriptsOnly = false}) {
+  final document = html.parse(source);
+  final targets = <String>{};
+  void add(String? value) {
+    if (value != null && value.trim().isNotEmpty) targets.add(value);
   }
 
-  static Set<String> _htmlTargets(String source, {bool scriptsOnly = false}) {
-    final document = html.parse(source);
-    final targets = <String>{};
-    void add(String? value) {
-      if (value != null && value.trim().isNotEmpty) targets.add(value);
-    }
-
-    for (final node in document.querySelectorAll(
-      scriptsOnly
-          ? 'script[src]'
-          : 'script[src], link[href], img[src], source[src], audio[src], '
-                'video[src], video[poster], track[src], iframe[src]',
-    )) {
-      if (node.localName == 'link') {
-        final rel = (node.attributes['rel'] ?? '').toLowerCase().split(
-          RegExp(r'\s+'),
-        );
-        if (rel.any(
-          const {
-            'stylesheet',
-            'icon',
-            'preload',
-            'modulepreload',
-            'manifest',
-          }.contains,
-        )) {
-          add(node.attributes['href']);
-        }
-      } else {
-        add(node.attributes['src']);
-        if (node.localName == 'video') add(node.attributes['poster']);
+  for (final node in document.querySelectorAll(
+    scriptsOnly
+        ? 'script[src], link[href]'
+        : 'script[src], link[href], img[src], source[src], audio[src], '
+              'video[src], video[poster], track[src], iframe[src]',
+  )) {
+    if (node.localName == 'link') {
+      final rel = (node.attributes['rel'] ?? '').toLowerCase().split(
+        RegExp(r'\s+'),
+      );
+      final preload = rel.contains('preload');
+      final script =
+          rel.contains('modulepreload') ||
+          (preload && node.attributes['as']?.trim().toLowerCase() == 'script');
+      if (script ||
+          (!scriptsOnly &&
+              (preload ||
+                  rel.any(
+                    const {'stylesheet', 'icon', 'manifest'}.contains,
+                  )))) {
+        add(node.attributes['href']);
       }
+    } else {
+      add(node.attributes['src']);
+      if (node.localName == 'video') add(node.attributes['poster']);
     }
-    return targets;
   }
+  return targets;
 }
 
 class _LocalHtmlBlock extends md.BlockSyntax {

@@ -700,10 +700,10 @@ void directoryTreeTests() {
       await settleIo();
       expect(find.text('Notes'), findsOneWidget);
       await click(find.byTooltip('More'));
-      await click(find.text('Hide folders without Markdown'));
+      await click(find.text('Hide folders without browsable files'));
       expect(find.text('Notes'), findsNothing);
       await click(find.byTooltip('More'));
-      await click(find.text('Show folders without Markdown'));
+      await click(find.text('Show folders without browsable files'));
       expect(find.text('Notes'), findsOneWidget);
       await click(find.byTooltip('Search filenames'));
       await tester.enterText(find.byType(TextField), '0.m');

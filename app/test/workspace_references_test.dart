@@ -127,6 +127,62 @@ void main() {
     },
   );
 
+  test('script preload declarations agree with reverse lookup', () async {
+    await write('scripts/shared.js', '');
+    await write('pages/modules.html', """
+<link rel="MODULEPRELOAD" href="../scripts/shared.js?v=1">
+<link rel="preload" as="script" href="../scripts/shared.js#start">
+""");
+    await write(
+      'pages/preload.html',
+      '<link rel="preload" as="SCRIPT" href="../scripts/shared.js">',
+    );
+    await write('pages/unrelated.html', """
+<link rel="preload" as="image" href="../scripts/shared.js">
+<link rel="canonical" href="../scripts/shared.js">
+<!-- <script src="../scripts/shared.js"></script> -->
+""");
+    expect(
+      (await refs.htmlDependencies('pages/modules.html')).map((r) => r.path),
+      ['scripts/shared.js', 'scripts/shared.js'],
+    );
+    final users = await refs.scriptUsers(
+      'scripts/shared.js',
+      current: () => true,
+    );
+    expect(users.pages, ['pages/modules.html', 'pages/preload.html']);
+    expect(users.incomplete, isFalse);
+  });
+
+  test('reverse lookup keeps matches and names the missing page', () async {
+    const declaration = '<script src="main.js"></script>';
+    await write('main.js', '');
+    await write('first.html', declaration);
+    await write('removed.html', declaration);
+    await browser.discover();
+    await File('${store.root.path}/removed.html').delete();
+    final users = await refs.scriptUsers('main.js', current: () => true);
+    expect(users.pages, ['first.html']);
+    expect(users.incomplete, isTrue);
+    expect(users.unreadablePages, ['removed.html']);
+  });
+
+  test(
+    'valid large sources remain readable and their tail can be indexed',
+    () async {
+      const size = 2 * 1024 * 1024 + 1;
+      const scriptTail = '*/ const end = "座位🎟";';
+      const htmlTail = '--><script src="main.js"></script>';
+      await write('main.js', '/*${'a' * size}$scriptTail');
+      await write('end.html', '<!--${'a' * size}$htmlTail');
+      expect(await refs.readSource('main.js'), endsWith(scriptTail));
+      expect((await refs.htmlDependencies('end.html')).single.path, 'main.js');
+      final users = await refs.scriptUsers('main.js', current: () => true);
+      expect(users.pages, ['end.html']);
+      expect(users.incomplete, isFalse);
+    },
+  );
+
   test(
     'out-of-project, single-file and hidden references never become paths',
     () async {
