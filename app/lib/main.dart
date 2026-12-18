@@ -22,6 +22,8 @@ import 'core/diagnostics/diagnostic_export.dart';
 import 'core/diagnostics/diagnostic_scope.dart';
 import 'files/document_store.dart';
 import 'files/workspace_browser.dart';
+import 'files/workspace_references.dart';
+import 'ui/workspace_resource_page.dart';
 import 'files/document_links.dart';
 import 'files/document_backups.dart';
 import 'files/editing_backup.dart';

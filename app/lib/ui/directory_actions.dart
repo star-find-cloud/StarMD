@@ -184,7 +184,7 @@ extension _DirectoryActions on _HomeState {
         moved.map((path) => '$next${path.substring(relative.length)}'),
       );
       workspaceRootExpanded = true;
-      if (browser?.hasMarkdown(relative) != true) showEmptyFolders = true;
+      if (browser?.hasBrowsableFiles(relative) != true) showEmptyFolders = true;
       revealParents(next);
       for (final chat in rootChats) {
         chat.renameDirectory(relative, next, owner: owner);

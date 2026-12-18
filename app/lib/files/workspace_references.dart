@@ -1,0 +1,274 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:html/parser.dart' as html;
+import 'package:markdown/markdown.dart' as md;
+import 'package:path/path.dart' as p;
+
+import '../core/errors/app_error.dart';
+import 'document_store.dart';
+import 'workspace_browser.dart';
+
+enum WorkspaceResourceKind {
+  html,
+  script;
+
+  static WorkspaceResourceKind? of(String path) =>
+      switch (p.posix.extension(path).toLowerCase()) {
+        '.html' => html,
+        '.js' => script,
+        _ => null,
+      };
+}
+
+enum ReferenceStatus { local, missing, outsideProject, external, unreadable }
+
+/// A path is navigable only for a verified, ordinary file in this project.
+class WorkspaceReference {
+  const WorkspaceReference(this.status, {this.label, this.path});
+  final ReferenceStatus status;
+  final String? label;
+  final String? path;
+}
+
+typedef ScriptUsers = ({List<String> pages, bool incomplete});
+
+/// Inspect reference declarations without creating a document/editor session
+/// or invoking a WebView. Paths are checked against the active project again
+/// on every open, rather than granting access based on the browser index.
+final class WorkspaceReferences {
+  const WorkspaceReferences(this.browser);
+
+  final WorkspaceBrowser browser;
+  DocumentStore get _store => browser.store;
+  static const _sourceLimit = 2 * 1024 * 1024;
+
+  bool _visible(String relative) =>
+      DocumentStore.validRelativePath(relative) &&
+      !(browser.excludeDirectory?.call(
+            p.joinAll([_store.root.absolute.path, ...relative.split('/')]),
+          ) ??
+          false);
+
+  Future<WorkspaceReference> resolve(
+    String from,
+    String reference, {
+    WorkspaceResourceKind? kind,
+  }) async {
+    final uri = Uri.tryParse(reference.trim());
+    if (uri == null) {
+      return const WorkspaceReference(ReferenceStatus.outsideProject);
+    }
+    // No scheme, authority, local drive or remote URL is used as a file name.
+    // Don't render URLs containing credentials or unrelated query parameters.
+    if (uri.hasScheme || uri.hasAuthority) {
+      return const WorkspaceReference(ReferenceStatus.external);
+    }
+    if (!_visible(from) ||
+        uri.path.isEmpty ||
+        uri.path.startsWith('/') ||
+        reference.contains('\\')) {
+      return const WorkspaceReference(ReferenceStatus.outsideProject);
+    }
+    final parts = from.split('/')..removeLast();
+    final List<String> segments;
+    try {
+      segments = uri.pathSegments;
+    } on FormatException {
+      return const WorkspaceReference(ReferenceStatus.outsideProject);
+    }
+    for (final segment in segments) {
+      if (segment == '.') continue;
+      if (segment == '..') {
+        if (parts.isEmpty) {
+          return const WorkspaceReference(ReferenceStatus.outsideProject);
+        }
+        parts.removeLast();
+      } else {
+        if (segment.contains('/') ||
+            !DocumentStore.validRelativePath(segment)) {
+          return const WorkspaceReference(ReferenceStatus.outsideProject);
+        }
+        parts.add(segment);
+      }
+    }
+    final target = parts.join('/');
+    final label = segments.join('/');
+    if (!_visible(target) ||
+        (kind != null && WorkspaceResourceKind.of(target) != kind)) {
+      return WorkspaceReference(ReferenceStatus.outsideProject, label: label);
+    }
+    try {
+      final file = await _store.resolveLocalReference(target);
+      return switch (await FileSystemEntity.type(
+        file.path,
+        followLinks: false,
+      )) {
+        FileSystemEntityType.file => WorkspaceReference(
+          ReferenceStatus.local,
+          label: label,
+          path: target,
+        ),
+        FileSystemEntityType.notFound => WorkspaceReference(
+          ReferenceStatus.missing,
+          label: label,
+        ),
+        _ => WorkspaceReference(ReferenceStatus.outsideProject, label: label),
+      };
+    } on AppError {
+      return WorkspaceReference(ReferenceStatus.outsideProject, label: label);
+    } on FileSystemException {
+      return WorkspaceReference(ReferenceStatus.unreadable, label: label);
+    }
+  }
+
+  Future<String> readSource(String path) async {
+    if (WorkspaceResourceKind.of(path) == null || !_visible(path)) {
+      throw const AppError(AppErrorCode.linkUnavailable);
+    }
+    try {
+      final file = await _store.resolve(path, markdownOnly: false);
+      final handle = await file.open();
+      try {
+        final bytes = await handle.read(_sourceLimit + 1);
+        if (bytes.length > _sourceLimit) {
+          throw const AppError(AppErrorCode.resourceSourceTooLarge);
+        }
+        return utf8.decode(bytes, allowMalformed: true);
+      } finally {
+        await handle.close();
+      }
+    } on FileSystemException {
+      throw const AppError(AppErrorCode.storageFailed);
+    }
+  }
+
+  Future<List<WorkspaceReference>> markdownReferences(
+    String path,
+    String source,
+  ) async {
+    if (!source.contains('![[')) return const [];
+    final blocks = md.Document(
+      blockSyntaxes: [_LocalHtmlBlock()],
+      extensionSet: md.ExtensionSet.gitHubFlavored,
+    ).parseLines(const LineSplitter().convert(source));
+    final references = <String>{
+      for (final block in blocks)
+        if (block is md.Element && block.tag == _LocalHtmlBlock.tag)
+          if (block.attributes['path'] case final reference?
+              when WorkspaceResourceKind.of(
+                    Uri.tryParse(reference)?.path ?? '',
+                  ) ==
+                  WorkspaceResourceKind.html)
+            reference,
+    };
+    return [
+      for (final reference in references)
+        await resolve(path, reference, kind: WorkspaceResourceKind.html),
+    ];
+  }
+
+  Future<List<WorkspaceReference>> htmlDependencies(String path) async {
+    if (WorkspaceResourceKind.of(path) != WorkspaceResourceKind.html) {
+      throw const AppError(AppErrorCode.linkUnavailable);
+    }
+    return [
+      for (final reference in _htmlTargets(await readSource(path)))
+        await resolve(path, reference),
+    ];
+  }
+
+  /// Reverse lookup is requested only by the script viewer. Enumeration and
+  /// parsing are separate from the filename search, which reads no file text.
+  Future<ScriptUsers> scriptUsers(
+    String path, {
+    required bool Function() current,
+  }) async {
+    await browser.discover();
+    final candidates =
+        browser.resourceFiles
+            .where(
+              (p) => WorkspaceResourceKind.of(p) == WorkspaceResourceKind.html,
+            )
+            .toList()
+          ..sort();
+    var incomplete = browser.indexIncomplete;
+    final pages = <String>[];
+    for (final candidate in candidates) {
+      if (!current()) return (pages: pages, incomplete: true);
+      try {
+        final source = await readSource(candidate);
+        if (!current()) return (pages: pages, incomplete: true);
+        for (final reference in _htmlTargets(source, scriptsOnly: true)) {
+          final target = await resolve(
+            candidate,
+            reference,
+            kind: WorkspaceResourceKind.script,
+          );
+          final targetPath = target.path;
+          if (targetPath != null &&
+              (Platform.isWindows
+                  ? p.windows.equals(targetPath, path)
+                  : targetPath == path)) {
+            pages.add(candidate);
+            break;
+          }
+        }
+      } on AppError {
+        incomplete = true;
+      }
+    }
+    return (pages: pages, incomplete: incomplete);
+  }
+
+  static Set<String> _htmlTargets(String source, {bool scriptsOnly = false}) {
+    final document = html.parse(source);
+    final targets = <String>{};
+    void add(String? value) {
+      if (value != null && value.trim().isNotEmpty) targets.add(value);
+    }
+
+    for (final node in document.querySelectorAll(
+      scriptsOnly
+          ? 'script[src]'
+          : 'script[src], link[href], img[src], source[src], audio[src], '
+                'video[src], video[poster], track[src], iframe[src]',
+    )) {
+      if (node.localName == 'link') {
+        final rel = (node.attributes['rel'] ?? '').toLowerCase().split(
+          RegExp(r'\s+'),
+        );
+        if (rel.any(
+          const {
+            'stylesheet',
+            'icon',
+            'preload',
+            'modulepreload',
+            'manifest',
+          }.contains,
+        )) {
+          add(node.attributes['href']);
+        }
+      } else {
+        add(node.attributes['src']);
+        if (node.localName == 'video') add(node.attributes['poster']);
+      }
+    }
+    return targets;
+  }
+}
+
+class _LocalHtmlBlock extends md.BlockSyntax {
+  static const tag = 'starmd-local-html';
+  static final _block = RegExp(r'^ {0,3}!\[\[([^\[\]]+)\]\][ \t]*$');
+
+  @override
+  RegExp get pattern => _block;
+
+  @override
+  md.Node parse(md.BlockParser parser) {
+    final reference = pattern.firstMatch(parser.current.content)![1]!.trim();
+    parser.advance();
+    return md.Element.empty(tag)..attributes['path'] = reference;
+  }
+}

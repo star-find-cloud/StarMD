@@ -60,8 +60,42 @@ extension _FileActions on _HomeState {
     }
   }
 
+  Future<void> openWorkspaceResource(
+    String path,
+    WorkspaceBrowser collection, {
+    String? markdownSource,
+  }) async {
+    if (!identical(browser, collection) || documentLocked(path)) return;
+    final owner = activeStore;
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute(
+        builder: (_) => WorkspaceResourcePage(
+          references: WorkspaceReferences(collection),
+          path: path,
+          markdownSource: markdownSource,
+          current: () =>
+              mounted &&
+              identical(browser, collection) &&
+              identical(activeStore, owner),
+        ),
+      ),
+    );
+  }
+
   Future<void> fileAction(String path, String action) async {
     if (documentLocked(path)) throw const AppError(AppErrorCode.repositoryBusy);
+    if (action == 'projectHtmlReferences') {
+      final session = sessions[sessionPath(path)];
+      final collection = browser;
+      if (session != null && collection != null) {
+        await openWorkspaceResource(
+          session.path,
+          collection,
+          markdownSource: session.text,
+        );
+      }
+      return;
+    }
     if (action == openLocationAction) {
       final link = linkedDocuments[path];
       if (link != null && link.isContentUri) {
@@ -155,6 +189,8 @@ extension _FileActions on _HomeState {
       Platform.isWindows ? 'openInExplorer' : 'openInFileManager';
 
   List<String> fileActionKeys(String path) => [
+    if (sessions.containsKey(sessionPath(path)) && browser != null)
+      'projectHtmlReferences',
     openLocationAction,
     if (!path.startsWith(LinkedDocument.keyPrefix)) ...[
       'rename',

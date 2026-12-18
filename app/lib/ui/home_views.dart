@@ -1372,7 +1372,7 @@ extension _HomeViews on _HomeState {
         }
       }
 
-      for (final path in collection.files) {
+      for (final path in collection.browsableFiles) {
         if (!path.toLowerCase().contains(query)) continue;
         final parent = documentParent(path);
         (matchingFiles[parent] ??= []).add(path);
@@ -1407,7 +1407,7 @@ extension _HomeViews on _HomeState {
           : collection.visibleDirectories(directory);
       final files = searching
           ? matchingFiles[directory] ?? const <String>[]
-          : page?.files ?? const <String>[];
+          : page?.browsableFiles ?? const <String>[];
       if (page == null && !searching) {
         if (collection.unreadable(directory)) {
           if (directory.isNotEmpty) {
@@ -1613,6 +1613,24 @@ extension _HomeViews on _HomeState {
     Set<String> modified,
   ) {
     final locked = documentLocked(path);
+    if (WorkspaceResourceKind.of(path) case final resource?) {
+      return ListTile(
+        key: ValueKey('document:$path'),
+        leading: Icon(
+          resource == WorkspaceResourceKind.html
+              ? Icons.web_outlined
+              : Icons.code,
+        ),
+        title: Text(p.posix.basename(path)),
+        subtitle: path.contains('/') ? Text(path) : null,
+        onTap: busy || locked
+            ? null
+            : () {
+                _desktopFiles.currentState?.closeIfOpen();
+                openWorkspaceResource(path, collection);
+              },
+      );
+    }
     final openPath = sessionPath(path);
     final session = sessions[openPath];
     final windows = Theme.of(context).platform == TargetPlatform.windows;
@@ -1693,6 +1711,13 @@ extension _HomeViews on _HomeState {
                       if (locked) browserDeleting() else fileMenu(path),
                     ],
                   ),
+                  if (search.isNotEmpty && path.contains('/'))
+                    Text(
+                      path,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: previewStyle,
+                    ),
                   if (cards) ...[
                     const SizedBox(height: 7),
                     if (session != null)

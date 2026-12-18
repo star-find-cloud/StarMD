@@ -122,6 +122,17 @@ class Strings {
   String fileDeletePrompt(String path) =>
       get('deleteFilePrompt').replaceAll('{path}', path);
   static const _en = {
+    'projectHtmlReferences': 'HTML references',
+    'projectHtmlDependencies': 'Local dependencies',
+    'projectScriptUsers': 'Referencing pages',
+    'projectReadOnlySource': 'Read-only source',
+    'projectNoReferences': 'No references found.',
+    'projectReferenceMissing': 'File missing',
+    'projectReferenceOutside': 'Not available within this project',
+    'projectReferenceExternal': 'External dependency blocked',
+    'projectReferenceUnreadable': 'Could not read file',
+    'error_resourceSourceTooLarge': 'This file is too large to inspect.',
+
     'usageSummary': 'Token usage',
     'usageDetails': 'Usage details',
     'usageSession': 'Conversation total',
@@ -889,6 +900,17 @@ class Strings {
     'error_invalidInput': 'Enter your name, email and a commit message.',
   };
   static const _zh = {
+    'projectHtmlReferences': 'HTML 引用',
+    'projectHtmlDependencies': '本地依赖',
+    'projectScriptUsers': '引用此脚本的页面',
+    'projectReadOnlySource': '只读源码',
+    'projectNoReferences': '没有找到引用。',
+    'projectReferenceMissing': '文件缺失',
+    'projectReferenceOutside': '不在当前项目授权范围内',
+    'projectReferenceExternal': '已阻止外部依赖',
+    'projectReferenceUnreadable': '无法读取文件',
+    'error_resourceSourceTooLarge': '文件过大，无法查看。',
+
     'usageSummary': 'Token 用量',
     'usageDetails': '用量详情',
     'usageSession': '会话累计',

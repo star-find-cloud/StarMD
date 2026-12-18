@@ -159,12 +159,21 @@ class WorkspaceListing {
 /// Direct children, sorted by workspace-relative path. [isEmpty] includes
 /// non-Markdown and hidden entries when checking for physical emptiness.
 class DirectoryPage {
-  DirectoryPage(List<String> directories, List<String> files, this.isEmpty)
-    : directories = List.unmodifiable(directories),
-      files = List.unmodifiable(files);
+  DirectoryPage(
+    List<String> directories,
+    List<String> files,
+    this.isEmpty, {
+    List<String> resourceFiles = const [],
+  }) : directories = List.unmodifiable(directories),
+       files = List.unmodifiable(files),
+       resourceFiles = List.unmodifiable(resourceFiles);
 
   final List<String> directories;
   final List<String> files;
+  final List<String> resourceFiles;
+  late final List<String> browsableFiles = resourceFiles.isEmpty
+      ? files
+      : List.unmodifiable([...files, ...resourceFiles]..sort());
   final bool isEmpty;
 }
 
@@ -200,6 +209,11 @@ class DocumentStore {
   /// Reject traversal, metadata paths and every symlink component.
   Future<File> resolve(String relative, {bool markdownOnly = true}) async =>
       File(await _resolve(relative, markdownOnly: markdownOnly));
+
+  /// Validate the same project boundary even when a reference is missing.
+  /// Callers use this to inspect local resources, never to authorize writes.
+  Future<File> resolveLocalReference(String relative) async =>
+      File(await _resolve(relative, allowMissingParents: true, anyKind: true));
 
   /// Git may stage a tracked deletion after its parent directory is removed.
   /// This validates a path only; it never creates missing directories.
@@ -766,6 +780,7 @@ class DocumentStore {
         throw const AppError(AppErrorCode.invalidPath);
       }
       final files = <String>[];
+      final resources = <String>[];
       final directories = <String>[];
       var empty = true;
       final prefix = relative.isEmpty ? '' : '$relative/';
@@ -776,15 +791,24 @@ class DocumentStore {
         if (entry is Directory) {
           if (excludeDirectory?.call(entry.absolute.path) ?? false) continue;
           directories.add('$prefix$name');
-        } else if (entry is File &&
-            const [
-              '.md',
-              '.markdown',
-            ].contains(p.extension(name).toLowerCase())) {
-          files.add('$prefix$name');
+        } else if (entry is File) {
+          final path = '$prefix$name';
+          switch (p.extension(name).toLowerCase()) {
+            case '.md' || '.markdown':
+              files.add(path);
+            case '.html' || '.js':
+              if (!(excludeDirectory?.call(entry.absolute.path) ?? false)) {
+                resources.add(path);
+              }
+          }
         }
       }
-      return DirectoryPage(directories..sort(), files..sort(), empty);
+      return DirectoryPage(
+        directories..sort(),
+        files..sort(),
+        empty,
+        resourceFiles: resources..sort(),
+      );
     } on FileSystemException {
       throw const AppError(AppErrorCode.storageFailed);
     }

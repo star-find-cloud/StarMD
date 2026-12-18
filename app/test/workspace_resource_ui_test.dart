@@ -1,0 +1,136 @@
+import 'dart:io';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:starmd/editor/html_preview_page.dart';
+import 'package:starmd/editor/live_document_editor.dart';
+import 'package:starmd/main.dart';
+import 'package:starmd/ui/workspace_resource_page.dart';
+
+import 'support/isolated_workspace.dart';
+
+void main() {
+  testWidgets(
+    'project search and the inspector never open a resource as Markdown',
+    (tester) async {
+      await _openWorkspace(tester);
+      await _wait(tester, _directory('scripts'));
+      await _tap(tester, _directory('scripts'));
+      await _wait(tester, _file('scripts/seats.js'));
+
+      await _tap(tester, find.byTooltip('Search filenames'));
+      await _wait(tester, find.byType(TextField));
+      await tester.enterText(find.byType(TextField).first, 'scripts/seats.js');
+      await _wait(tester, _file('scripts/seats.js'));
+      expect(_file('other/seats.js'), findsNothing);
+      await tester.enterText(find.byType(TextField).first, 'seat.html');
+      await _wait(tester, _file('demo/seat.html'));
+      expect(_file('other/seat.html'), findsOneWidget);
+      expect(find.text('demo/seat.html'), findsOneWidget);
+      expect(find.text('other/seat.html'), findsOneWidget);
+
+      await _tap(tester, _file('demo/seat.html'));
+      await _wait(tester, find.text('scripts/seats.js'));
+      expect(find.text('External dependency blocked'), findsOneWidget);
+      expect(find.byType(WorkspaceResourcePage), findsOneWidget);
+      expect(find.byType(LiveDocumentEditor), findsNothing);
+      expect(find.byType(HtmlPreviewPage), findsNothing);
+
+      await _tap(tester, find.text('scripts/seats.js'));
+      await _wait(
+        tester,
+        find.byKey(const ValueKey(('project-script-source', 0))),
+      );
+      final source = tester.widget<SelectableText>(
+        find.byKey(const ValueKey(('project-script-source', 0))),
+      );
+      expect(source.data, 'const seats = 1;');
+      expect(find.byType(TextField), findsNothing);
+      await _tap(tester, find.text('Referencing pages'));
+      await _wait(tester, find.text('demo/seat.html'));
+      expect(find.text('other/seat.html'), findsNothing);
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+
+  testWidgets(
+    'Markdown HTML references use current source without modifying it',
+    (tester) async {
+      const original = '# Seat selection\n\n![[../demo/seat.html]]';
+      await _openWorkspace(tester, markdown: original);
+      await _tap(tester, _directory('notes'));
+      await _tap(tester, _file('notes/guide.md'));
+      final editor = find.byType(LiveDocumentEditor);
+      await _wait(tester, editor);
+      final controller = tester.widget<LiveDocumentEditor>(editor).controller;
+      expect(controller.source.session.text, original);
+      await _tap(
+        tester,
+        find.byKey(const ValueKey('file-menu:notes/guide.md')).first,
+      );
+      await _tap(tester, find.text('HTML references'));
+      await _wait(tester, find.text('demo/seat.html'));
+      await _tap(tester, find.text('demo/seat.html'));
+      await _wait(tester, find.text('scripts/seats.js'));
+      expect(controller.source.session.text, original);
+      expect(controller.source.session.dirty, isFalse);
+      expect(find.byType(HtmlPreviewPage), findsNothing);
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+}
+
+Finder _directory(String path) => find.byKey(ValueKey('directory:$path'));
+Finder _file(String path) => find.byKey(ValueKey('document:$path'));
+
+Future<void> _openWorkspace(
+  WidgetTester tester, {
+  String markdown = '# Notes',
+}) async {
+  final fixture = (await tester.runAsync(IsolatedWorkspace.create))!;
+  addTearDown(fixture.dispose);
+  addTearDown(() => tester.binding.setSurfaceSize(null));
+  await tester.binding.setSurfaceSize(const Size(1150, 850));
+  await tester.runAsync(() async {
+    for (final (path, text) in [
+      ('notes/guide.md', markdown),
+      (
+        'demo/seat.html',
+        '<script src="../scripts/seats.js"></script>'
+            '<script src="https://example.org/blocked.js"></script>',
+      ),
+      ('other/seat.html', '<script src="seats.js"></script>'),
+      ('other/seats.js', 'const seats = 2;'),
+      ('scripts/seats.js', 'const seats = 1;'),
+    ]) {
+      final file = File('${fixture.store.root.path}/$path');
+      await file.parent.create(recursive: true);
+      await file.writeAsString(text);
+    }
+    await tester.pumpWidget(
+      MaterialApp(
+        locale: const Locale('en'),
+        theme: ThemeData(platform: TargetPlatform.windows),
+        home: Home(store: fixture.store, onLocale: (_) {}),
+      ),
+    );
+  });
+  await _wait(tester, _directory('notes'));
+}
+
+Future<void> _tap(WidgetTester t, Finder finder) async {
+  await _wait(t, finder.hitTestable());
+  await t.runAsync(() => t.tap(finder.hitTestable().first));
+  await t.pump(const Duration(milliseconds: 350));
+}
+
+Future<void> _wait(WidgetTester t, Finder finder) async {
+  for (var attempt = 0; attempt < 160; attempt++) {
+    await t.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 25)),
+    );
+    await t.pump(const Duration(milliseconds: 25));
+    if (finder.evaluate().isNotEmpty) return;
+  }
+  expect(finder, findsWidgets);
+}
