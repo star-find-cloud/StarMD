@@ -11,7 +11,7 @@ import '../l10n/strings.dart';
 
 /// Native browsers receive an isolated URL and request bytes through a
 /// read-only app-side channel. The page author gets no channel or handler.
-class OfflineHtmlPage extends StatefulWidget {
+class OfflineHtmlPage extends StatelessWidget {
   const OfflineHtmlPage({
     super.key,
     required this.references,
@@ -28,17 +28,55 @@ class OfflineHtmlPage extends StatefulWidget {
   final Uint8List? approvedBytes;
 
   @override
-  State<OfflineHtmlPage> createState() => _OfflineHtmlPageState();
+  Widget build(BuildContext context) => Scaffold(
+    appBar: AppBar(title: Text(path)),
+    body: SafeArea(
+      child: OfflineHtmlSurface(
+        references: references,
+        path: path,
+        current: current,
+        blockedDependencies: blockedDependencies,
+        approvedBytes: approvedBytes,
+      ),
+    ),
+  );
 }
 
-class _OfflineHtmlPageState extends State<OfflineHtmlPage> {
+/// Same runtime for a standalone route and for a clipped editor slot.
+class OfflineHtmlSurface extends StatefulWidget {
+  const OfflineHtmlSurface({
+    super.key,
+    required this.references,
+    required this.path,
+    required this.current,
+    required this.blockedDependencies,
+    this.approvedBytes,
+    this.globalClip,
+    this.visible = true,
+  });
+
+  final WorkspaceReferences references;
+  final String path;
+  final bool Function() current;
+  final bool blockedDependencies;
+  final Uint8List? approvedBytes;
+
+  /// Logical pixels, null only for a standalone route.
+  final Rect? globalClip;
+  final bool visible;
+
+  @override
+  State<OfflineHtmlSurface> createState() => _OfflineHtmlSurfaceState();
+}
+
+class _OfflineHtmlSurfaceState extends State<OfflineHtmlSurface> {
   static const _platform = MethodChannel('starmd/offline-html');
   final _surface = GlobalKey();
   final _notices = <OfflineHtmlNotice>[];
   late final OfflineHtmlSession _session;
   late final MethodChannel _channel;
   late final String _id;
-  Rect? _bounds;
+  (Rect, Rect?)? _bounds;
   bool _started = false;
   bool _ready = false;
   bool _failed = false;
@@ -54,7 +92,7 @@ class _OfflineHtmlPageState extends State<OfflineHtmlPage> {
     _session = OfflineHtmlSession(
       references: widget.references,
       path: widget.path,
-      current: widget.current,
+      current: () => mounted && widget.current(),
       androidTransport: _android,
       approvedBytes: widget.approvedBytes,
       onNotice: (notice) {
@@ -102,15 +140,50 @@ class _OfflineHtmlPageState extends State<OfflineHtmlPage> {
     }
   }
 
+  Future<void> _hideWindows() async {
+    if (_bounds == null) return;
+    _bounds = null;
+    try {
+      await _platform.invokeMethod<void>('hide', {'id': _id});
+    } on PlatformException {
+      if (mounted && !_failed) _fail();
+    } on MissingPluginException {
+      if (mounted && !_failed) _fail();
+    }
+  }
+
   Future<void> _positionWindows() async {
-    if (!mounted || !_session.active || _failed) return;
+    if (!mounted || _failed) return;
+    if (!widget.visible ||
+        !(ModalRoute.of(context)?.isCurrent ?? true) ||
+        !_session.active) {
+      await _hideWindows();
+      return;
+    }
     final render = _surface.currentContext?.findRenderObject();
     if (render is! RenderBox || !render.hasSize) return;
     final scale = View.of(context).devicePixelRatio;
     final origin = render.localToGlobal(Offset.zero) * scale;
     final rect = origin & (render.size * scale);
-    if (_bounds == rect || rect.isEmpty) return;
-    _bounds = rect;
+    final logicalClip = widget.globalClip;
+    final clip = logicalClip == null
+        ? null
+        : rect
+              .intersect(
+                Rect.fromLTRB(
+                  logicalClip.left * scale,
+                  logicalClip.top * scale,
+                  logicalClip.right * scale,
+                  logicalClip.bottom * scale,
+                ),
+              )
+              .shift(-rect.topLeft);
+    if (rect.isEmpty || _bounds == (rect, clip)) return;
+    if (clip?.isEmpty == true) {
+      await _hideWindows();
+      return;
+    }
+    _bounds = (rect, clip);
     final method = _started ? 'resize' : 'open';
     _started = true;
     try {
@@ -121,6 +194,13 @@ class _OfflineHtmlPageState extends State<OfflineHtmlPage> {
         'top': rect.top.round(),
         'width': rect.width.round(),
         'height': rect.height.round(),
+        if (clip != null)
+          'clip': {
+            'left': clip.left.ceil(),
+            'top': clip.top.ceil(),
+            'right': clip.right.floor(),
+            'bottom': clip.bottom.floor(),
+          },
       });
     } on PlatformException {
       if (mounted && !_failed) _fail();
@@ -149,72 +229,71 @@ class _OfflineHtmlPageState extends State<OfflineHtmlPage> {
   Widget build(BuildContext context) {
     final s = Strings(Localizations.localeOf(context).languageCode == 'zh');
     if (!_windows && !_android) {
-      return Scaffold(
-        appBar: AppBar(title: Text(s.get('offlineHtmlRun'))),
-        body: Center(child: Text(s.get('offlineHtmlUnavailable'))),
-      );
+      return Center(child: Text(s.get('offlineHtmlUnavailable')));
     }
-    return Scaffold(
-      appBar: AppBar(title: Text(widget.path)),
-      body: SafeArea(
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            if (_notices.isNotEmpty || widget.blockedDependencies)
-              SizedBox(
-                height: 72,
-                child: ListView(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 16,
-                    vertical: 8,
-                  ),
-                  children: [
-                    if (widget.blockedDependencies &&
-                        !_notices.any(
-                          (item) => item.issue == OfflineHtmlIssue.blocked,
-                        ))
-                      Text(s.get('offlineHtmlBlocked')),
-                    for (final item in _notices)
-                      Text(
-                        [
-                          _issueLabel(s, item.issue),
-                          if (item.path != null) item.path!,
-                        ].join('  '),
-                      ),
-                  ],
+    final visible =
+        widget.visible && (ModalRoute.of(context)?.isCurrent ?? true);
+    if (_windows) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        unawaited(_positionWindows());
+      });
+    }
+    return Offstage(
+      offstage: !visible,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (_notices.isNotEmpty || widget.blockedDependencies)
+            SizedBox(
+              height: 72,
+              child: ListView(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 16,
+                  vertical: 8,
                 ),
-              ),
-            Expanded(
-              child: _failed || !_session.active
-                  ? Center(child: Text(s.get('offlineHtmlUnavailable')))
-                  : LayoutBuilder(
-                      builder: (context, _) {
-                        if (_windows) {
-                          WidgetsBinding.instance.addPostFrameCallback((_) {
-                            unawaited(_positionWindows());
-                          });
-                          return KeyedSubtree(
-                            key: _surface,
-                            child: Center(
-                              child: _ready
-                                  ? null
-                                  : const CircularProgressIndicator(),
-                            ),
-                          );
-                        }
-                        return AndroidView(
-                          viewType: 'starmd/offline-html',
-                          creationParams: {
-                            'id': _id,
-                            'url': _session.entry.toString(),
-                          },
-                          creationParamsCodec: const StandardMessageCodec(),
-                        );
-                      },
+                children: [
+                  if (widget.blockedDependencies &&
+                      !_notices.any(
+                        (item) => item.issue == OfflineHtmlIssue.blocked,
+                      ))
+                    Text(s.get('offlineHtmlBlocked')),
+                  for (final item in _notices)
+                    Text(
+                      [
+                        _issueLabel(s, item.issue),
+                        if (item.path != null) item.path!,
+                      ].join('  '),
                     ),
+                ],
+              ),
             ),
-          ],
-        ),
+          Expanded(
+            child: _failed || !_session.active
+                ? Center(child: Text(s.get('offlineHtmlUnavailable')))
+                : LayoutBuilder(
+                    builder: (context, _) {
+                      if (_windows) {
+                        return KeyedSubtree(
+                          key: _surface,
+                          child: Center(
+                            child: _ready
+                                ? null
+                                : const CircularProgressIndicator(),
+                          ),
+                        );
+                      }
+                      return AndroidView(
+                        viewType: 'starmd/offline-html',
+                        creationParams: {
+                          'id': _id,
+                          'url': _session.entry.toString(),
+                        },
+                        creationParamsCodec: const StandardMessageCodec(),
+                      );
+                    },
+                  ),
+          ),
+        ],
       ),
     );
   }

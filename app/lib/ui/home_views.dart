@@ -2316,6 +2316,10 @@ extension _HomeViews on _HomeState {
 
   Widget documentEditor(DocumentSession session) {
     final controller = liveControllers[session.path];
+    final collection = browser;
+    final localReference =
+        collection != null &&
+        !session.path.startsWith(LinkedDocument.keyPrefix);
     return controller == null
         ? TextField(
             key: ValueKey(session.path),
@@ -2335,6 +2339,15 @@ extension _HomeViews on _HomeState {
                 : ObjectKey(controller),
             controller: controller,
             surfaceKey: editorKey,
+            documentPath: localReference ? session.path : null,
+            workspaceReferences: localReference
+                ? WorkspaceReferences(collection)
+                : null,
+            currentDocument: () =>
+                mounted &&
+                identical(browser, collection) &&
+                identical(sessions[selected], session) &&
+                !documentLocked(session.path),
             searchHighlights:
                 documentFindActive &&
                     identical(controller, _documentSearch.document)

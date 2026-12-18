@@ -4,8 +4,12 @@ part of 'surface.dart';
 /// prefix heights and offset lookups logarithmic as estimates are replaced.
 /// Cells in a table row share a top, so only its last cell contributes height.
 class _ViewportRows {
-  _ViewportRows(this.rows, double lineHeight, _ViewportRows? previous)
-    : _tree = List.filled(rows.length + 1, 0.0) {
+  _ViewportRows(
+    this.rows,
+    double lineHeight,
+    _ViewportRows? previous,
+    this.blockInsets,
+  ) : _tree = List.filled(rows.length + 1, 0.0) {
     for (var i = 0; i < rows.length; i++) {
       final row = rows[i];
       final last =
@@ -16,10 +20,15 @@ class _ViewportRows {
         final cached = previous?._measured[i];
         if (cached != null &&
             previous!.rows[i].kind == row.kind &&
+            previous.blockInsets[previous.rows[i].sourceStart] ==
+                blockInsets[row.sourceStart] &&
             previous.rows[i].text == row.text) {
           _measured[i] = cached;
         }
-        _tree[i + 1] += _measured[i] ?? lineHeight * math.max(1, row.lineCount);
+        _tree[i + 1] +=
+            _measured[i] ??
+            (lineHeight * math.max(1, row.lineCount) +
+                (blockInsets[row.sourceStart] ?? 0));
       }
       final k = i + 1;
       final parent = k + (k & -k);
@@ -28,6 +37,7 @@ class _ViewportRows {
   }
 
   final List<ProjectedRow> rows;
+  final Map<int, double> blockInsets;
   final List<double> _tree;
   final _measured = <int, double>{};
 

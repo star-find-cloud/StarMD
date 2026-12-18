@@ -63,6 +63,9 @@ class FlarkEditorWidget extends StatefulWidget {
     this.onCodeBlockContextMenuRequested,
     this.onCodeLanguagePressed,
     this.fencePreviewBuilder,
+    this.blockInsets = const {},
+    this.hiddenBlockSources = const {},
+    this.onHostBlockPaint,
     this.onOpenFencePreview,
     this.emptyCodeLanguageLabel,
     this.editingCodeRow,
@@ -121,6 +124,9 @@ class FlarkEditorWidget extends StatefulWidget {
   final void Function(Offset, ProjectedRow)? onCodeBlockContextMenuRequested;
   final ValueChanged<ProjectedRow>? onCodeLanguagePressed;
   final FencePreviewBuilder? fencePreviewBuilder;
+  final Map<int, double> blockInsets;
+  final Set<int> hiddenBlockSources;
+  final VoidCallback? onHostBlockPaint;
 
   /// Enables single-tap viewing and double-tap editing on rendered fences.
   final ValueChanged<FencePreview>? onOpenFencePreview;
@@ -428,6 +434,21 @@ class FlarkEditorWidgetState extends State<FlarkEditorWidget> {
   int? _sourceWindowStart;
   RenderFlarkSurface? get _surface =>
       _surfaceKey.currentContext?.findRenderObject() as RenderFlarkSurface?;
+
+  /// Visible host blocks with unclipped global rects and the editor viewport.
+  ({Rect clip, Map<int, Rect> blocks})? get hostBlockGeometry {
+    final surface = _surface;
+    if (surface == null || !surface.hasSize || !surface.attached) return null;
+    final transform = surface.getTransformTo(null);
+    return (
+      clip: MatrixUtils.transformRect(transform, surface.visibleRect),
+      blocks: surface.visibleHostBlocks.map(
+        (source, bounds) =>
+            MapEntry(source, MatrixUtils.transformRect(transform, bounds)),
+      ),
+    );
+  }
+
   FlarkController get c => widget.controller;
 
   Future<FlarkEditResult> _presentResource(bool image) async {
@@ -2472,6 +2493,10 @@ class FlarkEditorWidgetState extends State<FlarkEditorWidget> {
                                     key: _surfaceKey,
                                     controller: c,
                                     editingCodeRow: widget.editingCodeRow,
+                                    blockInsets: widget.blockInsets,
+                                    hiddenBlockSources:
+                                        widget.hiddenBlockSources,
+                                    onHostBlockPaint: widget.onHostBlockPaint,
                                     fencePreviewBuilder:
                                         widget.fencePreviewBuilder,
                                     emptyCodeLanguageLabel:

@@ -12,6 +12,7 @@
 #include <limits>
 #include <regex>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "utils.h"
@@ -77,8 +78,6 @@ class Browser : public std::enable_shared_from_this<Browser> {
 
   ~Browser() { Close(); }
 
-  const std::string& id() const { return id_; }
-
   bool Bounds(const EncodableMap* args) {
     auto x = Value<int32_t>(args, "left");
     auto y = Value<int32_t>(args, "top");
@@ -90,7 +89,31 @@ class Browser : public std::enable_shared_from_this<Browser> {
     if (!SetWindowPos(window_, HWND_TOP, *x, *y, *width, *height, SWP_NOACTIVATE)) {
       return false;
     }
+    // Keep the HTML viewport at its laid-out size; clip only the host HWND.
+    // Resizing WebView to the visible intersection would reflow the page on
+    // every scroll and expose pixels outside the Markdown editor.
+    const auto clip = Value<EncodableMap>(args, "clip");
+    if (clip) {
+      const auto left = Value<int32_t>(clip, "left");
+      const auto top = Value<int32_t>(clip, "top");
+      const auto right = Value<int32_t>(clip, "right");
+      const auto bottom = Value<int32_t>(clip, "bottom");
+      if (!left || !top || !right || !bottom) return false;
+      HRGN region = CreateRectRgn(*left, *top, *right, *bottom);
+      if (!region) return false;
+      if (!SetWindowRgn(window_, region, TRUE)) {
+        DeleteObject(region);
+        return false;
+      }
+      if (!visible_) ShowWindow(window_, SW_SHOWNA);
+    }
+    visible_ = true;
     return !controller_ || UpdateBounds();
+  }
+
+  void Hide() {
+    visible_ = false;
+    if (window_) ShowWindow(window_, SW_HIDE);
   }
 
   bool Start() {
@@ -137,7 +160,7 @@ class Browser : public std::enable_shared_from_this<Browser> {
     if (!window_) return false;
     // WebView2 initializes its child surface against the current parent.
     // The parent must already be sized and visible when creating the controller.
-    ShowWindow(window_, SW_SHOWNA);
+    if (visible_) ShowWindow(window_, SW_SHOWNA);
     environment_ = environment;
     ComPtr<ICoreWebView2Environment10> options_environment;
     ComPtr<ICoreWebView2ControllerOptions> options;
@@ -422,6 +445,7 @@ class Browser : public std::enable_shared_from_this<Browser> {
   std::wstring url_;
   MethodChannel<EncodableValue> channel_;
   HWND window_ = nullptr;
+  bool visible_ = false;
   UINT64 navigation_ = 0;
   bool navigated_ = false;
   bool loaded_document_ = false;
@@ -436,7 +460,7 @@ std::unique_ptr<MethodChannel<EncodableValue>>
 CreateOfflineHtmlChannel(flutter::BinaryMessenger* messenger, HWND owner) {
   auto channel = std::make_unique<MethodChannel<EncodableValue>>(
       messenger, "starmd/offline-html", &flutter::StandardMethodCodec::GetInstance());
-  channel->SetMethodCallHandler([messenger, owner, browser = std::shared_ptr<Browser>{}](
+  channel->SetMethodCallHandler([messenger, owner, browsers = std::unordered_map<std::string, std::shared_ptr<Browser>>{}](
       const auto& call, auto result) mutable {
     auto map = std::get_if<EncodableMap>(call.arguments());
     auto id = Value<std::string>(map, "id");
@@ -446,27 +470,31 @@ CreateOfflineHtmlChannel(flutter::BinaryMessenger* messenger, HWND owner) {
       result->Error("invalid_session");
       return;
     }
+    auto existing = browsers.find(*id);
     if (call.method_name() == "open") {
       auto url = Value<std::string>(map, "url");
-      if (browser || !url || url->rfind("https://" + *id + "/project/", 0) != 0) {
+      if (existing != browsers.end() || !url || url->rfind("https://" + *id + "/project/", 0) != 0) {
         result->Error("invalid_session");
         return;
       }
-      browser = std::make_shared<Browser>(messenger, *id, Wide(*url), owner);
+      auto browser = std::make_shared<Browser>(messenger, *id, Wide(*url), owner);
       if (!browser->Bounds(map) || !browser->Start()) {
-        browser.reset();
         result->Error("offline_browser_unavailable");
         return;
       }
+      browsers.emplace(*id, std::move(browser));
       result->Success();
     } else if (call.method_name() == "resize") {
-      if (browser && browser->id() == *id && browser->Bounds(map)) {
+      if (existing != browsers.end() && existing->second->Bounds(map)) {
         result->Success();
       } else {
         result->Error("invalid_bounds");
       }
+    } else if (call.method_name() == "hide") {
+      if (existing != browsers.end()) existing->second->Hide();
+      result->Success();
     } else if (call.method_name() == "close") {
-      if (browser && browser->id() == *id) browser.reset();
+      if (existing != browsers.end()) browsers.erase(existing);
       result->Success();
     } else {
       result->NotImplemented();

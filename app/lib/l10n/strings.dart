@@ -143,6 +143,8 @@ class Strings {
     'projectDependencyOther': 'Other resources',
     'offlineHtmlRunOnce': 'Run just once',
     'offlineHtmlRun': 'Run offline',
+    'inlineHtmlInspect': 'Review local dependencies',
+    'inlineHtmlPreview': 'Show preview',
     'offlineHtmlTrustPrompt':
         'Run only if you trust this page and its project dependencies. '
         'It cannot connect to the network or change local files.',
@@ -942,6 +944,8 @@ class Strings {
     'projectDependencyOther': '其他资源',
     'offlineHtmlRunOnce': '仅运行这一次',
     'offlineHtmlRun': '离线运行',
+    'inlineHtmlInspect': '核对本地依赖',
+    'inlineHtmlPreview': '查看预览',
     'offlineHtmlTrustPrompt': '仅在信任此页面及其项目内依赖时运行。页面不能联网，也不能改动本地文件。',
     'offlineHtmlBlocked': '已阻止外部或未授权的资源或导航。',
     'offlineHtmlUnavailable': '无法启动或加载本地页面。',

@@ -7,7 +7,7 @@ import 'package:flark/render_model.dart' show BlockFlag;
 
 import 'package:flutter/rendering.dart';
 import 'package:flutter/foundation.dart'
-    show ValueListenable, kIsWeb, mapEquals;
+    show ValueListenable, kIsWeb, mapEquals, setEquals;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
@@ -97,6 +97,9 @@ class FlarkSurface extends LeafRenderObjectWidget {
     this.showImagePreviews = true,
     this.editingCodeRow,
     this.fencePreviewBuilder,
+    this.blockInsets = const {},
+    this.hiddenBlockSources = const {},
+    this.onHostBlockPaint,
     this.emptyCodeLanguageLabel,
     this.handles,
   });
@@ -105,6 +108,11 @@ class FlarkSurface extends LeafRenderObjectWidget {
   final bool showImagePreviews;
   final int? editingCodeRow;
   final FencePreviewBuilder? fencePreviewBuilder;
+
+  /// Host-owned space below a row, keyed by UTF-16 source start.
+  final Map<int, double> blockInsets;
+  final Set<int> hiddenBlockSources;
+  final VoidCallback? onHostBlockPaint;
   final String? emptyCodeLanguageLabel;
   final FlarkSurfaceController controller;
   final FlarkThemeData theme;
@@ -150,6 +158,9 @@ class FlarkSurface extends LeafRenderObjectWidget {
         showImagePreviews: showImagePreviews,
         editingCodeRow: editingCodeRow,
         fencePreviewBuilder: fencePreviewBuilder,
+        blockInsets: blockInsets,
+        hiddenBlockSources: hiddenBlockSources,
+        onHostBlockPaint: onHostBlockPaint,
         emptyCodeLanguageLabel: emptyCodeLanguageLabel,
         handles: handles,
       );
@@ -181,6 +192,9 @@ class FlarkSurface extends LeafRenderObjectWidget {
     showImagePreviews: showImagePreviews,
     editingCodeRow: editingCodeRow,
     fencePreviewBuilder: fencePreviewBuilder,
+    blockInsets: blockInsets,
+    hiddenBlockSources: hiddenBlockSources,
+    onHostBlockPaint: onHostBlockPaint,
     emptyCodeLanguageLabel: emptyCodeLanguageLabel,
     handles: handles,
   );
@@ -298,6 +312,8 @@ class _RowLayout {
   TextPainter? languageLabel;
   FencePreview? preview;
   Rect previewRect = Rect.zero;
+  Rect? hostBlockRect;
+  bool hostSourceHidden = false;
   bool showSource = true;
 
   void dispose() {
@@ -351,6 +367,9 @@ class RenderFlarkSurface extends RenderBox
     this.showImagePreviews = true,
     this.editingCodeRow,
     this.fencePreviewBuilder,
+    this.blockInsets = const {},
+    this.hiddenBlockSources = const {},
+    this.onHostBlockPaint,
     this.emptyCodeLanguageLabel,
     this.handles,
   }) {
@@ -368,6 +387,9 @@ class RenderFlarkSurface extends RenderBox
   bool showImagePreviews;
   int? editingCodeRow;
   FencePreviewBuilder? fencePreviewBuilder;
+  Map<int, double> blockInsets;
+  Set<int> hiddenBlockSources;
+  VoidCallback? onHostBlockPaint;
   String? emptyCodeLanguageLabel;
   FlarkSurfaceController controller;
   FlarkThemeData theme;
@@ -508,6 +530,9 @@ class RenderFlarkSurface extends RenderBox
     bool showImagePreviews = true,
     int? editingCodeRow,
     FencePreviewBuilder? fencePreviewBuilder,
+    Map<int, double> blockInsets = const {},
+    Set<int> hiddenBlockSources = const {},
+    VoidCallback? onHostBlockPaint,
     String? emptyCodeLanguageLabel,
     (LayerLink, LayerLink)? handles,
   }) {
@@ -560,6 +585,14 @@ class RenderFlarkSurface extends RenderBox
     }
     if (this.fencePreviewBuilder != fencePreviewBuilder) {
       this.fencePreviewBuilder = fencePreviewBuilder;
+      _clearRows();
+      layout = true;
+    }
+    this.onHostBlockPaint = onHostBlockPaint;
+    if (!mapEquals(this.blockInsets, blockInsets) ||
+        !setEquals(this.hiddenBlockSources, hiddenBlockSources)) {
+      this.blockInsets = blockInsets;
+      this.hiddenBlockSources = hiddenBlockSources;
       _clearRows();
       layout = true;
     }
@@ -1054,7 +1087,7 @@ class RenderFlarkSurface extends RenderBox
         : null;
     final activePreviewRow =
         !sourceMode &&
-            fencePreviewBuilder != null &&
+            (fencePreviewBuilder != null || hiddenBlockSources.isNotEmpty) &&
             focused &&
             !readOnly &&
             _fenceBoundaryBefore == null
@@ -1095,6 +1128,7 @@ class RenderFlarkSurface extends RenderBox
           all,
           line + metric(FlarkMetric.rowSpacing),
           sameWidth ? oldHeights : null,
+          blockInsets,
         );
       }
       final heights = _heights!;
@@ -1470,7 +1504,12 @@ class RenderFlarkSurface extends RenderBox
       );
       final preview = layout.preview;
       layout.showSource = preview == null || i + start == activePreviewRow;
-      final sourceHeight = layout.showSource ? labelHeight + height : 0.0;
+      layout.hostSourceHidden =
+          hiddenBlockSources.contains(row?.sourceStart) &&
+          i + start != activePreviewRow;
+      final sourceHeight = layout.showSource && !layout.hostSourceHidden
+          ? labelHeight + height
+          : 0.0;
       final scaleToFit = preview == null
           ? 0.0
           : math.min(1.0, width / preview.size.width);
@@ -1488,7 +1527,7 @@ class RenderFlarkSurface extends RenderBox
               preview.size.width * scaleToFit,
               previewHeight,
             );
-      final totalHeight =
+      final textAndDecorationHeight =
           sourceHeight +
           previewHeight +
           spacing +
@@ -1496,6 +1535,12 @@ class RenderFlarkSurface extends RenderBox
           images.length *
               (metric(FlarkMetric.imageHeight) +
                   metric(FlarkMetric.imageSpacing));
+
+      final extra = row == null ? null : blockInsets[row.sourceStart];
+      layout.hostBlockRect = extra == null
+          ? null
+          : Rect.fromLTWH(x, top + textAndDecorationHeight, width, extra);
+      final totalHeight = textAndDecorationHeight + (extra ?? 0);
 
       layout.containers = containers;
       layout.origin = Offset(
@@ -1835,6 +1880,13 @@ class RenderFlarkSurface extends RenderBox
     final layout = _rowAt(position);
     return layout.rect.contains(position) ? layout.row : null;
   }
+
+  /// Laid-out embedded slots and their clip, in surface logical coordinates.
+  Map<int, Rect> get visibleHostBlocks => {
+    for (final layout in _rows)
+      if (layout.hostBlockRect case final rect? when visibleRect.overlaps(rect))
+        layout.sourceStart: rect,
+  };
 
   /// Editable header in surface coordinates, excluding the code body.
   Rect? codeLanguageRect(int rowIndex) {
@@ -2479,7 +2531,9 @@ class RenderFlarkSurface extends RenderBox
         preview.painter.paint(canvas, preview.size);
         canvas.restore();
       }
-      if (layout.showSource && row?.kind == RowKind.codeBlock) {
+      if (layout.showSource &&
+          !layout.hostSourceHidden &&
+          row?.kind == RowKind.codeBlock) {
         canvas.drawRRect(
           RRect.fromRectAndRadius(
             layout.blockRect.shift(offset),
@@ -2623,7 +2677,7 @@ class RenderFlarkSurface extends RenderBox
           }
         }
       }
-      if (!layout.showSource) {
+      if (!layout.showSource || layout.hostSourceHidden) {
         if (bar != null) canvas.restore();
         continue;
       }
@@ -2706,6 +2760,7 @@ class RenderFlarkSurface extends RenderBox
         );
       }
     }
+    onHostBlockPaint?.call();
     onPaint?.call(
       FlarkPaintObservation(
         _revision,
