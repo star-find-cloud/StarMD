@@ -1,0 +1,99 @@
+/* Windows 使用白色就地菜单，Android 参照 documentFindSheet 的底部浮层。 */
+#editShade{position:fixed;inset:0;z-index:27;background:transparent}
+[data-preview=touch] #editShade{background:color-mix(in srgb,var(--scrim) 26%,transparent)}
+.editorMenu{
+  --paper:var(--overlay);--ink:var(--on-surface);--muted:var(--overlay-secondary);
+  --hover:var(--overlay-hover);--accent:var(--overlay-ink);--tint:var(--overlay-tint);
+  --rule:color-mix(in srgb,var(--overlay-line) 76%,transparent);
+  --shadow-color:color-mix(in srgb,var(--scrim) 12%,transparent);
+  color-scheme:light;background:var(--paper);color:var(--ink);
+  position:fixed;z-index:28;max-width:calc(100vw - 12px);max-height:calc(100dvh - 12px);
+  overscroll-behavior:contain;overflow:auto;scrollbar-width:thin;padding:6px;
+  width:228px;border-radius:8px;box-shadow:0 3px 12px var(--shadow-color),0 1px 4px var(--shadow-color);
+  font-size:14px;line-height:1.4;user-select:none
+}
+#editSub{width:166px;z-index:29}
+.editorMenu button{width:100%;min-height:34px;gap:12px;border-radius:5px;padding:0 10px;justify-content:flex-start;text-align:left;white-space:nowrap}
+.editorMenu button:disabled{opacity:.38}
+.editorMenu button:focus-visible{outline-offset:-2px}
+.editorMenu .mi,.editorMenu .glyph{width:20px;justify-content:center;font-size:19px;color:var(--on-variant)}
+.editorMenu .glyph{display:inline-flex;font-size:15px;font-weight:600}
+.editorMenu .icon{width:20px;height:19px;color:var(--on-variant)}
+.editorMenu .trailing{margin-left:auto}
+.editorMenu .trailing .mi{font-size:18px}
+[data-popup-side=left] [aria-expanded=true] .mi-next{transform:rotate(180deg)}
+[data-popup-side=down] [aria-expanded=true] .mi-next{transform:rotate(90deg)}
+[data-popup-side=up] [aria-expanded=true] .mi-next{transform:rotate(-90deg)}
+.editorMenu .clipboard,.editorMenu .toolgrid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr))}
+.editorMenu .toolgrid{grid-template-columns:repeat(5,minmax(0,1fr))}
+.editorMenu :is(.clipboard,.toolgrid) button{justify-content:center;padding:0;gap:0}
+.editorMenu .clipboard button{flex-direction:column;min-height:51px;gap:4px;font-size:12px}
+.editorMenu .clipboard .mi,.editorMenu .toolgrid .mi{font-size:19px;color:var(--ink);width:auto}
+.editorMenu .toolgrid .mi{font-size:22px}
+.editorMenu .toolgrid .caption{display:none}
+.editorMenu .rule{height:1px;background:var(--rule);margin:4px 7px}
+.editorMenu button[aria-pressed=true],.editorMenu button[aria-expanded=true],.editorMenu button[aria-expanded=true]:hover{
+  background:var(--hover);color:var(--ink)
+}
+.editorMenu .toolgrid button[aria-pressed=true]{background:var(--tint)}
+#editMenu .grip{height:22px;display:grid;place-items:center;touch-action:none;cursor:grab}
+#editMenu .grip:after{content:"";height:4px;width:34px;border-radius:6px;background:var(--overlay-line)}
+[data-preview=touch] #editMenu{
+  inset:auto 0 0;margin:auto;width:100%;max-width:640px;max-height:86dvh;
+  border-radius:18px 18px 0 0;box-shadow:none;padding:0 20px max(20px,env(safe-area-inset-bottom));
+  color:var(--overlay-ink)
+}
+[data-preview=touch] #editMenu button{min-height:48px;justify-content:flex-start;padding:0 4px;gap:10px;border-radius:10px}
+[data-preview=touch] #editMenu button:active:enabled{background:var(--tint)}
+[data-preview=touch] #editMenu .clipboard{margin:0 -8px}
+[data-preview=touch] #editMenu .clipboard button{font-size:14px;justify-content:center;flex-direction:row;gap:7px}
+[data-preview=touch] #editMenu .clipboard .mi{font-size:20px}
+[data-preview=touch] #editMenu .rule{margin:4px 0 6px}
+[data-preview=touch] #editMenu .tabs{display:flex;gap:20px}
+[data-preview=touch] #editMenu .tabs button{width:auto;min-height:44px;padding:0;border-radius:0;background:transparent;color:var(--muted);font-size:15px}
+[data-preview=touch] #editMenu .tabs [aria-selected=true]{font-weight:700;color:var(--ink);box-shadow:inset 0 -2px var(--ink)}
+[data-preview=touch] #editMenu .sectionTitle{display:flex;align-items:center;min-height:44px;font-weight:700;font-size:15px}
+[data-preview=touch] #editMenu .insertGrid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr))}
+[data-preview=touch] #editMenu :is(.toolgrid,.insertGrid){margin:4px -8px 0}
+[data-preview=touch] #editMenu :is(.toolgrid,.insertGrid) button{
+  min-height:68px;flex-direction:column;justify-content:center;gap:6px;padding:0;font-size:13px
+}
+[data-preview=touch] #editMenu :is(.toolgrid,.insertGrid) .mi{font-size:24px;width:auto;color:var(--ink)}
+[data-preview=touch] #editMenu .caption{display:block}
+[data-preview=touch] #editMenu .glyph{font-size:19px;line-height:24px}
+[data-preview=touch] #editMenu .touchContent>div+div{border-top:1px solid var(--rule);margin-top:10px;padding-top:5px}
+[data-preview=touch] #editMenu .cellGrid{display:grid;grid-template-columns:1fr 1fr;column-gap:10px}
+[data-preview=touch] #editMenu .cellGrid button{min-height:54px;gap:10px}
+[data-preview=touch] #editMenu .cellGrid .danger{border-top:1px solid var(--rule);border-radius:0;margin-top:6px}
+@media(max-width:355px){
+  [data-preview=touch] #editMenu{padding-inline:14px}
+  [data-preview=touch] #editMenu .clipboard button{font-size:13px;gap:5px}
+  [data-preview=touch] #editMenu .cellGrid button{font-size:13px;gap:6px}
+  [data-preview=touch] #editMenu :is(.toolgrid,.insertGrid) button{font-size:12px}
+}
+@media(max-height:500px) and (min-width:620px){
+  [data-preview=touch] #editMenu{max-height:76dvh;max-width:740px;padding:0 18px 10px}
+  [data-preview=touch] #editMenu .touchContent{display:grid;grid-template-columns:1fr 1fr;gap:28px}
+  [data-preview=touch] #editMenu .touchContent>div+div{border:0;margin:0;padding:0}
+  [data-preview=touch] #editMenu .cellGrid button{min-height:48px}
+}
+::highlight(editor-selection){color:var(--ink);background:var(--selection)}
+.handleMark{position:fixed;z-index:27;background:var(--ink);width:2px;pointer-events:none}
+.handleMark.caret:after{display:none}
+.handleMark:after{content:"";position:absolute;top:95%;width:10px;height:10px;border-radius:0 50% 50%;background:inherit}
+.handleMark.start:after{right:0;border-radius:50% 0 50% 50%}
+article .added-title{font-weight:700;line-height:1.45}
+article [data-heading=h1]{font-size:1.75em}
+article [data-heading=h2]{font-size:1.45em}
+article [data-heading=h3]{font-size:1.23em}
+article [data-heading=list]{display:list-item;margin-left:1.5em;list-style-type:disc}
+article blockquote{border-left:3px solid var(--line);padding:4px 14px;margin:16px 0;color:var(--secondary)}
+article code{background:var(--panel);padding:2px 4px;color:var(--accent);border:1px solid var(--strong);border-radius:4px}
+article .demoCode{border:1px solid var(--line);border-radius:9px;background:var(--panel);padding:12px 16px;font:14px/1.7 Consolas,monospace;white-space:pre-wrap}
+.demoCode small{display:block;font:12px/2 "Segoe UI",sans-serif;color:var(--muted)}
+.demoCode div{min-height:28px}
+article table{width:100%;border-collapse:collapse;font-size:15px;margin:16px 0;table-layout:fixed}
+article :is(td,th){border:1px solid var(--line);padding:6px 12px;height:38px;text-align:left}
+article th{background:var(--panel)}
+article .hit-cell{outline:2px solid var(--accent);outline-offset:-2px;background:var(--tint)}
+article [data-demo-link]{text-decoration:underline;color:var(--accent)}

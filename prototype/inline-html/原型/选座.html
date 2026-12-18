@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src file:; img-src file:; base-uri 'none'; form-action 'none'">
+<title>山海之间 · 星河影城</title>
+<style>
+:root {
+  --paper:#fff; --ink:#171717; --muted:#626262; --line:#ddd;
+  --sea:#111; --seat:#fff; --seat-edge:#999; --sold:#dedede; --light:#fff;
+}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{margin:0;display:grid;grid-template-columns:35% 1fr;background:var(--paper);color:var(--ink);font:14px/1.5 "Segoe UI","Microsoft YaHei",sans-serif;min-height:100dvh}
+header{position:relative;isolation:isolate;overflow:hidden;color:var(--light);background:var(--ink);display:flex;flex-direction:column;align-items:center;justify-content:space-between;padding:44px 12px 26px;text-align:center}
+header img{width:100%;height:100%;position:absolute;inset:0;z-index:-1;filter:grayscale(1)}
+h1{font:600 clamp(29px,4.6vw,56px)/1.4 STZhongsong,SimSun,serif;letter-spacing:.13em;text-indent:.13em;margin:0;text-shadow:0 2px 14px #0004}
+.sub{font:11px/1.9 Georgia,serif;letter-spacing:.24em;text-indent:.24em}
+.film{letter-spacing:.12em;font-size:12px}
+main{display:flex;flex-direction:column;justify-content:center;padding:0 clamp(18px,3.4vw,56px);min-width:0}
+.top,.bill,.legend{display:flex;align-items:center}
+.top{justify-content:space-between;margin:18px 0 0;gap:8px}
+.top b{font-size:16px}
+.top span{font-size:13px}
+.screen{overflow:hidden;position:relative;text-align:center;color:var(--muted);font-size:11px;letter-spacing:3px;margin:17px auto 9px;width:min(280px,80%);padding-top:9px}
+.screen:before{content:"";position:absolute;inset:0 0 -25px;border-radius:50% 50% 0 0;border-top:3px solid var(--seat-edge);background:linear-gradient(#ddd6,transparent 55%)}
+#seats{display:grid;grid-template-columns:0 repeat(8,1fr);max-width:340px;width:calc(100% - 15px);align-self:center;text-align:center;position:relative;margin:0 auto}
+#seats span{align-self:center;position:relative;left:-15px;color:var(--muted);font-size:11px}
+button{border:0;font:inherit;cursor:pointer;background:none;color:inherit;padding:0}
+button:focus-visible{outline:2px solid var(--sea);outline-offset:1px}
+button:disabled{cursor:default}
+#seats button{display:grid;place-items:center;height:31px;position:relative}
+#seats button:before,.legend i{content:"";display:block;width:22px;height:19px;border-radius:6px 6px 4px 4px;background:var(--seat);border:1px solid var(--seat-edge);border-bottom-width:3px;box-sizing:border-box}
+#seats button:disabled:before,.legend .sold{background:var(--sold);border-color:var(--sold)}
+#seats button[aria-pressed=true]:before,.legend .active{background:var(--sea);border-color:var(--sea)}
+#seats button[aria-pressed=true]:after{content:"";width:4px;height:8px;border:solid var(--light);border-width:0 1.5px 1.5px 0;transform:translateY(-2px) rotate(45deg);position:absolute}
+#seats button[aria-pressed=false]:hover:before{border-color:var(--sea)}
+.legend{gap:6px;justify-content:center;font-size:12px;color:var(--muted);margin:12px 0 17px}
+.legend i{width:14px;height:13px;border-radius:4px;border-bottom-width:2px}
+.legend i:not(:first-child){margin-left:16px}
+.bill{border-top:1px solid var(--line);gap:15px;padding:15px 0 18px}
+.bill div{margin-right:auto;min-width:0}
+#picked{font-size:15px;font-weight:600;white-space:nowrap}
+#tip{display:block;color:var(--muted);font-size:11px;margin-top:2px}
+#amount{font-size:23px;font-weight:650;letter-spacing:-.6px}
+#confirm,#change{background:var(--sea);height:41px;min-width:98px;padding:0 16px;border-radius:9px;color:white;font-weight:600}
+#confirm:disabled{opacity:.4}
+#confirm:enabled:hover,#change:hover{background:var(--ink)}
+#ticket{align-items:center;text-align:center;gap:8px}
+#ticket strong{font-size:28px}
+#ticket p{color:var(--muted);margin:0 0 15px}
+#booking{font-size:22px;color:var(--sea);padding:16px 0 24px;border-top:1px dashed var(--seat-edge);width:85%;font-weight:600}
+@media(min-width:900px) and (min-height:600px){
+  main{width:min(100%,740px);justify-self:center}
+  #seats{max-width:510px}
+  #seats button{height:clamp(40px,6.2vh,56px)}
+  #seats button:before{width:32px;height:28px}
+  #seats button[aria-pressed=true]:after{width:6px;height:12px}
+  #seats span,.screen{font-size:14px}
+  .screen{width:76%;margin:34px auto 24px}
+  .top b{font-size:22px}
+  .top span,#picked{font-size:18px}
+  .legend{font-size:14px;margin:25px 0 28px}
+}
+@media(max-width:585px){
+  body{display:flex;flex-direction:column}
+  header{align-items:flex-start;padding:17px 19px;text-align:left;height:109px;background:linear-gradient(100deg,var(--ink),transparent)}
+  header img{width:64%;height:280%;inset:-89% 0 auto auto;mask-image:linear-gradient(90deg,transparent,#000 58%)}
+  h1{font-size:25px;text-indent:0}
+  .sub{font-size:9px;letter-spacing:.16em;text-indent:0}
+  .film{font-size:10px;letter-spacing:0}
+  main{flex:1;padding:0 16px}
+  .top{margin-top:14px}
+  .top b{font-size:15px}
+  .top span{font-size:12px}
+  .screen{margin:12px auto 6px}
+  .legend{margin:11px 0}
+  .bill{padding:11px 0 13px;gap:10px}
+  #picked{font-size:13px;white-space:normal}
+  #amount{font-size:21px}
+  #confirm{min-width:83px;padding:0 10px;font-size:13px}
+}
+</style>
+</head>
+<body>
+<header>
+  <img src="./山海之间.svg" alt="">
+  <div><h1>山海之间</h1><div class="sub">BEYOND THE TIDE</div></div>
+  <div class="film">剧情　·　112 分钟　·　国语 2D</div>
+</header>
+<main id="plan">
+  <div class="top"><b>星河影城 · 3 号厅</b><span>周六　19:30</span></div>
+  <div class="screen">银幕中央</div>
+  <div id="seats" role="group" aria-label="座位图"></div>
+  <div class="legend"><i></i>可选<i class="active"></i>已选<i class="sold"></i>已售</div>
+  <div class="bill" aria-live="polite">
+    <div><span id="picked"></span><small id="tip"></small></div>
+    <strong id="amount"></strong>
+    <button id="confirm">确认选座</button>
+  </div>
+</main>
+<main id="ticket" hidden>
+  <strong>已确认座位</strong><p>星河影城 · 3 号厅　周六 19:30</p>
+  <div id="booking"></div>
+  <button id="change">重新选座</button>
+</main>
+<script src="./scripts/seats.js"></script>
+</body>
+</html>

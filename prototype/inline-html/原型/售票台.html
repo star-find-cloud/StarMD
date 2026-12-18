@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=800">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src file:; base-uri 'none'; form-action 'none'">
+<title>星河影城 · 售票台</title>
+<style>
+:root{
+  --paper:#fafafa;--white:#fff;--ink:#171717;--muted:#626262;--line:#ddd;
+  --sea:#111;--tint:#eee;--cream:#fff;
+}
+*{box-sizing:border-box}
+body{margin:0;min-width:800px;min-height:max(360px,100dvh);display:grid;grid-template-columns:26% 43% 31%;background:var(--paper);color:var(--ink);font:14px/1.5 "Segoe UI","Microsoft YaHei",sans-serif}
+header{background:var(--ink) url('./山海之间.svg') center/cover;filter:grayscale(1);color:var(--cream);text-align:center;padding:34px 12px 22px;display:flex;flex-direction:column;align-items:center}
+h1{font:600 clamp(26px,3.4vw,46px)/1.45 STZhongsong,SimSun,serif;letter-spacing:.13em;margin:0}
+header span{font:10px/1.9 Georgia,serif;letter-spacing:.18em}
+header small{font-size:12px;margin-top:auto;white-space:nowrap}
+main,aside{display:flex;flex-direction:column;justify-content:center;padding:20px clamp(20px,2.6vw,55px)}
+aside{background:var(--white);border-left:1px solid var(--line)}
+h2,h3,p{margin:0}
+h2{font-size:20px}
+h3{font-size:17px}
+.row{display:flex;align-items:center;justify-content:space-between}
+.muted{color:var(--muted);font-size:13px}
+button{border:1px solid var(--line);background:var(--white);color:inherit;border-radius:8px;font:inherit;cursor:pointer}
+button:hover:enabled{border-color:var(--sea)}
+button:disabled{opacity:.42;cursor:default}
+#shows{display:grid;grid-template-columns:repeat(2,1fr);gap:10px;margin:17px 0 21px}
+#shows button{display:flex;flex-direction:column;align-items:center;justify-content:center;height:clamp(70px,18dvh,95px);gap:1px}
+#shows b{font-size:20px;font-weight:600;font-variant-numeric:tabular-nums}
+#shows span{font-size:12px}
+#shows button[aria-pressed=true]{border-color:var(--sea);color:var(--sea);box-shadow:inset 0 0 0 1px var(--sea);background:var(--tint)}
+.counter{display:flex;align-items:center;gap:18px;font-size:17px}
+.counter button{width:37px;height:37px;font-size:22px}
+.order{display:grid;gap:12px;margin:15px 0 12px;border-block:1px dashed var(--line);padding:18px 0}
+#total{font-size:26px;color:var(--sea)}
+#submit{margin-top:14px;height:43px;background:var(--sea);border:none;color:var(--white);font-weight:600}
+#submit:hover{background:var(--ink)}
+</style>
+</head>
+<body>
+<header>
+  <h1>山海之间</h1><span>BEYOND THE TIDE</span>
+  <small>剧情　·　112 分钟　·　国语</small>
+</header>
+<main>
+  <div class="row"><h2>选择场次</h2><span class="muted">星河影城　周六</span></div>
+  <div id="shows">
+    <button aria-pressed="false"><b>13:10</b><span>1 号厅</span></button>
+    <button aria-pressed="false"><b>16:40</b><span>2 号厅</span></button>
+    <button aria-pressed="true"><b>19:30</b><span>3 号厅</span></button>
+    <button aria-pressed="false"><b>21:50</b><span>1 号厅</span></button>
+  </div>
+  <div class="row">
+    <span><b>购票数量</b>　<span class="muted">每人限购 4 张</span></span>
+    <div class="counter">
+      <button id="minus" aria-label="减少一张">−</button><b id="count">2</b><button id="add" aria-label="增加一张">+</button>
+    </div>
+  </div>
+</main>
+<aside aria-live="polite">
+  <div class="row"><h3 id="status">订单明细</h3><span class="muted">售票台 01</span></div>
+  <div class="order">
+    <div class="row"><span class="muted">影片</span><b>山海之间</b></div>
+    <div class="row"><span class="muted">场次</span><span id="time">19:30 · 3 号厅</span></div>
+    <div class="row"><span class="muted">票价</span><span id="price">¥38 × 2</span></div>
+  </div>
+  <div class="row"><b>合计</b><b id="total">¥76</b></div>
+  <button id="submit">确认出票</button>
+</aside>
+<script>
+const get = id => document.getElementById(id);
+const shows = document.querySelectorAll('#shows button');
+let count = 2;
+function update(confirmed = false) {
+  get('count').textContent = count;
+  get('price').textContent = '¥38 × ' + count;
+  get('total').textContent = '¥' + count * 38;
+  get('add').disabled = confirmed || count === 4;
+  get('minus').disabled = confirmed || count === 1;
+  for (const show of shows) show.disabled = confirmed;
+  get('status').textContent = confirmed ? '已出票' : '订单明细';
+  get('submit').textContent = confirmed ? '返回修改' : '确认出票';
+}
+get('add').onclick = () => { count++; update(); };
+get('minus').onclick = () => { count--; update(); };
+get('submit').onclick = () => update(!shows[0].disabled);
+for (const show of shows) show.onclick = () => {
+  for (const option of shows) option.setAttribute('aria-pressed', option === show);
+  get('time').textContent = show.firstChild.textContent + ' · ' + show.lastChild.textContent;
+};
+</script>
+</body>
+</html>

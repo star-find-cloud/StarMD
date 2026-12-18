@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src file: 'unsafe-inline'; frame-src file:; script-src 'unsafe-inline'; img-src file:; base-uri 'none'; form-action 'none'">
+<title>HTML 显示效果 · StarMD</title>
+<link rel="stylesheet" href="workspace.css">
+<style>
+body{height:100dvh;display:flex;flex-direction:column;background:var(--panel)}
+header,.switch,.options,header a{display:flex;align-items:center}
+header{gap:20px;padding:12px 22px;background:var(--paper);border-bottom:1px solid var(--line);flex-wrap:wrap;justify-content:space-between}
+header a{color:var(--ink);text-decoration:none;gap:8px;font-size:16px;font-weight:600}
+header img{width:28px;border-radius:7px}
+.options{gap:14px}
+.switch{background:var(--panel);padding:3px;gap:2px;border-radius:10px}
+.switch button{padding:0 14px;font-size:13px}
+.switch [aria-pressed=true]{color:var(--on-strong);background:var(--strong)}
+#stage{display:grid;place-items:center;flex:1;position:relative;margin:20px;min-height:0}
+#sample{position:absolute;border-radius:14px;background:var(--paper);box-shadow:0 0 0 1px var(--line),var(--shadow);transform-origin:center}
+footer{color:var(--secondary);text-align:center;font-size:14px;padding:2px 20px 20px}
+@media(max-width:720px){
+ header{justify-content:center;gap:10px;padding:10px 4px}
+ header a{font-size:14px}
+ .options{gap:6px}
+ .switch button{padding:0 7px;font-size:12px}
+ #stage{margin:12px}
+ footer{font-size:13px;padding-bottom:10px}
+}
+</style>
+<header>
+  <a href="index.html"><img src="../../app/assets/branding/red-panda-icon.png" alt="">StarMD　HTML 显示效果</a>
+  <div class="options">
+    <div class="switch" aria-label="平台">
+      <button data-platform="windows">Windows</button><button data-platform="android">Android</button>
+    </div>
+    <div class="switch" aria-label="引用页面">
+      <button data-page="live">自适应选座页</button><button data-page="desktop">PC 售票台</button>
+    </div>
+  </div>
+</header>
+<div id="stage"><iframe id="sample" title="文档交互样稿"></iframe></div>
+<footer id="hint" aria-live="polite"></footer>
+<script>
+const stage = document.getElementById('stage');
+const sample = document.getElementById('sample');
+const hint = document.getElementById('hint');
+let platform = 'android';
+let page = 'desktop';
+let wide = false;
+function size() {
+  const windows = platform === 'windows';
+  const w = windows ? 1430 : wide ? 844 : 390;
+  const h = windows ? 944 : wide ? 390 : 844;
+  sample.style.width = w + 'px';
+  sample.style.height = h + 'px';
+  sample.style.transform = 'scale(' + Math.min(1,stage.clientWidth/w,stage.clientHeight/h) + ')';
+  hint.textContent = windows ? '页面沿用自己的 HTML 样式。' : wide
+    ? '点「＋」改变票数，再点「返回文档」查看保留的订单。'
+    : page === 'desktop' ? '点售票台上方的「横屏」，展开操作。' : '直接在正文中选择座位。';
+}
+function show() {
+  wide = false;
+  for (const b of document.querySelectorAll('button')) {
+    b.setAttribute('aria-pressed', b.dataset.platform === platform || b.dataset.page === page);
+    b.onclick = () => {
+      if (b.getAttribute('aria-pressed') === 'true') return;
+      platform = b.dataset.platform || platform;
+      page = b.dataset.page || page;
+      show();
+    };
+  }
+  size();
+  sample.src = 'index.html?' + platform + '&compare&example=' + page + '#' + page;
+}
+window.addEventListener('message',e => {
+  if (e.source !== sample.contentWindow || platform !== 'android') return;
+  if (e.data !== 'landscape' && e.data !== 'portrait') return;
+  wide = e.data === 'landscape';
+  size();
+});
+new ResizeObserver(size).observe(stage);
+show();
+</script>
+</html>
