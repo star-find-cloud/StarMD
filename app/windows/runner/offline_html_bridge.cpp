@@ -106,6 +106,9 @@ class Browser : public std::enable_shared_from_this<Browser> {
         DeleteObject(region);
         return false;
       }
+    } else if (!SetWindowRgn(window_, nullptr, TRUE)) {
+      // The same HWND can move from a clipped editor slot to the full view.
+      return false;
     }
     if (!visible_) ShowWindow(window_, SW_SHOWNA);
     visible_ = true;
