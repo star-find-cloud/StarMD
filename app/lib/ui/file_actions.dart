@@ -106,8 +106,9 @@ extension _FileActions on _HomeState {
   }
 
   Future<void> fileAction(String path, String action) async {
-    if (documentLocked(path)) throw const AppError(AppErrorCode.repositoryBusy);
     if (action == 'projectHtmlReferences') {
+      // Viewing references is a route, not a pending workspace mutation.
+      if (busy || documentLocked(path)) return;
       final session = sessions[sessionPath(path)];
       final collection = browser;
       if (session != null && collection != null) {
@@ -119,6 +120,7 @@ extension _FileActions on _HomeState {
       }
       return;
     }
+    if (documentLocked(path)) throw const AppError(AppErrorCode.repositoryBusy);
     if (action == openLocationAction) {
       final link = linkedDocuments[path];
       if (link != null && link.isContentUri) {
@@ -232,6 +234,7 @@ extension _FileActions on _HomeState {
     List<String> actions,
     Future<void> Function(String) onSelected, {
     Set<String> background = const {},
+    Set<String> routeActions = const {},
   }) {
     Future<void> menu(Offset position) async {
       if (busy) return;
@@ -246,7 +249,9 @@ extension _FileActions on _HomeState {
         items: entryMenuItems(actions),
       );
       if (!mounted || action == null) return;
-      if (background.contains(action)) {
+      if (routeActions.contains(action)) {
+        await onSelected(action);
+      } else if (background.contains(action)) {
         await backgroundDirectoryAction(() => onSelected(action));
       } else {
         await run(() => onSelected(action));
@@ -266,6 +271,7 @@ extension _FileActions on _HomeState {
           child,
           fileActionKeys(path),
           (action) => fileAction(path, action),
+          routeActions: const {'projectHtmlReferences'},
         );
 
   Widget fileMenu(String path) => PopupMenuButton<String>(
@@ -274,7 +280,9 @@ extension _FileActions on _HomeState {
     enabled: !busy && !documentLocked(path),
     icon: const Icon(Icons.more_vert, size: 18),
     iconColor: Theme.of(context).colorScheme.onSurfaceVariant,
-    onSelected: (action) => run(() => fileAction(path, action)),
+    onSelected: (action) => action == 'projectHtmlReferences'
+        ? fileAction(path, action)
+        : run(() => fileAction(path, action)),
     itemBuilder: (_) => entryMenuItems(fileActionKeys(path)),
   );
 }

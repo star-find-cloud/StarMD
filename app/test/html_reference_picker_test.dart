@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flark_flutter/flark_flutter_legacy.dart' as live;
@@ -6,8 +7,11 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:starmd/editor/inline_html_block.dart';
 import 'package:starmd/editor/live_document_controller.dart';
 import 'package:starmd/editor/live_document_editor.dart';
+import 'package:starmd/files/document_store.dart';
+import 'package:starmd/files/workspace_browser.dart';
 import 'package:starmd/files/workspace_manager.dart';
 import 'package:starmd/main.dart';
+import 'package:starmd/ui/html_reference_picker.dart';
 import 'package:starmd/ui/offline_html_page.dart';
 import 'package:starmd/ui/workspace_resource_page.dart';
 
@@ -23,6 +27,22 @@ final editor = find.byType(LiveDocumentEditor);
 final search = key('html-reference-search');
 final apply = key('html-reference-apply');
 final insert = key('html-reference-insert');
+
+class _SlowPickerStore extends DocumentStore {
+  _SlowPickerStore() : super(Directory.systemTemp, WorkspaceQueue());
+  Completer<void>? preselectedRead;
+
+  @override
+  Future<DirectoryPage> listDirectory(
+    String path, {
+    bool Function(String absolutePath)? excludeDirectory,
+  }) async {
+    if (path == 'original') await preselectedRead?.future;
+    return path.isEmpty
+        ? DirectoryPage(['original', 'updated'], [], false)
+        : DirectoryPage([], [], false, resourceFiles: ['$path/seat.html']);
+  }
+}
 
 class Fixture {
   Fixture(this.tester, this.workspace);
@@ -43,7 +63,7 @@ class Fixture {
     final ws = (await tester.runAsync(IsolatedWorkspace.create))!;
     addTearDown(ws.dispose);
     addTearDown(() => tester.binding.setSurfaceSize(null));
-    await tester.binding.setSurfaceSize(Size(width, 800));
+    await tester.binding.setSurfaceSize(const Size(1260, 800));
     await tester.runAsync(() async {
       final root = ws.store.root.path;
       await WorkspaceManager(ws.store).load();
@@ -62,16 +82,21 @@ class Fixture {
       await tester.pumpWidget(
         MaterialApp(
           theme: ThemeData(platform: platform, brightness: brightness),
-          home: Home(
-            store: ws.store,
-            onLocale: (_) {},
-            initialDocumentPath: '$root/$document',
-          ),
+          home: Home(store: ws.store, onLocale: (_) {}),
         ),
       );
     });
     final fixture = Fixture(tester, ws);
+    await fixture.visible(key('directory:requirements'));
+    await fixture.tap(key('directory:requirements'));
+    await fixture.visible(key('document:$document'));
+    await fixture.tap(key('document:$document'));
     await fixture.wait(() => editor.evaluate().isNotEmpty, 'document to open');
+    expect(fixture.controller.source.session.path, document);
+    if (width != 1260) {
+      await tester.binding.setSurfaceSize(Size(width, 800));
+      await tester.pumpAndSettle();
+    }
     return fixture;
   }
 
@@ -104,7 +129,12 @@ class Fixture {
   }
 
   Future<void> step(live.FlarkCommand command) async {
-    expect(controller.input.command(command), isTrue);
+    // The real Home editor records undo/redo changes in its disk backup.
+    // Run the input outside the widget test clock so Windows closes the
+    // asynchronous backup file handle before fixture teardown.
+    await tester.runAsync(() async {
+      expect(controller.input.command(command), isTrue);
+    });
     await tester.pumpAndSettle();
   }
 }
@@ -283,6 +313,12 @@ void main() {
       expect(app.text, edited);
       await app.step(const live.Redo());
       expect(app.text, edited.replaceFirst('$receipt\n', ''));
+      // Dispose the still-running preview and workspace watcher before the
+      // fixture removes its files (Windows will not unlink a live handle).
+      await tester.runAsync(() async {
+        await tester.pumpWidget(const SizedBox.shrink());
+        await app.workspace.store.queue.run(() async {});
+      });
     },
   );
 
@@ -358,4 +394,103 @@ void main() {
     expect(app.text, source);
     expect(app.controller.engine.history.canUndo, isFalse);
   });
+  testWidgets('HTML reached from the Markdown file menu can be inserted', (
+    tester,
+  ) async {
+    const original = 'Start\n\n$seat';
+    final app = await Fixture.open(tester, original);
+    await app.tap(key('file-menu:$document').first);
+    await app.visible(find.text('HTML references'));
+    await app.tap(find.text('HTML references'));
+    await app.visible(find.text('prototype/seat.html'));
+    await app.tap(find.text('prototype/seat.html'));
+    final sourceInsert = key('html-reference-insert-from-source');
+    await app.visible(sourceInsert);
+    await app.tap(sourceInsert);
+    await app.visible(find.text(seat));
+    await app.tap(apply);
+    await app.closed();
+    await app.wait(
+      () => editor.evaluate().isNotEmpty && app.text.split(seat).length == 3,
+      'one new reference',
+    );
+    await app.step(const live.Undo());
+    expect(app.text, original);
+  });
+
+  testWidgets('compact search result is selectable above the keyboard', (
+    tester,
+  ) async {
+    final app = await Fixture.open(
+      tester,
+      'Draft',
+      platform: TargetPlatform.android,
+    );
+    await tester.binding.setSurfaceSize(const Size(390, 640));
+    await app.tap(insert);
+    await app.visible(search);
+    await app.enterSearch('seat');
+    await app.visible(key('html-reference-file:prototype/mobile/seat.html'));
+    tester.view.viewInsets = FakeViewPadding(
+      bottom: 320 * tester.view.devicePixelRatio,
+    );
+    addTearDown(tester.view.resetViewInsets);
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    await app.tap(key('html-reference-file:prototype/mobile/seat.html'));
+    await app.visible(find.text(otherSeat));
+    expect(apply.hitTestable(), findsOneWidget);
+    await app.tap(find.text('Cancel'));
+    await app.closed();
+    expect(app.text, 'Draft');
+  });
+  testWidgets(
+    'search selection outlives the initial preselected directory read',
+    (tester) async {
+      final store = _SlowPickerStore();
+      final browser = WorkspaceBrowser(store);
+      addTearDown(browser.dispose);
+      for (final path in ['', 'original', 'updated']) {
+        await browser.load(path);
+      }
+      final gate = store.preselectedRead = Completer<void>();
+      String? result;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Builder(
+              builder: (context) => TextButton(
+                onPressed: () async {
+                  result = await Navigator.of(context).push(
+                    htmlReferencePickerRoute(
+                      context,
+                      browser: browser,
+                      document: document,
+                      initialDirectory: 'original',
+                      initialSelection: 'original/seat.html',
+                    ),
+                  );
+                },
+                child: const Text('Open'),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('Open'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.enterText(search, 'updated');
+      await tester.pump();
+      await tester.tap(key('html-reference-file:updated/seat.html'));
+      await tester.pump();
+      expect(find.text('![[../updated/seat.html]]'), findsOneWidget);
+      gate.complete();
+      await tester.pumpAndSettle();
+      expect(find.text('![[../updated/seat.html]]'), findsOneWidget);
+      await tester.tap(apply);
+      await tester.pumpAndSettle();
+      expect(result, 'updated/seat.html');
+    },
+  );
 }

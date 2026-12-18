@@ -212,6 +212,9 @@ enum AppErrorCode {
   aiEditorLimit,
   editorInsertFailed,
 
+  /// An unclosed top-level fence would absorb the new HTML reference.
+  editorCloseFenceBeforeHtml,
+
   /// The platform could not write the requested text to the clipboard.
   clipboardWriteFailed,
 }

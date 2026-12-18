@@ -69,13 +69,14 @@ extension _DocumentHtmlReference on _HomeState {
           initialSelection: sourceFile,
         );
         rebuild(() => _htmlReferencePickerOpen = true);
-        try {
-          target = await nav.push(route);
-          // The native surface remains hidden through the closing animation.
-          await route.completed;
-        } finally {
-          if (mounted) rebuild(() => _htmlReferencePickerOpen = false);
-        }
+        // Apply the confirmed choice as soon as it returns. Keep only the
+        // native visibility mask until the closing animation has finished.
+        unawaited(
+          route.completed.then((_) {
+            if (mounted) rebuild(() => _htmlReferencePickerOpen = false);
+          }),
+        );
+        target = await nav.push(route);
         if (target == null || !current()) return false;
       }
       final relative = target == null

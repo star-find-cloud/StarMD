@@ -87,3 +87,10 @@ flutter test --no-pub --reporter expanded test/{offline_html_session,workspace_r
 - 运行仍仅通过原有的核对依赖、单次确认和离线限制。没有平台代理改动、右键菜单改版、Android 构建或真机结论。
 
 新增主机用例：`flutter test --no-pub test/html_reference_edit_test.dart test/html_reference_picker_test.dart`。回归沿用节点 4 的正式测试和原样独立脚本。
+
+### 节点 5 首轮退回复验
+
+- 从正式文件树开隔离项目中的 Markdown。在多行链接定义、带空内容的引用行、宽松列表两项之间的空行选择 HTML，定位元数据或完整顶层容器的结束位置；不拆开原文。未闭合的顶层代码围栏内拒绝插入，提示先闭合，原文、选区与撤销记录不变。含成对反引号的文件名在预览与 Markdown 编码为 `%60`，仍解析为原文件。
+- 在带预选项的源码页打开选择器，延迟初始目录刷新；期间跨目录选择，或搜索并选择另一项。迟到的读取只更新索引，不能覆盖选择。宽 390、高 640、键盘占据 320 的主机模拟中，搜索结果、预览和确认仍可操作。源码页从文件树或 Markdown 的「文件操作 → HTML 引用」进入均可插入。
+- 用同一标记分别写 CRLF 和 LF 两行，删第一行、撤销，改删第二行、撤销再重做。保留行仍是 CRLF，保存重开照样保留原始 BOM 和行尾；不同撤销分支的原文不共享同一份换行缓存。
+- 原样运行设计提交 `48498b9eb9aba154f5f79be9375d76d57291e5f7` 的 `insert_bounds_test.dart`、`insert_picker_audit_test.dart` 和 `insert_entry_audit_test.dart`。正式 Widget 测试也从项目树进入，不依赖通过单个文件路径启动时扩大授权范围。

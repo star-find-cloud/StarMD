@@ -764,6 +764,8 @@ class Strings {
     "firstColumn": "Column 1",
     "secondColumn": "Column 2",
     "error_editorChanged": "The document changed. Open the menu again.",
+    'error_editorCloseFenceBeforeHtml':
+        'Close the code fence before inserting an HTML reference.',
     'error_aiEditorLimit': 'This file exceeds the 1 MiB limit for AI processing. Split a copy into sections, then attach the section you need.',
     "error_editorInsertFailed":
         "This block could not be inserted here. Your document was retained.",
@@ -1543,6 +1545,7 @@ class Strings {
     "firstColumn": "列 1",
     "secondColumn": "列 2",
     "error_editorChanged": "文档已变化，请重新打开菜单。",
+    'error_editorCloseFenceBeforeHtml': '请先闭合代码块，再插入 HTML 引用。',
     'error_aiEditorLimit': '文件超过 AI 处理的 1 MiB 上限。请先按章节拆分副本，再附加需要的部分。',
     "error_editorInsertFailed": "此处暂不能插入该块，文档内容已保留。",
     "remoteUrl": "仓库地址",

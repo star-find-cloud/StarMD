@@ -1,4 +1,5 @@
 import 'package:flark/session.dart';
+import 'package:flark/flark.dart' show HistoryEntry;
 import 'package:flutter/foundation.dart';
 import 'package:flark_flutter/flark_flutter_legacy.dart' as live;
 import 'package:flark_flutter/code.dart';
@@ -100,6 +101,10 @@ class LiveDocumentController {
 
   bool _updating = false;
   String? _compositionSource;
+  // Two history entries can have the same LF projection and different raw
+  // delimiters. Tie the disk-preserving text to the kernel entry, not its text.
+  final _rawHistory = Expando<String>();
+  HistoryEntry? _previousUndo, _previousRedo;
   static Future<LiveDocumentController> create(
     SourceTextController source,
   ) async {
@@ -138,6 +143,35 @@ class LiveDocumentController {
         _compositionSource ??= source.text;
       }
       final history = engine.history.checkpoint();
+      final undo = engine.history.undoTarget;
+      final redo = engine.history.redoTarget;
+      final before = source.text;
+      final raw = source.session.text;
+      for (final entry in history.undo.followedBy(history.redo)) {
+        if (_rawHistory[entry] == null && entry.source == before) {
+          _rawHistory[entry] = raw;
+        }
+      }
+      // Undo and redo consume an entry and create its counterpart on the
+      // other stack. Ordinary edits instead clear redo and open a new group.
+      String? restoring(
+        HistoryEntry? target,
+        HistoryEntry? sameSide,
+        HistoryEntry? newOpposite,
+        HistoryEntry? oldOpposite,
+      ) =>
+          target != null &&
+              !identical(target, sameSide) &&
+              newOpposite?.group == target.group &&
+              !identical(newOpposite, oldOpposite) &&
+              target.source == engine.source
+          ? _rawHistory[target]
+          : null;
+      final restored =
+          restoring(_previousUndo, undo, redo, _previousRedo) ??
+          restoring(_previousRedo, redo, undo, _previousUndo);
+      _previousUndo = undo;
+      _previousRedo = redo;
       source.retainHistory([
         source.text,
         engine.source,
@@ -147,7 +181,11 @@ class LiveDocumentController {
       ]);
       // Publish the completed input transaction, including UTF-16 composing
       // coordinates. Engine notifications can occur mid-composition update.
-      source.value = input.value;
+      if (restored == null) {
+        source.value = input.value;
+      } else {
+        source.withRawText(restored, () => source.value = input.value);
+      }
       if (!input.composing) _compositionSource = null;
     } finally {
       _updating = false;

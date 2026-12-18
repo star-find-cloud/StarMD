@@ -1,4 +1,5 @@
-import 'package:flark_flutter/flark_flutter_legacy.dart' as live;
+import 'package:flark/render_model.dart' show BlockFlag, BlockKind;
+import 'package:flark_flutter/flark_flutter_legacy.dart' show RowKind;
 import 'package:path/path.dart' as p;
 
 import '../core/errors/app_error.dart';
@@ -8,7 +9,7 @@ import 'live_document_controller.dart';
 /// readable path, escaping characters interpreted by the marker or URI.
 String htmlReferencePath(String document, String target) => p.posix
     .relative(target, from: p.posix.dirname(document))
-    .replaceAllMapped(RegExp(r'[ %#\[\]]'), (m) => Uri.encodeComponent(m[0]!));
+    .replaceAllMapped(RegExp(r'[ %#\[\]`]'), (m) => Uri.encodeComponent(m[0]!));
 
 /// Make one undoable source splice. [range] identifies a specific marker's
 /// UTF-16 content, without its newline. [anchor] is the insertion caret.
@@ -38,11 +39,42 @@ void editHtmlReference(
   } else {
     final doc = engine.document;
     final model = doc.model;
-    var block = doc.rowAt(anchor).block;
+    final row = doc.rowAt(anchor);
+    bool openFence(int index) {
+      if (model.blockKind(index) != BlockKind.codeBlock) return false;
+      final flags = model.blockFlags(index);
+      return flags & BlockFlag.fenced != 0 && flags & BlockFlag.closed == 0;
+    }
+
+    // Definitions and blank rows have no leaf block. A projected blank
+    // between loose list items may even have no shells, but remains inside
+    // the source span of the top-level list.
+    var block = row.shells.firstOrNull?.block ?? row.block;
+    if (block < 0) block = row.tableBlock;
+    if (block < 0) {
+      for (final candidate in model.blocks) {
+        if (candidate.startUtf16 > anchor) break;
+        if (candidate.parent == 0 &&
+            (anchor < candidate.endUtf16 || openFence(candidate.index))) {
+          block = candidate.index;
+          break;
+        }
+      }
+    }
     while (block >= 0 && model.blockParent(block) > 0) {
       block = model.blockParent(block);
     }
-    start = block < 0 ? anchor : model.blockEnd(block);
+    // The parser may expose a virtual blank row after an unclosed fence,
+    // but a newly inserted marker there still belongs to that fence.
+    if (block >= 0 && openFence(block)) {
+      throw const AppError(AppErrorCode.editorCloseFenceBeforeHtml);
+    }
+    final lastLine = block >= 0
+        ? model.lineOfUtf16(model.blockEnd(block) - 1)
+        : row.kind == RowKind.definition
+        ? row.firstLine + row.lineCount - 1
+        : model.lineOfUtf16(anchor);
+    start = doc.projection.lineContentEnd(lastLine);
     end = start;
     // A top-level blank line prevents reinterpreting the adjacent block or
     // absorbing the marker into a list, quote or an existing paragraph.
@@ -68,21 +100,15 @@ void editHtmlReference(
     raw.rawOffsetForLogical(end),
     text.replaceAll('\n', raw.lineEnding),
   );
-  controller.input.resetOpening();
-  // Like the existing block/table commands, write literal Markdown in source
-  // coordinates. Live ReplaceRange can refuse edits at hidden delimiters.
-  controller.input.sourceMode(true);
-  try {
-    if (!raw.withRawText(
-      proposed,
-      () => controller.input.command(
-        live.ReplaceRange(start, end, text),
-        expectedRevision: engine.revision,
-      ),
-    )) {
-      throw const AppError(AppErrorCode.editorInsertFailed);
-    }
-  } finally {
-    controller.input.sourceMode(false);
+  if (!raw.withRawText(
+    proposed,
+    () => engine.replaceSourceRange(
+      start,
+      end,
+      text,
+      expectedRevision: expectedRevision,
+    ),
+  )) {
+    throw const AppError(AppErrorCode.editorInsertFailed);
   }
 }

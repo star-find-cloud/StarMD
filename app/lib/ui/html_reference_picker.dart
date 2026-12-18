@@ -83,6 +83,7 @@ class _HtmlReferencePickerState extends State<_HtmlReferencePicker> {
 
   Future<void> _open() async {
     await _load('', refresh: true);
+    if (!mounted || !_opening) return;
     var nearest = '';
     for (final segment in widget.initialDirectory.split('/')) {
       if (segment.isEmpty) continue;
@@ -92,9 +93,8 @@ class _HtmlReferencePickerState extends State<_HtmlReferencePicker> {
       _expanded.add(nearest);
       nearest = path;
       await _load(path, refresh: true);
-      if (!mounted) return;
+      if (!mounted || !_opening) return;
     }
-    if (!mounted) return;
     setState(() {
       _directory = nearest;
       _expanded.add(nearest);
@@ -115,6 +115,7 @@ class _HtmlReferencePickerState extends State<_HtmlReferencePicker> {
   void _browse(String path) {
     _search.clear();
     setState(() {
+      _opening = false;
       _directory = path;
       _query = '';
       _selection = null;
@@ -140,6 +141,7 @@ class _HtmlReferencePickerState extends State<_HtmlReferencePicker> {
     final query = text.trim().toLowerCase().replaceAll('\\', '/');
     if (query == _query) return;
     setState(() {
+      _opening = false;
       _query = query;
       _selection = null;
     });
@@ -238,7 +240,12 @@ class _HtmlReferencePickerState extends State<_HtmlReferencePicker> {
     );
   }
 
-  Widget _fileList(Strings s, List<String> dirs, List<String> files) {
+  Widget _fileList(
+    Strings s,
+    List<String> dirs,
+    List<String> files, {
+    required bool compact,
+  }) {
     final searching = _query.isNotEmpty;
     final incomplete = searching && _browser.indexIncomplete;
     final loading =
@@ -276,6 +283,7 @@ class _HtmlReferencePickerState extends State<_HtmlReferencePicker> {
                       final path = dirs[index];
                       return ListTile(
                         key: ValueKey('html-reference-directory:$path'),
+                        dense: compact,
                         leading: const Icon(Icons.folder_outlined),
                         title: Text(p.posix.basename(path)),
                         trailing: const Icon(Icons.chevron_right),
@@ -285,6 +293,7 @@ class _HtmlReferencePickerState extends State<_HtmlReferencePicker> {
                     final path = files[index - dirs.length];
                     return ListTile(
                       key: ValueKey('html-reference-file:$path'),
+                      dense: compact,
                       selected: _selection == path,
                       leading: Icon(
                         _selection == path
@@ -293,7 +302,10 @@ class _HtmlReferencePickerState extends State<_HtmlReferencePicker> {
                       ),
                       title: Text(p.posix.basename(path)),
                       subtitle: searching ? Text(path) : null,
-                      onTap: () => setState(() => _selection = path),
+                      onTap: () => setState(() {
+                        _opening = false;
+                        _selection = path;
+                      }),
                     );
                   },
                 ),
@@ -310,6 +322,11 @@ class _HtmlReferencePickerState extends State<_HtmlReferencePicker> {
         final wide =
             Theme.of(context).platform == TargetPlatform.windows &&
             bounds.maxWidth >= 800;
+        final keyboardHeight = MediaQuery.viewInsetsOf(context).bottom;
+        // Keep the list usable above the search keyboard. The normal header,
+        // path bar and footer together otherwise take most of a short sheet.
+        final compact = bounds.maxHeight - keyboardHeight < 420;
+        final actionDensity = compact ? VisualDensity.compact : null;
         return Dialog(
           alignment: wide ? Alignment.center : Alignment.bottomCenter,
           insetPadding: wide ? const EdgeInsets.all(24) : EdgeInsets.zero,
@@ -346,7 +363,7 @@ class _HtmlReferencePickerState extends State<_HtmlReferencePicker> {
                 return Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    if (!wide)
+                    if (!wide && !compact)
                       Center(
                         child: Container(
                           width: 30,
@@ -359,7 +376,8 @@ class _HtmlReferencePickerState extends State<_HtmlReferencePicker> {
                         ),
                       ),
                     ListTile(
-                      dense: !wide,
+                      dense: !wide || compact,
+                      visualDensity: actionDensity,
                       title: Text(
                         s.get('htmlReferenceTitle'),
                         style: Theme.of(context).textTheme.titleLarge,
@@ -368,7 +386,7 @@ class _HtmlReferencePickerState extends State<_HtmlReferencePicker> {
                         s
                             .get('htmlReferenceCurrentDocument')
                             .replaceFirst('{path}', widget.document),
-                        maxLines: 2,
+                        maxLines: compact ? 1 : 2,
                         overflow: TextOverflow.ellipsis,
                       ),
                       trailing: IconButton(
@@ -386,6 +404,24 @@ class _HtmlReferencePickerState extends State<_HtmlReferencePicker> {
                         onChanged: _filter,
                         decoration: InputDecoration(
                           isDense: true,
+                          contentPadding: compact
+                              ? const EdgeInsets.symmetric(
+                                  horizontal: 12,
+                                  vertical: 6,
+                                )
+                              : null,
+                          prefixIconConstraints: compact
+                              ? const BoxConstraints.tightFor(
+                                  width: 40,
+                                  height: 40,
+                                )
+                              : null,
+                          suffixIconConstraints: compact
+                              ? const BoxConstraints.tightFor(
+                                  width: 40,
+                                  height: 40,
+                                )
+                              : null,
                           border: const OutlineInputBorder(),
                           labelText: s.get('htmlReferenceSearch'),
                           prefixIcon: const Icon(Icons.search),
@@ -417,6 +453,7 @@ class _HtmlReferencePickerState extends State<_HtmlReferencePicker> {
                                   children: [
                                     IconButton(
                                       tooltip: s.get('htmlReferenceParent'),
+                                      visualDensity: actionDensity,
                                       onPressed: _directory.isEmpty || _opening
                                           ? null
                                           : () => _browse(_parent(_directory)),
@@ -437,6 +474,9 @@ class _HtmlReferencePickerState extends State<_HtmlReferencePicker> {
                                                 key: ValueKey(
                                                   'html-reference-crumb:$path',
                                                 ),
+                                                style: TextButton.styleFrom(
+                                                  visualDensity: actionDensity,
+                                                ),
                                                 onPressed:
                                                     path == _directory &&
                                                         _query.isEmpty
@@ -455,7 +495,14 @@ class _HtmlReferencePickerState extends State<_HtmlReferencePicker> {
                                     ),
                                   ],
                                 ),
-                                Expanded(child: _fileList(s, dirs, files)),
+                                Expanded(
+                                  child: _fileList(
+                                    s,
+                                    dirs,
+                                    files,
+                                    compact: compact,
+                                  ),
+                                ),
                               ],
                             ),
                           ),
@@ -464,20 +511,21 @@ class _HtmlReferencePickerState extends State<_HtmlReferencePicker> {
                     ),
                     const Divider(height: 1),
                     Padding(
-                      padding: const EdgeInsets.symmetric(
+                      padding: EdgeInsets.symmetric(
                         horizontal: 16,
-                        vertical: 8,
+                        vertical: compact ? 3 : 8,
                       ),
                       child: Semantics(
                         liveRegion: true,
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Text(
-                              s.get('htmlReferencePreviewLabel'),
-                              style: Theme.of(context).textTheme.labelMedium,
-                            ),
-                            const SizedBox(height: 2),
+                            if (!compact)
+                              Text(
+                                s.get('htmlReferencePreviewLabel'),
+                                style: Theme.of(context).textTheme.labelMedium,
+                              ),
+                            if (!compact) const SizedBox(height: 2),
                             Text(
                               relative != null
                                   ? '![[$relative]]'
@@ -496,17 +544,23 @@ class _HtmlReferencePickerState extends State<_HtmlReferencePicker> {
                       ),
                     ),
                     Padding(
-                      padding: const EdgeInsets.fromLTRB(12, 0, 16, 8),
+                      padding: EdgeInsets.fromLTRB(12, 0, 16, compact ? 0 : 8),
                       child: Row(
                         mainAxisAlignment: MainAxisAlignment.end,
                         children: [
                           TextButton(
+                            style: TextButton.styleFrom(
+                              visualDensity: actionDensity,
+                            ),
                             onPressed: () => Navigator.pop(context),
                             child: Text(s.get('cancel')),
                           ),
                           const SizedBox(width: 8),
                           FilledButton(
                             key: const ValueKey('html-reference-apply'),
+                            style: FilledButton.styleFrom(
+                              visualDensity: actionDensity,
+                            ),
                             onPressed: selected == null
                                 ? null
                                 : () => Navigator.pop(context, selected),
