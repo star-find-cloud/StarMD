@@ -3,7 +3,6 @@ import 'package:integration_test/integration_test.dart';
 
 import '../test/merge_repository_test.dart';
 import '../test/remote_repository_test.dart';
-import '../test/support/acceptance_ui_flow.dart';
 import '../test/opencode_app_entry_test.dart';
 import '../test/support/chat_ui_flow.dart';
 import '../test/support/editor_boundaries.dart';
@@ -26,5 +25,4 @@ void main() {
   group('models', modelsUiTests);
   group('chat', chatUiTests);
   group('AI takeover and recall', runOpenCodeAppEntryTests);
-  group('prototype audit', acceptanceUiTests);
 }

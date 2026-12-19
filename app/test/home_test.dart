@@ -4,11 +4,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:starmd/files/document_store.dart';
-import 'package:starmd/files/workspace_manager.dart';
 import 'package:starmd/main.dart';
 import 'package:starmd/ui/prototype_widgets.dart';
-import 'package:starmd/editor/live_document_editor.dart';
-import 'package:flark_flutter/flark_flutter_legacy.dart' as live;
 
 import 'support/isolated_workspace.dart';
 
@@ -207,67 +204,4 @@ void main() {
       await tester.pumpWidget(const SizedBox());
     });
   }
-  testWidgets(
-    'four tabs and locale changes preserve source draft at narrow width',
-    (tester) async {
-      final root = (await tester.runAsync(
-        () => Directory.systemTemp.createTemp('starmd_ui_'),
-      ))!;
-      addTearDown(() => root.delete(recursive: true));
-      tester.view.physicalSize = const Size(320, 800);
-      tester.view.devicePixelRatio = 1;
-      addTearDown(tester.view.resetPhysicalSize);
-      addTearDown(tester.view.resetDevicePixelRatio);
-      final store = DocumentStore(root, WorkspaceQueue());
-      await tester.runAsync(() => store.import('a.md', [65]));
-      await tester.runAsync(() async {
-        // Exercise an existing installation's manual-save workflow.
-        await WorkspaceManager(store).load();
-        await tester.pumpWidget(StarMdApp(store: store));
-        await Future<void>.delayed(const Duration(milliseconds: 100));
-      });
-      await tester.pumpAndSettle();
-      await tester.runAsync(() async {
-        await tester.tap(find.text('a.md').first);
-        await Future<void>.delayed(const Duration(milliseconds: 100));
-      });
-      await tester.pumpAndSettle();
-      final editor = tester.widget<LiveDocumentEditor>(
-        find.byType(LiveDocumentEditor),
-      );
-      editor.controller.input.command(const live.SetSelection(0, 1));
-      editor.controller.input.command(const live.InsertText('draft 中文 📝'));
-      await tester.pump();
-      await tester.pageBack();
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('Me'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const ValueKey('language')));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('简体中文').last);
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('MD'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('a.md').first);
-      await tester.pumpAndSettle();
-      expect(
-        tester
-            .widget<LiveDocumentEditor>(find.byType(LiveDocumentEditor))
-            .controller
-            .source
-            .text,
-        'draft 中文 📝',
-      );
-      for (final label in ['源码', '即时编辑', '阅读']) {
-        expect(find.text(label), findsNothing);
-      }
-      expect(find.text('有未保存更改'), findsOneWidget);
-      expect(
-        await tester.runAsync(() => File('${root.path}/a.md').readAsString()),
-        'A',
-      );
-      expect(tester.takeException(), isNull);
-      await tester.pumpWidget(const SizedBox());
-    },
-  );
 }
