@@ -5,6 +5,8 @@ import 'dart:ui' show SemanticsAction;
 import 'package:flark_flutter/flark_flutter_legacy.dart' as live;
 import 'package:flutter/gestures.dart' show PointerDeviceKind;
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart'
+    show DebugSemanticsDumpOrder, SemanticsNode;
 import 'package:flutter/services.dart';
 import 'package:flark_flutter/src/surface.dart'
     show FlarkSurface, RenderFlarkSurface;
@@ -197,6 +199,11 @@ void main() {
     await tester.pumpAndSettle();
     expect((first.widget as OfflineHtmlSurface).desktopViewport?.width, 960);
     expect((first.widget as OfflineHtmlSurface).desktopViewport?.height, 480);
+    final landscape = find.text('Landscape');
+    Focus.of(tester.element(landscape)).requestFocus();
+    await tester.pumpAndSettle();
+    await _checkKeyboardExpansion(tester, landscape);
+    expect(tester.state(browsers), same(firstState));
     await runReference(2);
     expect(browsers, findsNWidgets(2));
     final second = tester.element(browsers.last);
@@ -257,62 +264,165 @@ void main() {
     expect(session.dirty, isFalse);
   });
 
+  const marker = '![[../samples/counter.html]]';
+  final editor = find.byType(live.FlarkEditorWidget);
+  final offline = find.byType(OfflineHtmlSurface, skipOffstage: false);
+
+  Future<void> tapWhenReady(WidgetTester tester, Finder target) async {
+    await waitFor(tester, target.hitTestable());
+    await tester.runAsync(() => tester.tap(target.hitTestable()));
+    await tester.pump();
+  }
+
+  Future<live.FlarkEditorWidgetState> openPreview(
+    WidgetTester tester,
+    String raw, {
+    required TargetPlatform platform,
+    double width = 1260,
+  }) async {
+    final fixture = (await tester.runAsync(IsolatedWorkspace.create))!;
+    addTearDown(fixture.dispose);
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.binding.setSurfaceSize(const Size(1260, 800));
+    await tester.runAsync(() async {
+      final root = fixture.store.root.path;
+      await WorkspaceManager(fixture.store).load();
+      await Directory('$root/notes').create();
+      await Directory('$root/samples').create();
+      await File('$root/notes/preview.md').writeAsString(raw);
+      await File('$root/samples/counter.html').writeAsString('<p>Counter</p>');
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: ThemeData(platform: platform),
+          home: Home(store: fixture.store, onLocale: (_) {}),
+        ),
+      );
+    });
+    await tapWhenReady(tester, find.byKey(const ValueKey('directory:notes')));
+    await tapWhenReady(
+      tester,
+      find.byKey(const ValueKey('document:notes/preview.md')),
+    );
+    await waitFor(tester, editor);
+    await tester.binding.setSurfaceSize(Size(width, 800));
+    await tester.pumpAndSettle();
+    final surface = tester.state<live.FlarkEditorWidgetState>(editor);
+    surface.revealSource(raw.indexOf(marker), viewportY: 55);
+    await tester.pumpAndSettle();
+    await tapWhenReady(tester, find.text('Review local dependencies'));
+    await tapWhenReady(tester, find.text('Run offline'));
+    await tapWhenReady(tester, find.text('Run just once'));
+    await waitFor(tester, offline);
+    await tester.pumpAndSettle();
+    return surface;
+  }
+
+  testWidgets('Tab to an HTML preview, then reopen with Enter after Esc', (
+    tester,
+  ) async {
+    await openPreview(
+      tester,
+      'Before\n\n$marker\n\nAfter',
+      platform: TargetPlatform.windows,
+    );
+    final instance = tester.state(offline);
+    final close = find.descendant(
+      of: find.byType(InlineHtmlReference),
+      matching: find.text('Close'),
+    );
+    Focus.of(tester.element(close)).requestFocus();
+    await tester.pumpAndSettle();
+    expect(Focus.of(tester.element(close)).hasPrimaryFocus, isTrue);
+    final expand = find.byIcon(Icons.open_in_full);
+    for (
+      var i = 0;
+      i < 3 && !Focus.of(tester.element(expand)).hasPrimaryFocus;
+      i++
+    ) {
+      await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+      await tester.pumpAndSettle();
+    }
+    await _checkKeyboardExpansion(tester, expand);
+    expect(tester.state(offline), same(instance));
+  });
+
+  for (final move in ['top', 'bottom', 'file tree', 'find sheet']) {
+    testWidgets('HTML tooltip keeps a traversal parent at the $move', (
+      tester,
+    ) async {
+      final raw = '${'Before\n\n' * 35}$marker\n\n${'After\n\n' * 45}';
+      final surface = await openPreview(
+        tester,
+        raw,
+        platform: TargetPlatform.windows,
+        width: move == 'file tree' ? 620 : 1260,
+      );
+      final instance = tester.state(offline);
+      final expand = find.byTooltip('Expand preview');
+      expect(tester.getSemantics(expand).tooltip, 'Expand preview');
+      final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+      await mouse.addPointer(location: tester.getCenter(expand));
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pumpAndSettle();
+      final tip = find.text('Expand preview', findRichText: true);
+      expect(tip, findsOneWidget);
+
+      final card = find.byType(InlineHtmlReference);
+      final clip = surface.hostBlockGeometry!.clip;
+      final top = tester.getTopLeft(card).dy - clip.top;
+      final target = move == 'top'
+          ? 1 - InlineHtmlReference.toolbarHeight
+          : clip.height - 1;
+      if (move == 'top' || move == 'bottom') {
+        // Keep exactly one pixel of the toolbar within the viewport.
+        surface.revealSource(raw.indexOf(marker), viewportY: 55 + target - top);
+      } else {
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+        await tester.sendKeyEvent(
+          move == 'file tree'
+              ? LogicalKeyboardKey.keyP
+              : LogicalKeyboardKey.keyF,
+        );
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+        if (move == 'find sheet') {
+          await tester.binding.setSurfaceSize(const Size(610, 780));
+        }
+      }
+      // pumpAndSettle alone misses the orphaned nodes during tooltip fade-out.
+      for (var frame = 0; frame < 24; frame++) {
+        await tester.pump(const Duration(milliseconds: 16));
+        _checkTraversal(tester);
+      }
+      if (move == 'top' || move == 'bottom') {
+        expect(tester.getTopLeft(card).dy - clip.top, closeTo(target, .01));
+      } else {
+        expect(tester.widget<OfflineHtmlSurface>(offline).visible, isFalse);
+      }
+      expect(tip, findsNothing);
+      expect(tester.state(offline), same(instance));
+      await mouse.removePointer();
+      await tester.pumpAndSettle();
+    });
+  }
+
   for (final platform in [TargetPlatform.android, TargetPlatform.windows]) {
     testWidgets('Home restores the layer below expanded HTML ($platform)', (
       tester,
     ) async {
       final android = platform == TargetPlatform.android;
-      const marker = '![[../samples/counter.html]]';
       final raw =
           'Alpha beta\n\n'
           '${android ? List.filled(42, 'Reading paragraph').join('\n\n') : ''}\n\n'
           '$marker\n\nAfter';
-      final fixture = (await tester.runAsync(IsolatedWorkspace.create))!;
-      addTearDown(fixture.dispose);
-      addTearDown(() => tester.binding.setSurfaceSize(null));
-      await tester.binding.setSurfaceSize(const Size(1260, 800));
-      await tester.runAsync(() async {
-        final root = fixture.store.root.path;
-        await WorkspaceManager(fixture.store).load();
-        await Directory('$root/notes').create();
-        await Directory('$root/samples').create();
-        await File('$root/notes/preview.md').writeAsString(raw);
-        await File('$root/samples/counter.html')
-            .writeAsString('<p>Counter</p>');
-        await tester.pumpWidget(
-          MaterialApp(
-            theme: ThemeData(platform: platform),
-            home: Home(store: fixture.store, onLocale: (_) {}),
-          ),
-        );
-      });
-
-      Future<void> tap(Finder target) async {
-        await waitFor(tester, target.hitTestable());
-        await tester.runAsync(() => tester.tap(target.hitTestable()));
-        await tester.pump();
-      }
-
-      await tap(find.byKey(const ValueKey('directory:notes')));
-      await tap(find.byKey(const ValueKey('document:notes/preview.md')));
-      final editor = find.byType(live.FlarkEditorWidget);
-      await waitFor(tester, editor);
-      if (android) {
-        await tester.binding.setSurfaceSize(const Size(390, 800));
-        await tester.pumpAndSettle();
-      }
-      final surface = tester.state<live.FlarkEditorWidgetState>(editor);
+      final surface = await openPreview(
+        tester,
+        raw,
+        platform: platform,
+        width: android ? 390 : 1260,
+      );
       final owner = tester.widget<LiveDocumentEditor>(
         find.byType(LiveDocumentEditor),
       );
-      surface.revealSource(raw.indexOf(marker), viewportY: 55);
-      await tester.pumpAndSettle();
-      await tap(find.text('Review local dependencies'));
-      await tap(find.text('Run offline'));
-      await tap(find.text('Run just once'));
-
-      final offline = find.byType(OfflineHtmlSurface, skipOffstage: false);
-      await waitFor(tester, offline);
       final instance = tester.state(offline);
       final focus = tester.widget<live.FlarkEditorWidget>(editor).focusNode!;
       focus.requestFocus();
@@ -327,8 +437,8 @@ void main() {
         await tester.pumpAndSettle();
         final anchor = surface.viewportAnchor!;
         expect(anchor.offset, greaterThan(32));
-        await tap(find.byTooltip('Expand preview'));
-        await tap(back);
+        await tapWhenReady(tester, find.byTooltip('Expand preview'));
+        await tapWhenReady(tester, back);
         await tester.pumpAndSettle();
         final restored = surface.viewportAnchor!;
         expect(restored.offset, anchor.offset);
@@ -356,7 +466,7 @@ void main() {
           expect(expand.hitTestable(), findsNothing);
         }
 
-        await tap(expand);
+        await tapWhenReady(tester, expand);
         await tester.pumpAndSettle();
         checkModal();
         await tester.sendKeyEvent(LogicalKeyboardKey.tab);
@@ -826,6 +936,56 @@ void main() {
       session.dispose();
     },
   );
+}
+
+void _checkTraversal(WidgetTester tester) {
+  final root = tester
+      .binding
+      .renderViews
+      .single
+      .owner!
+      .semanticsOwner!
+      .rootSemanticsNode!;
+  // Hit testing already filters out portals without a traversal parent.
+  // Compare against the original tree before that filtering.
+  final nodes = <int>{};
+  bool collect(SemanticsNode node) {
+    nodes.add(node.id);
+    node.visitChildren(collect);
+    return true;
+  }
+
+  final reading = <int>{};
+  void traverse(SemanticsNode node) {
+    if (!reading.add(node.id)) return;
+    for (final child in node.debugListChildrenInOrder(
+      DebugSemanticsDumpOrder.traversalOrder,
+    )) {
+      traverse(child);
+    }
+  }
+
+  collect(root);
+  traverse(root);
+  expect(nodes.difference(reading), isEmpty);
+}
+
+Future<void> _checkKeyboardExpansion(WidgetTester tester, Finder button) async {
+  final original = Focus.of(tester.element(button));
+  expect(original.hasPrimaryFocus, isTrue);
+  final back = find.text('Back to document');
+  // Reopen with Enter without moving focus back to the button ourselves.
+  for (var i = 0; i < 2; i++) {
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    expect(back, findsOneWidget);
+    expect(original.hasFocus, isFalse);
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(back, findsNothing);
+    expect(Focus.of(tester.element(button)), same(original));
+    expect(original.hasPrimaryFocus, isTrue);
+  }
 }
 
 Future<void> waitFor(WidgetTester tester, Finder finder) async {

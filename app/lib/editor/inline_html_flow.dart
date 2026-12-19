@@ -411,14 +411,15 @@ class _InlineHtmlFlowState extends State<InlineHtmlFlow> {
       }
 
       final active = _activePreview;
-      // The native page can still be visible after its toolbar has scrolled
-      // out. Retire tooltips with their anchors, including during fade-out.
       final rect = _positions[start];
+      final inlineVisible = active == null && !widget.covered && rect != null;
+      // A partially clipped or covered toolbar can lose its semantics
+      // anchors before a fading tooltip leaves the overlay.
       return TooltipVisibility(
         visible:
-            active == null &&
-            rect != null &&
-            rect.top + InlineHtmlReference.toolbarHeight > _clip.top,
+            inlineVisible &&
+            rect.top >= _clip.top &&
+            rect.top + InlineHtmlReference.toolbarHeight <= _clip.bottom,
         child: InlineHtmlReference(
           references: widget.references!,
           document: widget.document!,
@@ -433,11 +434,7 @@ class _InlineHtmlFlowState extends State<InlineHtmlFlow> {
           captureReturnFocus: widget.captureReturnFocus,
           // Workspace panels may cover the inline cards, not the preview
           // above them. The native surface also checks the current route.
-          visible:
-              active == slot ||
-              (!widget.covered &&
-                  active == null &&
-                  _positions.containsKey(start)),
+          visible: active == slot || inlineVisible,
           onRunning: (value) => setState(() {
             slot.running = value;
             if (!value) slot.desktopViewport = null;

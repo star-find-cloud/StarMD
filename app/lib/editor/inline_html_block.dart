@@ -60,6 +60,8 @@ class _InlineHtmlReferenceState extends State<InlineHtmlReference> {
   OverlayEntry? _preview;
   bool get _expanded => _preview != null;
   final _runtime = GlobalKey();
+  // Tooltip visibility can rebuild the button while the preview is open.
+  final _expandFocus = FocusNode(debugLabel: 'Expand HTML preview');
   final _previewFocus = FocusScopeNode(debugLabel: 'Expanded HTML preview');
   OfflineHtmlViewport? _desktopViewport;
   LocalHistoryEntry? _expandedHistory;
@@ -155,6 +157,7 @@ class _InlineHtmlReferenceState extends State<InlineHtmlReference> {
     _disposing = true;
     _removePreview();
     _expandedHistory?.remove();
+    _expandFocus.dispose();
     _previewFocus.dispose();
     super.dispose();
   }
@@ -427,11 +430,13 @@ class _InlineHtmlReferenceState extends State<InlineHtmlReference> {
                 ),
                 if (_running && _desktopAndroid(context))
                   TextButton(
+                    focusNode: _expandFocus,
                     onPressed: widget.visible && !_expanded ? _expand : null,
                     child: Text(s.get('inlineHtmlLandscape')),
                   )
                 else if (_running)
                   IconButton(
+                    focusNode: _expandFocus,
                     onPressed: widget.visible && !_expanded ? _expand : null,
                     tooltip: s.get('inlineHtmlExpand'),
                     icon: const Icon(Icons.open_in_full),
