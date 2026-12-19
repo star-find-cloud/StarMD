@@ -846,6 +846,21 @@ class _LiveDocumentEditorState extends State<LiveDocumentEditor> {
     );
   }
 
+  // Each portal needs its own traversal parent. If the two anchors merge
+  // into one semantics node, only one popup can be reached from the root.
+  Widget _languagePortal({
+    required OverlayPortalController controller,
+    required WidgetBuilder overlayChildBuilder,
+    required Widget child,
+  }) => Semantics(
+    container: true,
+    child: OverlayPortal(
+      controller: controller,
+      overlayChildBuilder: overlayChildBuilder,
+      child: child,
+    ),
+  );
+
   @override
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: widget.controller.input,
@@ -863,10 +878,10 @@ class _LiveDocumentEditorState extends State<LiveDocumentEditor> {
         Expanded(child: child!),
       ],
     ),
-    child: OverlayPortal(
+    child: _languagePortal(
       controller: _headerPopup,
       overlayChildBuilder: _buildHeader,
-      child: OverlayPortal(
+      child: _languagePortal(
         controller: _languagePopup,
         overlayChildBuilder: _buildLanguages,
         child: CallbackShortcuts(

@@ -532,6 +532,9 @@ const timer=setInterval(()=>{
           '<p id=color class=sample>Author pink</p><p id=gray class="sample author-gray">Author gray</p>'
           '<button id=seat>Add seat</button><output id=count>2</output></main><script src=seat.js></script>',
     );
+    // Keep accessibility active for the entire editor and preview flow,
+    // even when no screen reader is attached to the test machine.
+    WidgetsFlutterBinding.ensureInitialized().ensureSemantics();
     await app.main(const []);
     await sizeOwnTestWindow(1220);
     final home =

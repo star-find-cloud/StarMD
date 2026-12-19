@@ -1,7 +1,9 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:ui' show SemanticsAction;
 
 import 'package:flark_flutter/flark_flutter_legacy.dart' as live;
+import 'package:flutter/gestures.dart' show PointerDeviceKind;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flark_flutter/src/surface.dart'
@@ -338,14 +340,39 @@ void main() {
         await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
         final results = find.byKey(const ValueKey('document-find-results'));
         await waitFor(tester, results.hitTestable());
-        await tap(find.byTooltip('Expand preview'));
+        final expand = find.byTooltip('Expand preview');
+        final traversal = tester.semantics.simulatedAccessibilityTraversal;
+        expect(traversal(), contains(tester.getSemantics(expand)));
+        void checkModal() {
+          final taps = traversal().where(
+            (node) => node.getSemanticsData().hasAction(SemanticsAction.tap),
+          );
+          // Flutter may also expose the barrier's own dismiss action.
+          expect(taps, contains(tester.getSemantics(back)));
+          expect(
+            taps.map((node) => node.label),
+            everyElement('Back to document'),
+          );
+          expect(expand.hitTestable(), findsNothing);
+        }
+
+        await tap(expand);
         await tester.pumpAndSettle();
+        checkModal();
+        await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+        await tester.pumpAndSettle();
+        expect(Focus.of(tester.element(back)).hasFocus, isTrue);
         await tester.binding.setSurfaceSize(const Size(617, 660));
         await tester.pumpAndSettle();
+        checkModal();
         expect(tester.widget<OfflineHtmlSurface>(offline).visible, isTrue);
         await tester.sendKeyEvent(LogicalKeyboardKey.escape);
         await tester.pumpAndSettle();
         expect(results.hitTestable(), findsOneWidget);
+        expect(
+          traversal().map((node) => node.label),
+          isNot(contains('Back to document')),
+        );
         expect(
           FocusManager.instance.primaryFocus?.debugLabel,
           'Document find results',
@@ -484,6 +511,23 @@ void main() {
     final editor = tester.state<live.FlarkEditorWidgetState>(
       find.byType(live.FlarkEditorWidget),
     );
+    // Leave the browser partially visible while its toolbar scrolls away.
+    // A fading tooltip must not outlive the semantics anchor for a frame.
+    final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+    await mouse.addPointer(
+      location: tester.getCenter(find.byTooltip('Expand preview')),
+    );
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pumpAndSettle();
+    final tip = find.text('Expand preview', findRichText: true);
+    expect(tip, findsOneWidget);
+    editor.revealSource(raw.indexOf('Between'), viewportY: 340);
+    await tester.pump();
+    await tester.pump();
+    expect(tip, findsNothing);
+    expect(tester.element(find.byType(OfflineHtmlSurface)), same(running));
+    await mouse.removePointer();
+
     editor.revealSource(raw.lastIndexOf(marker), viewportY: 10);
     await tester.pumpAndSettle();
     expect(find.byType(OfflineHtmlSurface), findsNothing);
@@ -501,6 +545,14 @@ void main() {
     await tester.pumpAndSettle();
     expect(tester.element(find.byType(OfflineHtmlSurface)), same(running));
     expect(second.mounted, true);
+    await tester.tap(find.byTooltip('Expand preview'));
+    await tester.pumpAndSettle();
+    expect(find.text('Back to document'), findsOneWidget);
+    controller.input.sourceMode(true);
+    await tester.pumpAndSettle();
+    expect(controller.dismissExpandedHtml, isNull);
+    expect(find.text('Back to document'), findsNothing);
+    expect(find.byType(OfflineHtmlSurface, skipOffstage: false), findsNothing);
     await tester.pumpWidget(const SizedBox());
     expect(running.mounted, false);
   });

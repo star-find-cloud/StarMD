@@ -411,40 +411,49 @@ class _InlineHtmlFlowState extends State<InlineHtmlFlow> {
       }
 
       final active = _activePreview;
-      return InlineHtmlReference(
-        references: widget.references!,
-        document: widget.document!,
-        reference: slot.text,
-        onReplace: edit == null ? null : () => apply(false),
-        onRemove: edit == null ? null : () => apply(true),
-        current: () =>
-            mounted &&
-            _slots.containsValue(slot) &&
-            (widget.current?.call() ?? true),
-        clip: _clip,
-        captureReturnFocus: widget.captureReturnFocus,
-        // Workspace panels may cover the inline cards, not the preview
-        // above them. The native surface also checks the current route.
+      // The native page can still be visible after its toolbar has scrolled
+      // out. Retire tooltips with their anchors, including during fade-out.
+      final rect = _positions[start];
+      return TooltipVisibility(
         visible:
-            active == slot ||
-            (!widget.covered &&
-                active == null &&
-                _positions.containsKey(start)),
-        onRunning: (value) => setState(() {
-          slot.running = value;
-          if (!value) slot.desktopViewport = null;
-        }),
-        onDesktopViewport: (layout) =>
-            setState(() => slot.desktopViewport = layout),
-        onExpanded: (collapse) => setState(() {
-          if (collapse != null) {
-            _expanded = slot;
-            _collapsePreview = collapse;
-            widget.controller.dismissExpandedHtml = _dismissExpandedHtml;
-          } else if (_expanded == slot) {
-            _unbindPreview(widget.controller);
-          }
-        }),
+            active == null &&
+            rect != null &&
+            rect.top + InlineHtmlReference.toolbarHeight > _clip.top,
+        child: InlineHtmlReference(
+          references: widget.references!,
+          document: widget.document!,
+          reference: slot.text,
+          onReplace: edit == null ? null : () => apply(false),
+          onRemove: edit == null ? null : () => apply(true),
+          current: () =>
+              mounted &&
+              _slots.containsValue(slot) &&
+              (widget.current?.call() ?? true),
+          clip: _clip,
+          captureReturnFocus: widget.captureReturnFocus,
+          // Workspace panels may cover the inline cards, not the preview
+          // above them. The native surface also checks the current route.
+          visible:
+              active == slot ||
+              (!widget.covered &&
+                  active == null &&
+                  _positions.containsKey(start)),
+          onRunning: (value) => setState(() {
+            slot.running = value;
+            if (!value) slot.desktopViewport = null;
+          }),
+          onDesktopViewport: (layout) =>
+              setState(() => slot.desktopViewport = layout),
+          onExpanded: (collapse) => setState(() {
+            if (collapse != null) {
+              _expanded = slot;
+              _collapsePreview = collapse;
+              widget.controller.dismissExpandedHtml = _dismissExpandedHtml;
+            } else if (_expanded == slot) {
+              _unbindPreview(widget.controller);
+            }
+          }),
+        ),
       );
     }
     return Column(

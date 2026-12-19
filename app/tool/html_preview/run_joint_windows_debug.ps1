@@ -25,10 +25,11 @@ if ($DesignRepository) {
 
 Write-Output "Evidence: $run"
 $application = $null
+$axErrors = 0
 Push-Location $app
 try {
   $global:LASTEXITCODE = 0
-  & $Flutter run -d windows --debug --no-pub -t tool/html_preview/joint_windows_debug.dart "--dart-define=STARMDS_DEBUG_WORKSPACE=$fixture" |
+  & $Flutter run -d windows --debug --no-pub -t tool/html_preview/joint_windows_debug.dart "--dart-define=STARMDS_DEBUG_WORKSPACE=$fixture" 2>&1 |
     ForEach-Object {
       if ($_ -match '^STARMDS_TEST_PID=(\d+)$') {
         $application = Get-Process -Id ([int]$Matches[1])
@@ -36,6 +37,7 @@ try {
         # return success even if the application dies during that teardown.
         $null = $application.Handle
       }
+      if ($_ -match 'Failed to update ui::AXTree') { $axErrors++ }
       Write-Output $_
     }
   $flutterExit = $LASTEXITCODE
@@ -58,6 +60,8 @@ if ($null -eq $application -or !$application.WaitForExit(6000)) {
 }
 Write-Output ('StarMD exit: 0x{0:X8}' -f $application.ExitCode)
 if ($application.ExitCode -ne 0) { exit 1 }
+Write-Output "AXTree errors: $axErrors"
+if ($axErrors -ne 0) { exit 1 }
 if ($lines -match '^\s*FAIL(?:\s|$)' -or $lines -cnotcontains 'PASS WINDOWS JOINT EDITOR FLOW') {
   [Console]::Error.WriteLine("Joint editor flow failed or did not complete. Report: $report")
   exit 1

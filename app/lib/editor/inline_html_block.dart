@@ -42,8 +42,11 @@ class InlineHtmlReference extends StatefulWidget {
   final VoidCallback? onReplace;
   final VoidCallback? onRemove;
 
+  /// Height of the reference actions in logical pixels, excluding the margin.
+  static const toolbarHeight = 48.0;
+
   /// One toolbar row and the card's bottom margin.
-  static const cardChromeHeight = 56.0;
+  static const cardChromeHeight = toolbarHeight + 8;
 
   @override
   State<InlineHtmlReference> createState() => _InlineHtmlReferenceState();
@@ -54,7 +57,8 @@ class _InlineHtmlReferenceState extends State<InlineHtmlReference> {
   String? _problem;
   bool _busy = false;
   bool _running = false;
-  final _portal = OverlayPortalController();
+  OverlayEntry? _preview;
+  bool get _expanded => _preview != null;
   final _runtime = GlobalKey();
   final _previewFocus = FocusScopeNode(debugLabel: 'Expanded HTML preview');
   OfflineHtmlViewport? _desktopViewport;
@@ -84,17 +88,14 @@ class _InlineHtmlReferenceState extends State<InlineHtmlReference> {
 
   bool get _current => mounted && widget.current();
 
-  bool get _desktopAndroid =>
+  bool _desktopAndroid(BuildContext context) =>
       _desktopViewport != null &&
       Theme.of(context).platform == TargetPlatform.android;
 
   void _setDesktopViewport(OfflineHtmlViewport viewport) {
     // Fix the CSS size for this run. Measuring the fitted native view
     // again must not recursively enlarge a page that uses viewport units.
-    if (!_current ||
-        !_running ||
-        _portal.isShowing ||
-        _desktopViewport != null) {
+    if (!_current || !_running || _expanded || _desktopViewport != null) {
       return;
     }
     setState(() => _desktopViewport = viewport);
@@ -102,19 +103,23 @@ class _InlineHtmlReferenceState extends State<InlineHtmlReference> {
   }
 
   void _expand() {
-    if (!_current || !_running || !widget.visible || _portal.isShowing) return;
+    if (!_current || !_running || !widget.visible || _expanded) return;
     final route = ModalRoute.of(context);
     _returnFocus = widget.captureReturnFocus();
     if (route != null) {
       _expandedHistory = LocalHistoryEntry(onRemove: _returnToDocument);
       route.addLocalHistoryEntry(_expandedHistory!);
     }
-    setState(_portal.show);
+    // A portal would attach the preview's traversal subtree to the card,
+    // which the modal barrier must exclude along with the document.
+    final entry = OverlayEntry(builder: _expandedPreview);
+    setState(() => _preview = entry);
+    Overlay.of(context, rootOverlay: true).insert(entry);
     widget.onExpanded(_collapse);
     // Let the overlay attach and the editor's ExcludeFocus take effect
     // before moving focus. Otherwise the editor's blur can win this frame.
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (_current && _portal.isShowing) _previewFocus.requestFocus();
+      if (_current && _expanded) _previewFocus.requestFocus();
     });
   }
 
@@ -129,25 +134,32 @@ class _InlineHtmlReferenceState extends State<InlineHtmlReference> {
 
   void _returnToDocument() {
     _expandedHistory = null;
-    if (!mounted || _disposing || !_portal.isShowing) return;
-    setState(_portal.hide);
+    if (!mounted || _disposing || !_expanded) return;
+    setState(_removePreview);
     widget.onExpanded(null);
     final previous = _returnFocus;
     _returnFocus = null;
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (_current && !_portal.isShowing) previous?.call();
+      if (_current && !_expanded) previous?.call();
     });
+  }
+
+  void _removePreview() {
+    _preview?.remove();
+    _preview?.dispose();
+    _preview = null;
   }
 
   @override
   void dispose() {
     _disposing = true;
+    _removePreview();
     _expandedHistory?.remove();
     _previewFocus.dispose();
     super.dispose();
   }
 
-  Widget _surface({required bool expanded}) {
+  Widget _surface(BuildContext context, {required bool expanded}) {
     final seen = _seen!;
     return OfflineHtmlSurface(
       key: _runtime,
@@ -156,7 +168,7 @@ class _InlineHtmlReferenceState extends State<InlineHtmlReference> {
       current: widget.current,
       globalClip: expanded ? null : widget.clip,
       visible: widget.visible,
-      desktopViewport: _desktopAndroid ? _desktopViewport : null,
+      desktopViewport: _desktopAndroid(context) ? _desktopViewport : null,
       onDesktopViewport: Theme.of(context).platform == TargetPlatform.android
           ? _setDesktopViewport
           : null,
@@ -180,50 +192,52 @@ class _InlineHtmlReferenceState extends State<InlineHtmlReference> {
           onDismiss: _collapse,
           semanticsLabel: back,
         ),
-        SafeArea(
-          child: RotatedBox(
-            // Rotate this presentation only, never the reader underneath.
-            quarterTurns:
-                _desktopAndroid &&
-                    MediaQuery.orientationOf(context) == Orientation.portrait
-                ? 1
-                : 0,
-            child: FocusScope(
-              node: _previewFocus,
-              // The portal is painted above workspace sheets. Its focus
-              // must not sit inside the editor's covered focus subtree.
-              parentNode: FocusScope.of(context),
-              onKeyEvent: (_, event) {
-                if (event is KeyDownEvent &&
-                    event.logicalKey == LogicalKeyboardKey.escape) {
-                  _collapse();
-                  return KeyEventResult.handled;
-                }
-                return KeyEventResult.ignored;
-              },
-              child: Material(
-                color: Theme.of(context).colorScheme.surface,
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    Row(
-                      children: [
-                        TextButton.icon(
-                          onPressed: _collapse,
-                          icon: const Icon(Icons.arrow_back),
-                          label: Text(back),
-                        ),
-                        Expanded(
-                          child: Text(
-                            _seen!.path,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
+        Semantics(
+          container: true,
+          scopesRoute: true,
+          explicitChildNodes: true,
+          child: SafeArea(
+            child: RotatedBox(
+              // Rotate this presentation only, never the reader underneath.
+              quarterTurns:
+                  _desktopAndroid(context) &&
+                      MediaQuery.orientationOf(context) == Orientation.portrait
+                  ? 1
+                  : 0,
+              child: FocusScope(
+                node: _previewFocus,
+                onKeyEvent: (_, event) {
+                  if (event is KeyDownEvent &&
+                      event.logicalKey == LogicalKeyboardKey.escape) {
+                    _collapse();
+                    return KeyEventResult.handled;
+                  }
+                  return KeyEventResult.ignored;
+                },
+                child: Material(
+                  color: Theme.of(context).colorScheme.surface,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Row(
+                        children: [
+                          TextButton.icon(
+                            onPressed: _collapse,
+                            icon: const Icon(Icons.arrow_back),
+                            label: Text(back),
                           ),
-                        ),
-                      ],
-                    ),
-                    Expanded(child: _surface(expanded: true)),
-                  ],
+                          Expanded(
+                            child: Text(
+                              _seen!.path,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                        ],
+                      ),
+                      Expanded(child: _surface(context, expanded: true)),
+                    ],
+                  ),
                 ),
               ),
             ),
@@ -343,14 +357,7 @@ class _InlineHtmlReferenceState extends State<InlineHtmlReference> {
   };
 
   @override
-  Widget build(BuildContext context) => OverlayPortal(
-    controller: _portal,
-    overlayLocation: OverlayChildLocation.rootOverlay,
-    overlayChildBuilder: _expandedPreview,
-    child: _buildCard(context),
-  );
-
-  Widget _buildCard(BuildContext context) {
+  Widget build(BuildContext context) {
     final s = Strings(Localizations.localeOf(context).languageCode == 'zh');
     final seen = _seen;
     final missing = _problem == 'projectReferenceMissing';
@@ -367,7 +374,7 @@ class _InlineHtmlReferenceState extends State<InlineHtmlReference> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           SizedBox(
-            height: InlineHtmlReference.cardChromeHeight - 8,
+            height: InlineHtmlReference.toolbarHeight,
             child: Row(
               children: [
                 Expanded(
@@ -418,18 +425,14 @@ class _InlineHtmlReferenceState extends State<InlineHtmlReference> {
                     ),
                   ),
                 ),
-                if (_running && _desktopAndroid)
+                if (_running && _desktopAndroid(context))
                   TextButton(
-                    onPressed: widget.visible && !_portal.isShowing
-                        ? _expand
-                        : null,
+                    onPressed: widget.visible && !_expanded ? _expand : null,
                     child: Text(s.get('inlineHtmlLandscape')),
                   )
                 else if (_running)
                   IconButton(
-                    onPressed: widget.visible && !_portal.isShowing
-                        ? _expand
-                        : null,
+                    onPressed: widget.visible && !_expanded ? _expand : null,
                     tooltip: s.get('inlineHtmlExpand'),
                     icon: const Icon(Icons.open_in_full),
                   ),
@@ -473,9 +476,9 @@ class _InlineHtmlReferenceState extends State<InlineHtmlReference> {
           ),
           if (_running && seen != null)
             Expanded(
-              child: _portal.isShowing
+              child: _expanded
                   ? const SizedBox.expand()
-                  : _surface(expanded: false),
+                  : _surface(context, expanded: false),
             )
           else
             Expanded(

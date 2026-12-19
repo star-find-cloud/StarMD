@@ -1,3 +1,5 @@
+import 'dart:ui' show SemanticsAction;
+
 import 'package:flark_flutter/flark_flutter_legacy.dart' as live;
 import 'package:flark_flutter/src/surface.dart';
 import 'package:flutter/gestures.dart';
@@ -774,7 +776,21 @@ void main() {
         );
         expect(find.text('JavaScript'), findsOneWidget);
         if (mouse) {
-          await tester.tap(find.text('JavaScript'));
+          final traversal = tester.semantics.simulatedAccessibilityTraversal();
+          final field = tester.getSemantics(find.byType(EditableText));
+          expect(traversal, contains(field));
+          expect(
+            field.getSemanticsData().hasAction(SemanticsAction.setText),
+            isTrue,
+          );
+          final choice = traversal.singleWhere(
+            (node) => node.label == 'JavaScript',
+          );
+          expect(
+            choice.getSemanticsData().hasAction(SemanticsAction.tap),
+            isTrue,
+          );
+          choice.owner!.performAction(choice.id, SemanticsAction.tap);
         } else {
           await tester.enterText(find.byType(TextField), 'custom-lang');
           await tester.testTextInput.receiveAction(TextInputAction.done);
