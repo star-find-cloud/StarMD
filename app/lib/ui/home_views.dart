@@ -333,6 +333,31 @@ extension _HomeViews on _HomeState {
                               },
                             ),
                     ),
+                  if (session != null &&
+                      controller != null &&
+                      browser != null &&
+                      !session.path.startsWith(LinkedDocument.keyPrefix))
+                    ListenableBuilder(
+                      listenable: controller.input,
+                      builder: (_, _) {
+                        final onPressed = canReferenceHtml(session)
+                            ? () => changeHtmlReference(session, browser!)
+                            : null;
+                        return desktopDocument && !overlay
+                            ? TextButton.icon(
+                                key: const ValueKey('html-reference-insert'),
+                                onPressed: onPressed,
+                                icon: const Icon(Icons.add),
+                                label: Text(s.get('htmlReferenceInsert')),
+                              )
+                            : IconButton(
+                                key: const ValueKey('html-reference-insert'),
+                                onPressed: onPressed,
+                                icon: const Icon(Icons.add),
+                                tooltip: s.get('htmlReferenceInsert'),
+                              );
+                      },
+                    ),
                   if (controller != null)
                     IconButton(
                       key: const ValueKey('document-find-open'),
@@ -401,6 +426,7 @@ extension _HomeViews on _HomeState {
       canPop: !nested,
       onPopInvokedWithResult: (didPop, _) {
         if (didPop ||
+            controller?.dismissExpandedHtml?.call() == true ||
             _desktopFiles.currentState?.closeIfOpen() == true ||
             _desktopOutline.currentState?.closeIfOpen() == true) {
           return;
@@ -1372,7 +1398,7 @@ extension _HomeViews on _HomeState {
         }
       }
 
-      for (final path in collection.files) {
+      for (final path in collection.browsableFiles) {
         if (!path.toLowerCase().contains(query)) continue;
         final parent = documentParent(path);
         (matchingFiles[parent] ??= []).add(path);
@@ -1407,7 +1433,7 @@ extension _HomeViews on _HomeState {
           : collection.visibleDirectories(directory);
       final files = searching
           ? matchingFiles[directory] ?? const <String>[]
-          : page?.files ?? const <String>[];
+          : page?.browsableFiles ?? const <String>[];
       if (page == null && !searching) {
         if (collection.unreadable(directory)) {
           if (directory.isNotEmpty) {
@@ -1613,6 +1639,43 @@ extension _HomeViews on _HomeState {
     Set<String> modified,
   ) {
     final locked = documentLocked(path);
+    if (WorkspaceResourceKind.of(path) case final resource?) {
+      final tile = ListTile(
+        key: ValueKey('document:$path'),
+        leading: Icon(
+          resource == WorkspaceResourceKind.html
+              ? Icons.web_outlined
+              : Icons.code,
+        ),
+        title: Text(p.posix.basename(path)),
+        subtitle: path.contains('/') ? Text(path) : null,
+        onTap: busy || locked
+            ? null
+            : () {
+                _desktopFiles.currentState?.closeIfOpen();
+                openWorkspaceResource(path, collection);
+              },
+      );
+      if (resource != WorkspaceResourceKind.html ||
+          Theme.of(context).platform != TargetPlatform.windows ||
+          !canReferenceHtml(sessions[selected]) ||
+          locked) {
+        return tile;
+      }
+      return Draggable<_WorkspaceHtmlDrag>(
+        dragAnchorStrategy: pointerDragAnchorStrategy,
+        data: (browser: collection, path: path),
+        maxSimultaneousDrags: 1,
+        feedback: Material(
+          elevation: 4,
+          child: Padding(
+            padding: const EdgeInsets.all(12),
+            child: Text(p.posix.basename(path)),
+          ),
+        ),
+        child: tile,
+      );
+    }
     final openPath = sessionPath(path);
     final session = sessions[openPath];
     final windows = Theme.of(context).platform == TargetPlatform.windows;
@@ -1693,6 +1756,13 @@ extension _HomeViews on _HomeState {
                       if (locked) browserDeleting() else fileMenu(path),
                     ],
                   ),
+                  if (search.isNotEmpty && path.contains('/'))
+                    Text(
+                      path,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: previewStyle,
+                    ),
                   if (cards) ...[
                     const SizedBox(height: 7),
                     if (session != null)
@@ -2265,7 +2335,11 @@ extension _HomeViews on _HomeState {
             ),
           Expanded(
             key: const ValueKey('document-content-pane'),
-            child: documentEditorPane(session, showActions: showActions),
+            child: documentEditorPane(
+              session,
+              layout: layout,
+              showActions: showActions,
+            ),
           ),
         ],
       ),
@@ -2275,9 +2349,10 @@ extension _HomeViews on _HomeState {
 
   Widget documentEditorPane(
     DocumentSession session, {
+    required _DocumentWorkspaceLayout layout,
     bool showActions = true,
   }) => _DocumentEditorPane(
-    editor: documentEditor(session),
+    editor: documentEditor(session, layout),
     notices: [
       if (externalStates.containsKey(session)) externalBanner(session),
       if (showSaveFailure(session))
@@ -2289,9 +2364,16 @@ extension _HomeViews on _HomeState {
     actions: showActions ? documentActions(session) : null,
   );
 
-  Widget documentEditor(DocumentSession session) {
+  Widget documentEditor(
+    DocumentSession session,
+    _DocumentWorkspaceLayout layout,
+  ) {
     final controller = liveControllers[session.path];
-    return controller == null
+    final collection = browser;
+    final localReference =
+        collection != null &&
+        !session.path.startsWith(LinkedDocument.keyPrefix);
+    final editor = controller == null
         ? TextField(
             key: ValueKey(session.path),
             controller: controllers[session.path],
@@ -2310,6 +2392,43 @@ extension _HomeViews on _HomeState {
                 : ObjectKey(controller),
             controller: controller,
             surfaceKey: editorKey,
+            documentPath: localReference ? session.path : null,
+            workspaceReferences: localReference
+                ? WorkspaceReferences(collection)
+                : null,
+            currentDocument: () =>
+                mounted &&
+                identical(browser, collection) &&
+                identical(sessions[selected], session) &&
+                !documentLocked(session.path),
+            onHtmlReferenceEdit: !localReference
+                ? null
+                : (reference, range, revision, remove) {
+                    if (controller.engine.revision != revision) return;
+                    unawaited(
+                      changeHtmlReference(
+                        session,
+                        collection,
+                        original: reference,
+                        range: range,
+                        remove: remove,
+                      ),
+                    );
+                  },
+            onInsertHtmlReference: localReference && canReferenceHtml(session)
+                ? () => changeHtmlReference(session, collection)
+                : null,
+            previewReturnFocus: () => documentFindSheetOpen(layout)
+                ? _documentSearch.resultsFocus
+                : null,
+            coveredByWorkspaceOverlay:
+                Theme.of(context).platform == TargetPlatform.windows &&
+                (_htmlReferencePickerOpen ||
+                    documentFindSheetOpen(layout) ||
+                    (layout.usesOutlineDrawer &&
+                        (_desktopFiles.currentState?.coversEditor == true ||
+                            _desktopOutline.currentState?.coversEditor ==
+                                true))),
             searchHighlights:
                 documentFindActive &&
                     identical(controller, _documentSearch.document)
@@ -2326,6 +2445,30 @@ extension _HomeViews on _HomeState {
                   )
                 : null,
           );
+    if (Theme.of(context).platform != TargetPlatform.windows ||
+        !localReference ||
+        controller == null) {
+      return editor;
+    }
+    return DragTarget<_WorkspaceHtmlDrag>(
+      onWillAcceptWithDetails: (details) =>
+          canReferenceHtml(session) &&
+          identical(details.data.browser, collection),
+      onAcceptWithDetails: (details) {
+        final anchor =
+            editorKey.currentState?.sourceAtGlobalPosition(details.offset) ??
+            controller.engine.selection.extent;
+        unawaited(
+          changeHtmlReference(
+            session,
+            collection,
+            sourceFile: details.data.path,
+            dropAnchor: anchor,
+          ),
+        );
+      },
+      builder: (_, _, _) => editor,
+    );
   }
 
   Widget documentActions(DocumentSession session) => Wrap(

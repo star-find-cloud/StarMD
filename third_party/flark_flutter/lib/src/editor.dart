@@ -44,6 +44,7 @@ class FlarkEditorWidget extends StatefulWidget {
     this.onCaretBoundsChanged,
     this.focusNode,
     this.readingPosition,
+    this.scrollBottomPadding = 0,
     this.preserveReadingViewport = false,
     this.searchHighlights,
     this.searchHighlightColor,
@@ -52,6 +53,7 @@ class FlarkEditorWidget extends StatefulWidget {
     this.style,
     this.theme,
     this.linkPopoverBuilder,
+    this.onLinkPopoverVisibilityChanged,
     this.presentResourceEditor,
     this.baseUri,
     this.imageProvider,
@@ -63,6 +65,11 @@ class FlarkEditorWidget extends StatefulWidget {
     this.onCodeBlockContextMenuRequested,
     this.onCodeLanguagePressed,
     this.fencePreviewBuilder,
+    this.hostedProjection,
+    this.blockInsets = const {},
+    this.inlineBlocks = const {},
+    this.hiddenBlockSources = const {},
+    this.onHostBlockPaint,
     this.onOpenFencePreview,
     this.emptyCodeLanguageLabel,
     this.editingCodeRow,
@@ -89,6 +96,9 @@ class FlarkEditorWidget extends StatefulWidget {
   /// the caret.
   final FlarkReadingPosition? readingPosition;
 
+  /// Temporary space below the document when an overlay covers its viewport.
+  final double scrollBottomPadding;
+
   /// Reflow around the visible source line instead of revealing the caret.
   final bool preserveReadingViewport;
 
@@ -103,6 +113,7 @@ class FlarkEditorWidget extends StatefulWidget {
   final TextStyle? style;
   final FlarkThemeData? theme;
   final FlarkLinkPopoverBuilder? linkPopoverBuilder;
+  final ValueChanged<bool>? onLinkPopoverVisibilityChanged;
   final FlarkResourcePresenter? presentResourceEditor;
   final Uri? baseUri;
   final FlarkImageProvider? imageProvider;
@@ -121,6 +132,11 @@ class FlarkEditorWidget extends StatefulWidget {
   final void Function(Offset, ProjectedRow)? onCodeBlockContextMenuRequested;
   final ValueChanged<ProjectedRow>? onCodeLanguagePressed;
   final FencePreviewBuilder? fencePreviewBuilder;
+  final Projection? hostedProjection;
+  final Map<int, FlarkBlockInset> blockInsets;
+  final Map<int, List<FlarkInlineBlock>> inlineBlocks;
+  final Set<int> hiddenBlockSources;
+  final VoidCallback? onHostBlockPaint;
 
   /// Enables single-tap viewing and double-tap editing on rendered fences.
   final ValueChanged<FencePreview>? onOpenFencePreview;
@@ -147,6 +163,14 @@ class FlarkEditorWidget extends StatefulWidget {
 class FlarkEditorWidgetState extends State<FlarkEditorWidget> {
   int _scrollGeneration = 0;
 
+  /// Hit-test a document drop in global logical pixels without moving the
+  /// selection. Returns the source offset in UTF-16 code units.
+  int? sourceAtGlobalPosition(Offset position) {
+    final surface = _surface;
+    if (surface == null || !surface.hasSize) return null;
+    return surface.sourceAt(surface.globalToLocal(position));
+  }
+
   /// Logical UTF-16 source near the top edge and its vertical position in
   /// viewport pixels. Independent of the selection, which can be offscreen.
   ({int offset, double y, bool focused})? get viewportAnchor {
@@ -159,6 +183,19 @@ class FlarkEditorWidgetState extends State<FlarkEditorWidget> {
       offset: offset,
       y: surface.caretRectAt(offset).top - _scroll.offset,
       focused: _focus.hasPrimaryFocus,
+    );
+  }
+
+  /// Move the source position above an overlay without changing selection.
+  void revealSourceAbove(int offset, double globalBottom) {
+    final surface = _surface;
+    if (surface == null || !_scroll.hasClients || !surface.hasSize) return;
+    final caret = surface.caretRectAt(offset);
+    final bottom = surface.localToGlobal(caret.bottomLeft).dy;
+    if (bottom <= globalBottom) return;
+    revealSource(
+      offset,
+      viewportY: caret.top - _scroll.offset - (bottom - globalBottom),
     );
   }
 
@@ -403,6 +440,7 @@ class FlarkEditorWidgetState extends State<FlarkEditorWidget> {
   /// starts from wherever the caret then is.
   ({double x, FlarkController controller, int revision})? _goal;
   bool _dragging = false;
+  int? _dragFenceAnchor;
 
   /// A touch on the document that has not moved past the touch slop, and
   /// how far the document has scrolled under it. Touch presses when it
@@ -427,6 +465,21 @@ class FlarkEditorWidgetState extends State<FlarkEditorWidget> {
   int? _sourceWindowStart;
   RenderFlarkSurface? get _surface =>
       _surfaceKey.currentContext?.findRenderObject() as RenderFlarkSurface?;
+
+  /// Visible host blocks with unclipped global rects and the editor viewport.
+  ({Rect clip, Map<int, Rect> blocks})? get hostBlockGeometry {
+    final surface = _surface;
+    if (surface == null || !surface.hasSize || !surface.attached) return null;
+    final transform = surface.getTransformTo(null);
+    return (
+      clip: MatrixUtils.transformRect(transform, surface.visibleRect),
+      blocks: surface.visibleHostBlocks.map(
+        (source, bounds) =>
+            MapEntry(source, MatrixUtils.transformRect(transform, bounds)),
+      ),
+    );
+  }
+
   FlarkController get c => widget.controller;
 
   Future<FlarkEditResult> _presentResource(bool image) async {
@@ -818,8 +871,10 @@ class FlarkEditorWidgetState extends State<FlarkEditorWidget> {
     _goal = null;
     if (command is MoveCaret &&
         !command.extend &&
-        command.direction == MoveDirection.forward &&
-        _surface?.movePastFinalPreview() == true) {
+        _surface?.movePastFenceBoundary(
+              before: command.direction == MoveDirection.backward,
+            ) ==
+            true) {
       return true;
     }
     return c.command(command);
@@ -956,7 +1011,11 @@ class FlarkEditorWidgetState extends State<FlarkEditorWidget> {
       return;
     }
     _dragging = drag;
-    surface.place(point, extend: HardwareKeyboard.instance.isShiftPressed);
+    final extend = HardwareKeyboard.instance.isShiftPressed;
+    surface.place(point, extend: extend);
+    _dragFenceAnchor = drag && !extend && c.fenceBoundaryBefore != null
+        ? c.value.selection.baseOffset
+        : null;
     // A hit past a wrapped line's end can leave the caret where it was and
     // move only the line it is drawn on, which the input method follows.
     _scheduleGeometry();
@@ -981,6 +1040,7 @@ class FlarkEditorWidgetState extends State<FlarkEditorWidget> {
   /// A caret the menu was shown at; moving it ends the touch selection.
   FlarkSelection? _touchCaret;
   (int, int)? _longPressWord;
+  ({bool before, int revision})? _longPressBoundary;
   ({Offset grab, int fixed})? _handleDrag;
 
   void _showTouchSelection({bool menu = true}) {
@@ -1039,6 +1099,10 @@ class FlarkEditorWidgetState extends State<FlarkEditorWidget> {
 
   (Rect, Rect) _touchEnds(RenderFlarkSurface surface) {
     final selection = c.editor.selection;
+    if (selection.isCollapsed) {
+      final caret = surface.caretRect;
+      return (caret, caret);
+    }
     return (
       surface.caretRectAt(selection.start),
       surface.caretRectAt(selection.end),
@@ -1116,8 +1180,15 @@ class FlarkEditorWidgetState extends State<FlarkEditorWidget> {
     if (_connection?.attached == true) _connection!.show();
     _attach();
     _goal = null;
-    final word = surface.wordAt(surface.globalToLocal(details.globalPosition));
+    final point = surface.globalToLocal(details.globalPosition);
     _hideTouchSelection();
+    if (surface.fenceBoundaryAt(point) case final before?) {
+      surface.place(point);
+      _longPressBoundary = (before: before, revision: c.editor.revision);
+      unawaited(Feedback.forLongPress(context));
+      return;
+    }
+    final word = surface.wordAt(point);
     _longPressWord = word;
     _command(SetSelection(word.$1, word.$2));
     unawaited(Feedback.forLongPress(context));
@@ -1144,6 +1215,20 @@ class FlarkEditorWidgetState extends State<FlarkEditorWidget> {
   }
 
   void _longPressEnd(LongPressEndDetails details) {
+    final boundary = _longPressBoundary;
+    _longPressBoundary = null;
+    if (boundary != null) {
+      if (c.editor.revision != boundary.revision ||
+          c.fenceBoundaryBefore != boundary.before)
+        return;
+      final menu = widget.onContextMenuRequested;
+      if (menu != null) {
+        menu(details.globalPosition);
+      } else {
+        _showTouchSelection();
+      }
+      return;
+    }
     if (_longPressWord == null) return;
     _longPressWord = null;
     _touchSelection?.hideMagnifier();
@@ -1165,10 +1250,18 @@ class FlarkEditorWidgetState extends State<FlarkEditorWidget> {
     final point = surface.globalToLocal(details.globalPosition);
     final selection = c.editor.selection;
     final menu = widget.onContextMenuRequested;
-    if (menu != null && !selection.isCollapsed) {
+    if (menu != null &&
+        !selection.isCollapsed &&
+        surface.fenceBoundaryAt(point) == null) {
       final offset = surface.sourceAt(point);
       if (selection.start <= offset && offset < selection.end) {
-        menu(details.globalPosition);
+        final row = surface.projectedRowAt(point);
+        final codeMenu = widget.onCodeBlockContextMenuRequested;
+        if (row != null && row.fenced && codeMenu != null) {
+          codeMenu(details.globalPosition, row);
+        } else {
+          menu(details.globalPosition);
+        }
         return;
       }
     }
@@ -1195,6 +1288,7 @@ class FlarkEditorWidgetState extends State<FlarkEditorWidget> {
   /// A long press the platform cancels after it began keeps its selection
   /// and handles, without the magnifier or menu.
   void _longPressCancel() {
+    _longPressBoundary = null;
     if (_longPressWord == null) return;
     _longPressWord = null;
     _touchSelection?.hideMagnifier();
@@ -1385,6 +1479,9 @@ class FlarkEditorWidgetState extends State<FlarkEditorWidget> {
   /// Opens the link or image editor where the kernel can set one: the same
   /// test that enables the toolbar's buttons, so Command-K and the session's
   /// presenter never open a form whose Save can only fail.
+  /// Opens the same link editor as the toolbar and Ctrl+K.
+  Future<FlarkEditResult> editSelectionLink() => _editResource(false);
+
   Future<FlarkEditResult> _editResource(bool image) async {
     if (_resourceDialogOpen ||
         widget.readOnly ||
@@ -1485,10 +1582,12 @@ class FlarkEditorWidgetState extends State<FlarkEditorWidget> {
         SchedulerBinding.instance.addPostFrameCallback((_) {
           if (mounted && epoch == _linkEpoch && _popover.isShowing) {
             _popover.hide();
+            widget.onLinkPopoverVisibilityChanged?.call(false);
           }
         }, debugLabel: 'FlarkEditorWidget.dismissLink');
       } else {
         _popover.hide();
+        widget.onLinkPopoverVisibilityChanged?.call(false);
       }
     }
     if (restoreFocus && mounted && !widget.readOnly) _focus.requestFocus();
@@ -1518,6 +1617,7 @@ class FlarkEditorWidgetState extends State<FlarkEditorWidget> {
     _linkSelection = c.value.selection;
     _linkEpoch++;
     _popover.show();
+    widget.onLinkPopoverVisibilityChanged?.call(true);
     if (keyboard) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted && _linkActive) _popoverFocus.nextFocus();
@@ -1601,6 +1701,7 @@ class FlarkEditorWidgetState extends State<FlarkEditorWidget> {
   }
 
   void _tab(bool backward) {
+    if (c.fenceBoundaryBefore != null) return;
     if (!c.editor.sourceMode) {
       final row = c.editor.document.caretRow;
       if (row.kind == RowKind.tableCell) {
@@ -1784,7 +1885,7 @@ class FlarkEditorWidgetState extends State<FlarkEditorWidget> {
       if (documentStart || documentEnd) {
         final target = documentEnd ? c.text.length : 0;
         _command(
-          SetSelection(shift ? c.editor.selection.base : target, target),
+          SetSelection(shift ? c.value.selection.baseOffset : target, target),
         );
       } else if (key == LogicalKeyboardKey.keyA) {
         _selectAll();
@@ -2359,6 +2460,7 @@ class FlarkEditorWidgetState extends State<FlarkEditorWidget> {
                               surface.place(
                                 surface.globalToLocal(event.position),
                                 extend: true,
+                                extendFrom: _dragFenceAnchor,
                               );
                               _scheduleGeometry();
                             }
@@ -2376,6 +2478,7 @@ class FlarkEditorWidgetState extends State<FlarkEditorWidget> {
                             _press(touch.position, touch: true);
                           }
                           _dragging = false;
+                          _dragFenceAnchor = null;
                           final pressedLink = _pressedLink;
                           _pressedLink = null;
                           if (pressedLink != null) {
@@ -2400,6 +2503,7 @@ class FlarkEditorWidgetState extends State<FlarkEditorWidget> {
                           _touch = null;
                           _pressedLink = null;
                           _dragging = false;
+                          _dragFenceAnchor = null;
                           _pressedImage = null;
                         },
                         child: NotificationListener<Notification>(
@@ -2408,6 +2512,9 @@ class FlarkEditorWidgetState extends State<FlarkEditorWidget> {
                             controller: _scroll,
                             child: SingleChildScrollView(
                               controller: _scroll,
+                              padding: EdgeInsets.only(
+                                bottom: widget.scrollBottomPadding,
+                              ),
                               // The scroll view ignores its content's pointers
                               // while it moves, so a touch that stops a fling is
                               // never recorded here.
@@ -2432,6 +2539,12 @@ class FlarkEditorWidgetState extends State<FlarkEditorWidget> {
                                     key: _surfaceKey,
                                     controller: c,
                                     editingCodeRow: widget.editingCodeRow,
+                                    hostedProjection: widget.hostedProjection,
+                                    blockInsets: widget.blockInsets,
+                                    inlineBlocks: widget.inlineBlocks,
+                                    hiddenBlockSources:
+                                        widget.hiddenBlockSources,
+                                    onHostBlockPaint: widget.onHostBlockPaint,
                                     fencePreviewBuilder:
                                         widget.fencePreviewBuilder,
                                     emptyCodeLanguageLabel:

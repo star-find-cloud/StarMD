@@ -5,6 +5,7 @@
 
 #include "flutter/generated_plugin_registrant.h"
 #include "utils.h"
+#include "offline_html_bridge.h"
 
 namespace {
 flutter::EncodableValue SystemUiFont() {
@@ -51,6 +52,9 @@ bool FlutterWindow::OnCreate() {
   });
   files_channel_ = CreateFilesChannel(flutter_controller_->engine()->messenger(), GetHandle());
   credential_channel_ = CreateCredentialChannel(flutter_controller_->engine()->messenger());
+  offline_html_channel_ = CreateOfflineHtmlChannel(
+      flutter_controller_->engine()->messenger(), GetHandle(),
+      flutter_controller_->view()->GetNativeWindow());
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
 
   flutter_controller_->engine()->SetNextFrameCallback([&]() {
@@ -66,6 +70,8 @@ bool FlutterWindow::OnCreate() {
 }
 
 void FlutterWindow::OnDestroy() {
+  if (offline_html_channel_) offline_html_channel_->SetMethodCallHandler(nullptr);
+  offline_html_channel_ = nullptr;
   appearance_channel_ = nullptr;
   files_channel_ = nullptr;
   credential_channel_ = nullptr;

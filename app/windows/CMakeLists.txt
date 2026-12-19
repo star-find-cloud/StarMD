@@ -57,6 +57,41 @@ add_subdirectory("runner")
 # them to the application.
 include(flutter/generated_plugins.cmake)
 
+# The offline runner uses WebView2 directly, independently of Flutter plugins.
+# Reuse the NuGet archive if present. Both sources must match the same digest.
+include(FetchContent)
+if(POLICY CMP0135)
+  cmake_policy(SET CMP0135 NEW)
+endif()
+set(WEBVIEW2_VERSION "1.0.2792.45")
+set(WEBVIEW2_PACKAGE "microsoft.web.webview2/${WEBVIEW2_VERSION}/microsoft.web.webview2.${WEBVIEW2_VERSION}.nupkg")
+if(DEFINED ENV{NUGET_PACKAGES})
+  file(TO_CMAKE_PATH "$ENV{NUGET_PACKAGES}" NUGET_CACHE)
+else()
+  file(TO_CMAKE_PATH "$ENV{USERPROFILE}/.nuget/packages" NUGET_CACHE)
+endif()
+if(EXISTS "${NUGET_CACHE}/${WEBVIEW2_PACKAGE}")
+  set(WEBVIEW2_URL "${NUGET_CACHE}/${WEBVIEW2_PACKAGE}")
+else()
+  set(WEBVIEW2_URL "https://api.nuget.org/v3-flatcontainer/${WEBVIEW2_PACKAGE}")
+endif()
+FetchContent_Declare(webview2
+  URL "${WEBVIEW2_URL}"
+  URL_HASH SHA256=02ffd77440c09b5ff60f5f06defdc3fb07fb5630077c7cf6115bf6be793f91e3
+)
+FetchContent_MakeAvailable(webview2)
+set(STARMD_WEBVIEW2_SDK "${webview2_SOURCE_DIR}/build/native")
+if(CMAKE_VS_PLATFORM_NAME STREQUAL "ARM64")
+  set(STARMD_WEBVIEW2_ARCH arm64)
+else()
+  set(STARMD_WEBVIEW2_ARCH x64)
+endif()
+target_include_directories(${BINARY_NAME} PRIVATE "${STARMD_WEBVIEW2_SDK}/include")
+target_link_libraries(${BINARY_NAME} PRIVATE
+  "${STARMD_WEBVIEW2_SDK}/${STARMD_WEBVIEW2_ARCH}/WebView2LoaderStatic.lib"
+  shlwapi.lib version.lib)
+
+
 
 # === Installation ===
 # Support files are copied into place next to the executable, so that it can

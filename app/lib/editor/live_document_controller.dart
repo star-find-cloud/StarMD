@@ -1,9 +1,11 @@
 import 'package:flark/session.dart';
+import 'package:flark/flark.dart' show HistoryEntry;
 import 'package:flutter/foundation.dart';
 import 'package:flark_flutter/flark_flutter_legacy.dart' as live;
 import 'package:flark_flutter/code.dart';
 
 import 'document_find.dart';
+import 'document_source_changes.dart';
 import 'source_text_controller.dart';
 import 'fence_input_controller.dart';
 import '../core/errors/app_error.dart';
@@ -16,7 +18,10 @@ class LiveDocumentController {
     this.lease,
     this.engine,
     FenceDraftParser parser,
-  ) : input = FenceInputController(engine, parser) {
+  ) : input = FenceInputController(engine, parser),
+      sourceChanges = DocumentSourceChanges(engine) {
+    input.onBoundaryHistoryStarted = sourceChanges.beginBoundaryHistory;
+    input.onBoundaryHistoryFinished = sourceChanges.finishBoundaryHistory;
     input.addListener(_fromLive);
     source.addListener(_fromSource);
   }
@@ -24,9 +29,14 @@ class LiveDocumentController {
   final FlarkBackendLease lease;
   final live.FlarkEditor engine;
   final FenceInputController input;
+  final DocumentSourceChanges sourceChanges;
   DocumentFindController? _find;
-  DocumentFindController get find =>
-      _find ??= DocumentFindController(source, input, lease.backend);
+  DocumentFindController get find => _find ??= DocumentFindController(
+    source,
+    input,
+    lease.backend,
+    sourceChanges: sourceChanges,
+  );
   final readingPosition = live.FlarkReadingPosition();
   final _readingHeading = ValueNotifier<int?>(null);
 
@@ -38,6 +48,8 @@ class LiveDocumentController {
   ({int offset, double y, bool focused})? Function()? readViewport;
   ({int offset, double y, bool focused})? pendingViewport;
   VoidCallback? returnEditorFocus;
+  // Home intercepts route pops while a document is open.
+  bool Function()? dismissExpandedHtml;
   bool _editingFenceLanguage = false;
   void Function()? inputStateChanged;
   bool get editingFenceLanguage => _editingFenceLanguage;
@@ -90,7 +102,11 @@ class LiveDocumentController {
   }
 
   bool _updating = false;
-  String? _compositionSource;
+  ({String source, String raw})? _compositionBaseline;
+  // Two history entries can have the same LF projection and different raw
+  // delimiters. Tie the disk-preserving text to the kernel entry, not its text.
+  final _rawHistory = Expando<String>();
+  HistoryEntry? _previousUndo, _previousRedo;
   static Future<LiveDocumentController> create(
     SourceTextController source,
   ) async {
@@ -126,20 +142,79 @@ class LiveDocumentController {
     _updating = true;
     try {
       if (input.composing) {
-        _compositionSource ??= source.text;
+        _compositionBaseline ??= (
+          source: source.text,
+          raw: source.session.text,
+        );
       }
       final history = engine.history.checkpoint();
+      final undo = engine.history.undoTarget;
+      final redo = engine.history.redoTarget;
+      final before = source.text;
+      final raw = source.session.text;
+      final composition = _compositionBaseline;
+      // A single input batch can commit the composition and then apply Return
+      // as a separate undo step. Find the preedit baseline among new groups.
+      if (composition != null && !input.composing) {
+        final previousGroup = _previousUndo?.group;
+        for (final entry in history.undo.reversed) {
+          if (previousGroup != null && entry.group <= previousGroup) break;
+          if (entry.source != composition.source) continue;
+          _rawHistory[entry] ??= composition.raw;
+          break;
+        }
+      }
+      for (final entry in history.undo.followedBy(history.redo)) {
+        if (_rawHistory[entry] == null && entry.source == before) {
+          _rawHistory[entry] = raw;
+        }
+      }
+      // Undo and redo consume an entry and create its counterpart on the
+      // other stack. Ordinary edits instead clear redo and open a new group.
+      HistoryEntry? restoring(
+        HistoryEntry? target,
+        HistoryEntry? sameSide,
+        HistoryEntry? newOpposite,
+        HistoryEntry? oldOpposite,
+      ) =>
+          target != null &&
+              !identical(target, sameSide) &&
+              newOpposite?.group == target.group &&
+              !identical(newOpposite, oldOpposite) &&
+              target.source == engine.source
+          ? target
+          : null;
+      final restoredEntry =
+          restoring(_previousUndo, undo, redo, _previousRedo) ??
+          restoring(_previousRedo, redo, undo, _previousUndo);
+      _previousUndo = undo;
+      _previousRedo = redo;
       source.retainHistory([
         source.text,
         engine.source,
-        ?_compositionSource,
+        ?_compositionBaseline?.source,
         for (final entry in history.undo) entry.source,
         for (final entry in history.redo) entry.source,
       ]);
       // Publish the completed input transaction, including UTF-16 composing
       // coordinates. Engine notifications can occur mid-composition update.
-      source.value = input.value;
-      if (!input.composing) _compositionSource = null;
+      final restored =
+          (restoredEntry == null ? null : _rawHistory[restoredEntry]) ??
+          (composition != null &&
+                  !input.composing &&
+                  engine.source == composition.source
+              ? composition.raw
+              : null);
+      void publish() => source.applyLiveValue(
+        input.value,
+        historyMove: restoredEntry != null,
+      );
+      if (restored == null) {
+        publish();
+      } else {
+        source.withRawText(restored, publish);
+      }
+      if (!input.composing) _compositionBaseline = null;
     } finally {
       _updating = false;
     }
@@ -158,6 +233,9 @@ class LiveDocumentController {
 
   void dispose() {
     _find?.dispose();
+    input.onBoundaryHistoryStarted = null;
+    input.onBoundaryHistoryFinished = null;
+    sourceChanges.dispose();
     inputStateChanged = null;
     source.removeListener(_fromSource);
     input.removeListener(_fromLive);

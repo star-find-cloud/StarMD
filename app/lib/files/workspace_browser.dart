@@ -19,6 +19,7 @@ class WorkspaceBrowser extends ChangeNotifier {
   final _pages = <String, DirectoryPage>{};
   final _directories = <String>{};
   final _files = <String>{};
+  final _resources = <String>{};
   final _emptyDirectories = <String>{};
   final _errors = <String>{};
   final _visible = <String, Set<String>>{};
@@ -53,6 +54,12 @@ class WorkspaceBrowser extends ChangeNotifier {
   bool get complete => discovered && !indexIncomplete;
 
   Iterable<String> get files => UnmodifiableSetView(_files);
+  Iterable<String> get resourceFiles => UnmodifiableSetView(_resources);
+  Iterable<String> get browsableFiles sync* {
+    yield* _files;
+    yield* _resources;
+  }
+
   Iterable<String> get directories => UnmodifiableSetView(_directories);
   Iterable<String> get emptyDirectories =>
       UnmodifiableSetView(_emptyDirectories);
@@ -60,8 +67,9 @@ class WorkspaceBrowser extends ChangeNotifier {
   int previewRevision(String relative) => _previewRevisions[relative] ?? 0;
   bool unreadable(String relative) => _errors.contains(relative);
 
-  bool hasMarkdown(String relative) =>
+  bool hasBrowsableFiles(String relative) =>
       (_pages[relative]?.files.isNotEmpty ?? false) ||
+      (_pages[relative]?.resourceFiles.isNotEmpty ?? false) ||
       (_visible[relative]?.isNotEmpty ?? false);
   List<String> visibleDirectories(String relative) =>
       _visibleLists[relative] ??= List.unmodifiable(
@@ -84,10 +92,10 @@ class WorkspaceBrowser extends ChangeNotifier {
   /// Bubble evidence only while an ancestor changes between visible and hidden.
   void _updateEvidence(String path, bool previouslyVisible) {
     while (path.isNotEmpty) {
-      final visible = hasMarkdown(path);
+      final visible = hasBrowsableFiles(path);
       if (visible == previouslyVisible) break;
       final parent = _parent(path);
-      previouslyVisible = hasMarkdown(parent);
+      previouslyVisible = hasBrowsableFiles(parent);
       final children = _visible.putIfAbsent(parent, () => <String>{});
       if (visible) {
         children.add(path);
@@ -101,10 +109,14 @@ class WorkspaceBrowser extends ChangeNotifier {
 
   /// Explicit requests share an ongoing background enumeration. Descendant
   /// errors remain queryable until an explicit refresh. Root failure propagates.
-  Future<void> load(String relative) {
+  /// [refresh] rechecks this indexed directory, not its subtree.
+  Future<void> load(String relative, {bool refresh = false}) {
     if (_disposed) return Future.value();
     final running = _loads[relative];
     if (running != null) return running.future;
+    if (refresh && (relative.isEmpty || _directories.contains(relative))) {
+      return _refresh(relative);
+    }
     if (_errors.contains(relative) && relative.isEmpty) {
       return Future.error(const AppError(AppErrorCode.storageFailed));
     }
@@ -164,20 +176,30 @@ class WorkspaceBrowser extends ChangeNotifier {
       old?.directories ?? const [],
       next?.directories ?? const [],
     );
+    final sameResources = listEquals(
+      old?.resourceFiles ?? const [],
+      next?.resourceFiles ?? const [],
+    );
     if (!sameFiles || !sameDirectories) _pathRevision++;
     if (old != null &&
         next != null &&
         sameFiles &&
         sameDirectories &&
+        sameResources &&
         old.isEmpty == next.isEmpty) {
       return;
     }
-    final wasVisible = hasMarkdown(relative);
+    final wasVisible = hasBrowsableFiles(relative);
     final newFiles = next?.files ?? const <String>[];
     final newDirectories = next?.directories ?? const <String>[];
+    final newResources = next?.resourceFiles ?? const <String>[];
     if (old != null) {
       final keepFiles = newFiles.toSet();
       final keepDirectories = newDirectories.toSet();
+      final keepResources = newResources.toSet();
+      _resources.removeAll(
+        old.resourceFiles.where((f) => !keepResources.contains(f)),
+      );
       for (final file in old.files) {
         if (!keepFiles.contains(file)) _forgetFile(file);
       }
@@ -200,6 +222,7 @@ class WorkspaceBrowser extends ChangeNotifier {
       _emptyDirectories.remove('$relative/');
     }
     _files.addAll(newFiles);
+    _resources.addAll(newResources);
     for (final child in newDirectories) {
       if (_directories.add(child)) _pending.add(child);
     }
@@ -217,6 +240,7 @@ class WorkspaceBrowser extends ChangeNotifier {
   void _forgetDirectory(String path) {
     final old = _pages.remove(path);
     if (old != null) {
+      _resources.removeAll(old.resourceFiles);
       for (final file in old.files) {
         _forgetFile(file);
       }
@@ -231,6 +255,22 @@ class WorkspaceBrowser extends ChangeNotifier {
     if (_errors.remove(path)) _unreadableRevision++;
     _visible.remove(path);
     _visibleLists.remove(path);
+  }
+
+  /// Recheck indexed directories before a user-requested reference refresh.
+  /// Newly discovered children are scanned by the normal lazy index.
+  Future<void> refreshIndex({required bool Function() current}) async {
+    final indexed = _directories.toList()..sort();
+    for (final path in ['', ...indexed]) {
+      if (_disposed || !current()) return;
+      // Refreshing a parent can remove a subtree from this older snapshot.
+      if (path.isNotEmpty && !_directories.contains(path)) continue;
+      try {
+        await _refresh(path);
+      } on AppError {
+        // Existing unreadable-directory state is included in lookup results.
+      }
+    }
   }
 
   /// Drain newly found directories, sharing loads with interactive expansion.
@@ -269,6 +309,9 @@ class WorkspaceBrowser extends ChangeNotifier {
           old.directories.where((it) => it != relative).toList(),
           old.files.where((it) => it != relative).toList(),
           false,
+          resourceFiles: old.resourceFiles
+              .where((it) => it != relative)
+              .toList(),
         ),
       );
     }

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flark/code.dart' show codeAutoLanguage, codeInfoLanguage;
@@ -8,22 +9,26 @@ import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/services.dart';
 
 import '../core/errors/app_error.dart';
+import '../files/workspace_references.dart';
 import '../l10n/html_preview_strings.dart';
 import '../l10n/strings.dart';
 import '../ui/prototype_widgets.dart';
+import 'inline_html_flow.dart';
 import 'insert_block.dart';
 import 'link_controls.dart';
 import 'live_document_controller.dart';
 import 'mermaid_preview.dart';
 import 'table_edit.dart';
 
+part 'editor_context_menu.dart';
+
 enum _MenuAction {
-  rowAbove(TableAction.rowAbove),
-  rowBelow(TableAction.rowBelow),
-  columnLeft(TableAction.columnLeft),
-  columnRight(TableAction.columnRight),
-  deleteRow(TableAction.deleteRow),
-  deleteColumn(TableAction.deleteColumn),
+  rowAbove(tableAction: TableAction.rowAbove),
+  rowBelow(tableAction: TableAction.rowBelow),
+  columnLeft(tableAction: TableAction.columnLeft),
+  columnRight(tableAction: TableAction.columnRight),
+  deleteRow(tableAction: TableAction.deleteRow),
+  deleteColumn(tableAction: TableAction.deleteColumn),
   table,
   code,
   codeLanguage,
@@ -32,10 +37,22 @@ enum _MenuAction {
   cut,
   copy,
   paste,
-  selectAll;
+  selectAll,
+  bold(style: live.Style.strong),
+  italic(style: live.Style.emphasis),
+  strike(style: live.Style.strikethrough),
+  inlineCode(style: live.Style.code),
+  link,
+  paragraph(level: 0),
+  heading1(level: 1),
+  heading2(level: 2),
+  heading3(level: 3),
+  bullets,
+  referenceHtml;
 
-  const _MenuAction([this.tableAction]);
+  const _MenuAction({this.tableAction, this.style, this.level});
   final TableAction? tableAction;
+  final int? style, level;
 }
 
 class LiveDocumentEditor extends StatefulWidget {
@@ -46,11 +63,27 @@ class LiveDocumentEditor extends StatefulWidget {
     this.surfaceKey,
     this.onOpenLink,
     this.searchHighlights,
+    this.coveredByWorkspaceOverlay = false,
+    this.workspaceReferences,
+    this.documentPath,
+    this.currentDocument,
+    this.onHtmlReferenceEdit,
+    this.onInsertHtmlReference,
+    this.previewReturnFocus,
   });
   final LiveDocumentController controller;
+  final WorkspaceReferences? workspaceReferences;
+  final String? documentPath;
+  final bool Function()? currentDocument;
+  final InlineHtmlEdit? onHtmlReferenceEdit;
+  final Future<bool> Function()? onInsertHtmlReference;
   final GlobalKey<live.FlarkEditorWidgetState>? surfaceKey;
   final ValueChanged<String>? onOpenLink;
   final ValueListenable<live.FlarkSearchHighlights>? searchHighlights;
+  final bool coveredByWorkspaceOverlay;
+
+  /// Resolves a workspace overlay under the preview at the moment it closes.
+  final FocusNode? Function()? previewReturnFocus;
 
   /// Opens a read-only preview of the current fence body. Completes on close.
   final Future<void> Function(String html)? onPreviewHtml;
@@ -73,18 +106,7 @@ class _LiveDocumentEditorState extends State<LiveDocumentEditor> {
   void _bindViewport() {
     final controller = widget.controller;
     controller.readViewport = () => _surface.currentState?.viewportAnchor;
-    controller.returnEditorFocus = () {
-      final surface = _surface.currentState;
-      final viewport = surface?.viewportAnchor;
-      if (viewport != null) {
-        surface!.revealSource(
-          viewport.offset,
-          viewportY: viewport.y,
-          restoringFocus: true,
-        );
-      }
-      focus.requestFocus();
-    };
+    controller.returnEditorFocus = _restoreEditorFocus;
     final anchor = controller.pendingViewport;
     if (anchor == null) return;
     controller.pendingViewport = null;
@@ -104,13 +126,42 @@ class _LiveDocumentEditorState extends State<LiveDocumentEditor> {
     });
   }
 
+  void _restoreEditorFocus({({int offset, double y, bool focused})? anchor}) {
+    final surface = _surface.currentState;
+    final viewport = anchor ?? surface?.viewportAnchor;
+    if (viewport != null) {
+      surface?.revealSource(
+        viewport.offset,
+        viewportY: viewport.y,
+        restoringFocus: true,
+      );
+    }
+    focus.requestFocus();
+  }
+
+  VoidCallback _capturePreviewReturnFocus() {
+    final previous = FocusManager.instance.primaryFocus;
+    final wasEditing = previous == focus;
+    final anchor = wasEditing ? _surface.currentState?.viewportAnchor : null;
+    return () {
+      final overlay = widget.previewReturnFocus?.call();
+      if (overlay != null) {
+        overlay.requestFocus();
+      } else if (wasEditing) {
+        _restoreEditorFocus(anchor: anchor);
+      } else if (previous?.context != null) {
+        previous!.requestFocus();
+      }
+    };
+  }
+
   void _unbindViewport(LiveDocumentController controller) {
     controller.readViewport = null;
     controller.returnEditorFocus = null;
     controller.editingFenceLanguage = false;
   }
 
-  bool showing = false;
+  bool _menuShowing = false;
   final _languagePopup = OverlayPortalController();
   Rect? _languageAnchor;
   int? _dismissedRevision;
@@ -262,6 +313,7 @@ class _LiveDocumentEditorState extends State<LiveDocumentEditor> {
       _languageRevision = null;
       _editing = null;
       _headerBounds = null;
+      _linkPopoverVisible = false;
       if (_languagePopup.isShowing || _headerPopup.isShowing) {
         final controller = widget.controller;
         WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -289,98 +341,238 @@ class _LiveDocumentEditorState extends State<LiveDocumentEditor> {
   }
 
   Future<void> menu(Offset point, [live.ProjectedRow? row]) async {
-    if (showing) return;
-    showing = true;
+    if (_menuShowing) return;
     final controller = widget.controller;
     controller.input.finishComposition();
-    final revision = controller.engine.revision;
-    final selection = controller.engine.selection;
+    final engine = controller.engine;
+    final revision = engine.revision;
+    final selection = engine.selection;
+    final wasFocused = focus.hasPrimaryFocus;
     final preview = widget.onPreviewHtml;
-    final info = row == null ? null : controller.engine.document.codeInfo(row);
+    final insertHtml = widget.onInsertHtmlReference;
+    final document = engine.sourceMode ? null : engine.document;
+    final info = row == null ? null : document?.codeInfo(row);
     final canPreview =
         preview != null &&
         info != null &&
         codeInfoLanguage(info).toLowerCase() == 'html';
-    final material = MaterialLocalizations.of(context);
-    final cellLabelStyle = panelTheme(context).textTheme.bodyMedium;
-    final overlay =
-        Overlay.of(context).context.findRenderObject()! as RenderBox;
+    final focusedRow = document?.rowAt(selection.extent);
+    final model = document?.model;
+    final line = focusedRow?.firstLine ?? 0;
+    final lineStart = model?.lineStartUtf16(line) ?? 0;
+    final lineEnd = document?.projection.lineContentEnd(line) ?? 0;
+    final source = engine.source;
+    final singleParagraph =
+        focusedRow != null &&
+        focusedRow.kind == live.RowKind.paragraph &&
+        focusedRow.lineCount == 1 &&
+        focusedRow.text.trim().isNotEmpty &&
+        selection.start >= lineStart &&
+        selection.end <= lineEnd;
+    final shells = focusedRow?.shells;
+    final plain =
+        singleParagraph &&
+        shells!.isEmpty &&
+        !source.substring(lineStart, lineEnd).trimLeft().startsWith('![[');
+    final inList =
+        shells?.any((shell) => shell.kind == live.ShellKind.list) ?? false;
+    // The projected text row can cover only the first line of a list item.
+    // Check the whole item before removing its marker, including any children.
+    final bullet =
+        singleParagraph &&
+            shells!.length == 2 &&
+            shells.first.kind == live.ShellKind.list &&
+            !shells.first.ordered &&
+            shells.last.kind == live.ShellKind.item &&
+            !shells.last.task &&
+            model!.blockEnd(shells.last.block) <= lineEnd + 1
+        ? RegExp(r'[-+*] +').matchAsPrefix(source, lineStart)?.group(0)
+        : null;
+    final canChangeLanguage =
+        row?.fenced == true &&
+        engine.canSetCodeLanguage() &&
+        document?.caretRow.index == row!.index;
+    void changeBullet() {
+      final String text;
+      final int end, shift;
+      if (bullet == null) {
+        text = '- ';
+        end = lineStart;
+        shift = 2;
+      } else {
+        bool isNonempty(int index) =>
+            index >= 0 &&
+            model!.lineStartUtf16(index) < source.length &&
+            source
+                .substring(
+                  model.lineStartUtf16(index),
+                  document!.projection.lineContentEnd(index),
+                )
+                .trim()
+                .isNotEmpty;
+        final before = isNonempty(line - 1) ? '\n' : '';
+        final after = lineEnd < source.length && isNonempty(line + 1)
+            ? '\n'
+            : '';
+        text =
+            before +
+            source.substring(lineStart + bullet.length, lineEnd) +
+            after;
+        end = lineEnd;
+        shift = before.length - bullet.length;
+      }
+      int moved(int offset) => math.max(lineStart, offset + shift);
+      controller.input.sourceMode(true);
+      try {
+        if (controller.input.command(
+          live.ReplaceRange(lineStart, end, text),
+          expectedRevision: engine.revision,
+        )) {
+          controller.input.command(
+            live.SetSelection(moved(selection.base), moved(selection.extent)),
+          );
+        }
+      } finally {
+        controller.input.sourceMode(false);
+      }
+    }
+
+    final mobile = Theme.of(context).platform == TargetPlatform.android;
+    final theme = panelTheme(context);
+    final nav = Navigator.of(context);
+    final overlay = nav.overlay!.context.findRenderObject()! as RenderBox;
     final position = overlay.globalToLocal(point);
+    final labels = s;
+    final readingAnchor = mobile ? _surface.currentState?.viewportAnchor : null;
+    final clipboard = Clipboard.hasStrings();
+    setState(() => _menuShowing = true);
+    bool sameDocument() =>
+        mounted &&
+        identical(widget.controller, controller) &&
+        (widget.currentDocument?.call() ?? true);
+    bool sameTarget() =>
+        sameDocument() &&
+        engine.revision == revision &&
+        engine.selection == selection;
+    Widget content() => Theme(
+      data: theme,
+      child: _EditorMenu(
+        strings: labels,
+        anchor: position,
+        mobile: mobile,
+        hasSelection: !selection.isCollapsed,
+        sourceMode: document == null,
+        onTouchMenuTop: (top) {
+          if (sameTarget()) {
+            _surface.currentState?.revealSourceAbove(
+              selection.extent,
+              top - 12,
+            );
+          }
+        },
+        table: row?.kind == live.RowKind.tableCell,
+        fence: row?.fenced == true,
+        canPreview: canPreview,
+        clipboard: clipboard,
+        enabled: (action) => switch (action) {
+          _MenuAction.cut || _MenuAction.copy => !selection.isCollapsed,
+          _MenuAction.link => !selection.isCollapsed && engine.canSetResource(),
+          _MenuAction.bullets => plain,
+          _MenuAction.paragraph
+              when inList && (focusedRow?.headingLevel ?? 0) == 0 =>
+            bullet != null,
+          _MenuAction.codeLanguage => canChangeLanguage,
+          _MenuAction.referenceHtml => insertHtml != null,
+          _ when action.style != null =>
+            !selection.isCollapsed &&
+                engine.styleState(action.style!).canToggle,
+          _ when action.level != null => engine.canSetHeading(),
+          _ => true,
+        },
+        active: (action) => switch (action) {
+          _ when action.style != null => engine.styleState(action.style!).isOn,
+          _MenuAction.bullets => bullet != null,
+          _ when action.level != null =>
+            bullet == null &&
+                engine.canSetHeading() &&
+                focusedRow?.headingLevel == action.level,
+          _MenuAction.link =>
+            document?.resourceAt(selection, image: false) != null,
+          _ => false,
+        },
+      ),
+    );
     try {
-      final action = await showMenu<_MenuAction>(
-        context: context,
-        color: Colors.white,
-        surfaceTintColor: Colors.transparent,
-        position: RelativeRect.fromRect(
-          Rect.fromLTWH(position.dx, position.dy, 1, 1),
-          Offset.zero & overlay.size,
-        ),
-        items: row?.kind == live.RowKind.tableCell
-            ? [
-                for (final action in _MenuAction.values.where(
-                  (a) => a.tableAction != null,
-                ))
-                  PopupMenuItem(
-                    value: action,
-                    child: Text(
-                      s.get(action.tableAction!.name),
-                      style: cellLabelStyle,
-                    ),
-                  ),
-              ]
-            : [
-                if (canPreview)
-                  PopupMenuItem(
-                    value: _MenuAction.previewHtml,
-                    child: Text(s.runHtmlPreview),
-                  ),
-                if (row?.fenced == true)
-                  PopupMenuItem(
-                    value: _MenuAction.codeLanguage,
-                    child: Text(s.get('fenceLanguage')),
-                  ),
-                PopupMenuItem(
-                  value: _MenuAction.table,
-                  child: Text(s.get('insertTable')),
-                ),
-                PopupMenuItem(
-                  value: _MenuAction.code,
-                  child: Text(s.get('insertCodeBlock')),
-                ),
-                PopupMenuItem(
-                  value: _MenuAction.quote,
-                  child: Text(s.get('insertQuote')),
-                ),
-                const PopupMenuDivider(),
-                PopupMenuItem(
-                  value: _MenuAction.cut,
-                  enabled: !selection.isCollapsed,
-                  child: Text(material.cutButtonLabel),
-                ),
-                PopupMenuItem(
-                  value: _MenuAction.copy,
-                  enabled: !selection.isCollapsed,
-                  child: Text(material.copyButtonLabel),
-                ),
-                PopupMenuItem(
-                  value: _MenuAction.paste,
-                  child: Text(material.pasteButtonLabel),
-                ),
-                PopupMenuItem(
-                  value: _MenuAction.selectAll,
-                  child: Text(material.selectAllButtonLabel),
-                ),
-              ],
-      );
-      if (action == null ||
-          !mounted ||
-          !identical(widget.controller, controller)) {
+      final action = mobile
+          ? await showModalBottomSheet<_MenuAction>(
+              context: context,
+              backgroundColor: Colors.white,
+              barrierColor: Theme.of(context).colorScheme.scrim
+                  .withValues(alpha: .26),
+              showDragHandle: true,
+              isScrollControlled: true,
+              useSafeArea: true,
+              constraints: BoxConstraints(
+                maxWidth: 640,
+                maxHeight: MediaQuery.sizeOf(context).height * .80,
+              ),
+              shape: const RoundedRectangleBorder(
+                borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
+              ),
+              builder: (_) => content(),
+            )
+          : await nav.push(
+              RawDialogRoute<_MenuAction>(
+                barrierDismissible: true,
+                barrierLabel: MaterialLocalizations.of(context)
+                    .modalBarrierDismissLabel,
+                barrierColor: Colors.transparent,
+                transitionDuration: Duration.zero,
+                pageBuilder: (_, _, _) => content(),
+              ),
+            );
+      if (action == null) {
+        if (sameTarget()) {
+          if (wasFocused) {
+            _restoreEditorFocus(anchor: readingAnchor);
+          } else if (readingAnchor != null) {
+            _surface.currentState?.revealSource(
+              readingAnchor.offset,
+              viewportY: readingAnchor.y,
+            );
+          }
+        }
         return;
       }
-      if (controller.engine.revision != revision) {
+      if (!sameDocument() || engine.selection != selection) return;
+      if (engine.revision != revision) {
         throw const AppError(AppErrorCode.editorChanged);
       }
       switch (action) {
+        case _MenuAction.bold:
+        case _MenuAction.italic:
+        case _MenuAction.strike:
+        case _MenuAction.inlineCode:
+          controller.input.command(
+            live.ToggleStyle(action.style!),
+            expectedRevision: revision,
+          );
+        case _MenuAction.link:
+          await _surface.currentState?.editSelectionLink();
+        case _MenuAction.paragraph when bullet != null:
+          changeBullet();
+        case _MenuAction.paragraph:
+        case _MenuAction.heading1:
+        case _MenuAction.heading2:
+        case _MenuAction.heading3:
+          controller.input.command(
+            live.SetHeadingLevel(action.level!),
+            expectedRevision: revision,
+          );
+        case _MenuAction.bullets:
+          if (plain) changeBullet();
+        case _MenuAction.referenceHtml:
+          await insertHtml?.call();
         case _MenuAction.previewHtml:
           // Flark projects only the body, removing fences and container syntax.
           await preview!(row!.text);
@@ -425,9 +617,7 @@ class _LiveDocumentEditorState extends State<LiveDocumentEditor> {
               ? controller.copySelectionText()
               : controller.input.selectedText;
           await Clipboard.setData(ClipboardData(text: text));
-          if (action == _MenuAction.cut &&
-              mounted &&
-              identical(widget.controller, controller)) {
+          if (action == _MenuAction.cut && sameTarget()) {
             controller.input.command(
               const live.DeleteBackward(),
               expectedRevision: revision,
@@ -435,9 +625,7 @@ class _LiveDocumentEditorState extends State<LiveDocumentEditor> {
           }
         case _MenuAction.paste:
           final data = await Clipboard.getData(Clipboard.kTextPlain);
-          if (mounted &&
-              identical(widget.controller, controller) &&
-              data?.text != null) {
+          if (sameTarget() && data?.text != null) {
             controller.input.command(
               live.Paste(data!.text!),
               expectedRevision: revision,
@@ -458,7 +646,15 @@ class _LiveDocumentEditorState extends State<LiveDocumentEditor> {
             .showSnackBar(SnackBar(content: Text(s.error(error.code))));
       }
     } finally {
-      showing = false;
+      if (mounted) setState(() => _menuShowing = false);
+    }
+  }
+
+  bool _linkPopoverVisible = false;
+
+  void _linkPopoverChanged(bool visible) {
+    if (mounted && _linkPopoverVisible != visible) {
+      setState(() => _linkPopoverVisible = visible);
     }
   }
 
@@ -510,7 +706,7 @@ class _LiveDocumentEditorState extends State<LiveDocumentEditor> {
     }
     if (_headerBounds != bounds) setState(() => _headerBounds = bounds);
     if (!_headerPopup.isShowing) {
-      _headerPopup.show();
+      setState(_headerPopup.show);
       _headerFocus.requestFocus();
     }
   }
@@ -650,6 +846,21 @@ class _LiveDocumentEditorState extends State<LiveDocumentEditor> {
     );
   }
 
+  // Each portal needs its own traversal parent. If the two anchors merge
+  // into one semantics node, only one popup can be reached from the root.
+  Widget _languagePortal({
+    required OverlayPortalController controller,
+    required WidgetBuilder overlayChildBuilder,
+    required Widget child,
+  }) => Semantics(
+    container: true,
+    child: OverlayPortal(
+      controller: controller,
+      overlayChildBuilder: overlayChildBuilder,
+      child: child,
+    ),
+  );
+
   @override
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: widget.controller.input,
@@ -667,10 +878,10 @@ class _LiveDocumentEditorState extends State<LiveDocumentEditor> {
         Expanded(child: child!),
       ],
     ),
-    child: OverlayPortal(
+    child: _languagePortal(
       controller: _headerPopup,
       overlayChildBuilder: _buildHeader,
-      child: OverlayPortal(
+      child: _languagePortal(
         controller: _languagePopup,
         overlayChildBuilder: _buildLanguages,
         child: CallbackShortcuts(
@@ -679,96 +890,141 @@ class _LiveDocumentEditorState extends State<LiveDocumentEditor> {
               const SingleActivator(LogicalKeyboardKey.escape):
                   _dismissLanguages,
           },
-          child: live.FlarkEditorWidget(
-            key: _surface,
-            searchHighlights: widget.searchHighlights,
-            searchHighlightColor: context.documentFindMatch,
-            activeSearchHighlightColor: context.documentFindCurrent,
-            readingPosition: widget.controller.readingPosition,
-            preserveReadingViewport:
-                Theme.of(context).platform == TargetPlatform.windows,
-            onReadingViewportChanged:
-                Theme.of(context).platform == TargetPlatform.windows
-                ? widget.controller.updateReadingHeading
-                : null,
-            linkPopoverBuilder: (_, actions) =>
-                LinkMenu(actions: actions, strings: s, open: widget.onOpenLink),
-            presentResourceEditor: (_, session) => showPanelDialog<void>(
-              context: context,
-              builder: (_) => LinkDialog(
-                session: session,
-                strings: s,
-                open: widget.onOpenLink,
-              ),
-            ),
-            fencePreviewBuilder: _diagramPreview.build,
-            onOpenFencePreview: (preview) => Navigator.of(context).push<void>(
-              MaterialPageRoute(
-                builder: (_) => MermaidViewer(preview: preview),
-              ),
-            ),
-            onCaretBoundsChanged: _updateLanguages,
-            controller: widget.controller.input,
-            copySelectionText: widget.controller.copySelectionText,
-            focusNode: focus,
-            onContextMenuRequested: menu,
-            onTableCellContextMenuRequested: menu,
-            onCodeBlockContextMenuRequested: menu,
-            onCodeLanguagePressed: _startLanguage,
-            emptyCodeLanguageLabel: s.get('languageName'),
-            editingCodeRow: _editing?.row,
-            onCodeLanguageBoundsChanged: _updateHeader,
-            showSourceModeNotice: false,
-            sourcePageLabel: s.sourcePage,
-            previousSourcePageLabel: s.get('previousSourcePage'),
-            nextSourcePageLabel: s.get('nextSourcePage'),
-            showToolbar: false,
-            showImagePreviews: false,
-            style: TextStyle(
-              fontSize: 16,
-              height: 1.65,
-              color: context.foreground,
-            ),
-            theme: live.FlarkThemeData(
-              inlineCodeDecoration: BoxDecoration(
-                color: context.panelColor,
-                border: Border.all(
-                  color: Theme.of(context).brightness == Brightness.dark
-                      ? context.secondaryText
-                      : Colors.black,
-                ),
-                borderRadius: BorderRadius.circular(4),
-              ),
-              styles: {
-                // Override Flark's bundled code font with the host's body font.
-                live.FlarkTextRole.codeBlock: TextStyle(
-                  fontFamily:
-                      Theme.of(context).textTheme.bodyLarge?.fontFamily ?? '',
-                ),
-                live.FlarkTextRole.inlineCode: TextStyle(
-                  fontFamily:
-                      Theme.of(context).textTheme.bodyLarge?.fontFamily ?? '',
-                ),
-              },
-              colors: Theme.of(context).brightness == Brightness.dark
-                  ? const {}
-                  : {
-                      live.FlarkColorRole.canvas: Colors.white,
-                      live.FlarkColorRole.codeBackground: const Color(
-                        0xfff5f5f5,
+          child: InlineHtmlFlow(
+            controller: widget.controller,
+            editorKey: _surface,
+            document: widget.documentPath,
+            references: widget.workspaceReferences,
+            current: widget.currentDocument,
+            captureReturnFocus: _capturePreviewReturnFocus,
+            onReferenceEdit: widget.onHtmlReferenceEdit,
+            covered:
+                widget.coveredByWorkspaceOverlay ||
+                (Theme.of(context).platform == TargetPlatform.windows &&
+                    (_menuShowing ||
+                        _linkPopoverVisible ||
+                        _editing != null ||
+                        (_languageAnchor != null && _languagePopup.isShowing))),
+            editor:
+                (
+                  projection,
+                  insets,
+                  inlineBlocks,
+                  hiddenSources,
+                  hostPaint,
+                ) => live.FlarkEditorWidget(
+                  hostedProjection: projection,
+                  blockInsets: insets,
+                  inlineBlocks: inlineBlocks,
+                  hiddenBlockSources: hiddenSources,
+                  onHostBlockPaint: hostPaint,
+                  key: _surface,
+                  scrollBottomPadding:
+                      _menuShowing &&
+                          Theme.of(context).platform == TargetPlatform.android
+                      ? MediaQuery.sizeOf(context).height * .80
+                      : 0,
+                  searchHighlights: widget.searchHighlights,
+                  searchHighlightColor: context.documentFindMatch,
+                  activeSearchHighlightColor: context.documentFindCurrent,
+                  readingPosition: widget.controller.readingPosition,
+                  preserveReadingViewport:
+                      Theme.of(context).platform == TargetPlatform.windows,
+                  onReadingViewportChanged:
+                      Theme.of(context).platform == TargetPlatform.windows
+                      ? widget.controller.updateReadingHeading
+                      : null,
+                  onLinkPopoverVisibilityChanged: _linkPopoverChanged,
+                  linkPopoverBuilder: (_, actions) => LinkMenu(
+                    actions: actions,
+                    strings: s,
+                    open: widget.onOpenLink,
+                  ),
+                  presentResourceEditor: (_, session) => showPanelDialog<void>(
+                    context: context,
+                    builder: (_) => LinkDialog(
+                      session: session,
+                      strings: s,
+                      open: widget.onOpenLink,
+                    ),
+                  ),
+                  fencePreviewBuilder: _diagramPreview.build,
+                  onOpenFencePreview: (preview) => Navigator.of(context)
+                      .push<void>(
+                        MaterialPageRoute(
+                          builder: (_) => MermaidViewer(preview: preview),
+                        ),
                       ),
-                      live.FlarkColorRole.caret: Colors.black,
-                      live.FlarkColorRole.tableBorder: const Color(0xffdddddd),
-                      live.FlarkColorRole.tableHeaderBackground: const Color(
-                        0xfff5f5f5,
+                  onCaretBoundsChanged: _updateLanguages,
+                  controller: widget.controller.input,
+                  copySelectionText: widget.controller.copySelectionText,
+                  focusNode: focus,
+                  onContextMenuRequested: menu,
+                  onTableCellContextMenuRequested: menu,
+                  onCodeBlockContextMenuRequested: menu,
+                  onCodeLanguagePressed: _startLanguage,
+                  emptyCodeLanguageLabel: s.get('languageName'),
+                  editingCodeRow: _editing?.row,
+                  onCodeLanguageBoundsChanged: _updateHeader,
+                  showSourceModeNotice: false,
+                  sourcePageLabel: s.sourcePage,
+                  previousSourcePageLabel: s.get('previousSourcePage'),
+                  nextSourcePageLabel: s.get('nextSourcePage'),
+                  showToolbar: false,
+                  showImagePreviews: false,
+                  style: TextStyle(
+                    fontSize: 16,
+                    height: 1.65,
+                    color: context.foreground,
+                  ),
+                  theme: live.FlarkThemeData(
+                    inlineCodeDecoration: BoxDecoration(
+                      color: context.panelColor,
+                      border: Border.all(
+                        color: Theme.of(context).brightness == Brightness.dark
+                            ? context.secondaryText
+                            : Colors.black,
                       ),
-                      live.FlarkColorRole.quoteBackground: const Color(
-                        0xfff8f8f8,
+                      borderRadius: BorderRadius.circular(4),
+                    ),
+                    styles: {
+                      // Override Flark's bundled code font with the host's body font.
+                      live.FlarkTextRole.codeBlock: TextStyle(
+                        fontFamily:
+                            Theme.of(context).textTheme.bodyLarge?.fontFamily ??
+                            '',
                       ),
-                      live.FlarkColorRole.quoteRail: const Color(0xffdddddd),
-                      live.FlarkColorRole.selection: const Color(0x33171717),
+                      live.FlarkTextRole.inlineCode: TextStyle(
+                        fontFamily:
+                            Theme.of(context).textTheme.bodyLarge?.fontFamily ??
+                            '',
+                      ),
                     },
-            ),
+                    colors: Theme.of(context).brightness == Brightness.dark
+                        ? const {}
+                        : {
+                            live.FlarkColorRole.canvas: Colors.white,
+                            live.FlarkColorRole.codeBackground: const Color(
+                              0xfff5f5f5,
+                            ),
+                            live.FlarkColorRole.caret: Colors.black,
+                            live.FlarkColorRole.tableBorder: const Color(
+                              0xffdddddd,
+                            ),
+                            live.FlarkColorRole.tableHeaderBackground:
+                                const Color(0xfff5f5f5),
+                            live.FlarkColorRole.quoteBackground: const Color(
+                              0xfff8f8f8,
+                            ),
+                            live.FlarkColorRole.quoteRail: const Color(
+                              0xffdddddd,
+                            ),
+                            live.FlarkColorRole.selection: const Color(
+                              0x33171717,
+                            ),
+                          },
+                  ),
+                ),
           ),
         ),
       ),

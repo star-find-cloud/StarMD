@@ -100,30 +100,39 @@ class FlarkController extends ChangeNotifier implements FlarkSurfaceController {
   bool setStyle(int style, {required bool enabled}) =>
       command(SetStyle(style, enabled: enabled));
 
-  // EOF after a closing fence is not a legal kernel caret. Keep this landing
-  // position in the input projection until the user actually writes there.
-  int? _trailingCaret;
-  bool get atTrailingParagraph => _trailingCaret == editor.revision;
+  // Keep the unwritten paragraph outside a closed fence in the input view.
+  // The kernel selection remains a valid position inside the adjacent block.
+  ({bool before, int revision})? _boundaryCaret;
 
-  bool placeAfterPreview() {
-    if (atTrailingParagraph) return false;
+  /// Null for a real caret; otherwise true before, false after the fence.
+  bool? get fenceBoundaryBefore => _boundaryCaret?.revision == editor.revision
+      ? _boundaryCaret!.before
+      : null;
+  bool get atTrailingParagraph => fenceBoundaryBefore == false;
+
+  /// Place an unwritten caret at the occupied end of a live document.
+  bool placeAtFenceBoundary({required bool before}) {
+    if (fenceBoundaryBefore == before) return false;
     return _batch(() {
       finishComposition();
-      final row = editor.document.projection.rows.last;
-      editor.apply(PlaceCaret(row.index, row.text.length));
-      _trailingCaret = editor.revision;
+      final rows = editor.document.projection.rows;
+      final row = before ? rows.first : rows.last;
+      editor.apply(PlaceCaret(row.index, before ? 0 : row.text.length));
+      _boundaryCaret = (before: before, revision: editor.revision);
       return true;
     });
   }
 
   TextEditingValue get value => TextEditingValue(
     text: text,
-    selection: atTrailingParagraph
-        ? TextSelection.collapsed(offset: text.length)
-        : TextSelection(
-            baseOffset: editor.selection.base,
-            extentOffset: editor.selection.extent,
-          ),
+    selection: switch (fenceBoundaryBefore) {
+      true => const TextSelection.collapsed(offset: 0),
+      false => TextSelection.collapsed(offset: text.length),
+      null => TextSelection(
+        baseOffset: editor.selection.base,
+        extentOffset: editor.selection.extent,
+      ),
+    },
     composing: _composing,
   );
 
@@ -131,12 +140,23 @@ class FlarkController extends ChangeNotifier implements FlarkSurfaceController {
     if (!editor.composing) {
       _composing = TextRange.empty;
       _compositionSource = null;
-      if (!_batching) _finishTrailingInput = null;
+      if (!_batching && _finishBoundaryInput != null) {
+        _finishBoundaryInput = null;
+        onBoundaryHistoryFinished?.call(null);
+      }
     }
     if (!_disposed && !_batching) notifyListeners();
   }
 
-  VoidCallback? _finishTrailingInput;
+  VoidCallback? _finishBoundaryInput;
+
+  /// The temporary newline discards the redo branch until input either
+  /// commits or is cancelled. Give positional observers the same lifetime.
+  VoidCallback? onBoundaryHistoryStarted;
+
+  /// On commit, `absorbedGroup` is folded into the newline's undo group.
+  /// On cancel, the previous redo branch becomes current again.
+  void Function(int? absorbedGroup)? onBoundaryHistoryFinished;
 
   T _batch<T>(T Function() action) {
     final nested = _batching;
@@ -144,16 +164,18 @@ class FlarkController extends ChangeNotifier implements FlarkSurfaceController {
         before = value,
         previousNotice = notice,
         composing = editor.composing;
+    final boundaryBefore = fenceBoundaryBefore;
     _batching = true;
     try {
       return action();
     } finally {
-      if (!nested) _finishTrailingInput?.call();
+      if (!nested) _finishBoundaryInput?.call();
       _batching = nested;
       if (!nested &&
           !_disposed &&
           (editor.revision != revision ||
               value != before ||
+              fenceBoundaryBefore != boundaryBefore ||
               notice != previousNotice ||
               editor.composing != composing)) {
         notifyListeners();
@@ -205,48 +227,93 @@ class FlarkController extends ChangeNotifier implements FlarkSurfaceController {
   }
 
   bool _command(FlarkCommand command, {int? expectedRevision}) {
-    if (_finishTrailingInput != null &&
+    // Paste offsets in the editor are logical UTF-16 units in every mode.
+    // The host owns the mapping back to the document's original newlines.
+    if (command case Paste(:final text) when text.contains('\r')) {
+      command = Paste(text.replaceAll('\r\n', '\n').replaceAll('\r', '\n'));
+    }
+    if (_finishBoundaryInput != null &&
         editor.composing &&
         (expectedRevision == null || expectedRevision == editor.revision)) {
       // Close the first input's history group before applying a new command,
       // particularly Undo while the platform is still composing.
       _finishComposition();
-      _finishTrailingInput?.call();
+      _finishBoundaryInput?.call();
       expectedRevision = null;
     }
-    if (atTrailingParagraph) {
+    if (fenceBoundaryBefore case final before?) {
       if (expectedRevision != null && expectedRevision != editor.revision) {
         return false;
       }
+      final edge = before ? 0 : text.length;
       final inserted = switch (command) {
-        InsertText(:final text) || Paste(:final text) => text,
+        InsertText(:final text) || Paste(:final text) =>
+          text.replaceAll('\r\n', '\n').replaceAll('\r', '\n'),
         Newline() => '\n',
         _ => null,
       };
       if (inserted != null) {
-        return inserted.isNotEmpty &&
-            editor.replaceSourceRange(
-              text.length,
-              text.length,
-              '\n$inserted',
-              replaceAll: true,
-            );
+        if (inserted.isEmpty) return false;
+        final changed = editor.replaceSourceRange(
+          edge,
+          edge,
+          before ? '$inserted\n' : '\n$inserted',
+          replaceAll: !before,
+        );
+        if (changed && before)
+          editor.apply(SetSelection.caret(inserted.length));
+        return changed;
       }
-      if (command is DeleteForward ||
-          command is Undo && !editor.history.canUndo ||
-          command is Redo && !editor.history.canRedo ||
-          command is MoveCaret &&
-              command.direction == MoveDirection.forward &&
-              !command.extend) {
-        return false;
+      // The kernel caret is parked in the adjacent code row. Only explicit
+      // movement, selection or history commands may use it; paragraph-local
+      // commands must not fall through and edit or retarget the code.
+      switch (command) {
+        case DeleteBackward() || DeleteForward() || MoveCaret():
+          final outward = switch (command) {
+            DeleteBackward() => before,
+            DeleteForward() => !before,
+            MoveCaret(:final direction) =>
+              direction ==
+                  (before ? MoveDirection.backward : MoveDirection.forward),
+            _ => false,
+          };
+          if (outward) return false;
+          final rows = editor.document.projection.rows;
+          final row = before ? rows.first : rows.last;
+          final offset = before ? 0 : row.text.length;
+          if (command case MoveCaret(extend: true)) {
+            final target = row.sourceForDisplay(offset);
+            if (target == edge) return false;
+            command = SetSelection(edge, target);
+          } else {
+            command = PlaceCaret(row.index, offset);
+          }
+        case SelectAll():
+          command = SetSelection(0, text.length);
+        case PlaceCaret(
+          :final row,
+          :final offset,
+          :final leadingHalf,
+          extend: true,
+        ):
+          final target = editor.document.pointerAnchorAt(
+            row,
+            offset,
+            leadingHalf: leadingHalf,
+          );
+          if (target == edge) return false;
+          command = SetSelection(edge, target);
+        case SetSelection(:final base, :final extent):
+          if (base == edge && extent == edge) return false;
+        case Undo() when editor.history.canUndo:
+        case Redo() when editor.history.canRedo:
+        case PlaceCaret():
+        case ReplaceRange():
+          break;
+        default:
+          return false;
       }
-      _trailingCaret = null;
-      if (command is DeleteBackward ||
-          command is MoveCaret && !command.extend) {
-        final row = editor.document.projection.rows.last;
-        editor.apply(PlaceCaret(row.index, row.text.length));
-        return true;
-      }
+      _boundaryCaret = null;
     }
     // Undo with nothing to undo (Command-Z on a fresh document) is no edit
     // refused: it said "This edit needs source mode."
@@ -346,37 +413,59 @@ class FlarkController extends ChangeNotifier implements FlarkSurfaceController {
     if (!next.selection.isValid || next.selection.end > next.text.length) {
       return false;
     }
-    if (atTrailingParagraph) {
+    if (fenceBoundaryBefore case final leading?) {
       final end = text.length;
+      final edge = leading ? 0 : end;
+      final insertedLength = next.text.length - end;
       if (next.text == text) {
         if (next.selection == before.selection) return false;
-        _trailingCaret = null;
-      } else if (next.text.length > end && next.text.startsWith(text)) {
+        _boundaryCaret = null;
+      } else if (insertedLength > 0 &&
+          (leading ? next.text.endsWith(text) : next.text.startsWith(text))) {
         // Give the ordinary IME path a real blank paragraph. Both the break
         // and the first input are published together by the surrounding batch.
         final original = text;
         final historyBefore = editor.history.checkpoint();
-        if (!editor.replaceSourceRange(end, end, '\n', replaceAll: true)) {
-          return false;
+        onBoundaryHistoryStarted?.call();
+        var prepared = false;
+        try {
+          prepared = editor.replaceSourceRange(
+            edge,
+            edge,
+            '\n',
+            replaceAll: !leading,
+          );
+        } finally {
+          if (!prepared) onBoundaryHistoryFinished?.call(null);
         }
+        if (!prepared) return false;
+        if (leading) editor.apply(const SetSelection.caret(0));
         final blank = text;
         final historyWithBreak = editor.history.checkpoint();
-        _finishTrailingInput = () {
+        _finishBoundaryInput = () {
           if (editor.composing) return;
-          _finishTrailingInput = null;
-          if (text == blank) {
-            editor.replaceSourceRange(end, end + 1, '');
-            editor.history.restore(historyBefore);
-            _trailingCaret = editor.revision;
-          } else if (editor.history.undoTarget?.source == blank &&
-              historyWithBreak.undo.lastOrNull?.source == original) {
-            editor.history.restore(historyWithBreak);
+          _finishBoundaryInput = null;
+          int? absorbed;
+          try {
+            if (text == blank) {
+              editor.replaceSourceRange(edge, edge + 1, '');
+              editor.history.restore(historyBefore);
+              _boundaryCaret = (before: leading, revision: editor.revision);
+            } else if (editor.history.undoTarget?.source == blank &&
+                historyWithBreak.undo.lastOrNull?.source == original) {
+              absorbed = editor.history.undoTarget?.group;
+              editor.history.restore(historyWithBreak);
+            }
+          } finally {
+            onBoundaryHistoryFinished?.call(absorbed);
           }
         };
-        int shift(int offset) => offset < end ? offset : offset + 1;
+        final gap = leading ? insertedLength : end;
+        int shift(int offset) =>
+            (leading ? offset <= gap : offset < gap) ? offset : offset + 1;
         return _receive(
           next.copyWith(
-            text: next.text.replaceRange(end, end, '\n'),
+            text: next.text.replaceRange(gap, gap, '\n'),
             selection: next.selection.copyWith(
               baseOffset: shift(next.selection.baseOffset),
               extentOffset: shift(next.selection.extentOffset),
@@ -392,9 +481,12 @@ class FlarkController extends ChangeNotifier implements FlarkSurfaceController {
           authenticated: authenticated,
           resynchronized: true,
         );
-      } else if (next.text.length < end && text.startsWith(next.text)) {
-        // Backspace from an unwritten paragraph returns to the block.
-        return _command(const DeleteBackward());
+      } else if (insertedLength < 0 &&
+          (leading ? text.endsWith(next.text) : text.startsWith(next.text))) {
+        // Deleting toward the block from an unwritten paragraph returns to it.
+        return _command(
+          leading ? const DeleteForward() : const DeleteBackward(),
+        );
       } else {
         return false;
       }

@@ -123,6 +123,10 @@ void main() {
             1, // Includes the Mermaid renderer.
       );
       await type('py');
+      expect(
+        tester.semantics.simulatedAccessibilityTraversal(),
+        contains(tester.getSemantics(find.text('Python'))),
+      );
       await tester.tap(find.text('Python'));
       await tester.pumpAndSettle();
       expect(find.text('代码块语言'), findsNothing);

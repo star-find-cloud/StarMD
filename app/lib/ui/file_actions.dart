@@ -60,7 +60,66 @@ extension _FileActions on _HomeState {
     }
   }
 
+  Future<void> openWorkspaceResource(
+    String path,
+    WorkspaceBrowser collection, {
+    String? markdownSource,
+  }) async {
+    if (!identical(browser, collection) || documentLocked(path)) return;
+    final owner = activeStore;
+    final homeRoute = ModalRoute.of(context);
+    final document = sessions[selected];
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute(
+        builder: (_) => WorkspaceResourcePage(
+          references: WorkspaceReferences(collection),
+          path: path,
+          markdownSource: markdownSource,
+          displayPath: displayPath(path),
+          onInsertHtml: !canReferenceHtml(document)
+              ? null
+              : (target) async {
+                  if (!mounted || !identical(browser, collection)) return;
+                  final applied = await changeHtmlReference(
+                    document!,
+                    collection,
+                    sourceFile: target,
+                  );
+                  if (mounted && applied && homeRoute != null) {
+                    Navigator.of(context)
+                        .popUntil((route) => route == homeRoute);
+                  }
+                },
+          onMarkdown: (document) {
+            if (!mounted || !identical(browser, collection)) return;
+            if (homeRoute == null) return;
+            Navigator.of(context).popUntil((route) => route == homeRoute);
+            run(() => open(document));
+          },
+          current: () =>
+              mounted &&
+              identical(browser, collection) &&
+              identical(activeStore, owner),
+        ),
+      ),
+    );
+  }
+
   Future<void> fileAction(String path, String action) async {
+    if (action == 'projectHtmlReferences') {
+      // Viewing references is a route, not a pending workspace mutation.
+      if (busy || documentLocked(path)) return;
+      final session = sessions[sessionPath(path)];
+      final collection = browser;
+      if (session != null && collection != null) {
+        await openWorkspaceResource(
+          session.path,
+          collection,
+          markdownSource: session.text,
+        );
+      }
+      return;
+    }
     if (documentLocked(path)) throw const AppError(AppErrorCode.repositoryBusy);
     if (action == openLocationAction) {
       final link = linkedDocuments[path];
@@ -155,6 +214,8 @@ extension _FileActions on _HomeState {
       Platform.isWindows ? 'openInExplorer' : 'openInFileManager';
 
   List<String> fileActionKeys(String path) => [
+    if (sessions.containsKey(sessionPath(path)) && browser != null)
+      'projectHtmlReferences',
     openLocationAction,
     if (!path.startsWith(LinkedDocument.keyPrefix)) ...[
       'rename',
@@ -173,6 +234,7 @@ extension _FileActions on _HomeState {
     List<String> actions,
     Future<void> Function(String) onSelected, {
     Set<String> background = const {},
+    Set<String> routeActions = const {},
   }) {
     Future<void> menu(Offset position) async {
       if (busy) return;
@@ -187,7 +249,9 @@ extension _FileActions on _HomeState {
         items: entryMenuItems(actions),
       );
       if (!mounted || action == null) return;
-      if (background.contains(action)) {
+      if (routeActions.contains(action)) {
+        await onSelected(action);
+      } else if (background.contains(action)) {
         await backgroundDirectoryAction(() => onSelected(action));
       } else {
         await run(() => onSelected(action));
@@ -207,6 +271,7 @@ extension _FileActions on _HomeState {
           child,
           fileActionKeys(path),
           (action) => fileAction(path, action),
+          routeActions: const {'projectHtmlReferences'},
         );
 
   Widget fileMenu(String path) => PopupMenuButton<String>(
@@ -215,7 +280,9 @@ extension _FileActions on _HomeState {
     enabled: !busy && !documentLocked(path),
     icon: const Icon(Icons.more_vert, size: 18),
     iconColor: Theme.of(context).colorScheme.onSurfaceVariant,
-    onSelected: (action) => run(() => fileAction(path, action)),
+    onSelected: (action) => action == 'projectHtmlReferences'
+        ? fileAction(path, action)
+        : run(() => fileAction(path, action)),
     itemBuilder: (_) => entryMenuItems(fileActionKeys(path)),
   );
 }

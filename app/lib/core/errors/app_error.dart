@@ -4,6 +4,9 @@ enum AppErrorCode {
   /// Link is unsupported, outside the workspace, missing or has no handler.
   linkUnavailable,
 
+  /// The local HTML was read, but its dependencies could not be parsed.
+  htmlDependenciesUnparseable,
+
   /// The platform could not launch a file manager for the selected directory.
   fileManagerUnavailable,
 
@@ -208,6 +211,9 @@ enum AppErrorCode {
   /// The editor refused a requested block insertion.
   aiEditorLimit,
   editorInsertFailed,
+
+  /// An unclosed top-level fence would absorb the new HTML reference.
+  editorCloseFenceBeforeHtml,
 
   /// The platform could not write the requested text to the clipboard.
   clipboardWriteFailed,

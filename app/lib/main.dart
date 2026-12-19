@@ -22,6 +22,8 @@ import 'core/diagnostics/diagnostic_export.dart';
 import 'core/diagnostics/diagnostic_scope.dart';
 import 'files/document_store.dart';
 import 'files/workspace_browser.dart';
+import 'files/workspace_references.dart';
+import 'ui/workspace_resource_page.dart';
 import 'files/document_links.dart';
 import 'files/document_backups.dart';
 import 'files/editing_backup.dart';
@@ -39,6 +41,8 @@ import 'l10n/document_find_strings.dart';
 
 import 'editor/live_document_editor.dart';
 import 'editor/html_preview_page.dart';
+import 'editor/html_reference_edit.dart';
+import 'ui/html_reference_picker.dart';
 
 import 'files/workspace_manager.dart';
 import 'git/repository_service.dart';
@@ -80,6 +84,7 @@ part 'ui/document_outline.dart';
 part 'ui/document_header.dart';
 part 'ui/document_workspace.dart';
 part 'ui/document_find_workspace.dart';
+part 'ui/document_html_reference.dart';
 part 'ui/remote_views.dart';
 part 'ui/branch_picker.dart';
 part 'ui/file_actions.dart';
@@ -595,6 +600,7 @@ class _HomeState extends State<Home> {
   final _desktopOutline = GlobalKey<_DesktopWorkspaceDrawerState>();
   final _desktopFiles = GlobalKey<_DesktopWorkspaceDrawerState>();
   final homeScaffold = GlobalKey<ScaffoldState>();
+  bool _htmlReferencePickerOpen = false;
   final editorKey = GlobalKey<live.FlarkEditorWidgetState>();
   final _documentSearch = _DocumentSearchUi();
   List<String> directories = [];
@@ -1139,6 +1145,7 @@ class _HomeState extends State<Home> {
         keys.isMetaPressed ||
         !documentFindActive ||
         !documentFindCanEdit ||
+        liveControllers[selected]?.dismissExpandedHtml != null ||
         !_documentSearch.replacementUndoShortcut) {
       return KeyEventResult.ignored;
     }
@@ -1147,6 +1154,11 @@ class _HomeState extends State<Home> {
   }
 
   void rebuild(VoidCallback action) => setState(action);
+
+  void _desktopDrawerCoverageChanged() {
+    if (mounted) setState(() {});
+  }
+
   @override
   Widget build(BuildContext context) => LayoutBuilder(
     builder: (context, constraints) {
@@ -1185,6 +1197,7 @@ class _HomeState extends State<Home> {
           if (windows && layout.usesOutlineDrawer && sessions[selected] != null)
             _DesktopWorkspaceDrawer(
               key: _desktopFiles,
+              onCoverageChanged: _desktopDrawerCoverageChanged,
               buildDrawer: (close) => desktopFilesDrawer(close),
             ),
           if (!android &&
@@ -1193,6 +1206,7 @@ class _HomeState extends State<Home> {
               !controller.engine.sourceMode)
             _DesktopWorkspaceDrawer(
               key: _desktopOutline,
+              onCoverageChanged: _desktopDrawerCoverageChanged,
               buildDrawer: (close) => outlineDrawer(controller, close),
             ),
           if (findSheet) Positioned.fill(child: documentFindSheet(layout)),
