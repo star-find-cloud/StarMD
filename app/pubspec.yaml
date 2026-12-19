@@ -1,7 +1,7 @@
 name: starmd
 description: Offline Markdown and standard Git client.
 publish_to: none
-version: 0.7.3+28
+version: 0.8.0+29
 environment:
   sdk: ^3.14.0
 dependencies:
