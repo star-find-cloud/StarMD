@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src file: 'unsafe-inline'; frame-src file:; img-src file:; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>StarMD · 编辑菜单</title>
+<link rel="stylesheet" href="workspace.css">
+<style>
+body{background:var(--paper);min-height:100dvh;max-width:1400px;margin:auto;padding:0 clamp(20px,3vw,48px)}
+header,.controls,.tabs,.brand,.reset,section h2{display:flex;align-items:center}
+header{min-height:66px;justify-content:space-between;gap:10px;flex-wrap:wrap;border-bottom:1px solid var(--line)}
+a{color:var(--ink);text-decoration:none}
+.brand{font-size:21px;line-height:1.2;font-weight:700;gap:10px}
+.brand img{height:28px;border-radius:8px}
+.brand span{font-size:15px;font-weight:400;color:var(--secondary);margin-left:6px}
+.controls{gap:22px}
+.tabs{gap:22px}
+.tabs button{border-radius:0;padding:0 2px;min-height:44px;font-size:14px;color:var(--secondary)}
+.tabs [aria-pressed=true]{box-shadow:inset 0 -2px var(--ink);font-weight:700;color:var(--ink)}
+.tabs button:hover{background:none;color:var(--ink)}
+.reset{gap:6px;font-size:14px;white-space:nowrap;color:var(--secondary)}
+.reset .icon{width:17px}
+#board{display:grid;grid-template-columns:minmax(0,1fr) 390px;gap:30px;padding:21px 0 14px}
+section h2{font-size:18px;line-height:26px;margin:0 0 13px;font-weight:700;gap:10px}
+section h2 span{color:var(--secondary);font-weight:400;font-size:13px}
+section{min-width:0}
+iframe{width:100%;height:clamp(600px,calc(100dvh - 190px),840px);border-radius:12px;border:1px solid var(--line);background:var(--paper)}
+footer{color:var(--muted);font-size:13px;padding:2px 0 16px}
+@media(max-width:1000px){
+  #board{grid-template-columns:1fr;max-width:840px;margin:auto}
+  section:last-child{width:min(100%,390px);margin:0 auto}
+  .controls{gap:14px}
+}
+@media(max-width:720px){
+  body{padding:0 12px}
+  header{padding-top:14px;gap:6px}
+  .controls{width:100%;justify-content:space-between;gap:4px}
+  .tabs{gap:clamp(8px,3vw,22px)}
+  .tabs button{padding:0;font-size:13px}
+  #board{padding-top:14px}
+  #reset span{display:none}
+  #reset .icon{width:18px}
+  section:last-child{order:-1}
+}
+</style>
+</head>
+<body>
+<header>
+  <a href="index.html" class="brand" title="返回编辑器"><img src="../../app/assets/branding/red-panda-icon.png" alt="">StarMD<span>编辑菜单</span></a>
+  <div class="controls">
+    <div class="tabs" aria-label="菜单场景">
+      <button data-case="">选中文字</button><button data-case="caret">仅光标</button>
+      <button data-case="table">表格</button><button data-case="fence">代码块</button>
+    </div>
+    <button id="reset" class="reset" title="重新展示当前菜单"><svg class="icon" viewBox="0 0 24 24"><path d="M20 10a8 8 0 1 0-.8 6M20 4v6h-6"/></svg><span>重置</span></button>
+  </div>
+</header>
+<div id="board">
+  <section>
+    <h2>Windows<span>鼠标右键</span></h2>
+    <iframe title="Windows 右键菜单" id="windows"></iframe>
+  </section>
+  <section>
+    <h2>Android<span>长按正文</span></h2>
+    <iframe title="Android 长按菜单" id="android"></iframe>
+  </section>
+</div>
+<footer>在正文中右键或长按可重新打开菜单。复制、粘贴和保存仅在各自的样稿中生效。</footer>
+<script>
+let active = '';
+function load(mode) {
+  active = mode;
+  for (const b of document.querySelectorAll('[data-case]')) {
+    b.setAttribute('aria-pressed', b.dataset.case === active);
+    b.onclick = () => load(b.dataset.case);
+  }
+  for (const frame of document.querySelectorAll('iframe')) {
+    const sample = frame.cloneNode(false);
+    sample.src = 'index.html?' + frame.id + '&review&case=' + mode + '#menu';
+    frame.replaceWith(sample);
+  }
+}
+document.getElementById('reset').onclick = () => load(active);
+load('');
+</script>
+</body>
+</html>

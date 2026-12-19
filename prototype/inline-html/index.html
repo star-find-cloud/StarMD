@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src file: 'unsafe-inline'; font-src data:; script-src file:; frame-src file: 'self' about:; img-src file:; base-uri 'none'; form-action 'none'">
+<title>选座流程.md · StarMD 本地原型设计</title>
+<link rel="stylesheet" href="workspace.css">
+<link rel="stylesheet" href="editor-icons.css">
+<link rel="stylesheet" href="editor-menu.css">
+<script src="workspace-sources.js" defer></script>
+<script src="workspace.js" defer></script>
+<script src="editor-menu.js" defer></script>
+</head>
+<body>
+<div id="app">
+  <nav id="rail" aria-label="主导航">
+    <img src="../../app/assets/branding/red-panda-icon.png" alt="StarMD">
+    <button data-icon="file" class="here" data-action="files" title="显示或收起文件树">MD</button>
+    <span data-icon="git">Git</span><span data-icon="ai">AI</span>
+    <button data-icon="moon" data-action="theme" title="切换主题"></button>
+    <span data-icon="user">我的</span>
+  </nav>
+  <button id="shade" hidden aria-label="收起侧栏"></button>
+  <aside id="files" aria-label="文件树">
+    <div class="head"><strong>项目文件</strong><button data-action="files" data-icon="close" class="end" title="收起文件树"></button></div>
+    <label class="search"><i data-icon="search"></i><input id="query" placeholder="搜索文件名" aria-label="搜索文件名"><kbd>Ctrl P</kbd></label>
+    <div id="tree">
+      <details open data-folder=""><summary><i data-icon="folder"></i>光影影院</summary>
+        <details open data-folder="原型"><summary><i data-icon="folder"></i>原型</summary>
+          <details open data-folder="原型/scripts"><summary><i data-icon="folder"></i>scripts</summary>
+            <button data-file="原型/scripts/seats.js"><b class="js">JS</b>seats.js</button>
+          </details>
+          <details open data-folder="原型/订单"><summary><i data-icon="folder"></i>订单</summary>
+            <button data-file="原型/订单/票根.html"><i data-icon="code"></i>票根.html</button>
+          </details>
+          <button data-file="原型/售票台.html" data-width="800" data-height="360"><i data-icon="code"></i>售票台.html</button>
+          <button data-file="原型/选座.html"><i data-icon="code"></i>选座.html</button>
+        </details>
+        <details open data-folder="需求"><summary><i data-icon="folder"></i>需求</summary>
+          <button aria-current="page" id="docFile" data-document="需求/选座流程.md"><i data-icon="file"></i>选座流程.md</button>
+        </details>
+      </details>
+      <p hidden>未找到文件</p>
+    </div>
+    <div class="foot"><i data-icon="folder"></i>本地工作区</div>
+  </aside>
+  <main>
+    <div class="head" id="editorBar">
+      <button data-action="files" title="返回项目文件"><i class="mi mi-back" aria-hidden="true"></i></button>
+      <div class="crumb">需求<i class="mi mi-next" aria-hidden="true"></i></div>
+      <strong>选座流程.md</strong><em id="dirty" hidden aria-label="未保存"></em>
+      <button class="end" data-action="insert" title="插入"><i class="mi mi-plus" aria-hidden="true"></i><span>插入</span></button>
+      <button data-action="files" class="desktopFiles" title="项目文件"><i class="mi mi-folder" aria-hidden="true"></i></button>
+      <button data-action="outline" title="文档大纲"><i class="mi mi-toc" aria-hidden="true"></i></button>
+      <button id="find" title="在文档中查找"><i class="mi mi-search" aria-hidden="true"></i></button>
+      <button id="options" title="更多操作与演示状态"><i class="mi mi-more" aria-hidden="true"></i></button>
+    </div>
+    <div id="findbar" hidden><input id="word" type="search" placeholder="在文档中查找" aria-label="在文档中查找"><span id="hits"></span><button data-icon="close" title="关闭查找"></button></div>
+    <div id="scroll">
+      <article>
+        <h1 id="flow">影院选座流程</h1>
+        <p id="intro" contenteditable="plaintext-only" spellcheck="false">观众选好场次后，在座位图上选座，核对座位号和总价后确认。</p>
+        <div id="examples"></div>
+        <h2 id="rules">选座规则</h2>
+        <ul>
+          <li contenteditable="plaintext-only">每张票 <b>38 元</b>，每笔订单最多选 <b>4 个座位</b>。已售座位不可选。</li>
+          <li contenteditable="plaintext-only">再次点击已选座位可取消选择。清空后，确认按钮不可用。</li>
+          <li contenteditable="plaintext-only">返回修改时保留原先的座位，方便观众调整。</li>
+        </ul>
+        <h2 id="pricing">票价说明</h2>
+        <p contenteditable="plaintext-only">在确认前，观众可以展开查看票价明细。</p>
+        <section class="embed" id="fence">
+          <div class="toolbar"><i data-icon="code"></i><b>HTML 代码块</b><button class="end" id="source" data-icon="braces">查看源码</button></div>
+          <div id="inline"></div>
+          <pre id="fenceCode" hidden></pre>
+        </section>
+        <h2 id="edge">异常处理</h2>
+        <p contenteditable="plaintext-only">确认时若座位已售出，标出被占用的座位，保留其他选择，并提示观众重新选座。</p>
+        <div role="status" style="padding:10px 16px;border-left:3px solid currentColor">该座位刚刚售出，请重新选择。</div>
+      </article>
+    </div>
+    <div class="foot" id="status"><span id="saved" hidden>未保存</span><button id="compareDocument">对照磁盘版本</button><button id="save">保存</button></div>
+    <div id="notice" role="status" hidden></div>
+  </main>
+  <aside id="outline" aria-label="文档大纲">
+    <div class="head"><strong>文档大纲</strong><button class="end" data-action="outline" data-icon="close" title="收起大纲"></button></div>
+    <div id="toc"></div>
+    <div class="progress">阅读进度<span id="percent"></span><div><i id="bar"></i></div></div>
+  </aside>
+</div>
+
+<template id="priceDemo"><details style="font:14px/2 'Microsoft YaHei',sans-serif;padding:14px 20px">
+  <summary style="cursor:pointer">查看票价明细</summary>
+  电影票 35 元 + 服务费 3 元 = 每张 38 元
+</details></template>
+
+<template id="prototype">
+  <section class="embed reference">
+    <div class="toolbar">
+      <button class="path" data-icon="code" title="编辑引用"><b></b></button>
+      <button class="deps" title="查看本地依赖"></button>
+      <span class="local end" data-icon="shield">仅本地</span>
+      <button data-icon="reload" class="reload" title="重新加载"></button>
+      <button data-icon="expand" class="expand" title="放大查看"></button>
+      <button data-icon="more" class="more" title="引用操作"></button>
+    </div>
+    <div class="view"></div>
+  </section>
+</template>
+
+<dialog id="picker" aria-labelledby="pickerTitle">
+  <div class="dialogTitle"><h2 id="pickerTitle">引用 HTML</h2><button data-icon="close" data-action="close" class="end" title="关闭"></button></div>
+  <p class="destination">当前文档 <b></b></p>
+  <label class="search"><i data-icon="search"></i><input id="filter" type="search" placeholder="在整个项目中搜索 HTML 文件或路径" aria-label="在整个项目中搜索 HTML 文件或路径"></label>
+  <div id="browser">
+    <nav id="folders" aria-label="项目目录"></nav>
+    <div class="contents">
+      <div class="where">
+        <button data-icon="up" id="upDir" title="返回上一级"></button>
+        <nav id="crumbs" aria-label="当前路径"></nav>
+      </div>
+      <div id="choices" aria-label="文件夹与 HTML 文件"></div>
+    </div>
+  </div>
+  <div id="previewLine" aria-live="polite"><label>写入 Markdown</label><code></code></div>
+  <div class="actions"><button data-action="close">取消</button><button class="primary" id="apply" disabled>插入</button></div>
+</dialog>
+<dialog id="info">
+  <div class="dialogTitle"><h2></h2><button data-icon="close" data-action="close" class="end" title="关闭"></button></div>
+  <div id="detail"></div>
+  <div class="actions"></div>
+</dialog>
+<dialog id="demo">
+  <div class="dialogTitle"><h2>原型演示</h2><button data-icon="close" data-action="close" class="end" title="关闭"></button></div>
+  <p>从本地示例中选择一种状态。切换状态会重新打开示例。</p>
+  <div class="demoStates">
+    <button data-state="live">自适应选座页</button><button data-state="desktop">PC 售票台</button>
+    <button data-state="insert">引用 HTML</button><button id="compare">各平台显示效果</button>
+    <button id="menuReview">右键与长按菜单</button>
+    <button data-state="missing">HTML 已移动</button><button data-state="script">脚本缺失</button>
+    <button data-state="blocked">外部资源受限</button><button data-state="trust">待信任的脚本</button>
+  </div>
+  <p>正文和引用均在内存中演示，刷新后还原。选座使用本地 HTML 和 JS，异常场景为模拟。</p>
+  <div class="actions"><button data-action="theme" data-icon="moon">切换主题</button><button class="primary" data-action="close">返回文档</button></div>
+</dialog>
+<div id="menu" hidden></div>
+<div id="editShade" hidden></div>
+<div id="editMenu" class="editorMenu" aria-label="编辑操作" hidden></div>
+<div id="editSub" class="editorMenu" hidden></div>
+</body>
+</html>
