@@ -6,8 +6,6 @@ import 'package:flark_flutter/src/surface.dart';
 import 'package:flutter/material.dart' show BackButton;
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
-import 'package:flutter_inappwebview/flutter_inappwebview.dart'
-    show InAppWebView;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
 import 'package:starmd/editor/html_preview_page.dart';
@@ -95,7 +93,7 @@ void main() {
     }
 
     // Read the existing Android platform view through the plugin's registered
-    // 6.1.5 channel. The observation script never dispatches input or edits DOM.
+    // Android channel. The observation script never dispatches input or edits DOM.
     Future<Map<String, dynamic>> readDom(
       MethodChannel channel,
       String title,
@@ -157,9 +155,8 @@ void main() {
         tester.widget<HtmlPreviewPage>(find.byType(HtmlPreviewPage)).html,
         expected,
       );
-      await waitFor(find.byType(InAppWebView));
       final native = find.descendant(
-        of: find.byType(InAppWebView),
+        of: find.byType(HtmlPreviewPage),
         matching: find.byType(AndroidViewSurface),
       );
       await waitFor(native);

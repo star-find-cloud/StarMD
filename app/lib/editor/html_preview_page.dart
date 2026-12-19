@@ -3,7 +3,8 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter_inappwebview/flutter_inappwebview.dart';
+import 'package:flutter_inappwebview_android/flutter_inappwebview_android.dart';
+import 'package:flutter_inappwebview_platform_interface/flutter_inappwebview_platform_interface.dart';
 
 import '../l10n/html_preview_strings.dart';
 import '../l10n/strings.dart';
@@ -32,6 +33,7 @@ class _HtmlPreviewPageState extends State<HtmlPreviewPage> {
       '<meta http-equiv="Content-Security-Policy" content="'
       "default-src 'none'; base-uri 'none'; form-action 'none'; "
       "script-src 'unsafe-inline'; style-src 'unsafe-inline'\">";
+  AndroidInAppWebViewWidget? _androidView;
   Process? _host;
   bool _failed = false;
 
@@ -41,13 +43,48 @@ class _HtmlPreviewPageState extends State<HtmlPreviewPage> {
   @override
   void initState() {
     super.initState();
+    if (kDebugMode && Platform.isAndroid) {
+      _androidView = AndroidInAppWebViewWidget(
+        AndroidInAppWebViewWidgetCreationParams(
+          initialData: InAppWebViewInitialData(
+            data: _inlinePolicy + widget.html,
+            baseUrl: WebUri('about:blank'),
+          ),
+          initialSettings: InAppWebViewSettings(
+            javaScriptEnabled: true,
+            allowFileAccess: false,
+            allowContentAccess: false,
+            allowFileAccessFromFileURLs: false,
+            allowUniversalAccessFromFileURLs: false,
+            blockNetworkLoads: true,
+            domStorageEnabled: false,
+            databaseEnabled: false,
+            geolocationEnabled: false,
+            javaScriptCanOpenWindowsAutomatically: false,
+            supportMultipleWindows: true,
+            useShouldOverrideUrlLoading: true,
+            safeBrowsingEnabled: true,
+          ),
+          shouldOverrideUrlLoading: (_, _) async =>
+              NavigationActionPolicy.CANCEL,
+          onCreateWindow: (_, _) async => false,
+          onPermissionRequest: (_, _) async =>
+              PermissionResponse(action: PermissionResponseAction.DENY),
+          onReceivedError: (_, request, _) {
+            if (mounted && request.isForMainFrame == true) {
+              setState(() => _failed = true);
+            }
+          },
+        ),
+      );
+      return;
+    }
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) _open();
     });
   }
 
   Future<void> _open() async {
-    if (kDebugMode && Platform.isAndroid) return;
     if (kDebugMode && Platform.isWindows) {
       try {
         final executable = File(Platform.resolvedExecutable).parent.uri
@@ -82,6 +119,7 @@ class _HtmlPreviewPageState extends State<HtmlPreviewPage> {
 
   @override
   void dispose() {
+    _androidView?.dispose();
     _host?.kill();
     super.dispose();
   }
@@ -90,37 +128,7 @@ class _HtmlPreviewPageState extends State<HtmlPreviewPage> {
   Widget build(BuildContext context) => Scaffold(
     appBar: AppBar(title: Text(_strings.htmlPreviewTitle)),
     body: kDebugMode && Platform.isAndroid && !_failed
-        ? InAppWebView(
-            initialData: InAppWebViewInitialData(
-              data: _inlinePolicy + widget.html,
-              baseUrl: WebUri('about:blank'),
-            ),
-            initialSettings: InAppWebViewSettings(
-              javaScriptEnabled: true,
-              allowFileAccess: false,
-              allowContentAccess: false,
-              allowFileAccessFromFileURLs: false,
-              allowUniversalAccessFromFileURLs: false,
-              blockNetworkLoads: true,
-              domStorageEnabled: false,
-              databaseEnabled: false,
-              geolocationEnabled: false,
-              javaScriptCanOpenWindowsAutomatically: false,
-              supportMultipleWindows: true,
-              useShouldOverrideUrlLoading: true,
-              safeBrowsingEnabled: true,
-            ),
-            shouldOverrideUrlLoading: (_, _) async =>
-                NavigationActionPolicy.CANCEL,
-            onCreateWindow: (_, _) async => false,
-            onPermissionRequest: (_, _) async =>
-                PermissionResponse(action: PermissionResponseAction.DENY),
-            onReceivedError: (_, request, _) {
-              if (mounted && request.isForMainFrame == true) {
-                setState(() => _failed = true);
-              }
-            },
-          )
+        ? _androidView!.build(context)
         : Center(
             child: _failed
                 ? Text(

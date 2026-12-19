@@ -24,10 +24,20 @@ if ($DesignRepository) {
 }
 
 Write-Output "Evidence: $run"
+$application = $null
 Push-Location $app
 try {
   $global:LASTEXITCODE = 0
-  & $Flutter run -d windows --debug --no-pub -t tool/html_preview/joint_windows_debug.dart "--dart-define=STARMDS_DEBUG_WORKSPACE=$fixture"
+  & $Flutter run -d windows --debug --no-pub -t tool/html_preview/joint_windows_debug.dart "--dart-define=STARMDS_DEBUG_WORKSPACE=$fixture" |
+    ForEach-Object {
+      if ($_ -match '^STARMDS_TEST_PID=(\d+)$') {
+        $application = Get-Process -Id ([int]$Matches[1])
+        # Keep the handle open through native DLL teardown. flutter run can
+        # return success even if the application dies during that teardown.
+        $null = $application.Handle
+      }
+      Write-Output $_
+    }
   $flutterExit = $LASTEXITCODE
 } catch {
   [Console]::Error.WriteLine($_.ToString())
@@ -43,6 +53,11 @@ $lines = if (Test-Path -LiteralPath $report -PathType Leaf) {
 $lines | Write-Output
 Write-Output "Flutter runner exit: $flutterExit"
 if ($flutterExit -ne 0) { exit $flutterExit }
+if ($null -eq $application -or !$application.WaitForExit(6000)) {
+  throw 'Could not verify that the Windows application exited.'
+}
+Write-Output ('StarMD exit: 0x{0:X8}' -f $application.ExitCode)
+if ($application.ExitCode -ne 0) { exit 1 }
 if ($lines -match '^\s*FAIL(?:\s|$)' -or $lines -cnotcontains 'PASS WINDOWS JOINT EDITOR FLOW') {
   [Console]::Error.WriteLine("Joint editor flow failed or did not complete. Report: $report")
   exit 1

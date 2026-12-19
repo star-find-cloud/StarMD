@@ -238,6 +238,8 @@ Future<void> main() async {
     throw StateError('Refusing to reuse a non-empty workspace.');
   }
 
+  // Let the launcher hold a process handle before the window can close.
+  stdout.writeln('STARMDS_TEST_PID=$pid');
   final evidence = root.parent;
   final log = File('$path/joint-result.txt');
   await log.writeAsString('StarMD official Windows Debug joint review\n');
@@ -291,7 +293,8 @@ Future<void> main() async {
   Future<void> visibleIcon(Set<String> labels, [Element? scope]) async {
     final e = await waitFor(
       labels.join('/'),
-      (w) => w is IconButton && labels.contains(w.tooltip),
+      (w) =>
+          w is IconButton && w.onPressed != null && labels.contains(w.tooltip),
       scope,
     );
     (e.widget as IconButton).onPressed!();
