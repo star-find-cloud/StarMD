@@ -218,6 +218,7 @@ dialog strong { color:var(--overlay-ink) }
   .lab .push { gap:0 }
 }
 </style>
+<link rel="stylesheet" href="document-replace.css">
 </head>
 <body>
 <svg xmlns="http://www.w3.org/2000/svg" width="0" height="0" style="position:absolute" aria-hidden="true">
@@ -276,7 +277,7 @@ dialog strong { color:var(--overlay-ink) }
   <section class="editor" id="editor">
     <div class="head row">
       <button id="back" class="square" data-icon="back" title="返回文档列表"></button>
-      <button id="toggleFiles" class="square" data-icon="results" title="切换文件树 (Ctrl + B)"></button>
+      <button id="toggleFiles" class="square" data-icon="results" title="切换文件树"></button>
       <div id="crumb" class="row"><span class="cut" id="path"></span><svg class="icon"><use href="#i-right"/></svg><b class="cut" id="filename"></b><i id="dirty" hidden></i></div>
       <div class="tools row push">
         <button id="openFind" class="square" data-icon="search" title="在文档中查找 (Ctrl + F)"></button>
@@ -399,7 +400,9 @@ cover = "lighthouse.jpg"</code></pre>
   <p><strong>在同一篇文档上比较布局</strong>　顶部切换可对照当前居中布局与建议方案。点显示器图标预览 1920 像素宽的工作区，再点一次恢复。现有布局按项目宽度约束模拟，点返回箭头可查看文件列表。</p>
   <p><strong>随可用窗口宽度调整</strong>　建议从 1200 逻辑像素起平铺文件树、正文和辅助栏。860 至 1199 时两侧栏轮流占用一列。低于 860 时切换为抽屉。窗口变大后恢复侧栏。</p>
   <p><strong>按内容调整阅读宽度</strong>　默认每行约 58 个汉字以内。点「舒适行宽」切换到「铺满宽度」查看宽表格。拖动栏间分隔线可调整宽度，双击恢复默认。</p>
-  <p><strong>常用操作</strong>　Ctrl + P 搜文件，Ctrl + F 查找正文，Ctrl + B 切换文件树。F8 进入或退出专注模式。点「对照磁盘版本」并排核对上次保存的文字。</p>
+  <p><strong>常用操作</strong>　Ctrl + P 搜文件，Ctrl + F 查找正文，Ctrl + H 展开替换。F8 进入或退出专注模式。点「对照磁盘版本」并排核对上次保存的文字。</p>
+  <p><strong>替换</strong>　输入新文字后按 Enter 替换当前项并跳至下一处。「全部替换」只处理当前文档，按一次 Ctrl + Z 可撤销整批操作。留空时按钮改为删除。</p>
+  <p><strong>正则表达式</strong>　打开「.*」后，查找 <code>(\d+) km</code>，替换为 <code>$1 公里</code>，可保留每处的数字。Aa 控制大小写。按段落和表格单元格分别匹配，跳过零宽匹配。</p>
   <p>顶部比较条仅供原型评审。示例文档可编辑，保存仅在内存中生效。刷新后重置。其他业务模块未接入。</p>
 </dialog>
 <dialog id="savedDialog"><div class="row"><strong>上次保存的示例正文</strong><button class="square push" id="dismissSaved" data-icon="x" title="关闭"></button></div><div id="oldSaved" style="white-space:pre-wrap"></div></dialog>
@@ -491,6 +494,7 @@ function selectFile(f) {
   drawer='';
   $('editor').hidden=false;
   if(f!==file) {
+    replacePanel.reset();
     file.html=doc.innerHTML;
     file=f;
     doc.innerHTML=file.html;
@@ -630,7 +634,7 @@ function renderAux() {
   if(!list.childElementCount) {
     const message=document.createElement('div');
     message.className='empty';
-    message.textContent=find?(query.value?'未找到匹配内容':'输入关键词查找'):'暂无标题';
+    message.textContent=find?(query.value?window.replacePanel?.emptyLabel() ?? '未找到匹配内容':'输入关键词查找'):'暂无标题';
     list.append(message);
   }
   progress();
@@ -670,7 +674,8 @@ function textRuns() {
   visit(doc);
   return runs;
 }
-function findMatches(term) {
+function findMatches(term, ready) {
+  if (window.replacePanel?.regex()) return replacePanel.scan(term, ready);
   if (!term) return [];
   const pattern = new RegExp(term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), sensitive ? 'gu' : 'giu');
   const matches = [];
@@ -688,6 +693,7 @@ function findMatches(term) {
   return matches;
 }
 function paint() {
+  window.replacePanel?.sync();
   CSS.highlights.delete('active');
   CSS.highlights.delete('found');
   if (!results.length) return;
@@ -702,9 +708,9 @@ function reveal(range) {
   const box=scrollBox.getBoundingClientRect(), r=range.getBoundingClientRect();
   if(r.top<box.top+8 || r.bottom>box.bottom-8) scrollBox.scrollTop+=(r.top-box.top-box.height*.4)/scale;
 }
-function find(editing=false) {
+function find(editing = false, completed) {
   const old=results[current]?.range;
-  results=findMatches(query.value);
+  results = completed ?? findMatches(query.value, hits => find(editing, hits));
   current=0;
   if(editing && old && results.length) {
     const i=results.findIndex(r=>r.range.compareBoundaryPoints(Range.START_TO_START,old)>=0);
@@ -718,7 +724,7 @@ function find(editing=false) {
 function jump(i,editing=false) {
   const n=results.length;
   current=n?(i+n)%n:0;
-  $('counter').textContent=n?(current+1)+' / '+n:query.value?'无结果':'0 / 0';
+  $('counter').textContent=n?(current+1)+' / '+n:query.value?window.replacePanel?.emptyLabel() ?? '无结果':'0 / 0';
   paint();
   renderAux();
   if(!editing)reveal(results[current]?.range);
@@ -740,6 +746,7 @@ function startFind() {
 }
 function closeFind(outline=false) {
   if(!searching)return;
+  replacePanel.collapse();
   searching=false;
   if(!outline){ ({middle,right}=beforeSearch); drawer='' }
   results=[];
@@ -818,8 +825,8 @@ for(const field of [doc,query]) {
     if(searching && !legacy)find(field===doc);
     else renderAux();
   };
-  field.oncompositionstart=()=>composing=true;
-  field.oncompositionend=()=>{composing=false;update()};
+  field.addEventListener('compositionstart',()=>composing=true);
+  field.addEventListener('compositionend',()=>{composing=false;update()});
   field.oninput=e=>{if(!composing && !e.isComposing)update()};
 }
 doc.onpaste=e=>{e.preventDefault();document.execCommand('insertText',false,e.clipboardData.getData('text/plain'))};
@@ -829,7 +836,6 @@ document.addEventListener('keydown',e=>{
   const key=e.key.toLowerCase(), ctrl=e.ctrlKey||e.metaKey;
   if(ctrl && key==='p')filterFiles();
   else if(ctrl && key==='s' && !oldHome)save();
-  else if(ctrl && key==='b' && !legacy)toggle('files');
   else if(ctrl && key==='f' && !legacy)startFind();
   else if(key==='f8')focusEditor();
   else if(!legacy && searching && (key==='f3' || (key==='enter' && e.target===query)))jump(current+(e.shiftKey?-1:1));
@@ -896,6 +902,16 @@ query.value='灯塔';
 status();
 renderTree();
 resizeWorkspace();
+</script>
+<script src="document-replace.js"></script>
+<script>
+mountReplacePanel({
+  search: find,
+  owner: () => file,
+  open: startFind,
+  changed: () => { status(); if (searching) find(true); else renderAux() },
+  blocked: () => legacy || !!drawer
+});
 </script>
 </body>
 </html>

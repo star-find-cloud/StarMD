@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
-<title>文档内查找 · StarMD 交互原型</title>
+<title>文档内查找与替换 · StarMD 交互原型</title>
 <style>
 :root {
   --paper:#fff; --ink:#171717; --secondary:#525252; --muted:#686868; --line:#ddd;
@@ -167,6 +167,7 @@ dialog strong { color:var(--overlay-ink) }
   footer { min-height:42px; padding-block:2px }
 }
 </style>
+<link rel="stylesheet" href="document-replace.css">
 </head>
 <body>
 <svg xmlns="http://www.w3.org/2000/svg" width="0" height="0" style="position:absolute" aria-hidden="true">
@@ -190,7 +191,7 @@ dialog strong { color:var(--overlay-ink) }
 <div class="stage">
   <div class="lab row" aria-label="原型预览控制">
     <div class="brand row"><img src="../app/assets/branding/red-panda-icon.png" alt="" onerror="this.hidden=true">StarMD</div>
-    <div class="lab-title">文档内查找 · 交互原型</div>
+    <div class="lab-title">查找与替换 · 交互原型</div>
     <div class="devices row push" role="group" aria-label="预览宽度">
       <button id="wide" data-icon="desktop" aria-pressed="true">桌面</button>
       <button id="narrow" data-icon="phone" aria-pressed="false">窄屏</button>
@@ -331,7 +332,9 @@ cover = "lighthouse.jpg"</code></pre>
     <p><strong>在当前文档查找</strong>　点放大镜或按 Ctrl + F。选中一段单行文字再按快捷键，可直接查找选中的内容。</p>
     <p><strong>查找范围</strong>　按可见文字匹配，包含未保存的正文、标题、表格和代码。默认忽略大小写，试搜 Lighthouse 再点 Aa。中文选字结束后刷新结果。</p>
     <p><strong>快速定位</strong>　在查找框按 Enter 或 Shift + Enter 循环跳转。窄屏点计数打开结果列表，选中片段后自动收起。编辑正文时可按 F3 或 Shift + F3 继续定位。</p>
-    <p><strong>退出查找</strong>　点左上角带 × 的放大镜，或按 Esc。高亮消失，停留在当前阅读位置。查找不改写正文。</p>
+    <p><strong>替换</strong>　点「替换」或按 Ctrl + H 展开第二行。输入新文字，按 Enter 替换当前项并定位下一处。「全部替换」只处理当前文档，按一次 Ctrl + Z 即可撤销整批操作。留空时按钮改为删除。</p>
+    <p><strong>正则表达式</strong>　打开「.*」后，查找 <code>(\d+) km</code>，替换为 <code>$1 公里</code>，可保留每处的数字。Aa 控制大小写。按段落和表格单元格分别匹配，跳过零宽匹配。</p>
+    <p><strong>退出查找</strong>　点左上角带 × 的放大镜，或按 Esc。高亮消失，停留在当前阅读位置。只有执行替换或删除才会修改正文。</p>
     <p>本页仅演示单篇文档。保存和对照只使用页面内的示例副本，刷新或重置后恢复初始内容。顶部预览控件仅供评审使用。</p>
   </div>
   <pre id="comparison" hidden></pre>
@@ -385,7 +388,8 @@ function textRuns() {
   visit(doc);
   return runs;
 }
-function findMatches(term) {
+function findMatches(term, ready) {
+  if (window.replacePanel?.regex()) return replacePanel.scan(term, ready);
   if (!term) return [];
   const pattern = new RegExp(term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), sensitive ? 'gu' : 'giu');
   const matches = [];
@@ -403,6 +407,7 @@ function findMatches(term) {
   return matches;
 }
 function paint() {
+  window.replacePanel?.sync();
   CSS.highlights.delete('active');
   CSS.highlights.delete('found');
   if (!results.length) return;
@@ -421,7 +426,7 @@ function reveal(target, center = false) {
 }
 function updateCounter() {
   const n = results.length;
-  const label = n ? (current+1) + ' / ' + n : query.value ? '无结果' : '0 / 0';
+  const label = n ? (current+1) + ' / ' + n : query.value ? window.replacePanel?.emptyLabel() ?? '无结果' : '0 / 0';
   $('number').textContent = label;
   $('count').title = panel === 'results' ? '收起查找结果' : '展开查找结果';
   $('count').setAttribute('aria-label',label + '，' + $('count').title);
@@ -502,7 +507,7 @@ function fillPanel() {
     const empty = document.createElement('p');
     empty.className = 'empty';
     empty.innerHTML = icon(showingResults ? 'search' : 'list');
-    empty.append(!showingResults ? '暂无标题' : query.value ? '未找到匹配内容' : '输入关键词查找');
+    empty.append(!showingResults ? '暂无标题' : query.value ? window.replacePanel?.emptyLabel() ?? '未找到匹配内容' : '输入关键词查找');
     list.append(empty);
   }
 }
@@ -540,13 +545,13 @@ function resize() {
   showPanel(narrow() ? '' : target);
   if (searching) reveal(results[current]?.range);
 }
-function refresh(editing = false) {
+function refresh(editing = false, completed) {
   if (!searching) {
     if (panel) fillPanel();
     return;
   }
   const old = results[current]?.range;
-  results = findMatches(query.value);
+  results = completed ?? findMatches(query.value, hits => refresh(editing, hits));
   current = 0;
   if (editing && old && results.length) {
     const i = results.findIndex(r => r.range.compareBoundaryPoints(Range.START_TO_START,old) >= 0);
@@ -563,9 +568,10 @@ function mode(on) {
   $('exitFind').hidden = !on;
   $('normal').hidden = on;
   $('find').hidden = !on;
-  $('hint').innerHTML = on ? '<kbd>Enter</kbd> 下一处　<kbd>Esc</kbd> 退出查找' : '<kbd>Ctrl</kbd> + <kbd>F</kbd> 查找';
+  $('hint').innerHTML = on ? '<kbd>Enter</kbd> 下一处　<kbd>Ctrl H</kbd> 替换　<kbd>Esc</kbd> 退出查找' : '<kbd>Ctrl</kbd> + <kbd>F</kbd> 查找';
 }
 function closeFind() {
+  replacePanel.collapse();
   lastQuery = query.value;
   results = [];
   paint();
@@ -689,6 +695,17 @@ new ResizeObserver(() => {
   previousWidth = app.clientWidth;
   resize();
 }).observe(app);
+</script>
+<script src="document-replace.js"></script>
+<script>
+mountReplacePanel({
+  search: refresh,
+  owner: () => doc,
+  open: () => { hideMenu(); if (narrow() && panel) closePanel(); openFind() },
+  changed: () => { setDirty(); refresh(true) },
+  blocked: () => narrow() && !!panel
+});
+if (location.hash === '#phone-replace' || location.hash === '#phone-regex') $('narrow').click();
 </script>
 </body>
 </html>
