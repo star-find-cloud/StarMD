@@ -1,0 +1,100 @@
+diff --git a/app/lib/ui/document_saving.dart b/app/lib/ui/document_saving.dart
+index 0131a9d..e404860 100644
+--- a/app/lib/ui/document_saving.dart
++++ b/app/lib/ui/document_saving.dart
+@@ -58,12 +58,6 @@ extension _DocumentSaving on _HomeState {
+           if (!attached()) return;
+           saveFailures.remove(session);
+           if (outcome.cleanupFailed) showMessage(s.get('saveCleanupWarning'));
+-          // No repository command or workspace rescan on the typing path.
+-          if (!session.dirty) {
+-            if (selected == path && !outcome.cleanupFailed) {
+-              transientNotice(s.get('saved'));
+-            }
+-          }
+         } catch (error, stack) {
+           if (!attached()) return;
+           final code = error is AppError
+diff --git a/app/test/auto_save_ui_test.dart b/app/test/auto_save_ui_test.dart
+index 09afc81..31a42cb 100644
+--- a/app/test/auto_save_ui_test.dart
++++ b/app/test/auto_save_ui_test.dart
+@@ -82,6 +82,35 @@ void main() {
+     await app.close();
+   });
+
++  testWidgets('idle saves stay quiet and an explicit save confirms once', (
++    tester,
++  ) async {
++    final app = await _App.create(tester);
++    await app.launch();
++    await app.open();
++    for (final revision in ['first sentence', 'second sentence']) {
++      await app.edit(revision);
++      await app.until(
++        () =>
++            !app.editor.source.session.dirty &&
++            find.byKey(const ValueKey('document-saving')).evaluate().isEmpty,
++      );
++      await tester.pump();
++      expect(await app.disk(), revision);
++      expect(find.byKey(const ValueKey('document-dirty')), findsNothing);
++      expect(find.text('Saved'), findsNothing);
++    }
++    await app.edit('explicit');
++    await app.tap(find.text('Save'));
++    await app.until(() => find.text('Saved').evaluate().isNotEmpty);
++    expect(find.text('Saved'), findsOneWidget);
++    expect(await app.disk(), 'explicit');
++    await tester.pump(const Duration(seconds: 3));
++    await tester.pump();
++    expect(find.text('Saved'), findsNothing);
++    await app.close();
++  });
++
+   testWidgets('existing workspace stays manual and Ctrl+S saves immediately', (
+     tester,
+   ) async {
+@@ -106,6 +135,8 @@ void main() {
+     });
+     await app.until(() => !app.editor.source.session.dirty);
+     expect(await app.disk(), 'manual');
++    await app.until(() => find.text('Saved').evaluate().isNotEmpty);
++    expect(find.text('Saved'), findsOneWidget);
+     await app.exit();
+     expect(await app.copies('editing'), isEmpty);
+     expect(await app.copies('previous'), ['base']);
+@@ -172,6 +203,7 @@ void main() {
+     await app.edit('blurred');
+     await app.blur();
+     expect(await app.disk(), 'blurred');
++    expect(find.text('Saved'), findsNothing);
+     await app.edit('exiting');
+     await app.exit();
+     expect(await app.disk(), 'exiting');
+@@ -267,6 +299,7 @@ void main() {
+     }
+     await app.until(() => banner.evaluate().isNotEmpty);
+     expect(find.byType(AlertDialog), findsNothing);
++    expect(find.text('Saved'), findsNothing);
+     expect(app.editor.source.text, 'mine');
+     await app.blur();
+     await app.exit();
+@@ -301,6 +334,7 @@ void main() {
+     expect(await app.copies('editing'), ['preserved']);
+     expect(find.byKey(const ValueKey('document-dirty')), findsOneWidget);
+     expect(find.textContaining('Save failed'), findsOneWidget);
++    expect(find.text('Saved'), findsNothing);
+     await app.tap(find.text('Retry save'));
+     await app.until(() => attempts == 2);
+     await app.wait(200);
+@@ -346,8 +380,7 @@ void main() {
+       await app.until(() => writes == 2 && !app.editor.source.session.dirty);
+       await tester.pump();
+       expect(find.byKey(const ValueKey('document-saving')), findsNothing);
+-      expect(find.text('Saved'), findsOneWidget);
+-      await tester.pump(const Duration(seconds: 3));
++      expect(find.byKey(const ValueKey('document-dirty')), findsNothing);
+       expect(find.text('Saved'), findsNothing);
+       expect(await app.disk(), 'next edit');
+       await app.exit();
