@@ -346,6 +346,64 @@ void main() {
     expect(tester.state(offline), same(instance));
   });
 
+  testWidgets('clipped HTML controls keep their names and keyboard focus', (
+    tester,
+  ) async {
+    final raw = '${'Before\n\n' * 35}$marker\n\n${'After\n\n' * 45}';
+    final surface = await openPreview(
+      tester,
+      raw,
+      platform: TargetPlatform.windows,
+    );
+    final runtime = tester.state(offline);
+    final card = find.byType(InlineHtmlReference);
+    final buttons = {
+      'Close': find.descendant(of: card, matching: find.text('Close')),
+      'Expand preview': find.byIcon(Icons.open_in_full),
+      'More': find.descendant(
+        of: find.byType(PopupMenuButton<bool>),
+        matching: find.byType(Icon),
+      ),
+    };
+    final clip = surface.hostBlockGeometry!.clip;
+    final start = tester.getTopLeft(card).dy - clip.top;
+    final last = clip.height - InlineHtmlReference.toolbarHeight;
+    for (final control in buttons.entries) {
+      final button = control.value;
+      final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+      final message = find.text(control.key, findRichText: true);
+      final before = message.evaluate().length;
+      await mouse.addPointer(location: tester.getCenter(button));
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pumpAndSettle();
+      expect(message, findsNWidgets(before + 1));
+      _checkTraversal(tester);
+      await mouse.removePointer();
+      await tester.pumpAndSettle();
+
+      final focus = Focus.of(tester.element(button));
+      focus.requestFocus();
+      await tester.pumpAndSettle();
+      // Clip only one pixel at each edge and return to full visibility.
+      for (final top in [-1.0, start, last + 1, start]) {
+        surface.revealSource(raw.indexOf(marker), viewportY: 55 + top - start);
+        await tester.pumpAndSettle();
+        expect(tester.getTopLeft(card).dy - clip.top, closeTo(top, .01));
+        for (final entry in buttons.entries) {
+          expect(entry.value.hitTestable(), findsOneWidget);
+          final data = tester.getSemantics(entry.value).getSemanticsData();
+          expect(
+            '${data.attributedLabel.string} ${data.tooltip}'.trim(),
+            entry.key,
+          );
+        }
+        expect(Focus.of(tester.element(button)), same(focus));
+        expect(focus.hasPrimaryFocus, isTrue);
+        expect(tester.state(offline), same(runtime));
+      }
+    }
+  });
+
   for (final move in ['top', 'bottom', 'file tree', 'find sheet']) {
     testWidgets('HTML tooltip keeps a traversal parent at the $move', (
       tester,

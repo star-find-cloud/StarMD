@@ -60,7 +60,10 @@ class _InlineHtmlReferenceState extends State<InlineHtmlReference> {
   OverlayEntry? _preview;
   bool get _expanded => _preview != null;
   final _runtime = GlobalKey();
-  // Tooltip visibility can rebuild the button while the preview is open.
+  // TooltipVisibility inserts or removes RawTooltip. Keep the controls
+  // below those wrappers mounted as the toolbar crosses the viewport.
+  final _actionKey = GlobalKey();
+  final _moreKey = GlobalKey();
   final _expandFocus = FocusNode(debugLabel: 'Expand HTML preview');
   final _previewFocus = FocusScopeNode(debugLabel: 'Expanded HTML preview');
   OfflineHtmlViewport? _desktopViewport;
@@ -351,6 +354,18 @@ class _InlineHtmlReferenceState extends State<InlineHtmlReference> {
     }
   }
 
+  // The control supplies its own name. Give the tooltip portal a separate
+  // traversal parent so its overlay stays reachable while hovering.
+  Widget _toolbarHint({required String message, required Widget child}) =>
+      Semantics(
+        container: true,
+        child: Tooltip(
+          message: message,
+          excludeFromSemantics: true,
+          child: child,
+        ),
+      );
+
   static String _referenceIssue(ReferenceStatus status) => switch (status) {
     ReferenceStatus.external => 'offlineHtmlBlocked',
     ReferenceStatus.outsideProject => 'projectReferenceOutside',
@@ -364,6 +379,8 @@ class _InlineHtmlReferenceState extends State<InlineHtmlReference> {
     final s = Strings(Localizations.localeOf(context).languageCode == 'zh');
     final seen = _seen;
     final missing = _problem == 'projectReferenceMissing';
+    final expand = s.get('inlineHtmlExpand');
+    final more = s.get('more');
     final path = seen?.path ?? widget.reference;
     final action = missing && widget.onReplace != null
         ? s.get('htmlReferenceReselect')
@@ -404,9 +421,10 @@ class _InlineHtmlReferenceState extends State<InlineHtmlReference> {
                 ),
                 Flexible(
                   flex: 2,
-                  child: Tooltip(
+                  child: _toolbarHint(
                     message: action,
                     child: TextButton(
+                      key: _actionKey,
                       onPressed: _busy
                           ? null
                           : missing && widget.onReplace != null
@@ -438,43 +456,56 @@ class _InlineHtmlReferenceState extends State<InlineHtmlReference> {
                   IconButton(
                     focusNode: _expandFocus,
                     onPressed: widget.visible && !_expanded ? _expand : null,
-                    tooltip: s.get('inlineHtmlExpand'),
-                    icon: const Icon(Icons.open_in_full),
+                    tooltip: expand,
+                    icon: Icon(
+                      Icons.open_in_full,
+                      semanticLabel: TooltipVisibility.of(context)
+                          ? null
+                          : expand,
+                    ),
                   ),
                 if (widget.onRemove != null)
-                  PopupMenuButton<bool>(
-                    tooltip: s.get('more'),
-                    iconColor: context.secondaryText,
-                    color: workspaceFloatingTheme(context).colorScheme.surface,
-                    enabled: !_busy,
-                    onSelected: (remove) {
-                      if (remove) {
-                        widget.onRemove?.call();
-                      } else {
-                        widget.onReplace?.call();
-                      }
-                    },
-                    itemBuilder: (context) {
-                      final color = workspaceFloatingTheme(context)
+                  _toolbarHint(
+                    message: more,
+                    child: PopupMenuButton<bool>(
+                      key: _moreKey,
+                      // Keep the tooltip outside the menu button's focus subtree.
+                      tooltip: '',
+                      icon: Icon(Icons.adaptive.more, semanticLabel: more),
+                      iconColor: context.secondaryText,
+                      color: workspaceFloatingTheme(context)
                           .colorScheme
-                          .onSurface;
-                      return [
-                        PopupMenuItem(
-                          value: false,
-                          child: Text(
-                            s.get('htmlReferenceReplace'),
-                            style: TextStyle(color: color),
+                          .surface,
+                      enabled: !_busy,
+                      onSelected: (remove) {
+                        if (remove) {
+                          widget.onRemove?.call();
+                        } else {
+                          widget.onReplace?.call();
+                        }
+                      },
+                      itemBuilder: (context) {
+                        final color = workspaceFloatingTheme(context)
+                            .colorScheme
+                            .onSurface;
+                        return [
+                          PopupMenuItem(
+                            value: false,
+                            child: Text(
+                              s.get('htmlReferenceReplace'),
+                              style: TextStyle(color: color),
+                            ),
                           ),
-                        ),
-                        PopupMenuItem(
-                          value: true,
-                          child: Text(
-                            s.get('htmlReferenceRemove'),
-                            style: TextStyle(color: color),
+                          PopupMenuItem(
+                            value: true,
+                            child: Text(
+                              s.get('htmlReferenceRemove'),
+                              style: TextStyle(color: color),
+                            ),
                           ),
-                        ),
-                      ];
-                    },
+                        ];
+                      },
+                    ),
                   ),
               ],
             ),
